@@ -28,11 +28,13 @@ jobs:
   real-console:
     # the real Flipper One, CPU console + Probe CLI only
     runs-on: [fo]
+    environment: fo-real-a   # gated: fo-lab approves when the real place is reserved
     timeout-minutes: 30
     container:
       image: fo-test:dev
       env:
         FO_TAGS: real
+        FO_GATE: fo-real-a
         FO_UARTS: cpu-console,probe-cli
     steps:
       - uses: actions/checkout@v4
@@ -54,11 +56,13 @@ jobs:
   real-console-2:
     # same request as real-console: the two queue on the single real place
     runs-on: [fo]
+    environment: fo-real-b   # gated: fo-lab approves when the real place is reserved
     timeout-minutes: 30
     container:
       image: fo-test:dev
       env:
         FO_TAGS: real
+        FO_GATE: fo-real-b
         FO_UARTS: cpu-console,probe-cli
     steps:
       - uses: actions/checkout@v4
@@ -72,11 +76,13 @@ jobs:
   real-mcu:
     # the real Flipper One, MCU CLI + MCU log only (known UART issue: informational)
     runs-on: [fo]
+    environment: fo-real-c   # gated: fo-lab approves when the real place is reserved
     timeout-minutes: 30
     container:
       image: fo-test:dev
       env:
         FO_TAGS: real
+        FO_GATE: fo-real-c
         FO_UARTS: mcu-cli,mcu-log
     steps:
       - uses: actions/checkout@v4
