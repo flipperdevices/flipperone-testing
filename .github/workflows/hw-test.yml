@@ -1,0 +1,32 @@
+name: hw-test
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  pair:
+    runs-on: [fo]
+    timeout-minutes: 30
+    container:
+      image: fo-test:dev
+      env:
+        FO_DUTS: "2"
+    steps:
+      - uses: actions/checkout@v4       # a JavaScript action, executed inside the job container
+      - run: fo info
+      - run: fo uart dut0 mcu-cli device_info
+      - run: fo uart dut1 probe-cli "gpio cpu_reset 0"
+      - run: fo net dut0 && fo net dut1
+
+  single-hdmi:
+    runs-on: [fo]
+    timeout-minutes: 30
+    container:
+      image: fo-test:dev
+      env:
+        FO_DUTS: "1"
+        FO_TAGS: hdmi
+    steps:
+      - run: fo info
+      - run: fo uart dut0 mcu-log --timeout 3
