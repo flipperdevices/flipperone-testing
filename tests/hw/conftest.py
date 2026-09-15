@@ -6,9 +6,12 @@ network. Tests ask for the interfaces they need and skip when the lease does
 not include them, so the same suite runs against any FO_UARTS selection.
 """
 
+import time
+
 import pytest
 from labgrid.driver import SerialDriver
 from labgrid.exceptions import NoDriverFoundError
+from pexpect import TIMEOUT
 
 
 @pytest.fixture(scope="session")
@@ -33,12 +36,12 @@ def console(dut0):
 
 
 def read_for(console, seconds):
-    """Everything the UART says within `seconds` (labgrid raises on silence)."""
-    from pexpect import TIMEOUT
-
+    """Everything the UART says within `seconds`, chatty or silent alike."""
     data = b""
-    try:
-        while True:
-            data += console.read(4096, timeout=seconds)
-    except TIMEOUT:
-        return data
+    deadline = time.monotonic() + seconds
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            data += console.read(4096, timeout=min(0.5, left))
+        except TIMEOUT:
+            pass
+    return data
