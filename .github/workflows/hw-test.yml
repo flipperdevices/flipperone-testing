@@ -48,6 +48,26 @@ jobs:
         run: fo uart dut0 probe-cli "settings info"
       - if: always()
         run: pytest tests/hw -v --lg-env "$(fo labgrid-env)"
+      - name: hold the DUT
+        run: sleep 20
+
+  real-console-2:
+    # same request as real-console: the two queue on the single real place
+    runs-on: [fo]
+    timeout-minutes: 30
+    container:
+      image: fo-test:dev
+      env:
+        FO_TAGS: real
+        FO_UARTS: cpu-console,probe-cli
+    steps:
+      - uses: actions/checkout@v4
+      - run: fo info
+      - name: Probe CLI
+        run: fo uart dut0 probe-cli "settings info"
+      - run: pytest tests/hw -v --lg-env "$(fo labgrid-env)"
+      - name: hold the DUT
+        run: sleep 20
 
   real-mcu:
     # the real Flipper One, MCU CLI + MCU log only (known UART issue: informational)
