@@ -1,0 +1,44 @@
+"""labgrid fixtures over the lease: `pytest tests/hw --lg-env "$(fo labgrid-env)"`.
+
+The environment has one target per leased DUT (dut0, dut1, ...) with a
+SerialDriver per UART, named like the UART, and an SSHDriver when the DUT has a
+network. Tests ask for the interfaces they need and skip when the lease does
+not include them, so the same suite runs against any FO_UARTS selection.
+"""
+
+import pytest
+from labgrid.driver import SerialDriver
+from labgrid.exceptions import NoDriverFoundError
+
+
+@pytest.fixture(scope="session")
+def duts(env):
+    return [env.get_target(name) for name in env.config.get_targets()]
+
+
+@pytest.fixture(scope="session")
+def dut0(duts):
+    return duts[0]
+
+
+@pytest.fixture(scope="session")
+def console(dut0):
+    """console("probe-cli") -> active SerialDriver, or skip if not leased."""
+    def get(name):
+        try:
+            return dut0.get_driver(SerialDriver, name=name)
+        except NoDriverFoundError:
+            pytest.skip(f"{name} is not part of this lease")
+    return get
+
+
+def read_for(console, seconds):
+    """Everything the UART says within `seconds` (labgrid raises on silence)."""
+    from pexpect import TIMEOUT
+
+    data = b""
+    try:
+        while True:
+            data += console.read(4096, timeout=seconds)
+    except TIMEOUT:
+        return data

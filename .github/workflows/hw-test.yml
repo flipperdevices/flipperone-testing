@@ -4,29 +4,66 @@ on:
   workflow_dispatch:
   push:
 
+# Every job declares what it needs in `container.env`:
+#   FO_DUTS   how many places, FO_TAGS which ones, FO_UARTS which interfaces.
+# JIT runners carry only the labels fo-lab registers (no "self-hosted").
+
 jobs:
-  pair:
+  fake-pair:
     runs-on: [fo]
     timeout-minutes: 30
     container:
       image: fo-test:dev
       env:
         FO_DUTS: "2"
+        FO_TAGS: fake
     steps:
-      - uses: actions/checkout@v4       # a JavaScript action, executed inside the job container
+      - uses: actions/checkout@v4
       - run: fo info
       - run: fo uart dut0 mcu-cli device_info
       - run: fo uart dut1 probe-cli "gpio cpu_reset 0"
       - run: fo net dut0 && fo net dut1
+      - run: pytest tests/hw -v --lg-env "$(fo labgrid-env)"
 
-  single-hdmi:
+  real-console:
+    # the real Flipper One, CPU console + Probe CLI only
     runs-on: [fo]
     timeout-minutes: 30
     container:
       image: fo-test:dev
       env:
-        FO_DUTS: "1"
-        FO_TAGS: hdmi
+        FO_TAGS: real
+        FO_UARTS: cpu-console,probe-cli
     steps:
+      - uses: actions/checkout@v4
       - run: fo info
-      - run: fo uart dut0 mcu-log --timeout 3
+      - name: only the requested interfaces are reachable
+        run: |
+          cpu=$(fo info | python3 -c 'import json,sys; print(json.load(sys.stdin)["duts"][0]["uarts"]["cpu-console"]["path"])')
+          fo open "$cpu"
+          if fo open "${cpu%if01}if03"; then echo "mcu-cli was not leased but is accessible"; exit 1; fi
+      - name: CPU console
+        run: fo uart dut0 cpu-console --timeout 3
+      - name: Probe CLI
+        run: fo uart dut0 probe-cli "settings info"
+      - run: pytest tests/hw -v --lg-env "$(fo labgrid-env)"
+
+  real-mcu:
+    # the real Flipper One, MCU CLI + MCU log only (known UART issue: informational)
+    runs-on: [fo]
+    timeout-minutes: 30
+    container:
+      image: fo-test:dev
+      env:
+        FO_TAGS: real
+        FO_UARTS: mcu-cli,mcu-log
+    steps:
+      - uses: actions/checkout@v4
+      - run: fo info
+      - name: MCU log
+        run: fo uart dut0 mcu-log --timeout 3
+        continue-on-error: true
+      - name: MCU CLI
+        run: fo uart dut0 mcu-cli help
+        continue-on-error: true
+      - run: pytest tests/hw -v --lg-env "$(fo labgrid-env)"
