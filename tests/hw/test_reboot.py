@@ -158,10 +158,10 @@ def test_mcu_reset_keeps_the_job_in_control(console, lease, dut_ports):
             print(f"{usb[role]['path']} -> {os.path.realpath(usb[role]['path'])} opens")
     if "mcu-cli" in lease["uarts"]:
         mcu = console("mcu-cli")
-        mcu.write(b"\x03\r")
-        read_for(mcu, 0.5)
-        mcu.write(b"device_info\r")
         try:
+            mcu.write(b"\x03\r")
+            mcu.expect(MCU_PROMPT, timeout=3)
+            mcu.write(b"device_info\r")
             _, before, _, _ = mcu.expect(MCU_PROMPT, timeout=5)
             print("MCU after the reset:\n" + before.decode(errors="replace"))
         except TIMEOUT:
