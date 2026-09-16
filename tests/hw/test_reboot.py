@@ -163,7 +163,8 @@ def test_mcu_reset_keeps_the_job_in_control(console, lease, dut_ports):
         read_for(mcu, 0.5)
         mcu.write(b"device_info\r")
         try:
-            _, before, _, _ = mcu.expect(rb"rp2350_firmware_version\s*:\s*\S+", timeout=5)
-            print("MCU after the reset: " + (before + read_for(mcu, 0.5)).decode(errors="replace").strip()[-300:])
+            _, before, match, _ = mcu.expect(rb"rp2350_firmware_version\s*:\s*\S+", timeout=5)
+            reply = before + match.group(0) + read_for(mcu, 1.0)
+            print("MCU after the reset: " + reply.decode(errors="replace").replace("\r", "").strip()[-400:])
         except TIMEOUT:
             print("MCU CLI: no device_info reply within 5s (known-flaky UART)")
