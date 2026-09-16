@@ -157,12 +157,13 @@ def test_mcu_reset_keeps_the_job_in_control(console, lease, dut_ports):
             assert opens(usb[role]["path"]) is True, opens(usb[role]["path"])
             print(f"{usb[role]['path']} -> {os.path.realpath(usb[role]['path'])} opens")
     if "mcu-cli" in lease["uarts"]:
+        # like fo-lab's own mcu-cli step: Ctrl-C, let the prompt settle, then ask
         mcu = console("mcu-cli")
+        mcu.write(b"\x03")
+        read_for(mcu, 0.5)
+        mcu.write(b"device_info\r")
         try:
-            mcu.write(b"\x03\r")
-            mcu.expect(MCU_PROMPT, timeout=3)
-            mcu.write(b"device_info\r")
-            _, before, _, _ = mcu.expect(MCU_PROMPT, timeout=5)
-            print("MCU after the reset:\n" + before.decode(errors="replace"))
+            _, before, _, _ = mcu.expect(rb"rp2350_firmware_version\s*:\s*\S+", timeout=5)
+            print("MCU after the reset: " + (before + read_for(mcu, 0.5)).decode(errors="replace").strip()[-300:])
         except TIMEOUT:
-            print("MCU CLI silent after the reset (known-flaky UART)")
+            print("MCU CLI: no device_info reply within 5s (known-flaky UART)")
