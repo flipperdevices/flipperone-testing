@@ -14,6 +14,24 @@ from labgrid.exceptions import NoDriverFoundError
 from pexpect import TIMEOUT
 
 
+def pytest_addoption(parser):
+    parser.addoption("--reboot", action="store_true",
+                     help="run the tests that reset the CPU or the MCU through the probe (test_reboot.py)")
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "reboot: resets the CPU or the MCU through the probe; opt-in with --reboot")
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--reboot"):
+        return
+    skip = pytest.mark.skip(reason="resets the DUT: run with --reboot in a job of its own")
+    for item in items:
+        if "reboot" in item.keywords:
+            item.add_marker(skip)
+
+
 @pytest.fixture(scope="session")
 def duts(env):
     return [env.get_target(name) for name in env.config.get_targets()]

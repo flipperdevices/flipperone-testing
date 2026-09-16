@@ -39,9 +39,9 @@ jobs:
       - run: fo info
       - name: only the requested interfaces are reachable
         run: |
-          cpu=$(fo info | python3 -c 'import json,sys; print(json.load(sys.stdin)["duts"][0]["uarts"]["cpu-console"]["path"])')
-          fo open "$cpu"
-          if fo open "${cpu%if01}if03"; then echo "mcu-cli was not leased but is accessible"; exit 1; fi
+          place=$(fo info | python3 -c 'import json,sys; print(json.load(sys.stdin)["duts"][0]["place"])')
+          fo open "/dev/fo/$place/cpu-console"
+          if fo open "/dev/fo/$place/mcu-cli"; then echo "mcu-cli was not leased but is accessible"; exit 1; fi
       - name: CPU console
         run: fo uart dut0 cpu-console --timeout 3
       - name: Probe CLI
@@ -68,6 +68,43 @@ jobs:
       - run: pytest tests/hw -v --lg-env "$(fo labgrid-env)"
       - name: hold the DUT
         run: sleep 20
+
+  real-reenumerate:
+    # the probe re-enumerates during the job (here: a USB reset through its own
+    # USB device); udev gives the fresh nodes back to the lease, the job reopens them
+    runs-on: [fo]
+    timeout-minutes: 30
+    container:
+      image: fo-test:dev
+      env:
+        FO_TAGS: real
+        FO_UARTS: probe-cli
+        FO_USB: probe
+    steps:
+      - run: fo info
+      - run: fo uart dut0 probe-cli "settings info"
+      - name: USB-reset the probe, wait for its nodes, talk again
+        run: |
+          fo usbreset dut0 probe
+          fo wait dut0 probe-cli --timeout 20
+          fo wait dut0 probe-usb --timeout 5
+          fo uart dut0 probe-cli "settings info"
+
+  real-reboot:
+    # CPU reset and MCU reset through the probe, watched from the job: what
+    # re-enumerates on the DUT connector, and the job keeps its nodes afterwards
+    runs-on: [fo]
+    timeout-minutes: 30
+    container:
+      image: fo-test:dev
+      env:
+        FO_TAGS: real
+        FO_UARTS: cpu-console,probe-cli,mcu-cli
+        FO_USB: probe,dut
+    steps:
+      - uses: actions/checkout@v4
+      - run: fo info
+      - run: pytest tests/hw/test_reboot.py -v -s --reboot --lg-env "$(fo labgrid-env)"
 
   real-mcu:
     # the real Flipper One, MCU CLI + MCU log only (known UART issue: informational)
