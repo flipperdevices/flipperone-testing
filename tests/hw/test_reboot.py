@@ -4,9 +4,9 @@ What re-enumerates on the DUT connector when the CPU or the MCU is reset, and
 whether the job still owns its nodes afterwards: udev re-applies the place's
 groups on every enumeration, and fo-lab reports the events into the job log.
 
-Opt-in with `pytest --reboot`: a CPU reset takes the DUT through U-Boot and a
-full Linux boot, so these run in a job of their own (FO_USB: dut, FO_UARTS
-with cpu-console and probe-cli).
+Opt-in with `pytest --reboot`: a CPU reset takes the DUT through a full Linux boot
+(with or without a full U-Boot banner), so these run in a job of their own
+(FO_USB: dut, FO_UARTS with cpu-console and probe-cli).
 """
 
 import json
@@ -107,6 +107,27 @@ def dut_ports(lease):
     return usb["dut"]["ports"]
 
 
+LINUX_READY = rb"login: |[\w.-]+@[\w.-]+:[^\r\n]*[#$] "
+UBOOT_BANNER = rb"U-Boot 20\d\d"
+
+
+def wait_for_linux(cpu, timeout=240):
+    """Accept direct Linux/Falcon boot and the older interactive U-Boot path."""
+    deadline = time.monotonic() + timeout
+    for _ in range(4):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TIMEOUT("Linux console did not become ready after CPU reset")
+        index, before, match, _ = cpu.expect(
+            [LINUX_READY, UBOOT_BANNER], timeout=remaining)
+        print((before + match.group(0)).decode(errors="replace"))
+        if index == 0:
+            return  # The login marker was consumed here; do not wait for it twice.
+        time.sleep(2)  # Older U-Boot menu: select its default entry.
+        cpu.write(b"\r")
+    pytest.fail("repeated U-Boot banners without a Linux console (boot loop)")
+
+
 def test_cpu_reset_reboots_linux_and_reenumerates_the_gadget(console, lease, dut_ports):
     probe, cpu = console("probe-cli"), console("cpu-console")
     prompt(probe)
@@ -119,17 +140,7 @@ def test_cpu_reset_reboots_linux_and_reenumerates_the_gadget(console, lease, dut
     gone = watch.wait_for(lambda state: "Linux gadget" not in state, 20)
     try:
         assert gone, "the Linux gadget did not leave the DUT connector after cpu_reset"
-        cpu.expect(rb"U-Boot 20\d\d", timeout=60)
-        time.sleep(2)   # the graphical boot menu; Enter takes the default entry
-        for attempt in range(3):
-            cpu.write(b"\r")
-            try:
-                cpu.expect(rb"Starting kernel|Linux version|login: ", timeout=20)
-                break
-            except TIMEOUT:
-                if attempt == 2:
-                    pytest.fail("U-Boot menu did not boot an entry on Enter")
-        cpu.expect(rb"login: ", timeout=180)
+        wait_for_linux(cpu)
         back = watch.wait_for(lambda state: "Linux gadget" in state, 60)
     finally:
         print("DUT connector during the CPU reset:\n" + watch.stop())
