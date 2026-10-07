@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "hardware": "flipper-one",
+  "linux": {
+    "format": "bundle-tar-zst",
+    "sha256": "e67321123875080ed261594be12e83d46635046551492d02564460debf03ed3d",
+    "data_policy": "reset",
+    "expect": {
+      "BUILD_ID": "1178",
+      "kernel": "7.3.0-rc2-g28eede17bed1",
+      "profile": "Desktop"
+    }
+  }
+}

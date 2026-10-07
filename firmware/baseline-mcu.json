@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "hardware": "flipper-one",
+  "mcu": {
+    "format": "uf2",
+    "sha256": "06ca83caa868d2b323cc8f5cfb41ff7470e3c468f634f7bf179acc403aec9ff3",
+    "expect": {
+      "rp2350_firmware_commit": "0820ee6",
+      "rp2350_firmware_commit_dirty": "true",
+      "rp2350_firmware_target": "2"
+    }
+  }
+}
