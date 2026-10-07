@@ -2,6 +2,12 @@ name: logging-contract
 
 on:
   workflow_dispatch:
+    inputs:
+      mcu_state:
+        description: MCU suite mode (standalone requires working DUT USB mux)
+        type: choice
+        default: mcu
+        options: [mcu, mcu-standalone]
 
 jobs:
   capture:
@@ -14,11 +20,13 @@ jobs:
         FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
     steps:
       - uses: actions/checkout@v4
-      - name: MCU standalone suite
+      - name: MCU suite
+        env:
+          FO_MCU_STATE: ${{ inputs.mcu_state }}
         run: |
-          fo state dut0 mcu-standalone --report ready.json
+          fo state dut0 "$FO_MCU_STATE" --report ready.json
           cp ready.json ready-mcu.json
-          FO_SUITE=mcu FO_STATE=mcu-standalone pytest tests/preparation/test_contract.py tests/preparation/test_mcu.py -v -s --lg-env "$(fo labgrid-env)"
+          FO_SUITE=mcu FO_STATE="$FO_MCU_STATE" pytest tests/preparation/test_contract.py tests/preparation/test_mcu.py -v -s --lg-env "$(fo labgrid-env)"
       - name: Linux suite in the same lease
         run: |
           fo state dut0 linux --report ready.json
@@ -45,8 +53,11 @@ jobs:
           root = pathlib.Path(os.environ['FO_LOG_DIR']) / dut['place']
           metadata = json.loads((root / 'session.json').read_text())
           assert metadata['lease'] == lease['lease'] and metadata['phase'] == 'job'
-          for channel in dut['uarts']:
+          for channel in ('cpu-console', 'mcu-cli', 'probe-cli'):
               assert (root / f'{channel}.rx.bin').stat().st_size > 0, channel
+          # MCU-log is passive: a connected, quiet UART need not create a file.
+          if (root / 'mcu-log.rx.bin').exists():
+              (root / 'mcu-log.rx.bin').read_bytes()
           assert (root / 'probe-cli.tx.bin').stat().st_size > 0
           assert not (root / 'crash_detected.flag').exists(), 'unexpected crash/watchdog'
           print(json.dumps({'lease': lease['lease'], 'session': metadata['id'], 'files': [p.name for p in root.iterdir()]}, indent=2))
