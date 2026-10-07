@@ -11,22 +11,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [mcu, linux]
+        include:
+          - suite: mcu
+            state: mcu-standalone
+          - suite: linux
+            state: linux
     container:
       image: fo-test:preparation
       env:
         FO_TAGS: real
         FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
         FO_SUITE: ${{ matrix.suite }}
+        FO_STATE: ${{ matrix.state }}
     steps:
       - uses: actions/checkout@v4
       - name: Prepare the leased DUT for this suite
-        run: fo state dut0 "$FO_SUITE" --report ready.json
+        run: |
+          fo state dut0 "$FO_STATE" --report ready.json
+          cp ready.json ready-initial.json
       - name: Verify the state and unchanged baseline
         run: pytest tests/preparation/test_contract.py "tests/preparation/test_${FO_SUITE}.py" -v -s --lg-env "$(fo labgrid-env)"
+      - name: Return from MCU standalone to Linux in the same lease
+        if: matrix.suite == 'mcu'
+        run: |
+          fo state dut0 linux --report ready.json
+          FO_SUITE=linux FO_STATE=linux pytest tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
       - name: Save readiness and version evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ready-${{ matrix.suite }}
-          path: ready.json
+          path: ready*.json

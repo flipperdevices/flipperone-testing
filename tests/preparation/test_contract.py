@@ -9,11 +9,11 @@ def test_state_and_baseline_identity():
     response = json.loads(Path('ready.json').read_text())
     assert response['ok'] is True
     report = response['report']
-    assert report['ok'] is True and report['state'] == suite
+    assert report['ok'] is True and report['state'] == os.environ['FO_STATE']
     assert report['manifest'] is None  # state-only jobs never request a flash
     mcu = report['versions']['mcu']
-    assert mcu['rp2350_firmware_commit'] == '0820ee6'
-    assert mcu['rp2350_firmware_commit_dirty'] == 'true'
+    assert mcu['rp2350_firmware_commit'] == '93d73772'
+    assert mcu['rp2350_firmware_commit_dirty'] == 'false'
     assert mcu['rp2350_firmware_target'] == '2'
     if suite == 'linux':
         linux = report['versions']['linux']
@@ -27,5 +27,5 @@ def test_updated_lease_is_visible_inside_container():
     lease = json.loads(Path(os.environ['FO_LEASE']).read_text())
     assert lease == response['lease']
     dut = lease['duts'][0]
-    assert dut['state'] == os.environ['FO_SUITE']
+    assert dut['state'] == os.environ['FO_STATE']
     assert ('network' in dut) == (os.environ['FO_SUITE'] == 'linux')
