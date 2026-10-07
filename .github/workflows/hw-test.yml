@@ -10,7 +10,7 @@ on:
 
 jobs:
   fake-pair:
-    runs-on: [fo]
+    runs-on: [fone-lab]
     timeout-minutes: 30
     container:
       image: fo-test:dev
@@ -27,7 +27,7 @@ jobs:
 
   real-console:
     # the real Flipper One, CPU console + Probe CLI only
-    runs-on: [fo]
+    runs-on: [fone-lab]
     timeout-minutes: 30
     container:
       image: fo-test:dev
@@ -53,7 +53,7 @@ jobs:
 
   real-console-2:
     # same request as real-console: the two queue on the single real place
-    runs-on: [fo]
+    runs-on: [fone-lab]
     timeout-minutes: 30
     container:
       image: fo-test:dev
@@ -72,7 +72,7 @@ jobs:
   real-reenumerate:
     # the probe re-enumerates during the job (here: a USB reset through its own
     # USB device); udev gives the fresh nodes back to the lease, the job reopens them
-    runs-on: [fo]
+    runs-on: [fone-lab]
     timeout-minutes: 30
     container:
       image: fo-test:dev
@@ -93,7 +93,7 @@ jobs:
   real-reboot:
     # CPU reset and MCU reset through the probe, watched from the job: what
     # re-enumerates on the DUT connector, and the job keeps its nodes afterwards
-    runs-on: [fo]
+    runs-on: [fone-lab]
     timeout-minutes: 30
     container:
       image: fo-test:dev
@@ -108,7 +108,7 @@ jobs:
 
   real-mcu:
     # the real Flipper One, MCU CLI + MCU log only (known UART issue: informational)
-    runs-on: [fo]
+    runs-on: [fone-lab]
     timeout-minutes: 30
     container:
       image: fo-test:dev
