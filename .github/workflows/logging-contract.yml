@@ -1,0 +1,63 @@
+name: logging-contract
+
+on:
+  workflow_dispatch:
+
+jobs:
+  capture:
+    runs-on: [fone-lab]
+    timeout-minutes: 20
+    container:
+      image: fo-test:preparation
+      env:
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+    steps:
+      - uses: actions/checkout@v4
+      - name: MCU standalone suite
+        run: |
+          fo state dut0 mcu-standalone --report ready.json
+          cp ready.json ready-mcu.json
+          FO_SUITE=mcu FO_STATE=mcu-standalone pytest tests/preparation/test_contract.py tests/preparation/test_mcu.py -v -s --lg-env "$(fo labgrid-env)"
+      - name: Linux suite in the same lease
+        run: |
+          fo state dut0 linux --report ready.json
+          cp ready.json ready-linux.json
+          FO_SUITE=linux FO_STATE=linux pytest tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
+      - name: Verify capture is readable and UART clients still work
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, serial, time
+          lease = json.loads(pathlib.Path(os.environ['FO_LEASE']).read_text())
+          dut = lease['duts'][0]
+          assert lease['logs'] == os.environ['FO_LOG_DIR']
+          uart = dut['uarts']['probe-cli']
+          assert '/logged-' in uart['path']
+          with serial.Serial(uart['path'], uart['baud'], timeout=.2, exclusive=True) as port:
+              port.write(b'\ruptime\r')
+              reply = b''
+              end = time.monotonic() + 5
+              while time.monotonic() < end:
+                  reply += port.read(4096)
+                  if b'Uptime:' in reply and b'debug_probe>:' in reply:
+                      break
+              assert b'Uptime:' in reply, repr(reply)
+          root = pathlib.Path(os.environ['FO_LOG_DIR']) / dut['place']
+          metadata = json.loads((root / 'session.json').read_text())
+          assert metadata['lease'] == lease['lease'] and metadata['phase'] == 'job'
+          for channel in dut['uarts']:
+              assert (root / f'{channel}.rx.bin').stat().st_size > 0, channel
+          assert (root / 'probe-cli.tx.bin').stat().st_size > 0
+          assert not (root / 'crash_detected.flag').exists(), 'unexpected crash/watchdog'
+          print(json.dumps({'lease': lease['lease'], 'session': metadata['id'], 'files': [p.name for p in root.iterdir()]}, indent=2))
+          PY
+      - name: Save debug probe logs and readiness reports
+        if: always()
+        run: cp -r "$FO_LOG_DIR" debug-probe-logs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debug-probe-logs
+          path: |
+            debug-probe-logs/
+            ready*.json
