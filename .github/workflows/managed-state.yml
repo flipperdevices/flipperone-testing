@@ -1,0 +1,32 @@
+name: managed-state
+
+on:
+  workflow_dispatch:
+
+jobs:
+  suite:
+    name: ${{ matrix.suite }} suite
+    runs-on: [fone-lab]
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [mcu, linux]
+    container:
+      image: fo-test:preparation
+      env:
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_SUITE: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the leased DUT for this suite
+        run: fo state dut0 "$FO_SUITE" --report ready.json
+      - name: Verify the state and unchanged baseline
+        run: pytest tests/preparation/test_contract.py "tests/preparation/test_${FO_SUITE}.py" -v -s --lg-env "$(fo labgrid-env)"
+      - name: Save readiness and version evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ready-${{ matrix.suite }}
+          path: ready.json

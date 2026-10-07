@@ -1,0 +1,31 @@
+"""Acceptance tests: no xfail or skips for mandatory preparation guarantees."""
+import json
+import os
+from pathlib import Path
+
+
+def test_state_and_baseline_identity():
+    suite = os.environ['FO_SUITE']
+    response = json.loads(Path('ready.json').read_text())
+    assert response['ok'] is True
+    report = response['report']
+    assert report['ok'] is True and report['state'] == suite
+    assert report['manifest'] is None  # state-only jobs never request a flash
+    mcu = report['versions']['mcu']
+    assert mcu['rp2350_firmware_commit'] == '0820ee6'
+    assert mcu['rp2350_firmware_commit_dirty'] == 'true'
+    assert mcu['rp2350_firmware_target'] == '2'
+    if suite == 'linux':
+        linux = report['versions']['linux']
+        assert linux['BUILD_ID'] == '1178'
+        assert linux['kernel'] == '7.3.0-rc2-g28eede17bed1'
+        assert linux['profile'] == 'Desktop'
+
+
+def test_updated_lease_is_visible_inside_container():
+    response = json.loads(Path('ready.json').read_text())
+    lease = json.loads(Path(os.environ['FO_LEASE']).read_text())
+    assert lease == response['lease']
+    dut = lease['duts'][0]
+    assert dut['state'] == os.environ['FO_SUITE']
+    assert ('network' in dut) == (os.environ['FO_SUITE'] == 'linux')
