@@ -53,11 +53,15 @@ jobs:
           PY
       - name: Save debug probe logs and readiness reports
         if: always()
-        run: cp -r "$FO_LOG_DIR" debug-probe-logs
+        run: |
+          python3 - <<'PYTHON'
+          import os, pathlib, shutil
+          shutil.copytree(os.environ['FO_LOG_DIR'], 'debug-probe-logs', dirs_exist_ok=True)
+          for path in pathlib.Path('.').glob('ready*.json'):
+              shutil.copy2(path, 'debug-probe-logs')
+          PYTHON
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: debug-probe-logs
-          path: |
-            debug-probe-logs/
-            ready*.json
+          path: debug-probe-logs/
