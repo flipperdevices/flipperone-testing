@@ -19,7 +19,7 @@ jobs:
         FO_TAGS: real
         FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: MCU suite
         env:
           FO_MCU_STATE: ${{ inputs.mcu_state }}
@@ -71,7 +71,7 @@ jobs:
           for path in pathlib.Path('.').glob('ready*.json'):
               shutil.copy2(path, 'debug-probe-logs')
           PYTHON
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: debug-probe-logs

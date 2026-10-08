@@ -18,7 +18,7 @@ jobs:
         FO_DUTS: "2"
         FO_TAGS: fake
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: fo info
       - run: fo uart dut0 mcu-cli device_info
       - run: fo uart dut1 probe-cli "gpio cpu_reset 0"
@@ -35,13 +35,15 @@ jobs:
         FO_TAGS: real
         FO_UARTS: cpu-console,probe-cli
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: fo info
       - name: only the requested interfaces are reachable
         run: |
           place=$(fo info | python3 -c 'import json,sys; print(json.load(sys.stdin)["duts"][0]["place"])')
-          fo open "/dev/fo/$place/cpu-console"
+          cpu=$(fo info | python3 -c 'import json,sys; print(json.load(sys.stdin)["duts"][0]["uarts"]["cpu-console"]["path"])')
+          fo open "$cpu"
           if fo open "/dev/fo/$place/mcu-cli"; then echo "mcu-cli was not leased but is accessible"; exit 1; fi
+          if fo open "/dev/fo/$place/logged-mcu-cli"; then echo "logged mcu-cli was not leased but is accessible"; exit 1; fi
       - name: CPU console
         run: fo uart dut0 cpu-console --timeout 3
       - name: Probe CLI
@@ -61,7 +63,7 @@ jobs:
         FO_TAGS: real
         FO_UARTS: cpu-console,probe-cli
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: fo info
       - name: Probe CLI
         run: fo uart dut0 probe-cli "settings info"
@@ -102,7 +104,7 @@ jobs:
         FO_UARTS: cpu-console,probe-cli,mcu-cli
         FO_USB: probe,dut
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: fo info
       - run: pytest tests/hw/test_reboot.py -v -s --reboot --lg-env "$(fo labgrid-env)"
 
@@ -116,7 +118,7 @@ jobs:
         FO_TAGS: real
         FO_UARTS: mcu-cli,mcu-log
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: fo info
       - name: MCU log
         run: fo uart dut0 mcu-log --timeout 3

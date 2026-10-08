@@ -23,7 +23,7 @@ jobs:
         FO_USB: probe,dut
         FO_COMPONENT: ${{ inputs.component }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install the pinned image on the leased DUT
         # Baseline artifacts are pre-cached by the stand operator. For a new
         # build, download its pinned artifact here and run fo upload FILE first.
@@ -32,7 +32,7 @@ jobs:
         run: pytest tests/preparation/test_firmware.py tests/preparation/test_mcu.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
       - name: Save preparation evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: firmware-${{ inputs.component }}
           path: prepared.json

@@ -24,7 +24,7 @@ jobs:
         FO_SUITE: ${{ matrix.suite }}
         FO_STATE: ${{ matrix.state }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Prepare the leased DUT for this suite
         run: |
           fo state dut0 "$FO_STATE" --report ready.json
@@ -38,7 +38,7 @@ jobs:
           FO_SUITE=linux FO_STATE=linux pytest tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
       - name: Save readiness and version evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ready-${{ matrix.suite }}
           path: ready*.json

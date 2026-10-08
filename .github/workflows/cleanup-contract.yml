@@ -14,10 +14,10 @@ jobs:
         FO_UARTS: cpu-console,mcu-cli,probe-cli
         FO_CLEANUP_STAGE: dirty
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: fo state dut0 linux --report ready.json
       - run: pytest tests/preparation/test_cleanup.py -v -s --lg-env "$(fo labgrid-env)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cleanup-before
           path: ready.json
@@ -35,10 +35,10 @@ jobs:
         FO_SUITE: linux
         FO_STATE: linux
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: fo state dut0 linux --report ready.json
       - run: pytest tests/preparation/test_cleanup.py tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cleanup-after
           path: ready.json
