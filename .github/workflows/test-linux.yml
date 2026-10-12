@@ -20,14 +20,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Request Linux with working SSH
-        run: fo state dut0 "$FO_STATE" --report ready.json
+        run: |
+          mkdir -p test-results
+          fo state dut0 "$FO_STATE" --report test-results/ready.json
+          cp test-results/ready.json ready.json
       - name: Verify the lease, baseline and Linux over SSH
-        run: pytest tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)" --junitxml=test-results-linux.xml
+        run: pytest tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)" --junitxml=test-results/linux.xml
       - name: Save readiness and test results
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: test-linux
-          path: |
-            ready.json
-            test-results-linux.xml
+          # fo-lab rejects environment values containing newlines, including INPUT_PATH.
+          path: test-results/

@@ -3,4 +3,4 @@ __pycache__/
 .pytest_cache/
 .venv/
 ready.json
-test-results-*.xml
+test-results/
