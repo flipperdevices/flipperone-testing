@@ -1,0 +1,122 @@
+"""Read-only Linux device inventory; executed on the DUT using Python's stdlib."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+
+
+def read(path):
+    try:
+        return path.read_text().strip().replace('\x00', '\n').strip()
+    except OSError:
+        return None
+
+
+def driver(path):
+    link = path / 'driver'
+    return link.resolve().name if link.exists() else None
+
+
+def identity(path):
+    return {
+        'path': str(path.resolve()),
+        'driver': driver(path),
+        'compatible': (read(path / 'of_node/compatible') or '').splitlines(),
+    }
+
+
+def usb_id(path):
+    for parent in (path.resolve(), *path.resolve().parents):
+        vendor, product = read(parent / 'idVendor'), read(parent / 'idProduct')
+        if vendor and product:
+            return f'{vendor}:{product}'
+    return None
+
+
+def collect():
+    sound = []
+    for card in sorted(Path('/sys/class/sound').glob('card[0-9]*')):
+        index = card.name.removeprefix('card')
+        sound.append({
+            **identity(card / 'device'), 'id': read(card / 'id'),
+            'control': Path(f'/dev/snd/controlC{index}').is_char_device(),
+            'playback': [p.name for p in Path('/dev/snd').glob(f'pcmC{index}D*p') if p.is_char_device()],
+            'capture': [p.name for p in Path('/dev/snd').glob(f'pcmC{index}D*c') if p.is_char_device()],
+        })
+
+    drm = []
+    for node in sorted(Path('/sys/class/drm').glob('*')):
+        if not re.fullmatch(r'card\d+|renderD\d+', node.name):
+            continue
+        drm.append({
+            **identity(node / 'device'), 'name': node.name,
+            'devnode': (Path('/dev/dri') / node.name).is_char_device(),
+            'connectors': [{'name': p.name, 'status': read(p / 'status'),
+                            'modes': (read(p / 'modes') or '').splitlines()}
+                           for p in sorted(node.glob(node.name + '-*'))],
+        })
+
+    net = []
+    for node in sorted(Path('/sys/class/net').glob('*')):
+        device = node / 'device'
+        net.append({
+            **identity(device), 'name': node.name, 'usb_id': usb_id(device),
+            'of_path': str((device / 'of_node').resolve()).removeprefix('/sys/firmware/devicetree/base'),
+            'phy_driver': driver(node / 'phydev'),
+            'phy80211': str((node / 'phy80211').resolve()) if (node / 'phy80211').exists() else None,
+        })
+
+    blocks = []
+    for node in sorted(Path('/sys/class/block').glob('*')):
+        if (node / 'partition').exists():
+            continue
+        controller = next((p for p in node.resolve().parents
+                           if 'rockchip,rk3576-ufshc' in (read(p / 'of_node/compatible') or '').splitlines()), None)
+        if controller:
+            blocks.append({'name': node.name, 'controller': identity(controller),
+                           'size': read(node / 'size'), 'state': read(node / 'device/state'),
+                           'devnode': (Path('/dev') / node.name).is_block_device()})
+
+    return {
+        'model': read(Path('/proc/device-tree/model')),
+        'alsa_cards': read(Path('/proc/asound/cards')),
+        'alsa_pcm': read(Path('/proc/asound/pcm')),
+        'sound': sound, 'drm': drm, 'net': net, 'ufs': blocks,
+        'ethernet_aliases': {name: read(Path('/proc/device-tree/aliases') / name)
+                             for name in ('ethernet0', 'ethernet1')},
+        'i2c': [{**identity(p), 'name': p.name} for p in sorted(Path('/sys/bus/i2c/devices').glob('*'))
+                if re.fullmatch(r'\d+-[0-9a-f]{4}', p.name)],
+        'wifi': [{**identity(p / 'device'), 'phy': str(p.resolve()), 'usb_id': usb_id(p / 'device')}
+                 for p in sorted(Path('/sys/class/ieee80211').glob('*'))],
+        'bluetooth': [{**identity(p / 'device'), 'name': p.name, 'usb_id': usb_id(p / 'device')}
+                      for p in sorted(Path('/sys/class/bluetooth').glob('hci[0-9]*'))],
+        'input': [{**identity(p / 'device'), 'name': read(p / 'name'),
+                   'events': [e.name for e in p.glob('event*') if (Path('/dev/input') / e.name).is_char_device()]}
+                  for p in sorted(Path('/sys/class/input').glob('input[0-9]*'))],
+        'rtc': [{**identity(p / 'device'), 'name': p.name, 'date': read(p / 'date'),
+                 'devnode': (Path('/dev') / p.name).is_char_device()}
+                for p in sorted(Path('/sys/class/rtc').glob('rtc[0-9]*'))],
+        'leds': [{'name': p.name, 'driver': driver(p / 'device'),
+                  'colors': (read(p / 'multi_index') or '').split()}
+                 for p in sorted(Path('/sys/class/leds').glob('flipper-one:rgb:*'))],
+    }
+
+
+def diagnostics():
+    # A diagnostic permission failure must not hide the device-specific assertions.
+    results = {}
+    for name, command in {
+        'dmesg': ['sudo', '-n', 'dmesg', '--color=never'],
+        'devices_deferred': ['sudo', '-n', 'cat', '/sys/kernel/debug/devices_deferred'],
+    }.items():
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            results[name] = {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+        except (OSError, subprocess.TimeoutExpired) as error:
+            results[name] = {'error': str(error)}
+    return results
+
+
+if __name__ == '__main__':
+    print(json.dumps({'devices': collect(), 'diagnostics': diagnostics()}))

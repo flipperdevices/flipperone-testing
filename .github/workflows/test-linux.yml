@@ -24,8 +24,8 @@ jobs:
           mkdir -p test-results
           fo state dut0 "$FO_STATE" --report test-results/ready.json
           cp test-results/ready.json ready.json
-      - name: Verify the lease, baseline and Linux over SSH
-        run: pytest tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)" --junitxml=test-results/linux.xml
+      - name: Verify the lease, baseline and device initialization
+        run: pytest tests/preparation/test_contract.py tests/preparation/test_linux.py tests/preparation/test_linux_devices.py -v -s --lg-env "$(fo labgrid-env)" --junitxml=test-results/linux.xml
       - name: Save readiness and test results
         if: always()
         uses: actions/upload-artifact@v7

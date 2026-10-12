@@ -9,7 +9,7 @@ suite plus the common lease checks. Both save `ready.json` and JUnit results.
 
 | Workflow file | Test file | State | Requested UARTs | Requested USB |
 | --- | --- | --- | --- | --- |
-| [test-linux.yml](.github/workflows/test-linux.yml) | [test_linux.py](tests/preparation/test_linux.py) | `linux` (SSH ready) | `cpu-console,mcu-cli,probe-cli` | `dut` |
+| [test-linux.yml](.github/workflows/test-linux.yml) | [test_linux.py](tests/preparation/test_linux.py), [test_linux_devices.py](tests/preparation/test_linux_devices.py) | `linux` (SSH ready) | `cpu-console,mcu-cli,probe-cli` | `dut` |
 | [test-mcu.yml](.github/workflows/test-mcu.yml) | [test_mcu.py](tests/preparation/test_mcu.py) | `mcu` or `mcu-standalone` | `cpu-console,mcu-cli,mcu-log,probe-cli` | `probe` |
 
 Run them separately from GitHub Actions → **test-linux** / **test-mcu** →
@@ -27,6 +27,23 @@ kernel and rootfs build over SSH; MCU tests check `device_info`. The common
 tests verify the baseline, prepared state, updated lease, DUT count and exact
 UART/USB selections. Missing required interfaces or failed checks fail the job.
 
+Linux also reports a separate initialization result for each built-in device:
+NAU8822 analog audio, HDMI and DisplayPort audio, MCU, both Ethernet ports,
+Wi-Fi, Bluetooth, SPI display, GPU, five input devices, four RGB LEDs, RTC
+and UFS storage (21 checks). Devices are matched by driver, device-tree
+identity or stable names, without relying on card/event/interface numbers.
+The analog audio check requires the NAU8822 codec driver, its ALSA card,
+control node and both playback and capture PCM nodes; HDMI alone cannot pass it.
+No attached monitor, Ethernet link or Wi-Fi association is required.
+
+These tests verify registration and exposed device nodes, not audible sound,
+radio connectivity or physical input/output. They do not reload drivers or
+repair devices. `linux-devices.json`, `dmesg.txt` and `devices_deferred.txt`
+are saved alongside JUnit in the `test-linux` artifact for failure triage.
+Kernel messages are diagnostic evidence, not a blanket pass/fail criterion.
+Run only the initialization checks inside a prepared Linux lease with
+`pytest tests/preparation/test_linux_devices.py -v --lg-env "$(fo labgrid-env)"`.
+
 Edit `container.env` in each workflow to change its resource request. Managed
 preparation requires `cpu-console,mcu-cli,probe-cli` in **both** workflows.
 `FO_STATE` is passed explicitly to `fo state`; the environment variable alone
@@ -40,7 +57,7 @@ Inside an already leased job container, the test files can also be run separatel
 ```sh
 export FO_SUITE=linux FO_STATE=linux
 fo state dut0 "$FO_STATE" --report ready.json
-pytest tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
+pytest tests/preparation/test_contract.py tests/preparation/test_linux.py tests/preparation/test_linux_devices.py -v -s --lg-env "$(fo labgrid-env)"
 
 export FO_SUITE=mcu FO_STATE=mcu
 fo state dut0 "$FO_STATE" --report ready.json
