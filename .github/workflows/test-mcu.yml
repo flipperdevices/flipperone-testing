@@ -1,0 +1,40 @@
+name: test-mcu
+
+on:
+  workflow_dispatch:
+    inputs:
+      mcu_state:
+        description: MCU mode (mcu keeps CPU power unchanged; standalone shuts Linux down)
+        type: choice
+        options: [mcu, mcu-standalone]
+        default: mcu
+        required: true
+
+jobs:
+  mcu:
+    runs-on: [fone-lab]
+    timeout-minutes: 15
+    container:
+      image: fo-test:preparation
+      env:
+        FO_DUTS: "1"
+        FO_TAGS: real
+        # The control UARTs are required even when only the MCU is tested.
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_USB: probe
+        FO_SUITE: mcu
+        FO_STATE: ${{ inputs.mcu_state }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Request the selected MCU mode
+        run: fo state dut0 "$FO_STATE" --report ready.json
+      - name: Verify the lease, baseline and MCU CLI
+        run: pytest tests/preparation/test_contract.py tests/preparation/test_mcu.py -v -s --lg-env "$(fo labgrid-env)" --junitxml=test-results-mcu.xml
+      - name: Save readiness and test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-mcu
+          path: |
+            ready.json
+            test-results-mcu.xml

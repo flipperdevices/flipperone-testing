@@ -29,3 +29,15 @@ def test_updated_lease_is_visible_inside_container():
     dut = lease['duts'][0]
     assert dut['state'] == os.environ['FO_STATE']
     assert ('network' in dut) == (os.environ['FO_SUITE'] == 'linux')
+
+
+def test_runner_granted_the_requested_resources():
+    lease = json.loads(Path(os.environ['FO_LEASE']).read_text())
+    assert len(lease['duts']) == int(os.environ.get('FO_DUTS', '1'))
+    for index, dut in enumerate(lease['duts']):
+        assert dut['name'] == f'dut{index}'
+        for variable, field in (('FO_UARTS', 'uarts'), ('FO_USB', 'usb')):
+            requested = set(os.environ.get(variable, '').replace(',', ' ').split())
+            # An omitted/empty selector grants every available resource.
+            if requested:
+                assert set(dut.get(field, {})) == requested, (dut['name'], variable)
