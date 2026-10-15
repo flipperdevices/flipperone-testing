@@ -19,6 +19,11 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
+try:
+    from .evidence import export_probe_events, scrub_json, scrub_text
+except ImportError:
+    from evidence import export_probe_events, scrub_json, scrub_text
+
 
 class Failure(RuntimeError):
     pass
@@ -53,11 +58,31 @@ def redact(value):
     return value
 
 
-def safe_output(value):
+def safe_output(value, secrets=()):
     try:
-        return (json.dumps(redact(json.loads(value)), indent=2) + '\n').encode()
+        value = (json.dumps(redact(json.loads(value)), indent=2) + '\n').encode()
     except (ValueError, UnicodeDecodeError):
-        return value
+        pass
+    return scrub_text(value.decode(errors='replace'), secrets).encode()
+
+
+def sanitize_artifact(path, secrets):
+    if path.suffix == '.json':
+        write_json(path, scrub_json(read_json(path), secrets))
+    elif path.suffix == '.jsonl':
+        rows = [scrub_json(json.loads(row), secrets) for row in path.read_text().splitlines()]
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    elif path.suffix == '.xml':
+        tree = ET.parse(path)
+        for element in tree.iter():
+            element.attrib = {key: scrub_text(value, secrets) for key, value in element.attrib.items()}
+            for field in ('text', 'tail'):
+                value = getattr(element, field)
+                if value is not None:
+                    setattr(element, field, scrub_text(value, secrets))
+        tree.write(path, encoding='utf-8', xml_declaration=True)
+    else:
+        path.write_text(scrub_text(path.read_text(errors='replace'), secrets))
 
 
 def require_identity(expected, actual):
@@ -127,6 +152,8 @@ class Suite:
         self.started = float(args.started_at or time.time())
         self.deadline = self.started + args.timeout_seconds
         self.results = []
+        self.finalized = False
+        self.secrets = []
         self.network = None
         self.remote = '/var/tmp/fo-nightly-' + uuid.uuid4().hex[:12]
         self.run_id = self.remote.rsplit('-', 1)[1]
@@ -147,9 +174,9 @@ class Suite:
             proc = subprocess.run(argv, input=input, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, env=self.env,
                                   timeout=self.remaining(timeout))
-            log.write(safe_output(proc.stdout))
+            log.write(safe_output(proc.stdout, self.secrets))
         if check and proc.returncode:
-            tail = safe_output(proc.stdout).decode(errors='replace')[-1200:]
+            tail = safe_output(proc.stdout, self.secrets).decode(errors='replace')[-1200:]
             raise Failure(f'{label}: exit {proc.returncode}: {tail}')
         return proc
 
@@ -164,6 +191,8 @@ class Suite:
                 '-p', port, f'{network["username"]}@{network["address"]}', command]
         if network.get('password'):
             self.env['SSHPASS'] = network['password']
+            if network['password'] not in self.secrets:
+                self.secrets.append(network['password'])
             args = ['sshpass', '-e', *args]
         return args
 
@@ -171,10 +200,13 @@ class Suite:
         return self.command(self.ssh_argv(command), label, timeout, input, check)
 
     def save_summary(self):
-        data = {'schema': 1, 'started_at': self.started, 'finished_at': time.time(),
+        status = ('passed' if complete(self.results) else 'failed' if self.finalized
+                  or any(r['status'] == 'failed' for r in self.results) else 'running')
+        data = {'schema': 1, 'started_at': self.started,
+                'finished_at': time.time() if self.finalized else None, 'updated_at': time.time(),
                 'run_id': self.run_id, 'remote_directory': self.remote,
                 'github_run_id': os.getenv('GITHUB_RUN_ID'),
-                'status': 'passed' if complete(self.results) else 'failed',
+                'status': status,
                 'restoration': 'pending-external-observer', 'phases': self.results}
         write_json(self.output / 'summary.json', data)
         root = ET.Element('testsuite', name='nightly-linux', tests=str(len(self.results)),
@@ -325,6 +357,7 @@ class Suite:
 
     def collect(self):
         # Evidence has its own bounded grace period; hardware recovery is owned by fo-lab.
+        self.finalized = True
         self.deadline = max(self.deadline, time.time() + 180)
         for name in ('initial.json', 'prepared.json'):
             path = self.output / name
@@ -346,12 +379,23 @@ class Suite:
         log_dir = os.getenv('FO_LOG_DIR')
         if log_dir and Path(log_dir).is_dir():
             try:
-                shutil.copytree(log_dir, self.output / 'debug-probe-logs', dirs_exist_ok=True)
-            except OSError as error:
+                lease = read_json(os.environ.get('FO_LEASE', '/run/fo/lease.json'))
+                secrets = [dut.get('network', {}).get('password') for dut in lease.get('duts', [])]
+                self.secrets = list(set(self.secrets + [s for s in secrets if s]))
+                exported = export_probe_events(log_dir, self.output / 'debug-probe-events', self.secrets)
+                write_json(self.output / 'probe-evidence.json', {
+                    **exported, 'raw_captures_retained_on_lab_host': True,
+                    'note': 'Raw UART streams and serial.jsonl are never exported; they can contain console credentials.'})
+            except (OSError, ValueError) as error:
                 self.results.append({'name': 'probe-evidence', 'status': 'failed', 'seconds': 0,
                                      'error': str(error)})
         self.known_hosts.unlink(missing_ok=True)
         self.save_summary()
+        # SSH banners and exception context may repeat a console password.
+        # The DUT tar contains only locally produced workload diagnostics.
+        for path in self.output.rglob('*'):
+            if path.is_file() and path.suffix in ('.log', '.txt', '.json', '.jsonl', '.xml'):
+                sanitize_artifact(path, self.secrets)
 
     def run(self):
         candidate_dir = Path(self.args.candidate_dir)

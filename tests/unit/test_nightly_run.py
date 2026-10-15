@@ -1,14 +1,11 @@
 import copy
-import importlib.util
 import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
 
-SPEC = importlib.util.spec_from_file_location('nightly_run', Path(__file__).parents[2] / 'nightly/run.py')
-run = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(run)
+from nightly import run
 
 
 class RunContracts(unittest.TestCase):
@@ -87,6 +84,17 @@ class RunContracts(unittest.TestCase):
         self.assertEqual(safe['token'], '[redacted]')
         self.assertEqual(response['lease']['duts'][0]['network']['password'], 'sensitive')
         self.assertEqual(run.safe_output(b'ordinary stdout'), b'ordinary stdout')
+
+    def test_junit_redaction_preserves_xml_structure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'results.xml'
+            path.write_text('<testsuite><testcase><failure message="Default credentials: user / password">'
+                            'Default credentials: user / password</failure></testcase></testsuite>')
+            run.sanitize_artifact(path, ['password'])
+            root = run.ET.parse(path).getroot()
+            failure = root.find('testcase/failure')
+            self.assertEqual(failure.attrib['message'], '[redacted]')
+            self.assertEqual(failure.text, '[redacted]')
 
     def test_lease_rejects_missing_control_resources(self):
         lease = {'duts': [{'name': 'dut0', 'state': 'linux', 'uarts': dict.fromkeys(

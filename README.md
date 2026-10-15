@@ -61,9 +61,12 @@ is provisioned locally on `fone-test-runner`; refreshing it for a new kernel rem
 an explicit operator step before enabling a recurring run.
 
 The `nightly-linux-RUN_ID` artifact contains selection provenance, installation
-reports, per-phase JUnit/JSON, three device inventories, iperf JSON, UART captures
+reports, per-phase JUnit/JSON, three device inventories, iperf JSON, sanitized lab events
 and `dut-evidence.tar.gz` with workload logs, selftest output, dmesg and telemetry.
-Passwords are redacted from readiness reports. A missing test, skipped mandatory
+Passwords are redacted from reports and text logs. Raw UART streams (including
+RX/TX and `serial.jsonl`) stay on the lab host because console login can put
+credentials there; only parsed, sanitized session metadata/events are exported.
+A missing test, skipped mandatory
 device check, all-skipped selftest or interrupted suite cannot pass.
 
 **Job success is not restoration success.** After the job releases its lease,

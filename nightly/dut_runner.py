@@ -367,7 +367,7 @@ def baseline(args):
                 shutil.copy2(output / name, history / name)
     identity = boot_id()
     pending_log = output / "baseline-dmesg.pending.log"
-    run_command(["dmesg", "--raw", "--time-format=raw", "--color=never"], 15, pending_log)
+    run_command(["dmesg", "--raw", "--time-format=raw"], 15, pending_log)
     info = {"boot_id": identity, "captured_at": timestamp(), "uname": list(os.uname()),
             "network_counters": network_counters(), "usb_inventory": usb_inventory()}
     for name in ("meminfo", "cpuinfo", "mounts", "cmdline", "uptime"):
@@ -472,7 +472,7 @@ def final_check(args):
     if current != expected:
         raise StageFailure(f"Unexpected reboot: expected {expected}, found {current}")
     log = args.output / "final-dmesg.log"
-    run_command(["dmesg", "--raw", "--time-format=raw", "--color=never"], 15, log)
+    run_command(["dmesg", "--raw", "--time-format=raw"], 15, log)
     new_expected_boot = expected != base["boot_id"]
     # The controller explicitly authorizes the new identity after its planned
     # reboot. Inspect that entire boot's log, including early driver failures.

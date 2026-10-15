@@ -68,6 +68,34 @@ class DutRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(runner.StageFailure, "continuity lost"):
             runner.new_dmesg_lines(old, "[50] different boot or log wrapped")
 
+    def test_baseline_and_final_use_compatible_raw_dmesg_options(self):
+        proc = self.root / "proc"
+        proc.mkdir()
+        for name in ("meminfo", "cpuinfo", "mounts", "cmdline", "uptime"):
+            (proc / name).write_text("test snapshot")
+        sysfs = self.root / "sys"
+        zone = sysfs / "class/thermal/thermal_zone0"
+        zone.mkdir(parents=True)
+        (zone / "temp").write_text("42000")
+        (zone / "type").write_text("soc")
+        calls = []
+        def checked_dmesg(argv, timeout, logfile):
+            calls.append(argv)
+            self.assertEqual(argv[0], "dmesg")
+            self.assertIn("--raw", argv)
+            self.assertFalse(any(arg == "--color" or arg.startswith("--color=") for arg in argv),
+                             "util-linux rejects --raw together with --color")
+            Path(logfile).write_text("[1.0] boot completed\n")
+        args = SimpleNamespace(output=self.root, replace=False, max_temp_mc=None, expected_boot_id=None)
+        with mock.patch.object(runner, "PROC", proc), mock.patch.object(runner, "SYS", sysfs), \
+                mock.patch.object(runner, "boot_id", return_value="boot"), \
+                mock.patch.object(runner, "run_command", side_effect=checked_dmesg):
+            baseline = runner.baseline(args)
+            runner.write_json(self.root / "baseline.json", {"status": "pass", **baseline})
+            result = runner.final_check(args)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["new_kernel_events"], [])
+
     def test_fault_patterns_are_specific(self):
         benign = "driver: optional firmware failed\nusb: error -2, optional device\nrandom: warning"
         self.assertEqual(runner.kernel_events(benign), [])
