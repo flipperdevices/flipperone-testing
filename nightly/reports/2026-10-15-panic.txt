@@ -1,0 +1,89 @@
+Captured log: /var/log/fo-lab/jobs/5e4b6ff722fc/fone01/cpu-console.rx.bin
+Filtered excerpt: only kernel messages near the captured panic and safe fault-event fields.
+
+Preceding boot context, UART line 1415: boot-pivot: switch_root into @Desktop on /dev/sda3, init /sbin/init
+
+UART panic context (original line numbers):
+1418: [   18.472981] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1420: [   18.472981] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1421: [   18.473056] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1422: [   18.473120] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1423: [   18.473233] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1424: [   18.473340] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1425: [   18.473524] hdmi-audio-codec hdmi-audio-codec.16.auto: HDMI: Unknown ELD version 0
+1426: [   18.473706] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1427: [   18.473797] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1428: [   18.473860] BUG: scheduling while atomic: wireplumber/1179/0x00000002
+1429: [   18.473864] Modules linked in: mt7921u(+) mt792x_usb mt76_usb mt7921_common mt792x_lib mt76_connac_lib mt76 btusb btmtk btrtl btbcm btintel bluetooth mac80211 libarc4 ecdh_generic ecc aes_ce_ccm algif_aead des_generic libdes cfg80211 algif_skcipher md5 libmd5 md4 algif_hash af_alg qrtr usb_f_fs usb_f_mass_storage usb_f_ncm u_ether libcomposite rk805_pwrkey aes_ce_blk ghash_ce snd_soc_nau8822 gf128mul rockchip_vdec v4l2_vp9 v4l2_h264 videobuf2_dma_contig snd_soc_simple_card videobuf2_memops v4l2_mem2mem snd_soc_rockchip_sai snd_soc_rockchip_spdif snd_soc_simple_card_utils snd_soc_hdmi_codec videobuf2_v4l2 onboard_usb_dev videobuf2_common rockchip_dfi snd_soc_core videodev rfkill_gpio mc snd_pcm_dmaengine snd_pcm rfkill snd_timer snd display_connector soundcore ledtrig_netdev nf_tables spidev cdc_acm usbserial fuse dm_mod
+1430: [   18.473954] CPU: 7 UID: 1000 PID: 1179 Comm: wireplumber Tainted: G        W           7.3.0-rc7-gd66a9f4f3efa #2 PREEMPT 
+1431: [   18.473959] Tainted: [W]=WARN
+1432: [   18.473961] Hardware name: Flipper One rev. F0B1C2 (DT)
+1433: [   18.473964] Call trace:
+1434: [   18.473965]  show_stack+0x20/0x38 (C)
+1435: [   18.473978]  dump_stack_lvl+0x60/0x80
+1436: [   18.473987]  dump_stack+0x18/0x24
+1437: [   18.473991]  __schedule_bug+0x5c/0x80
+1438: [   18.473998]  __schedule+0xae0/0x10d8
+1439: [   18.474006]  schedule+0x3c/0xf0
+1440: [   18.474010]  schedule_preempt_disabled+0x2c/0x50
+1441: [   18.474015]  __mutex_lock.constprop.0+0x5f4/0xad0
+1442: [   18.474019]  __mutex_lock_slowpath+0x1c/0x30
+1443: [   18.474021]  mutex_lock+0x50/0x70
+1444: [   18.474024]  clk_prepare_lock+0x48/0xb0
+1445: [   18.474031]  clk_set_rate+0x2c/0x198
+1446: [   18.474035]  rockchip_sai_hw_params+0x2f4/0x4b8 [snd_soc_rockchip_sai]
+1447: [   18.474046]  snd_soc_dai_hw_params+0x44/0x90 [snd_soc_core]
+1448: [   18.474096]  __soc_pcm_hw_params+0x4e0/0x680 [snd_soc_core]
+1449: [   18.474129]  soc_pcm_hw_params+0x40/0x78 [snd_soc_core]
+1450: [   18.474160]  snd_pcm_hw_params+0x11c/0x450 [snd_pcm]
+1451: [   18.474182]  snd_pcm_common_ioctl+0xcbc/0x1498 [snd_pcm]
+1452: [   18.474199]  snd_pcm_ioctl+0x3c/0x60 [snd_pcm]
+1453: [   18.474215]  __arm64_sys_ioctl+0xb0/0x110
+1454: [   18.474220]  invoke_syscall+0x5c/0x120
+1455: [   18.474226]  el0_svc_common.constprop.0+0xc8/0xf0
+1456: [   18.474230]  do_el0_svc+0x24/0x38
+1457: [   18.474234]  el0_svc+0x38/0x1d0
+1458: [   18.474238]  el0t_64_sync_handler+0xa0/0xe8
+1459: [   18.474242]  el0t_64_sync+0x198/0x1a0
+1460: [   18.474369] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1461: [   18.474517] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1462: [   18.474763] hdmi-audio-codec hdmi-audio-codec.16.auto: ASoC error (-19): at snd_soc_dai_prepare() on i2s-hifi
+1463: [   18.474948] Unable to handle kernel paging request at virtual address 0000ffff8c2d9360
+1464: [   18.474954] Mem abort info:
+1465: [   18.474955]   ESR = 0x0000000082000007
+1466: [   18.474957]   EC = 0x20: IABT (lower EL), IL = 32 bits
+1467: [   18.474959]   SET = 0, FnV = 0
+1468: [   18.474960]   EA = 0, S1PTW = 0
+1469: [   18.474962]   FSC = 0x07: level 3 translation fault
+1470: [   18.474964] user pgtable: 4k pages, 48-bit VAs, pgdp=000000013eaec000
+1471: [   18.474966] [0000ffff8c2d9360] pgd=0000000000000000, p4d=080000013eaed403, pud=0800000123ac9403, pmd=0800000106abe403, pte=0000000000000000
+1472: [   18.474976] Internal error: Oops: 0000000082000007 [#1]  SMP
+1473: [   18.507734] Modules linked in: mt7921u(+) mt792x_usb mt76_usb mt7921_common mt792x_lib mt76_connac_lib mt76 btusb btmtk btrtl btbcm btintel bluetooth mac80211 libarc4 ecdh_generic ecc aes_ce_ccm algif_aead des_generic libdes cfg80211 algif_skcipher md5 libmd5 md4 algif_hash af_alg qrtr usb_f_fs usb_f_mass_storage usb_f_ncm u_ether libcomposite rk805_pwrkey aes_ce_blk ghash_ce snd_soc_nau8822 gf128mul rockchip_vdec v4l2_vp9 v4l2_h264 videobuf2_dma_contig snd_soc_simple_card videobuf2_memops v4l2_mem2mem snd_soc_rockchip_sai snd_soc_rockchip_spdif snd_soc_simple_card_utils snd_soc_hdmi_codec videobuf2_v4l2 onboard_usb_dev videobuf2_common rockchip_dfi snd_soc_core videodev rfkill_gpio mc snd_pcm_dmaengine snd_pcm rfkill snd_timer snd display_connector soundcore ledtrig_netdev nf_tables spidev cdc_acm usbserial fuse dm_mod
+1474: [   18.514116] CPU: 7 UID: 1000 PID: 1179 Comm: wireplumber Tainted: G        W           7.3.0-rc7-gd66a9f4f3efa #2 PREEMPT 
+1475: [   18.515078] Tainted: [W]=WARN
+1476: [   18.515337] Hardware name: Flipper One rev. F0B1C2 (DT)
+1477: [   18.515792] pstate: 60000000 (nZCv daif -PAN -UAO -TCO -DIT -SSBS BTYPE=--)
+1478: [   18.516402] pc : 0000ffff8c2d9360
+1479: [   18.516696] lr : 0000ffff8c2aed80
+1480: [   18.516986] sp : 0000ffffcd79a1f0
+1481: [   18.517276] x29: 0000ffffcd79a260 x28: 0000ffff8c2d9360 x27: 0000000000000000
+1482: [   18.517901] x26: 0000aaaaba1bd700 x25: 00000000fffffffa x24: 0000000000070001
+1483: [   18.518524] x23: 0000000000000000 x22: 0000aaaaba1e3780 x21: 0000ffffcd79a3d0
+1484: [   18.519147] x20: 0000aaaaba29bf00 x19: 0000aaaaba1fef50 x18: 0000000000000fff
+1485: [   18.519769] x17: 0000000000000000 x16: 0000000000000000 x15: 0000000001b0d65b
+1486: [   18.520392] x14: 0000000000000000 x13: 0000000000001030 x12: 0000aaaaba1dcdf0
+1487: [   18.521015] x11: 0000000000000000 x10: 0000ffff8c25a4f8 x9 : 0000aaaaba1dcdf0
+1488: [   18.521638] x8 : 0000000000000010 x7 : 0000000000006e65 x6 : 00000000000080df
+1489: [   18.522261] x5 : 0000000000070001 x4 : 0000000000000000 x3 : 0000aaaaba1fef50
+1490: [   18.522888] x2 : 0000aaaaba29bf00 x1 : 0000aaaaba1e3780 x0 : 0000ffffcd79a3d0
+1491: [   18.523518] ---[ end trace 0000000000000000 ]---
+1492: [   18.523950] Kernel panic - not syncing: Aiee, killing interrupt handler!
+1493: [   18.524536] SMP: stopping secondary CPUs
+1494: [   18.524949] Kernel Offset: disabled
+1495: [   18.525254] CPU features: 0x0,20000002,08280020,00100000,0800821b
+1496: [   18.525785] Memory Limit: none
+1497: [   18.526056] ---[ end Kernel panic - not syncing: Aiee, killing interrupt handler! ]---
+
+Recorded fault events:
+{"at": "2026-10-15T11:12:07.788+00:00", "event": "fault", "channel": "cpu-console", "phase": "job", "action": "captured; no automatic reset", "text": "[   18.523950] Kernel panic - not syncing: Aiee, killing interrupt handler!"}
+{"at": "2026-10-15T11:12:07.788+00:00", "event": "fault", "channel": "cpu-console", "phase": "job", "action": "captured; no automatic reset", "text": "[   18.526056] ---[ end Kernel panic - not syncing: Aiee, killing interrupt handler! ]---"}

@@ -1,7 +1,11 @@
 # fo-lab-sandbox
-Sandbox for the fo-lab prototype (fake Flipper One lab runners)
+Integration sandbox for fo-lab, with fake places and real Flipper One DUTs.
 
 ## Manual Linux nightly qualification
+
+The [15 October manual qualification report](nightly/reports/2026-10-15.md)
+records one complete passing run and verified baseline restoration, plus an
+intermittent dev boot panic and diagnostic findings. Scheduling remains disabled.
 
 The [nightly workflow](.github/workflows/nightly-linux.yml) installs the latest
 successful dev update bundle and runs an extended Linux suite on one real DUT.
@@ -71,6 +75,8 @@ device check, all-skipped selftest or interrupted suite cannot pass.
 Critical kernel signatures at the initial baseline or captured console fault events
 also fail qualification, including faults during installation that a later boot
 might otherwise hide.
+Missing console session metadata or an event history that does not match the
+leased DUT also fails qualification.
 
 **Job success is not restoration success.** After the job releases its lease,
 fo-lab restores the configured MCU/NVM and Linux baseline asynchronously. An operator
