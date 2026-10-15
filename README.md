@@ -15,7 +15,14 @@ identity, workload and health checks. The ten completion phases remain in
 `summary.json`; they are not duplicated as extra passing Allure tests.
 See [Allure usage and examples](nightly/ALLURE.md) and the
 [result, history and publication contract](nightly/REPORTING.md).
-The historical hardware runs below predate this native integration.
+The [complete nightly validation](nightly/reports/2026-10-15-nightly-workflow.md)
+passed **82/82 native tests on the real FO**, using the latest successful dev
+bundle selected at dispatch. Its
+[Allure report](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/allure/nightly-linux/38775772762/1/index.html)
+is published in S3 and attached to
+[workflow 38775772762](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38775772762).
+The validation record distinguishes the physical run from the subsequent,
+separately verified compact artifact transfer.
 
 [Native framework validation](nightly/reports/2026-10-15-native-allure.md) passed
 on our local fake FO: 165 unit tests, 140 subtests and two console tests. The
@@ -26,7 +33,7 @@ shows 167 distinct cases and three launches of history. The real DUT was not use
 
 The current `peak-smoke` profile checks that the DUT survives brief peak loads,
 with two minutes of CPU stress; it is not an endurance or full-memory qualification.
-The historical [15 October qualification report](nightly/reports/2026-10-15-cpu120.md) records
+The earlier, pre-native [15 October qualification report](nightly/reports/2026-10-15-cpu120.md) records
 [run 38746796447](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447):
 all **10 phases and 63 device checks passed**, and the workflow succeeded.
 The [English HTML report](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux/38746796447/1/index.html)

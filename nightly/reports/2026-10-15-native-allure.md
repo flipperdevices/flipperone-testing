@@ -48,8 +48,10 @@ baseline identity were unchanged; its health check passed at **16:15:37 UTC**.
 
 This validates framework execution, fake leasing, reporting, publication and history.
 It does not establish that the rewritten 82-case nightly has passed on a physical DUT.
-The last physical qualification remains the [earlier CPU120 run](2026-10-15-cpu120.md),
-which predates this integration. Fake results contain no measured DUT performance values.
+At the time of this fake-only validation, the last physical qualification was the
+[earlier CPU120 run](2026-10-15-cpu120.md), which predates this integration.
+The subsequent [complete nightly validation](2026-10-15-nightly-workflow.md)
+records the rewritten suite's physical run. Fake results contain no measured DUT performance values.
 Hard runner loss or job timeout can prevent final reporting steps.
 
 [Machine-readable evidence](2026-10-15-native-allure.json) · [Framework guide](../ALLURE.md)
