@@ -73,7 +73,9 @@ jobs:
           kernel=$(python3 -c 'import json,os,pathlib; print(json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"nightly-prepared/provenance.json").read_text())["kernel"]["revision"])')
           python3 nightly/build_tools.py --in-job --kernel-revision "$kernel" \
             --runtime-bundle /opt/nightly-tools --output "$RUNNER_TEMP/nightly-tools" --timeout 1500
-          tar -C "$RUNNER_TEMP/nightly-tools" -czf "$RUNNER_TEMP/nightly-prepared/tools.tar.gz" .
+          python3 nightly/build_tools.py --pack-prepared "$RUNNER_TEMP/nightly-tools" \
+            --output "$RUNNER_TEMP/nightly-transfer"
+          tar -C "$RUNNER_TEMP/nightly-transfer" -czf "$RUNNER_TEMP/nightly-prepared/tools.tar.gz" .
       - name: Record preparation outcome
         if: always()
         env:
@@ -134,6 +136,7 @@ jobs:
       - name: Retrieve the exact preparation artifact from this attempt
         id: selection
         if: ${{ needs.prepare.outputs.artifact_id != '' }}
+        timeout-minutes: 10
         uses: actions/download-artifact@v7
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
@@ -165,7 +168,7 @@ jobs:
         env:
           API_TOKEN: ${{ github.token }}
         run: python3 nightly/workflow_start.py
-      - name: Unpack the selected executable tool bundle
+      - name: Assemble the selected selftests with the verified local runtime
         id: tools
         run: |
           python3 - <<'PY'
@@ -176,7 +179,7 @@ jobs:
           assert prepared['status'] == 'success', 'Preparation did not succeed'
           for key, variable in (('run_id', 'GITHUB_RUN_ID'), ('run_attempt', 'GITHUB_RUN_ATTEMPT'), ('commit', 'GITHUB_SHA')):
               assert prepared[key] == os.environ[variable], 'Preparation belongs to a different run, attempt or commit; dispatch a new run'
-          output = root / 'nightly-tools'
+          output = root / 'nightly-transfer'
           output.mkdir()
           with tarfile.open(root / 'nightly-selection/tools.tar.gz', 'r:gz') as archive:
               members = archive.getmembers()
@@ -190,6 +193,8 @@ jobs:
                   names.add(str(path))
               archive.extractall(output, filter='data')
           PY
+          python3 nightly/build_tools.py --assemble-prepared "$RUNNER_TEMP/nightly-transfer" \
+            --runtime-bundle /opt/nightly-tools --output "$RUNNER_TEMP/nightly-tools"
       - name: Download and verify only the previously selected firmware
         id: download
         run: |

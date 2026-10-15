@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import struct
 import subprocess
 import sys
@@ -93,7 +94,104 @@ def source_fixture(_args, staging):
     return archive, 1700000000
 
 
+def prepared_full_fixture(root):
+    args, full, installed = job_fixture(root)
+    original, sums = builder.verify_bundle(args.runtime_bundle)
+    builder.copy_members(args.runtime_bundle, full, sums)
+    tests = fake_selftests(full, b"new selected commit")
+    shutil.copy2(args.runtime_bundle / "manifest.json", full / "runtime-provenance.json")
+    shutil.copy2(args.toolchain_metadata, full / "toolchain-provenance.json")
+    details = {"source_date_epoch": 1700000000, "kernel_revision": "c" * 40,
+        "debian_snapshot": builder.DEFAULT_SNAPSHOT, "build_mode": "unprivileged-job",
+        "runtime_source_manifest_sha256": builder.sha256(args.runtime_bundle / "manifest.json"),
+        "runtime_source_checksums_sha256": builder.sha256(args.runtime_bundle / "SHA256SUMS"),
+        "builder_toolchain_sha256": builder.sha256(args.toolchain_metadata)}
+    builder.finish_bundle(full, details, tests, original["tools"], original["packages"], "fixture gcc", installed)
+    builder.verify_bundle(full)
+    return args.runtime_bundle, full
+
+
 class BuildToolsTests(unittest.TestCase):
+    def test_compact_cli_roundtrip_reconstructs_identical_full_bundle_without_compiler(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            runtime, full = prepared_full_fixture(root)
+            compact, assembled = root / "compact", root / "assembled"
+            with mock.patch.object(builder, "run", side_effect=AssertionError("no external commands allowed")):
+                builder.main(["--pack-prepared", str(full), "--output", str(compact)])
+                builder.main(["--assemble-prepared", str(compact), "--runtime-bundle", str(runtime),
+                              "--output", str(assembled)])
+            self.assertEqual({p.relative_to(compact).as_posix() for p in compact.rglob("*") if p.is_file()},
+                             builder.PREPARED_FILES | {"SHA256SUMS"})
+            self.assertFalse(any((compact / name).exists() for name in builder.RUNTIME_PREFIXES))
+            full_manifest, full_sums = builder.verify_bundle(full)
+            result_manifest, result_sums = builder.verify_bundle(assembled)
+            self.assertEqual(result_manifest, full_manifest)
+            self.assertEqual(result_sums, full_sums)
+            self.assertEqual((full / "SHA256SUMS").read_bytes(), (assembled / "SHA256SUMS").read_bytes())
+            for name in full_sums:
+                self.assertEqual((full / name).read_bytes(), (assembled / name).read_bytes())
+                self.assertEqual((full / name).stat().st_mode & 0o777, (assembled / name).stat().st_mode & 0o777)
+
+    def test_compact_assembly_rejects_runtime_identity_mismatch_or_file_corruption(self):
+        for changed in ("manifest.json", "SHA256SUMS", "packages/runtime.deb"):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                runtime, full = prepared_full_fixture(root)
+                compact, assembled = root / "compact", root / "assembled"
+                compact.mkdir()
+                assembled.mkdir()
+                builder.pack_prepared(full, compact)
+                with (runtime / changed).open("ab") as stream:
+                    stream.write(b"altered")
+                with self.assertRaisesRegex(ValueError, "runtime does not match|checksum mismatch"):
+                    builder.assemble_prepared(compact, runtime, assembled)
+                self.assertEqual(list(assembled.iterdir()), [])
+
+    def test_compact_assembly_rejects_tamper_unsafe_entries_and_missing_evidence(self):
+        for kind in ("selftest", "missing", "symlink", "extra", "oversized", "lost-mode"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                runtime, full = prepared_full_fixture(root)
+                compact, assembled = root / "compact", root / "assembled"
+                compact.mkdir()
+                assembled.mkdir()
+                builder.pack_prepared(full, compact)
+                if kind == "selftest":
+                    (compact / "selftests/rseq/basic_test").write_bytes(b"corrupt")
+                elif kind == "missing":
+                    (compact / "toolchain-provenance.json").unlink()
+                elif kind == "symlink":
+                    (compact / "selftests/rseq/basic_test").unlink()
+                    (compact / "selftests/rseq/basic_test").symlink_to(full / "selftests/rseq/basic_test")
+                elif kind == "extra":
+                    (compact / "unexpected").write_text("unexpected")
+                elif kind == "lost-mode":
+                    (compact / "selftests/rseq/basic_test").chmod(0o644)
+                with mock.patch.object(builder, "MAX_PREPARED_BYTES", 1 if kind == "oversized" else 64 * 1024**2):
+                    with self.assertRaises(ValueError):
+                        builder.assemble_prepared(compact, runtime, assembled)
+                self.assertEqual(list(assembled.iterdir()), [])
+
+    def test_compact_assembly_failure_discards_staging_and_keeps_output_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            runtime, full = prepared_full_fixture(root)
+            compact, assembled = root / "compact", root / "assembled"
+            compact.mkdir()
+            assembled.mkdir()
+            builder.pack_prepared(full, compact)
+            copy = builder.copy_members
+            def fail_runtime(source, destination, names):
+                copy(source, destination, names)
+                if source == runtime:
+                    raise OSError("injected copy failure")
+            with mock.patch.object(builder, "copy_members", side_effect=fail_runtime):
+                with self.assertRaisesRegex(OSError, "injected"):
+                    builder.assemble_prepared(compact, runtime, assembled)
+            self.assertEqual(list(assembled.iterdir()), [])
+            self.assertEqual(list(root.glob("fo-nightly-assemble-*")), [])
+
     def test_verified_bundle_detects_corruption_unlisted_files_links_and_lost_modes(self):
         for kind in ("corrupt", "unlisted", "link", "mode", "members", "bytes"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:

@@ -125,7 +125,9 @@ Each workflow run now fetches an immutable Git export of the selected kernel and
 rebuilds the selftests automatically, before taking the real lease. No host Docker
 access or package installation is needed inside the job. Its artifact carries the
 selection, runtime provenance, compiler/package versions and SHA-256 inventory;
-the main job uses the artifact ID from this exact attempt, never selects dev again,
+only the new selftests and metadata cross the artifact boundary. The main job
+checks that its local runtime is identical and reconstructs the full verified tool
+bundle. It uses the artifact ID from this exact attempt, never selects dev again,
 and checks the tool/kernel identity before flashing. ARM64 tools carry their own
 loader/libraries; DUT libc is untouched. See [tool preparation](nightly/TOOLS.md).
 

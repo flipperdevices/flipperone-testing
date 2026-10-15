@@ -43,6 +43,8 @@ MAX_SOURCE_ARCHIVE = 3 * 1024**3
 MAX_SOURCE_MEMBERS = 200_000
 MAX_RUNTIME_BYTES = 2 * 1024**3
 MAX_BUNDLE_MEMBERS = 10_000
+MAX_PREPARED_BYTES = 64 * 1024**2
+RUNTIME_PREFIXES = {"bin", "lib", "libexec", "packages", "licenses"}
 MAX_CAPTURE_BYTES = 16 * 1024**2
 DEADLINE = None
 SELFTESTS = (
@@ -52,6 +54,8 @@ SELFTESTS = (
     "rseq/basic_test",
 )
 TOOLS = ("stress-ng", "memtester", "fio", "iperf3")
+PREPARED_FILES = {"manifest.json", "runtime-provenance.json", "toolchain-provenance.json",
+                  "builder-packages.tsv", *("selftests/" + name for name in SELFTESTS)}
 BUILD_PACKAGES = (
     "gcc-aarch64-linux-gnu", "libc6-dev-arm64-cross", "binutils-aarch64-linux-gnu",
     "build-essential", "make", "rsync", "bc", "flex", "bison",
@@ -378,9 +382,7 @@ def relative_file(name):
     return Path(*path.parts)
 
 
-def verify_bundle(root: Path):
-    """Validate the complete regular-file bundle before reuse or publication."""
-    root = root.resolve()
+def read_checksums(root: Path):
     sums = root / "SHA256SUMS"
     if not sums.is_file() or sums.is_symlink() or sums.stat().st_size > 2 * 1024**2:
         raise ValueError("missing or oversized tool checksum list")
@@ -394,6 +396,13 @@ def verify_bundle(root: Path):
         if name in expected or name in {"SHA256SUMS", "build.log"}:
             raise ValueError("duplicate or self-referential tool checksum entry")
         expected[name] = digest
+    return expected
+
+
+def verify_bundle(root: Path):
+    """Validate the complete regular-file bundle before reuse or publication."""
+    root = root.resolve()
+    expected = read_checksums(root)
     actual, total = set(), 0
     # Include the root directory entry added by `tar -C bundle ... .`.
     for count, path in enumerate(root.rglob("*"), 2):
@@ -449,6 +458,105 @@ def verify_bundle(root: Path):
         if not name.startswith("packages/") or value.get("sha256") != expected.get(name):
             raise ValueError("invalid staged package provenance")
     return manifest, expected
+
+
+def verify_prepared(root: Path):
+    """Check the small transfer artifact against the original full-bundle sums."""
+    expected = read_checksums(root)
+    actual, total = set(), 0
+    for count, path in enumerate(root.rglob("*"), 2):
+        check_deadline()
+        if count > 64 or path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise ValueError("prepared artifact contains links, special files, or too many members")
+        if path.is_dir():
+            continue
+        name = path.relative_to(root).as_posix()
+        if name not in PREPARED_FILES | {"SHA256SUMS"}:
+            raise ValueError("unexpected prepared artifact file")
+        total += path.stat().st_size
+        if total > MAX_PREPARED_BYTES:
+            raise ValueError("prepared artifact exceeds its byte limit")
+        actual.add(name)
+        if name != "SHA256SUMS" and expected.get(name) != sha256(path):
+            raise ValueError(f"prepared artifact checksum mismatch: {name}")
+    if actual != PREPARED_FILES | {"SHA256SUMS"}:
+        raise ValueError("prepared artifact is incomplete")
+    if any(name not in PREPARED_FILES and relative_file(name).parts[0] not in RUNTIME_PREFIXES
+           for name in expected):
+        raise ValueError("full tool bundle contains an unsupported file")
+    if not PREPARED_FILES <= expected.keys():
+        raise ValueError("prepared artifact checksum list is incomplete")
+    manifest = json.loads((root / "manifest.json").read_text())
+    if (not isinstance(manifest, dict) or manifest.get("schema") != 1
+            or manifest.get("architecture") != "aarch64" or manifest.get("build_mode") != "unprivileged-job"):
+        raise ValueError("prepared artifact requires an in-job tool bundle")
+    revision(manifest.get("kernel_revision", ""))
+    for key in ("runtime_source_manifest_sha256", "runtime_source_checksums_sha256", "builder_toolchain_sha256"):
+        if not isinstance(manifest.get(key), str) or not re.fullmatch(r"[a-f0-9]{64}", manifest[key]):
+            raise ValueError("prepared artifact is missing immutable runtime/toolchain provenance")
+    if (sha256(root / "runtime-provenance.json") != manifest["runtime_source_manifest_sha256"]
+            or sha256(root / "toolchain-provenance.json") != manifest["builder_toolchain_sha256"]):
+        raise ValueError("prepared artifact provenance does not match its manifest")
+    tests = manifest.get("selftests", [])
+    if (len(tests) != len(SELFTESTS)
+            or {value.get("path") for value in tests} != {"selftests/" + name for name in SELFTESTS}):
+        raise ValueError("prepared artifact requires exactly four selftests")
+    for value in tests:
+        path = root / relative_file(value["path"])
+        if (value.get("sha256") != expected[value["path"]] or not elf_info(path)["static"]
+                or not path.stat().st_mode & 0o111):
+            raise ValueError("invalid prepared selftest or executable mode")
+    return manifest, expected
+
+
+def copy_members(source, destination, names):
+    for name in sorted(names):
+        check_deadline()
+        relative = relative_file(name)
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / relative, target)
+
+
+def publish_prepared_output(staged, output):
+    check_deadline()
+    output.rmdir()  # Only replace a caller-created empty directory.
+    staged.replace(output)
+
+
+def pack_prepared(source: Path, output: Path):
+    """Transfer new selftests/provenance only; retain the complete checksum list."""
+    source = source.resolve()
+    verify_bundle(source)
+    with tempfile.TemporaryDirectory(prefix="fo-nightly-pack-", dir=output.parent) as directory:
+        staged = Path(directory) / "prepared"
+        staged.mkdir()
+        copy_members(source, staged, PREPARED_FILES | {"SHA256SUMS"})
+        verify_prepared(staged)
+        publish_prepared_output(staged, output)
+
+
+def assemble_prepared(source: Path, runtime: Path, output: Path):
+    """Restore an exact full bundle using the already-installed, verified runtime."""
+    source, runtime = source.resolve(), runtime.resolve()
+    manifest, expected = verify_prepared(source)
+    if (sha256(runtime / "manifest.json") != manifest["runtime_source_manifest_sha256"]
+            or sha256(runtime / "SHA256SUMS") != manifest["runtime_source_checksums_sha256"]):
+        raise ValueError("local runtime does not match prepared artifact provenance")
+    original, runtime_sums = verify_bundle(runtime)
+    runtime_names = {name for name in runtime_sums if relative_file(name).parts[0] in RUNTIME_PREFIXES}
+    if (set(expected) != PREPARED_FILES | runtime_names
+            or any(expected[name] != runtime_sums[name] for name in runtime_names)
+            or manifest.get("tools") != original.get("tools")
+            or manifest.get("packages") != original.get("packages")):
+        raise ValueError("prepared artifact runtime contents differ from the installed bundle")
+    with tempfile.TemporaryDirectory(prefix="fo-nightly-assemble-", dir=output.parent) as directory:
+        staged = Path(directory) / "tools"
+        staged.mkdir()
+        copy_members(source, staged, PREPARED_FILES | {"SHA256SUMS"})
+        copy_members(runtime, staged, runtime_names)
+        verify_bundle(staged)
+        publish_prepared_output(staged, output)
 
 
 def toolchain_state():
@@ -537,11 +645,10 @@ def build_in_job(args, output):
             archive, epoch = source_archive(args, staging)
             os.environ["SOURCE_DATE_EPOCH"] = str(epoch)
             selftests = build_selftests(prepared, archive, staging / "build", args.jobs)
-            prefixes = {"bin", "lib", "libexec", "packages", "licenses"}
             for name in sorted(checksums):
                 check_deadline()
                 relative = relative_file(name)
-                if relative.parts[0] in prefixes:
+                if relative.parts[0] in RUNTIME_PREFIXES:
                     destination = prepared / relative
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(runtime / relative, destination)
@@ -591,6 +698,10 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--in-job", action="store_true", help="use the preinstalled nonroot builder image; no Docker or apt")
     mode.add_argument("--install-toolchain", action="store_true", help="root image-build setup only")
+    mode.add_argument("--pack-prepared", type=Path, metavar="FULL_BUNDLE",
+                      help="pack only new selftests and provenance for transfer")
+    mode.add_argument("--assemble-prepared", type=Path, metavar="PREPARED_DIR",
+                      help="assemble the full bundle using the exactly matching local runtime")
     parser.add_argument("--kernel-revision", type=revision)
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--kernel-source", type=Path, help="Git repository; only committed objects are read")
@@ -613,7 +724,7 @@ def main(argv=None):
     if args.install_toolchain:
         install_toolchain(args)
         return
-    if args.kernel_revision is None or args.output is None:
+    if args.output is None or (args.kernel_revision is None and not (args.pack_prepared or args.assemble_prepared)):
         parser.error("--kernel-revision and --output are required when building tools")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -621,6 +732,23 @@ def main(argv=None):
         parser.error("output directory must be empty; refusing to mix different builds")
     if "," in str(output):
         parser.error("output path cannot contain a comma (Docker bind-mount syntax)")
+    if args.pack_prepared or args.assemble_prepared:
+        global DEADLINE
+        DEADLINE = time.monotonic() + args.timeout
+        previous_handler = signal.getsignal(signal.SIGTERM)
+        def terminated(_signum, _frame):
+            raise InterruptedError("tool artifact preparation received SIGTERM")
+        signal.signal(signal.SIGTERM, terminated)
+        try:
+            if args.pack_prepared:
+                pack_prepared(args.pack_prepared, output)
+            else:
+                assemble_prepared(args.assemble_prepared, args.runtime_bundle, output)
+        finally:
+            DEADLINE = None
+            signal.signal(signal.SIGTERM, previous_handler)
+        print(f"Tool artifact ready: {output}")
+        return
     if args.in_job:
         build_in_job(args, output)
         print(f"Tool bundle ready: {output}")

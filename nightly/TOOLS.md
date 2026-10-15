@@ -22,6 +22,12 @@ python3 nightly/build_tools.py --in-job --kernel-revision KERNEL_SHA \
 ```
 
 The workload runtime is checksum-verified and reused; old selftests are replaced.
+The preparation artifact contains only the four new selftests and their metadata.
+`--pack-prepared FULL_BUNDLE --output COMPACT_DIR` creates this compact transfer;
+`--assemble-prepared COMPACT_DIR --runtime-bundle /opt/nightly-tools --output FULL_BUNDLE`
+reconstructs it in the main image. Assembly requires exactly the same runtime
+manifest/checksum inventory and verifies the complete reconstructed bundle before
+publishing it. Runtime binaries and Debian archives are not downloaded twice.
 Kernel sources and exported headers are rebuilt in a temporary Linux directory.
 The source commit, archive hash, builder script, compiler and runtime provenance
 are recorded in the resulting manifest. This automatic path does not update
