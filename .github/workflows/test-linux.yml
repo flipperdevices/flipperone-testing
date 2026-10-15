@@ -10,7 +10,7 @@ on:
       suite:
         description: Linux suite to run
         type: choice
-        options: [smoke, nightly]
+        options: [smoke, nightly, allure-preview]
         default: smoke
       build_number:
         description: Nightly only; empty selects the latest successful dev bundle
@@ -19,7 +19,7 @@ on:
 
 jobs:
   linux:
-    if: inputs.suite != 'nightly'
+    if: inputs.suite == 'smoke'
     runs-on: [fone-lab]
     timeout-minutes: 15
     container:
@@ -54,6 +54,13 @@ jobs:
     uses: ./.github/workflows/nightly-linux.yml
     with:
       build_number: ${{ inputs.build_number }}
+    secrets:
+      QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+      QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+
+  allure-preview:
+    if: inputs.suite == 'allure-preview'
+    uses: ./.github/workflows/allure-preview.yml
     secrets:
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
       QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

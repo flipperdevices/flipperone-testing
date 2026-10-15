@@ -110,6 +110,10 @@ leased DUT also fails qualification.
 
 See [reporting format and publication contract](nightly/REPORTING.md).
 
+An optional [Allure 3 pilot](nightly/ALLURE.md) renders four archived runs with
+native performance metrics and profile-aware history. Run `suite=allure-preview`
+to generate and publish this comparison on a GitHub-hosted runner without a DUT.
+
 The workflow runs [report.py](nightly/report.py) after qualification, including
 ordinary failed runs, and saves a self-contained `report/index.html` in the Actions
 artifact. It presents stages, criteria, actual commands/durations, device checks,
