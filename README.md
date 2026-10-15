@@ -21,8 +21,14 @@ bundle selected at dispatch. Its
 [Allure report](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/allure/nightly-linux/38775772762/1/index.html)
 is published in S3 and attached to
 [workflow 38775772762](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38775772762).
-The validation record distinguishes the physical run from the subsequent,
-separately verified compact artifact transfer.
+That run used the earlier two-job workflow. Its validation record also preserves
+the separately verified compact artifact transfer. The current workflow performs
+preparation and qualification in one job; this orchestration change has not yet
+had a new physical run.
+Local validation passed 68 relevant unit tests and 32 subtests, plus `actionlint`
+for all ten workflows. Executing the current workflow's status scripts with a
+simulated selftest-build failure produced a single broken Allure case, preserving
+the failed build and skipped qualification outcomes.
 
 [Native framework validation](nightly/reports/2026-10-15-native-allure.md) passed
 on our local fake FO: 165 unit tests, 140 subtests and two console tests. The
@@ -55,14 +61,14 @@ does not establish that it is defect-free. Scheduling remains disabled.
 
 The [nightly workflow](.github/workflows/nightly-linux.yml) installs the latest
 successful dev update bundle and runs an extended Linux suite on one real DUT.
-There is **no schedule**. Both jobs use our local `fone-lab` runners:
+There is **no schedule**. One `linux-nightly` job uses our local `fone-lab` runner
+and the `fo-test:nightly-builder-v1` image. It leases the real FO, selects one
+successful dev bundle, builds its four kernel selftests, then downloads that exact
+selection, installs it and runs the tests. The real FO remains allocated during
+compilation. No fake place or intermediate tool archive is needed.
 
-1. `prepare` selects one successful dev bundle and builds its four kernel selftests
-   on a fake place. The lab currently requires one place per job; the fake place
-   provides no USB hardware and leaves the real FO available during compilation.
-2. `linux-nightly` downloads that exact selection, installs and tests it on the real
-   FO, then generates and publishes Allure as its final step. If preparation fails,
-   this job uses a fake place only to publish the infrastructure failure report.
+Allure generation and publication run as the final action in this same job with
+`if: always()`, including when selection, compilation or qualification fails.
 
 Dispatch through the existing Linux entry point:
 
@@ -90,11 +96,13 @@ MCU firmware is checked against the original baseline, not upgraded by this suit
 | Health | No unexpected reboot or new critical kernel errors; repeat 21 device checks |
 | Planned reboot | Same installed identity, new boot ID, clean critical-error scan, repeat device/USB checks |
 
-Preparation has a 30-minute job limit. Qualification has up to 45 minutes from
-main-job setup, including firmware download, and must finish within 80 minutes of
-dispatch. Fewer than 30 minutes remaining fails before installation. The main job
-has a 70-minute limit, its final report step has a 12-minute limit, and automatic
-restoration is expected within another 15 minutes. These are execution budgets;
+The single job has a 100-minute limit. Selftest compilation has a 25-minute
+deadline within a 26-minute step. After compilation, qualification has up to
+45 minutes, including firmware download, and must finish within 80 minutes of
+dispatch. Fewer than 30 minutes remaining fails before downloading and installing
+firmware. Raw evidence upload has a 5-minute limit, the final Allure action has a
+12-minute limit, and automatic restoration is expected within another 15 minutes.
+These are execution budgets;
 an unavailable runner or blocked queue cannot guarantee a wall-clock completion time.
 Each DUT command also
 has its own timeout and process-group cleanup. Temperatures/frequencies are sampled
@@ -128,15 +136,15 @@ sudo docker build -f nightly/Dockerfile.builder \
   -t fo-test:nightly-builder-v1 .
 ```
 
-Each workflow run now fetches an immutable Git export of the selected kernel and
-rebuilds the selftests automatically, before taking the real lease. No host Docker
-access or package installation is needed inside the job. Its artifact carries the
-selection, runtime provenance, compiler/package versions and SHA-256 inventory;
-only the new selftests and metadata cross the artifact boundary. The main job
-checks that its local runtime is identical and reconstructs the full verified tool
-bundle. It uses the artifact ID from this exact attempt, never selects dev again,
-and checks the tool/kernel identity before flashing. ARM64 tools carry their own
-loader/libraries; DUT libc is untouched. See [tool preparation](nightly/TOOLS.md).
+Each workflow run fetches an immutable Git export of the selected kernel and
+rebuilds the selftests automatically at the beginning of the job. No host Docker
+access or package installation is needed inside the job. It verifies the pinned
+runtime checksums, replaces the old selftests and records the selected kernel,
+compiler/package versions and SHA-256 inventory in the resulting tool bundle.
+Selection, building and qualification share the same workspace: firmware download
+uses the saved selection without selecting dev again, and the tool/kernel identity
+is checked before flashing. ARM64 tools carry their own loader/libraries; DUT libc
+is untouched. See [tool preparation](nightly/TOOLS.md).
 
 The `nightly-linux-RUN_ID` artifact is retained for 14 days and contains selection provenance, installation
 reports, native pytest results, phase JUnit/JSON, three device inventories, iperf JSON, sanitized lab events

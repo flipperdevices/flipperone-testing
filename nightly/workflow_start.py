@@ -35,7 +35,7 @@ def main():
     (output / 'run-origin.json').write_text(json.dumps({
         'run_id': run['id'], 'created_at': run['created_at'], 'url': run['html_url'],
         'qualification_started_at': now, 'qualification_cutoff': started + 80 * 60,
-        'seconds_before_checkout_finished': round(elapsed, 3)}, indent=2) + '\n')
+        'seconds_before_qualification': round(elapsed, 3)}, indent=2) + '\n')
     try:
         budget = qualification_budget(started, now)
     except ValueError as exc:

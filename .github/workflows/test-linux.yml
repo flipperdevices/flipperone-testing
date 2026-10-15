@@ -13,7 +13,7 @@ on:
         options: [smoke, nightly, allure-preview, framework-check]
         default: smoke
       build_number:
-        description: Nightly only; selects once during fake preparation, empty uses latest successful dev
+        description: Nightly only; selects once before tool preparation, empty uses latest successful dev
         type: string
         default: ''
 

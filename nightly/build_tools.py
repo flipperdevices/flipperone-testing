@@ -2,7 +2,7 @@
 """Build the nightly's AArch64 tools without accessing a DUT.
 
 Run on a Linux Docker host, or with --in-job inside the prebuilt nonroot
-fo-test:nightly-builder-v1 image, before acquiring the hardware lease. The source is
+fo-test:nightly-builder-v1 image, before qualification. The source is
 an immutable Git commit, never the working tree (which may be on case-folding
 APFS). Outputs are four static selftests, staged Debian tools and their shared
 libraries, package archives, hashes, and replayable build provenance.

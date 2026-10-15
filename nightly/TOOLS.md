@@ -1,9 +1,12 @@
-# Tools prepared before the DUT lease
+# Tools built inside the nightly job
 
 The nightly workflow automatically rebuilds the four selftests from its selected
-kernel commit in a local preparation job. This job uses a fake lab place because
-`fone-lab` requires a place for every job; it has no DUT USB access. The main job
-receives the exact selection and tool archive from the same workflow attempt.
+kernel commit at the beginning of the same local `fone-lab` job that runs the
+qualification. The job uses `fo-test:nightly-builder-v1` and holds one real FO lease
+throughout selection, compilation, firmware download, testing and Allure
+publication. Compilation runs on the runner, before DUT workload measurements.
+The saved selection and tools stay in the job workspace; there is no fake place
+or intermediate tool artifact.
 
 Provision the builder image once on the Linux runner host, after `fo-test:nightly`
 has its pinned runtime tool bundle:
@@ -22,16 +25,12 @@ python3 nightly/build_tools.py --in-job --kernel-revision KERNEL_SHA \
 ```
 
 The workload runtime is checksum-verified and reused; old selftests are replaced.
-The preparation artifact contains only the four new selftests and their metadata.
-`--pack-prepared FULL_BUNDLE --output COMPACT_DIR` creates this compact transfer;
-`--assemble-prepared COMPACT_DIR --runtime-bundle /opt/nightly-tools --output FULL_BUNDLE`
-reconstructs it in the main image. Assembly requires exactly the same runtime
-manifest/checksum inventory and verifies the complete reconstructed bundle before
-publishing it. Runtime binaries and Debian archives are not downloaded twice.
 Kernel sources and exported headers are rebuilt in a temporary Linux directory.
 The source commit, archive hash, builder script, compiler and runtime provenance
 are recorded in the resulting manifest. This automatic path does not update
-stress-ng, memtester, fio, iperf3 or their libraries.
+stress-ng, memtester, fio, iperf3 or their libraries. The firmware is downloaded
+from the saved selection without resolving dev again, and its kernel identity
+must match the built selftests before installation.
 
 To bootstrap or update those runtime packages, use the host builder on the Linux
 VM with Docker, outside the measurement window:

@@ -1,5 +1,5 @@
 # Build once on fone-test-runner. CI uses the installed toolchain as the
-# unprivileged slot UID; it does not need Docker, apt, or a real DUT lease.
+# unprivileged slot UID; compilation needs no Docker or apt and never talks to the DUT.
 # Pass the inspected sha256 ID of BASE_IMAGE as BASE_IMAGE_ID for provenance.
 ARG BASE_IMAGE=fo-test:nightly
 FROM ${BASE_IMAGE}
