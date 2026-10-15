@@ -1,0 +1,210 @@
+{
+  "schema": 1,
+  "kind": "allure-pilot-validation",
+  "workflow_run_id": "38757311721",
+  "workflow_url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38757311721",
+  "tested_commit": "974cbf119dc3ee98b91db7cd14715725d198934e",
+  "conclusion": "success",
+  "artifact_id": "11984560791",
+  "artifact_url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38757311721/artifacts/11984560791",
+  "hardware_run_performed": false,
+  "schedule_enabled": false,
+  "jobs": [
+    {
+      "name": "allure-preview / reports",
+      "conclusion": "success",
+      "started_at": "2026-10-15T15:06:02Z",
+      "completed_at": "2026-10-15T15:06:46Z"
+    },
+    {
+      "name": "nightly",
+      "conclusion": "skipped",
+      "started_at": "2026-10-15T15:05:59Z",
+      "completed_at": "2026-10-15T15:05:59Z"
+    },
+    {
+      "name": "linux",
+      "conclusion": "skipped",
+      "started_at": "2026-10-15T15:06:00Z",
+      "completed_at": "2026-10-15T15:05:59Z"
+    }
+  ],
+  "validation": {
+    "pytest": {
+      "passed": 133,
+      "subtests_passed": 131,
+      "note": "Local macOS run outside sandbox; initial sandbox attempt denied killpg in an existing process-shutdown test."
+    },
+    "actionlint": "passed",
+    "browser": [
+      "Published current profile: native metrics and diagnostics rendered; temperature SVG attachment displayed.",
+      "Published failed profile: failed installation and unexecuted checks visible.",
+      "Local same-profile installation history linked the earlier failure; separate profiles did not produce numeric deltas."
+    ],
+    "github_ui_limitation": "Summary Markdown and step outcomes verified; private GitHub UI was not visually inspected.",
+    "github_check_annotations": {
+      "total": 0,
+      "report_job_annotations": [],
+      "summary_markdown_bytes": 1024,
+      "verified_links": 4,
+      "limitation": "Check-run output.summary is null; submitted summary snapshot and successful steps verified, not independently rendered GitHub UI."
+    }
+  },
+  "public_verification": {
+    "verified_at": "2026-10-15T15:09:02.555736+00:00",
+    "checks": [
+      {
+        "source_run_id": "38725128580",
+        "url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38725128580/38757311721/1/index.html",
+        "http_status": 200,
+        "content_type": "text/html; charset=utf-8",
+        "content_disposition": "inline",
+        "size_bytes": 3765128,
+        "sha256": "a806c3eec9707e9896cbbdc1f97e0a2ce2edc2840eb2fd1a27e7aae4c2faaa09",
+        "artifact_matches": true,
+        "summary_link_matches": true
+      },
+      {
+        "source_run_id": "38727230609",
+        "url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38727230609/38757311721/1/index.html",
+        "http_status": 200,
+        "content_type": "text/html; charset=utf-8",
+        "content_disposition": "inline",
+        "size_bytes": 5181495,
+        "sha256": "352742297f05d5308e5b0bd1aefd0b0d3980952d02d2f0e3f63a84e7cf92fb6e",
+        "artifact_matches": true,
+        "summary_link_matches": true
+      },
+      {
+        "source_run_id": "38740590181",
+        "url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38740590181/38757311721/1/index.html",
+        "http_status": 200,
+        "content_type": "text/html; charset=utf-8",
+        "content_disposition": "inline",
+        "size_bytes": 4788613,
+        "sha256": "d2b8aa96a252633722e273557880a6674575f2b5099b1082f5a3f4db3e94ad48",
+        "artifact_matches": true,
+        "summary_link_matches": true
+      },
+      {
+        "source_run_id": "38746796447",
+        "url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38746796447/38757311721/1/index.html",
+        "http_status": 200,
+        "content_type": "text/html; charset=utf-8",
+        "content_disposition": "inline",
+        "size_bytes": 4901194,
+        "sha256": "f04749a155e26e09d19f1ba9e7c5e5748c6a90479ad8d45fbd7aab2a519d8fd3",
+        "artifact_matches": true,
+        "summary_link_matches": true
+      }
+    ]
+  },
+  "reports": [
+    {
+      "source_run_id": "38725128580",
+      "title": "Failed dev installation",
+      "source_run_url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38725128580",
+      "profile_reference_run": "38727230609",
+      "report": "38725128580/report/index.html",
+      "publication_url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38725128580/38757311721/1/index.html",
+      "size_bytes": 3765128,
+      "sha256": "a806c3eec9707e9896cbbdc1f97e0a2ce2edc2840eb2fd1a27e7aae4c2faaa09",
+      "export_audit": "38725128580/allure-results/export-audit.json",
+      "profile_id": "cpu1200-bfa8e6d86970",
+      "counts": {
+        "results": 14,
+        "statuses": {
+          "passed": 1,
+          "failed": 2,
+          "broken": 11
+        },
+        "mandatory_phases": 10,
+        "observed_device_cases": 0,
+        "expected_device_cases": 63,
+        "observed_selftests": 0,
+        "expected_selftests": 4,
+        "performance_samples": 0
+      },
+      "node_version": "v24.21.0",
+      "history_entries": 1
+    },
+    {
+      "source_run_id": "38727230609",
+      "title": "Original 1200-second CPU qualification",
+      "source_run_url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38727230609",
+      "profile_reference_run": null,
+      "report": "38727230609/report/index.html",
+      "publication_url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38727230609/38757311721/1/index.html",
+      "size_bytes": 5181495,
+      "sha256": "352742297f05d5308e5b0bd1aefd0b0d3980952d02d2f0e3f63a84e7cf92fb6e",
+      "export_audit": "38727230609/allure-results/export-audit.json",
+      "profile_id": "cpu1200-bfa8e6d86970",
+      "counts": {
+        "results": 78,
+        "statuses": {
+          "passed": 78
+        },
+        "mandatory_phases": 10,
+        "observed_device_cases": 63,
+        "expected_device_cases": 63,
+        "observed_selftests": 4,
+        "expected_selftests": 4,
+        "performance_samples": 12
+      },
+      "node_version": "v24.21.0",
+      "history_entries": 2
+    },
+    {
+      "source_run_id": "38740590181",
+      "title": "60-second CPU qualification",
+      "source_run_url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38740590181",
+      "profile_reference_run": null,
+      "report": "38740590181/report/index.html",
+      "publication_url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38740590181/38757311721/1/index.html",
+      "size_bytes": 4788613,
+      "sha256": "d2b8aa96a252633722e273557880a6674575f2b5099b1082f5a3f4db3e94ad48",
+      "export_audit": "38740590181/allure-results/export-audit.json",
+      "profile_id": "cpu60-12fac4755198",
+      "counts": {
+        "results": 78,
+        "statuses": {
+          "passed": 78
+        },
+        "mandatory_phases": 10,
+        "observed_device_cases": 63,
+        "expected_device_cases": 63,
+        "observed_selftests": 4,
+        "expected_selftests": 4,
+        "performance_samples": 12
+      },
+      "node_version": "v24.21.0",
+      "history_entries": 3
+    },
+    {
+      "source_run_id": "38746796447",
+      "title": "120-second CPU qualification",
+      "source_run_url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447",
+      "profile_reference_run": null,
+      "report": "38746796447/report/index.html",
+      "publication_url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38746796447/38757311721/1/index.html",
+      "size_bytes": 4901194,
+      "sha256": "f04749a155e26e09d19f1ba9e7c5e5748c6a90479ad8d45fbd7aab2a519d8fd3",
+      "export_audit": "38746796447/allure-results/export-audit.json",
+      "profile_id": "cpu120-c56f23067d78",
+      "counts": {
+        "results": 78,
+        "statuses": {
+          "passed": 78
+        },
+        "mandatory_phases": 10,
+        "observed_device_cases": 63,
+        "expected_device_cases": 63,
+        "observed_selftests": 4,
+        "expected_selftests": 4,
+        "performance_samples": 12
+      },
+      "node_version": "v24.21.0",
+      "history_entries": 4
+    }
+  ]
+}

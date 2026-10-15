@@ -91,4 +91,40 @@ are preserved.
 
 ## Pilot validation
 
-Validation and live report links will be recorded after the first pilot workflow.
+[Pilot workflow 38757311721](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38757311721)
+succeeded on 15 October 2026 at commit `974cbf1`. Only the GitHub-hosted report
+job ran; `linux` and `nightly` were skipped. Allure 3.20.1 ran on Node 24.21.0.
+
+| Published report | Result |
+| --- | --- |
+| [Current 120 s profile](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38746796447/38757311721/1/index.html) | 78 passed records; 12 metrics |
+| [60 s profile](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38740590181/38757311721/1/index.html) | 78 passed records; 12 metrics |
+| [Original 1200 s profile](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38727230609/38757311721/1/index.html) | 78 passed records; 12 metrics; prior installation failure in test history |
+| [Failed installation](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38725128580/38757311721/1/index.html) | 1 passed, 2 failed, 11 broken; no fabricated performance samples |
+
+All four anonymous HTTPS requests returned HTTP 200, `text/html; charset=utf-8`
+and inline content disposition. Their bytes and SHA-256 hashes matched the
+[Actions artifact](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38757311721/artifacts/11984560791)
+and publication manifests. The archived workflow-summary Markdown contains all
+four matching URLs; publication, artifact upload and summary steps succeeded.
+The private GitHub summary UI was not visually inspected.
+
+Browser checks confirmed native performance rows, diagnostic findings and the
+temperature graph attachment in the public current-profile report, plus explicit
+failure/incomplete results in the public failed report. The local same-profile
+installation check showed the previous failed launch under History, not Retries.
+All four real launches are retained chronologically; unlike workload profiles do
+not produce misleading metric deltas. Absolute phase times are absent in archived
+evidence, so individual phase duration/history dates may display `unknown`; their
+recorded durations remain visible in Parameters.
+
+Local validation: **133 pytest tests and 131 subtests passed**, including 11 new
+exporter tests; all three relevant workflows passed actionlint. The existing
+process-shutdown test required running outside the macOS sandbox after a denied
+process-group signal. Full checks and public hashes are recorded in
+[the validation evidence](reports/2026-10-15-allure-pilot.json).
+
+This validates Allure as a report option. Automatic generation from future nightly
+runs, persistent history across workflows and measured performance thresholds
+remain follow-up integration work. The original report and disabled schedule
+remain unchanged.
