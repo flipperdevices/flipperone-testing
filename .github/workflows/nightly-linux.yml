@@ -110,7 +110,9 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
           AWS_EC2_METADATA_DISABLED: 'true'
-        run: python3 nightly/publish_report.py --input test-results/report/index.html --output test-results/report-publication.json
+        run: |
+          python3 nightly/publish_report.py --input test-results/report/index.html --output test-results/report-publication.json
+          cp "$GITHUB_STEP_SUMMARY" test-results/report-publication-summary.md
       - name: Save results and diagnostics
         id: artifact
         if: always()

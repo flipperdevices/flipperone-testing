@@ -159,7 +159,7 @@ class RunContracts(unittest.TestCase):
         self.assertEqual(summary['budgets']['controller_seconds'], 2700)
         self.assertEqual(summary['budgets']['required_remaining_before_cpu_seconds'], 900)
         parameters = summary['workload_parameters']
-        self.assertEqual(parameters['cpu']['seconds'], 60)
+        self.assertEqual(parameters['cpu']['seconds'], 120)
         self.assertEqual(parameters['memory']['vm_total_mib'], 512)
         self.assertEqual(parameters['memory']['memtester_mib'], 16)
         self.assertEqual(parameters['storage']['budget_seconds'], 60)
@@ -239,7 +239,7 @@ class RunContracts(unittest.TestCase):
                     else:
                         suite.run()
                         self.assertTrue(run.complete(suite.results))
-                        remote.assert_any_call('cpu', '--seconds', '60', timeout=100)
+                        remote.assert_any_call('cpu', '--seconds', '120', timeout=160)
                         remote.assert_any_call('memory', '--memory', '16M', '--iterations', '1',
                                                '--timeout', '60', timeout=90)
                         remote.assert_any_call('storage', '--size-mib', '128', '--timeout', '60', timeout=90)

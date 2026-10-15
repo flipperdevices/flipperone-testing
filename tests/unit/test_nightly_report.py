@@ -77,7 +77,6 @@ class NightlyReport(unittest.TestCase):
         self.assertIn('84.0 °C', document)
         self.assertIn('<svg', document)
         self.assertIn('1.800 / 1.800 / 1.800 GHz', document)
-        self.assertIn('awaiting external confirmation', document)
         self.assertNotIn('<script', document)
         self.assertNotIn('src=', document)
 

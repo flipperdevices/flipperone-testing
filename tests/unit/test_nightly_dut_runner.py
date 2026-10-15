@@ -474,7 +474,7 @@ class DutRunnerTests(unittest.TestCase):
 
     def test_resource_limits_are_enforced_at_cli(self):
         invalid = [
-            ["cpu", "--seconds", "61"],
+            ["cpu", "--seconds", "121"],
             ["memory", "--memory", "8G"],
             ["memory", "--timeout", "61"],
             ["memory", "--iterations", "2"],

@@ -3,10 +3,12 @@ Integration sandbox for fo-lab, with fake places and real Flipper One DUTs.
 
 ## Manual Linux nightly qualification
 
-The current `peak-smoke` profile checks that the DUT survives brief peak loads;
-it is not an endurance or full-memory qualification. The
+The current `peak-smoke` profile checks that the DUT survives brief peak loads,
+with two minutes of CPU stress; it is not an endurance or full-memory qualification.
+The two-minute CPU profile awaits a fresh manual qualification. The
 [15 October peak-smoke report](nightly/reports/2026-10-15-peak-smoke.md) records
-[run 38740590181](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38740590181):
+[run 38740590181](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38740590181),
+which used the earlier **60-second CPU profile**:
 all **10 phases and 63 device checks passed**, and the English HTML artifact was
 generated and verified. Baseline restoration passed all **19 checks**, with
 provisioning complete at 13:27:17 UTC and fresh health at 13:27:24 UTC. Dispatch to
@@ -38,7 +40,7 @@ MCU firmware is checked against the original baseline, not upgraded by this suit
 | --- | --- |
 | Install | Managed `fo prepare`, verified archive SHA; exact rootfs, kernel and Desktop profile |
 | Device smoke | 21 initialization checks, MCU CLI, SSH, working thermal sensors |
-| CPU | 60 seconds of `stress-ng --cpu 0 --cpu-method all --verify`, using all CPU cores |
+| CPU | 120 seconds of `stress-ng --cpu 0 --cpu-method all --verify`, using all CPU cores |
 | Memory | 45 seconds of verified VM stress, two workers sharing 512 MiB, then one complete `memtester 16M 1` pass; shared 60-second budget |
 | UFS | A private 128 MiB file, one complete fio CRC32C write/read verification cycle, ≤60 seconds; a faster successful cycle is not prolonged |
 | Ethernet | iperf3 to the runner, 60 seconds each direction; positive traffic and a completed measurement interval required |
@@ -125,8 +127,9 @@ downloadable copy when publication fails.
 
 The required repository secrets are `QA_AWS_ACCESS_KEY_ID` and
 `QA_AWS_SECRET_ACCESS_KEY`; they are exposed only to the publication step, not to
-the DUT or qualification controller. **They are not configured yet; the user will
-configure them separately.** Run 38740590181 confirmed that HTML generation and
+the DUT or qualification controller. **The user has configured both secrets;
+live publication verification is pending the next manual run.** Run 38740590181,
+before that setup, confirmed that HTML generation and
 [artifact upload](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38740590181/artifacts/11975233965)
 work; S3 publication failed with `NoCredentialsError`, so no public `report_url`
 was emitted. S3 publication remains unverified. There is still no schedule.

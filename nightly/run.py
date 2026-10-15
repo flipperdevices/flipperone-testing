@@ -35,7 +35,7 @@ REQUIRED_PHASES = ('tools-preflight', 'install-candidate', 'smoke-and-tools', 'c
 WORKLOAD_PROFILE = 'peak-smoke'
 CPU_ADMISSION_SECONDS = 15 * 60
 WORKLOAD_PARAMETERS = {
-    'cpu': {'seconds': 60, 'workers': 'all', 'method': 'all', 'verify': True},
+    'cpu': {'seconds': 120, 'workers': 'all', 'method': 'all', 'verify': True},
     'memory': {'budget_seconds': 60, 'vm_seconds': 45, 'vm_workers': 2,
                'vm_total_mib': 512, 'verify': True, 'memtester_mib': 16, 'memtester_iterations': 1},
     'storage': {'budget_seconds': 60, 'size_mib': 128, 'verification': 'crc32c-full-write-read'},
@@ -466,7 +466,7 @@ class Suite:
             with self.phase('cpu-stress'):
                 if self.remaining(CPU_ADMISSION_SECONDS) < CPU_ADMISSION_SECONDS:
                     raise Failure('insufficient overall budget: mandatory workloads require a 15-minute reserve')
-                self.remote_stage('cpu', '--seconds', '60', timeout=100)
+                self.remote_stage('cpu', '--seconds', '120', timeout=160)
             with self.phase('memory-integrity'):
                 self.remote_stage('memory', '--memory', '16M', '--iterations', '1', '--timeout', '60', timeout=90)
             with self.phase('ufs-file-integrity'):

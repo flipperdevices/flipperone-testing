@@ -565,7 +565,7 @@ def parse_args(argv=None):
     command = commands.add_parser("baseline")
     command.add_argument("--replace", action="store_true")
     command = commands.add_parser("cpu")
-    command.add_argument("--seconds", type=positive_int, default=60)
+    command.add_argument("--seconds", type=positive_int, default=120)
     command = commands.add_parser("memory")
     command.add_argument("--memory", default="16M")
     command.add_argument("--iterations", type=positive_int, default=1)
@@ -586,8 +586,8 @@ def parse_args(argv=None):
     command.add_argument("--expected-boot-id")
     commands.add_parser("collect")
     args = parser.parse_args(argv)
-    if args.stage == "cpu" and args.seconds > 60:
-        parser.error("CPU stage cannot exceed 60 seconds")
+    if args.stage == "cpu" and args.seconds > 120:
+        parser.error("CPU stage cannot exceed 120 seconds")
     if args.stage == "memory" and (args.memory != "16M" or args.iterations != 1):
         parser.error("Memory integrity workload is bounded to 16M and one complete iteration")
     if args.stage in {"storage", "memory"} and args.timeout > 60:

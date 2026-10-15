@@ -41,13 +41,13 @@ These are recommendations for the complete record, not a claim that every field 
   Parsing currently rejects failing and all-skipped TAP results; it is not a complete KTAP plan/nesting validator.
 - [resolve.py](resolve.py) records candidate/provenance metadata and verifies the bundle hash; the controller also verifies the prepared tool manifest/checksums and kernel revision.
   [evidence.py](evidence.py) requires lease-matched probe sessions/events and fails qualification on console faults or unavailable required evidence.
-- The current `peak-smoke` profile uses 60 s CPU load; a 60 s RAM budget containing 45 s VM stress and a complete 16 MiB memtester pass;
+- The current `peak-smoke` profile uses 120 s CPU load; a 60 s RAM budget containing 45 s VM stress and a complete 16 MiB memtester pass;
   one 128 MiB UFS file write/read with CRC32C verification within 60 s; and 60 s TCP traffic in each direction.
   UFS completion requires all requested bytes to be written and verified. This is a bounded integrity check, not a full-device endurance test.
 - [report.py](report.py) renders a standalone HTML view, including missing stages, diagnostics, parameters and limitations.
   [The workflow](../.github/workflows/nightly-linux.yml) attempts rendering and artifact collection after ordinary step failures.
   [publish_report.py](publish_report.py) records publication separately and exposes a URL only after public GET/SHA-256 verification; upload failure still permits the workflow artifact step.
-  Hard job timeout or runner loss can prevent these final steps. S3 credential setup remains an operator task; implementation does not establish that live publication is configured.
+  Hard job timeout or runner loss can prevent these final steps. The user has configured the required S3 secrets; live publication verification is pending the next manual run.
 - Raw UART RX/TX captures stay on the host. Exported probe events and report inputs are sanitized; publication credentials are scoped to the publisher step and are not installed on the DUT.
 
 **Baseline and restoration**
@@ -62,7 +62,7 @@ Recommendation: a failed restoration/health check should block further allocatio
 **Performance interpretation**
 
 The current profile has correctness, completion and fault checks, but no strict performance regression threshold.
-One-minute throughput, bogo-op and temperature observations are diagnostics; their values alone do not prove a performance regression or sustained thermal stability.
+Short-duration throughput, bogo-op and temperature observations are diagnostics; their values alone do not prove a performance regression or sustained thermal stability.
 Before adding a regression gate, define repetitions, warm-up, baseline dispersion, and a practical effect threshold; record and control cooling, starting temperature, governor/frequency policy, background load, and network peer conditions.
 [Google Benchmark's guidance](https://github.com/google/benchmark/blob/main/docs/user_guide.md) illustrates reporting repeated measurements with mean, median, standard deviation and coefficient of variation.
 This is a methodology reference; Google Benchmark is not a dependency of this suite.
