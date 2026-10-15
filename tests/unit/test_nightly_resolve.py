@@ -42,8 +42,11 @@ def fixture():
     build = {"builderid": 14, "buildid": 8088, "number": 97, "complete": True, "results": 0, "complete_at": NOW - 3600}
     base = "https://update.flipper.net.flipp.dev/bundles/nightly/test-97/"
     archive = "flipperone-update-test-nightly-97.tar.zst"
-    bundle = {"channel": "nightly", "version": "test", "archive": archive, "build": {"builder": "update-bundle", "number": 97},
-              "definition": {"branch": "nightly", "revision": source["update-bundles"]["revision"]}}
+    bundle = {"channel": "nightly", "version": "test", "archive": archive,
+              "build": {"builder": "update-bundle", "number": 97, "timestamp": NOW - 3600,
+                        "url": "https://linux-images.flipp.dev/#/builders/14/builds/97"},
+              "definition": {"branch": "nightly", "revision": source["update-bundles"]["revision"],
+                             "path": "bundle.yaml", "repository": "https://github.com/flipperdevices/flipperone-update-bundles"}}
     profiles = [{"path": name, "size": 123, "sha256": digest}
                 for name in ("Minimal_1228_stock_pack.zst", "Desktop_1228_stock_inc_pack.zst")]
     rootfs_sources = [source[name] for name in ("linux-mainline", "buildscripts", "tests", "linux-bsp", "btrfs-tools", "flipctl")]
@@ -189,3 +192,50 @@ def test_rejects_over_8gib_before_network(tmp_path):
     expected = {**archive(b"x"), "size_bytes": resolver.MAX_ARTIFACT_BYTES + 1}
     with pytest.raises(resolver.ResolveError, match="constraints"):
         resolver.download_archive(expected, tmp_path, open_url=lambda _: pytest.fail("oversized download opened"))
+
+
+def save_selection(directory, candidate, provenance):
+    for name, value in (("candidate", candidate), ("provenance", provenance)):
+        (directory / (name + ".json")).write_text(json.dumps(value))
+
+
+def test_prepared_selection_keeps_build_and_requires_local_verification(fixture, tmp_path):
+    candidate, provenance = resolve(fixture)
+    provenance["archive"]["verified_local"] = True
+    save_selection(tmp_path, candidate, provenance)
+    selected, prepared = resolver.load_selection(tmp_path, now=NOW)
+    assert selected == candidate
+    assert prepared["build"]["number"] == 97
+    assert prepared["archive"]["verified_local"] is False
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda c, p: c["linux"].update(sha256="c" * 64),
+    lambda c, p: c["linux"]["expect"].update(BUILD_ID="1230"),
+    lambda c, p: p["kernel"].update(revision="f" * 40),
+    lambda c, p: p["archive"].update(url="https://example.test/bundle.tar.zst"),
+    lambda c, p: p["build"].update(complete_at=NOW - 49 * 3600),
+    lambda c, p: p["build"].update(results=2),
+    lambda c, p: p["pins"]["tests"].update(ref="feature"),
+    lambda c, p: p["bundle"]["build"].update(number=98),
+])
+def test_prepared_selection_rejects_mixed_stale_or_invalid_inputs(fixture, tmp_path, mutation):
+    candidate, provenance = resolve(fixture)
+    mutation(candidate, provenance)
+    save_selection(tmp_path, candidate, provenance)
+    with pytest.raises(resolver.ResolveError):
+        resolver.load_selection(tmp_path, now=NOW)
+
+
+def test_download_prepared_selection_does_not_query_latest(fixture, tmp_path, monkeypatch):
+    candidate, provenance = resolve(fixture)
+    save_selection(tmp_path, candidate, provenance)
+    monkeypatch.setattr(resolver.time, "time", lambda: NOW)
+    monkeypatch.setattr(resolver, "Client", lambda: pytest.fail("Prepared selection queried Buildbot"))
+    downloads = []
+    monkeypatch.setattr(resolver, "download_archive", lambda archive, out: downloads.append((archive.copy(), out)))
+    output = tmp_path / "downloaded"
+    assert resolver.main(["--from-selection", str(tmp_path), "--output", str(output), "--download"]) == 0
+    assert len(downloads) == 1
+    assert json.loads((output / "candidate.json").read_text()) == candidate
+    assert json.loads((output / "provenance.json").read_text())["archive"]["verified_local"] is True

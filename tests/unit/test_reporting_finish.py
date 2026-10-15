@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from reporting.finish import finish
+from reporting.finish import CONTEXT_BYTES, context_boundaries, finish
 
 
 def native(root, *, status='passed', exit_code=0):
@@ -66,6 +66,64 @@ def test_empty_early_failure_still_has_explicit_broken_report(tmp_path):
     with patch('reporting.finish.subprocess.run', side_effect=renderer):
         result = finish(source, tmp_path / 'output', suite='unit', source_status='failure')
     assert result['audit']['counts'] == {'broken': 1}
+
+
+def test_early_failure_preserves_preparation_outcomes_and_source_boundaries(tmp_path, monkeypatch):
+    source = tmp_path / 'source'
+    source.mkdir()
+    secret = 'synthetic-context-secret'
+    monkeypatch.setenv('QA_AWS_SECRET_ACCESS_KEY', secret)
+    (source / 'run-origin.json').write_text(json.dumps({'created_at': '2026-10-15T10:00:00Z'}))
+    (source / 'workflow-status.json').write_text(json.dumps({
+        'status': 'failure', 'finished_at': '2026-10-15T10:06:00Z',
+        'steps': {'preparation': 'failure', 'selection': 'success', 'qualify': 'skipped'},
+        'upstream_preparation': {'result': 'failure', 'started_at': '2026-10-15T10:01:00Z',
+                                 'finished_at': '2026-10-15T10:05:00Z'},
+        'password': secret, 'detail': 'Sensitive literal: ' + secret}))
+    (source / 'unrelated.log').write_text('NEVER_ATTACH_RAW_LOG')
+    with patch('reporting.finish.subprocess.run', side_effect=renderer):
+        result = finish(source, tmp_path / 'output', suite='unit', source_status='failure')
+    audit = result['audit']
+    assert audit['counts'] == {'broken': 1}
+    assert audit['run']['started_at'] == 1792058400000
+    assert audit['run']['finished_at'] == 1792058760000
+    assert audit['run']['timing_source'] == 'workflow-status-metadata'
+    output = tmp_path / 'output/allure-results'
+    record = json.loads(next(output.glob('*-result.json')).read_text())
+    message = record['statusDetails']['message']
+    assert 'preparation=failure' in message and 'qualify=skipped' in message
+    assert 'upstream preparation=failure' in message
+    attachment = json.loads((output / record['attachments'][0]['source']).read_text())
+    assert set(attachment) == {'workflow-status.json', 'run-origin.json'}
+    body = '\n'.join(path.read_text() for path in output.iterdir())
+    assert secret not in body and 'NEVER_ATTACH_RAW_LOG' not in body
+    assert attachment['workflow-status.json']['password'] == '[redacted]'
+
+
+@pytest.mark.parametrize('bad_context', ['malformed', 'oversized', 'symlink'])
+def test_invalid_early_failure_metadata_still_produces_a_broken_report(tmp_path, bad_context):
+    source = tmp_path / 'source'
+    source.mkdir()
+    target = source / 'workflow-status.json'
+    if bad_context == 'symlink':
+        outside = tmp_path / 'private.json'
+        outside.write_text('{"detail":"NEVER_ATTACH_LINK_TARGET"}')
+        target.symlink_to(outside)
+    else:
+        target.write_text('{' if bad_context == 'malformed' else 'x' * (CONTEXT_BYTES + 1))
+    with patch('reporting.finish.subprocess.run', side_effect=renderer):
+        result = finish(source, tmp_path / 'output', suite='unit', source_status='failure')
+    assert result['audit']['counts'] == {'broken': 1}
+    assert any('bounded safe status metadata' in reason for reason in result['audit']['infrastructure_findings'])
+    output = tmp_path / 'output/allure-results'
+    assert not list(output.glob('*-attachment.json'))
+
+
+def test_invalid_or_future_source_timestamps_do_not_become_execution_boundaries():
+    now = 1792058760000
+    for value in (float('inf'), float('nan'), True, -1, 'not-a-date', '2026-10-15T10:00:00',
+                  '2999-01-01T00:00:00Z'):
+        assert context_boundaries({'run-origin.json': {'created_at': value}}, now) == (now, now, False)
 
 
 def test_unscoped_performance_cannot_become_baseline(tmp_path):

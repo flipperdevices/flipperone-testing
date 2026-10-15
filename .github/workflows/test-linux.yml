@@ -8,12 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: Linux suite to run
+        description: Linux suite; nightly prepares pinned tools, qualifies Linux, then publishes Allure
         type: choice
         options: [smoke, nightly, allure-preview, framework-check]
         default: smoke
       build_number:
-        description: Nightly only; empty selects the latest successful dev bundle
+        description: Nightly only; selects once during fake preparation, empty uses latest successful dev
         type: string
         default: ''
 

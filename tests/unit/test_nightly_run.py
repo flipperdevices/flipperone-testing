@@ -76,6 +76,19 @@ class RunContracts(unittest.TestCase):
             self.assertEqual(run.read_json(root / 'results/probe-evidence.json')['sessions'],
                              {'fone01': 'session-123'})
 
+    def test_partial_prepare_json_does_not_prevent_console_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite, root, environment = self.collector(directory)
+            path = suite.output / 'prepared.json'
+            path.write_text('{"password": "known-password", "partial":')
+            with patch.dict(run.os.environ, environment, clear=True):
+                suite.collect()
+            self.assertFalse(path.exists())
+            self.assertEqual(run.read_json(root / 'results/probe-evidence.json')['sessions'],
+                             {'fone01': 'session-123'})
+            self.assertFalse(run.complete(suite.results))
+            self.assertEqual(suite.results[-1]['name'], 'preparation-evidence')
+
     def test_failed_dut_download_keeps_failure_report_without_partial_or_stale_archive(self):
         for failure in ('exit', 'timeout'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:

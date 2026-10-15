@@ -48,7 +48,16 @@ does not establish that it is defect-free. Scheduling remains disabled.
 
 The [nightly workflow](.github/workflows/nightly-linux.yml) installs the latest
 successful dev update bundle and runs an extended Linux suite on one real DUT.
-There is **no schedule**. Dispatch through the existing Linux entry point:
+There is **no schedule**. Both jobs use our local `fone-lab` runners:
+
+1. `prepare` selects one successful dev bundle and builds its four kernel selftests
+   on a fake place. The lab currently requires one place per job; the fake place
+   provides no USB hardware and leaves the real FO available during compilation.
+2. `linux-nightly` downloads that exact selection, installs and tests it on the real
+   FO, then generates and publishes Allure as its final step. If preparation fails,
+   this job uses a fake place only to publish the infrastructure failure report.
+
+Dispatch through the existing Linux entry point:
 
 ```sh
 gh workflow run test-linux.yml --ref codex/nightly-linux-suite -f suite=nightly
@@ -74,15 +83,20 @@ MCU firmware is checked against the original baseline, not upgraded by this suit
 | Health | No unexpected reboot or new critical kernel errors; repeat 21 device checks |
 | Planned reboot | Same installed identity, new boot ID, clean critical-error scan, repeat device/USB checks |
 
-The controller has a 45-minute budget from dispatch, including queue and download, with a 50-minute job
-limit and a 15-minute allowance for automatic restoration. Each DUT command also
+Preparation has a 30-minute job limit. Qualification has up to 45 minutes from
+main-job setup, including firmware download, and must finish within 80 minutes of
+dispatch. Fewer than 30 minutes remaining fails before installation. The main job
+has a 70-minute limit, its final report step has a 12-minute limit, and automatic
+restoration is expected within another 15 minutes. These are execution budgets;
+an unavailable runner or blocked queue cannot guarantee a wall-clock completion time.
+Each DUT command also
 has its own timeout and process-group cleanup. Temperatures/frequencies are sampled
 every five seconds. The suite does not alter governors or reload drivers. Storage
 must be verified as UFS; fio only touches its own temporary file. Wi-Fi association,
 Bluetooth pairing, sound output, both physical Ethernet links and external displays
 are outside this suite; their device initialization is checked.
-Queue/setup over 20 minutes fails before selection; starting CPU stress requires
-15 minutes left for all remaining mandatory stages. Reruns use a new dispatch so
+Starting CPU stress requires 15 minutes left for all remaining mandatory stages.
+Reruns use a new dispatch so
 the original run's creation timestamp cannot accidentally extend the budget.
 The memory pass must allocate the full 16 MiB and complete all 18 memtester checks;
 timeout, a partial pass or a reduced test mask cannot pass. fio never uses
@@ -92,9 +106,9 @@ Performance metrics, I2C recovery events, ordinary driver warnings and network
 retransmits/drops remain diagnostics without arbitrary failure thresholds; explicit
 critical kernel faults, data mismatches and incomplete mandatory tests fail.
 
-Before a kernel revision is first tested, build its matching tools **outside a DUT
-lease**, on the Linux runner host. Use an immutable source export so case-folding
-filesystems cannot corrupt the kernel source:
+Provision the runtime and builder images once on the Linux runner host. The
+runtime image contains the pinned workload binaries/libraries; the builder image
+adds the cross compiler. To bootstrap or deliberately update that runtime:
 
 ```sh
 git -C ../flipper-linux-kernel archive --format=tar KERNEL_SHA > kernel.tar
@@ -102,13 +116,18 @@ git -C ../flipper-linux-kernel archive --format=tar KERNEL_SHA > kernel.tar
 sudo python3 nightly/build_tools.py --kernel-revision KERNEL_SHA \
   --kernel-archive kernel.tar --output tools
 sudo docker build -f nightly/Dockerfile -t fo-test:nightly .
+sudo docker build -f nightly/Dockerfile.builder \
+  --build-arg BASE_IMAGE_ID="$(sudo docker image inspect fo-test:nightly --format '{{.Id}}')" \
+  -t fo-test:nightly-builder-v1 .
 ```
 
-The builder records its image digest, Debian snapshot, packages, hashes and exact
-kernel commit. ARM64 tools carry their own loader/libraries; DUT libc is untouched.
-A mismatched tool/kernel revision fails before flashing. Currently `fo-test:nightly`
-is provisioned locally on `fone-test-runner`; refreshing it for a new kernel remains
-an explicit operator step before enabling a recurring run.
+Each workflow run now fetches an immutable Git export of the selected kernel and
+rebuilds the selftests automatically, before taking the real lease. No host Docker
+access or package installation is needed inside the job. Its artifact carries the
+selection, runtime provenance, compiler/package versions and SHA-256 inventory;
+the main job uses the artifact ID from this exact attempt, never selects dev again,
+and checks the tool/kernel identity before flashing. ARM64 tools carry their own
+loader/libraries; DUT libc is untouched. See [tool preparation](nightly/TOOLS.md).
 
 The `nightly-linux-RUN_ID` artifact is retained for 14 days and contains selection provenance, installation
 reports, native pytest results, phase JUnit/JSON, three device inventories, iperf JSON, sanitized lab events

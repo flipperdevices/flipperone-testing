@@ -292,16 +292,77 @@ def write_json(path, data):
     temporary.replace(path)
 
 
+def load_selection(directory, *, now=None, max_age_hours=MAX_AGE_HOURS):
+    """Consume this run's prepared selection without querying for a newer build."""
+    documents = []
+    for name in ("candidate.json", "provenance.json"):
+        path = Path(directory) / name
+        require(not path.is_symlink() and path.is_file()
+                and path.stat().st_size <= MAX_METADATA_BYTES, f"Invalid prepared {name}")
+        documents.append(json.loads(path.read_text()))
+    candidate, provenance = documents
+    require(provenance.get("schema") == 1, "Unsupported prepared selection schema")
+    build, bundle, archive = (provenance[key] for key in ("build", "bundle", "archive"))
+    require(build["builderid"] == 14 and build["complete"] is True and build["results"] == 0,
+            "Prepared build is not a successful update bundle")
+    require(type(build["number"]) is int and bundle["channel"] == "nightly"
+            and bundle["build"]["builder"] == "update-bundle"
+            and bundle["build"]["number"] == build["number"],
+            "Prepared bundle identity mismatch")
+    now = time.time() if now is None else now
+    age = now - build["complete_at"]
+    require(-300 <= age <= max_age_hours * 3600, "Prepared bundle is stale")
+    require(provenance["pins"] == {key: {"ref": value} for key, value in PIN_POLICY.items()},
+            "Prepared pin policy mismatch")
+    sources = source_map(provenance["sourcestamps"])
+    require({key: source["branch"] for key, source in sources.items()}
+            == {**PIN_POLICY, "update-bundles": "nightly"}, "Prepared source branch mismatch")
+    kernel, rootfs = provenance["kernel"], provenance["rootfs"]
+    matching_sources(kernel["sourcestamps"], sources, ["linux-mainline", "buildscripts"])
+    matching_sources(rootfs["sourcestamps"], sources,
+                     ["linux-mainline", "buildscripts", "tests", "linux-bsp", "btrfs-tools", "flipctl"])
+    require(bundle["definition"]["branch"] == "nightly"
+            and bundle["definition"]["revision"] == sources["update-bundles"]["revision"],
+            "Prepared bundle definition mismatch")
+    require(kernel["revision"] == sources["linux-mainline"]["revision"]
+            and kernel["buildscripts_revision"] == sources["buildscripts"]["revision"],
+            "Prepared kernel revision mismatch")
+    release, _ = kernel_release([kernel["package"]], kernel["revision"])
+    require(release == kernel["release"] and rootfs["profile"] == "Desktop"
+            and rootfs["build_id"] == str(rootfs["build"]["number"]),
+            "Prepared kernel/rootfs identity mismatch")
+    require(re.fullmatch(r"https://update\.flipper\.net\.flipp\.dev/bundles/nightly/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.tar\.zst",
+                         archive["url"])
+            and archive["url"].rsplit("/", 1)[1] == bundle["archive"]
+            and archive["filename"] == "bundle.tar.zst", "Invalid prepared archive URL/name")
+    require(type(archive["size_bytes"]) is int and 0 < archive["size_bytes"] <= MAX_ARTIFACT_BYTES
+            and SHA256.fullmatch(archive["sha256"]), "Invalid prepared archive size/SHA-256")
+    expected = {"schema": 1, "hardware": "flipper-one", "linux": {
+        "format": "bundle-tar-zst", "sha256": archive["sha256"], "data_policy": "reset",
+        "expect": {"BUILD_ID": rootfs["build_id"], "kernel": release, "profile": "Desktop"},
+    }}
+    require(candidate == expected, "Prepared candidate does not match its provenance")
+    # A different job's download flag is never evidence of a local archive.
+    archive["verified_local"] = False
+    return candidate, provenance
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--build-number", type=int)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--build-number", type=int)
+    selection.add_argument("--from-selection", type=Path,
+                           help="Use candidate/provenance from the preparation job; never reselect latest")
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--max-age-hours", type=float, default=MAX_AGE_HOURS, help="Maximum bundle age; default: 48 hours")
     args = parser.parse_args(argv)
     try:
         require(0 < args.max_age_hours <= 168, "Maximum age must be between 0 and 168 hours")
-        candidate, provenance = resolve(Client(), args.build_number, max_age_hours=args.max_age_hours)
+        if args.from_selection:
+            candidate, provenance = load_selection(args.from_selection, max_age_hours=args.max_age_hours)
+        else:
+            candidate, provenance = resolve(Client(), args.build_number, max_age_hours=args.max_age_hours)
         args.output.mkdir(parents=True, exist_ok=True)
         write_json(args.output / "candidate.json", candidate)
         write_json(args.output / "provenance.json", provenance)

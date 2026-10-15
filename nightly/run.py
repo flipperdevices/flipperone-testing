@@ -441,7 +441,14 @@ class Suite:
         for name in ('initial.json', 'prepared.json'):
             path = self.output / name
             if path.exists():
-                write_json(path, redact(read_json(path)))
+                try:
+                    write_json(path, redact(read_json(path)))
+                except (OSError, ValueError):
+                    # Interrupted fo prepare can leave partial JSON. Do not
+                    # retain an unsanitizable fragment or lose console evidence.
+                    path.unlink(missing_ok=True)
+                    self.results.append({'name': 'preparation-evidence', 'status': 'failed',
+                                         'seconds': 0, 'error': f'Incomplete preparation evidence: {name}'})
         destination = self.output / 'dut-evidence.tar.gz'
         partial = self.output / 'dut-evidence.tar.gz.partial'
         try:

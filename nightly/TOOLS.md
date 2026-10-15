@@ -1,6 +1,34 @@
 # Tools prepared before the DUT lease
 
-Run the builder on the Linux VM with Docker, outside the measurement window:
+The nightly workflow automatically rebuilds the four selftests from its selected
+kernel commit in a local preparation job. This job uses a fake lab place because
+`fone-lab` requires a place for every job; it has no DUT USB access. The main job
+receives the exact selection and tool archive from the same workflow attempt.
+
+Provision the builder image once on the Linux runner host, after `fo-test:nightly`
+has its pinned runtime tool bundle:
+
+```sh
+sudo docker build -f nightly/Dockerfile.builder \
+  --build-arg BASE_IMAGE_ID="$(sudo docker image inspect fo-test:nightly --format '{{.Id}}')" \
+  -t fo-test:nightly-builder-v1 .
+```
+
+Inside this image the runner's unprivileged user can build without Docker or apt:
+
+```sh
+python3 nightly/build_tools.py --in-job --kernel-revision KERNEL_SHA \
+  --runtime-bundle /opt/nightly-tools --output "$RUNNER_TEMP/nightly-tools" --timeout 1500
+```
+
+The workload runtime is checksum-verified and reused; old selftests are replaced.
+Kernel sources and exported headers are rebuilt in a temporary Linux directory.
+The source commit, archive hash, builder script, compiler and runtime provenance
+are recorded in the resulting manifest. This automatic path does not update
+stress-ng, memtester, fio, iperf3 or their libraries.
+
+To bootstrap or update those runtime packages, use the host builder on the Linux
+VM with Docker, outside the measurement window:
 
 ```sh
 python3 nightly/build_tools.py \
@@ -42,8 +70,9 @@ VM verification for 45 s with two workers sharing 512 MiB, followed by a full
 16 MiB memtester pass within the same 60 s budget; one complete 128 MiB fio CRC32C
 write/read cycle capped at 60 s; and iperf3 for 60 s in each direction. A smaller
 memory allocation is deliberate coverage, not a claim to test all RAM. A partial
-memtester pass or fio verification never passes. Rebuild the kernel-matched tools
-for each new kernel revision; this refresh is still a manual operator step.
+memtester pass or fio verification never passes. The workflow rebuilds the
+kernel-matched selftests for each run; runtime package updates remain deliberate
+operator changes to the versioned builder image.
 
 Copy the complete bundle to an executable filesystem on the DUT. Verify it there
 with `sha256sum -c SHA256SUMS`, and invoke runtime tools through `bin/`, preserving

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -16,11 +17,13 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
-from .sanitize import Sanitizer, safe_attachment_path
+from .sanitize import Sanitizer, parse_json, read_file, safe_attachment_path
 
 MAX_FILES = 4096
 MAX_BYTES = 96 * 1024 * 1024
 IDENTITY = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
+CONTEXT_BYTES = 64 * 1024
+OUTCOMES = {'success', 'passed', 'failure', 'failed', 'cancelled', 'skipped', 'timed_out', 'not-run'}
 
 
 def read_json(path):
@@ -79,6 +82,66 @@ def infrastructure_result(suite, reason, started, stopped, run_url):
     if run_url:
         record['links'] = [{'name': 'Workflow run', 'url': run_url, 'type': 'link'}]
     return record
+
+
+def failure_context(results, sanitizer):
+    """Only bounded, locally authored status metadata may explain early failures."""
+    context, errors = {}, []
+    for name in ('workflow-status.json', 'run-origin.json'):
+        path = results / name
+        if not path.exists() and not path.is_symlink():
+            continue
+        try:
+            value = parse_json(read_file(path, root=results, limit=CONTEXT_BYTES))
+            if not isinstance(value, dict):
+                raise ValueError('Status must be an object')
+            sanitizer.discover(value)
+            context[name] = sanitizer.clean_json(value)
+        except (OSError, ValueError):
+            errors.append(f'{name} could not be read as bounded safe status metadata.')
+    workflow = context.get('workflow-status.json', {})
+    outcomes = []
+    if isinstance(workflow.get('status'), str) and workflow['status'] in OUTCOMES:
+        outcomes.append('source=' + workflow['status'])
+    steps = workflow.get('steps', {})
+    if isinstance(steps, dict):
+        outcomes.extend(f'{name}={value}' for name, value in sorted(steps.items())
+                        if re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', name) and isinstance(value, str) and value in OUTCOMES)
+    upstream = workflow.get('upstream_preparation', workflow.get('preparation'))
+    if isinstance(upstream, dict):
+        upstream = upstream.get('result', upstream.get('status'))
+    if isinstance(upstream, str) and upstream in OUTCOMES:
+        outcomes.append('upstream preparation=' + upstream)
+    if outcomes:
+        errors.append('Workflow outcomes: ' + '; '.join(outcomes) + '.')
+    return context, errors
+
+
+def context_boundaries(context, now):
+    def timestamp(value):
+        try:
+            if isinstance(value, str):
+                parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                if parsed.tzinfo is None or parsed.utcoffset() is None:
+                    return None
+                value = parsed.timestamp() * 1000
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                value = value * 1000 if value < 100_000_000_000 else value
+            else:
+                return None
+            return int(value) if math.isfinite(value) and 0 < value <= now + 60_000 else None
+        except (ValueError, OverflowError, OSError):
+            return None
+    origin, workflow = context.get('run-origin.json', {}), context.get('workflow-status.json', {})
+    upstream = workflow.get('upstream_preparation', {})
+    upstream = upstream if isinstance(upstream, dict) else {}
+    starts = [timestamp(v) for v in (origin.get('created_at'), origin.get('qualification_started_at'),
+                                    workflow.get('started_at'), upstream.get('started_at'))]
+    stops = [timestamp(v) for v in (workflow.get('finished_at'), upstream.get('finished_at'))]
+    starts, stops = [v for v in starts if v is not None], [v for v in stops if v is not None]
+    started = min(starts) if starts else now
+    stopped = max(stops) if stops and max(stops) >= started else now
+    return started, max(started, stopped), bool(starts)
 
 
 def finish(results, output, *, suite, source_status='success', run_id='local',
@@ -171,8 +234,21 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                 reasons.append('Pytest failed without a corresponding failed/broken result.')
         if source_status not in ('success', 'passed') and not any(r.get('status') in ('failed', 'broken') for r in records):
             reasons.append('The source job did not succeed; inspect its preparation and execution steps.')
+        context = {}
+        timing_source = 'pytest-session' if stamps else 'report-generation-fallback'
         if reasons:
+            context, context_reasons = failure_context(results, sanitizer)
+            reasons.extend(context_reasons)
+            if not stamps:
+                started, stopped, has_origin = context_boundaries(context, now)
+                if has_origin:
+                    timing_source = 'workflow-status-metadata'
             record = infrastructure_result(suite, '\n'.join(reasons), started, stopped, run_url)
+            if context:
+                source = str(uuid.uuid4()) + '-attachment.json'
+                write_json(native / source, context)
+                record['attachments'] = [{'name': 'Workflow execution context', 'source': source,
+                                          'type': 'application/json'}]
             write_json(native / (record['uuid'] + '-result.json'), record)
             records.append(record)
         # Native metric scopes must be declared by the producing pytest session.
@@ -183,7 +259,8 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
         audit = {'schema': 1, 'source': 'native-pytest', 'suite': suite,
                  'profile_id': next(iter(profiles)) if len(profiles) == 1 else 'multiple',
                  'profile_ids': sorted(profiles), 'report_name': f'Flipper One · {suite} · run {run_id}',
-                 'run': {'id': run_id, 'url': run_url, 'started_at': started, 'finished_at': stopped},
+                 'run': {'id': run_id, 'url': run_url, 'started_at': started, 'finished_at': stopped,
+                         'timing_source': timing_source},
                  'source_status': source_status, 'source_jobs': source_jobs,
                  'expected_results': len(records),
                  'sessions': metadata, 'counts': dict(Counter(r.get('status', 'unknown') for r in records)),

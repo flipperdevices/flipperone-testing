@@ -32,76 +32,228 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  linux-nightly:
+  prepare:
+    # Build tools before taking a real lease. The fake place has no USB devices.
     runs-on: [fone-lab]
-    # Peak-smoke controller has 45 minutes; restoration runs after this job.
-    timeout-minutes: 50
+    timeout-minutes: 30
+    outputs:
+      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
+    container:
+      image: fo-test:nightly-builder-v1
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: fake
+        FO_UARTS: probe-cli
+    steps:
+      - uses: actions/checkout@v7
+      - name: Confirm preparation has only a fake lease
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          output = Path(os.environ['RUNNER_TEMP'], 'nightly-prepared')
+          output.mkdir(parents=True, exist_ok=True)
+          (output / 'preparation-started').write_text(datetime.now(timezone.utc).isoformat())
+          lease = json.loads(Path(os.environ['FO_LEASE']).read_text())
+          duts = lease.get('duts', [])
+          assert len(duts) == 1 and all(d.get('kind') == 'fake' and not d.get('usb') for d in duts), 'Preparation requires one fake place without USB'
+          PY
+      - name: Select the successful dev build once, without downloading firmware
+        id: resolve
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -- --output "$RUNNER_TEMP/nightly-prepared"
+          if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
+          timeout 180 python3 nightly/resolve.py "$@"
+      - name: Build the selected kernel selftests and verified workload bundle
+        id: tools
+        run: |
+          kernel=$(python3 -c 'import json,os,pathlib; print(json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"nightly-prepared/provenance.json").read_text())["kernel"]["revision"])')
+          python3 nightly/build_tools.py --in-job --kernel-revision "$kernel" \
+            --runtime-bundle /opt/nightly-tools --output "$RUNNER_TEMP/nightly-tools" --timeout 1500
+          tar -C "$RUNNER_TEMP/nightly-tools" -czf "$RUNNER_TEMP/nightly-prepared/tools.tar.gz" .
+      - name: Record preparation outcome
+        if: always()
+        env:
+          PREPARATION_STATUS: ${{ job.status }}
+          RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
+          TOOLS_OUTCOME: ${{ steps.tools.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          e = os.environ
+          output = Path(e['RUNNER_TEMP'], 'nightly-prepared')
+          output.mkdir(parents=True, exist_ok=True)
+          started = output / 'preparation-started'
+          (output / 'preparation-status.json').write_text(json.dumps({
+              'status': e['PREPARATION_STATUS'], 'run_id': e['GITHUB_RUN_ID'],
+              'run_attempt': e['GITHUB_RUN_ATTEMPT'], 'commit': e['GITHUB_SHA'],
+              'started_at': started.read_text() if started.is_file() else None,
+              'finished_at': datetime.now(timezone.utc).isoformat(),
+              'steps': {'resolve': e['RESOLVE_OUTCOME'], 'tools': e['TOOLS_OUTCOME']},
+              'firmware_downloaded': False, 'real_dut_leased': False,
+          }, indent=2) + '\n')
+          PY
+      - name: Preserve the pinned selection and executable tool archive
+        id: artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-prepared-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nightly-prepared/
+          retention-days: 14
+          if-no-files-found: error
+
+  linux-nightly:
+    needs: prepare
+    # A preparation failure still produces a report, without requesting a real DUT.
+    if: ${{ always() && !cancelled() }}
+    runs-on: [fone-lab]
+    # The controller keeps a 45-minute main window and global dispatch deadline;
+    # this job also reserves time for evidence and the final report.
+    timeout-minutes: 70
     outputs:
       report_url: ${{ steps.allure.outputs.report_url }}
     container:
       image: fo-test:nightly
       env:
         FO_DUTS: '1'
-        FO_TAGS: real
-        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
-        FO_USB: dut
+        FO_TAGS: ${{ needs.prepare.result == 'success' && 'real' || 'fake' }}
+        FO_UARTS: ${{ needs.prepare.result == 'success' && 'cpu-console,mcu-cli,mcu-log,probe-cli' || 'probe-cli' }}
+        # Empty USB on the fake path is safe: kind=fake has no USB resources.
+        # The real path always explicitly requests only the DUT USB connector.
+        FO_USB: ${{ needs.prepare.result == 'success' && 'dut' || '' }}
         FO_SUITE: nightly-linux
-        FO_STATE: linux
+        FO_STATE: ${{ needs.prepare.result == 'success' && 'linux' || '' }}
     steps:
       - uses: actions/checkout@v7
+      - name: Retrieve the exact preparation artifact from this attempt
+        id: selection
+        if: ${{ needs.prepare.outputs.artifact_id != '' }}
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/nightly-selection
+          merge-multiple: true
+      - name: Stop qualification when preparation failed
+        if: ${{ always() && needs.prepare.result != 'success' }}
+        env:
+          PREPARATION_STATUS: ${{ needs.prepare.result }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          lease = json.loads(Path(os.environ['FO_LEASE']).read_text())
+          duts = lease.get('duts', [])
+          assert len(duts) == 1 and all(d.get('kind') == 'fake' and not d.get('usb') for d in duts), 'Failure reporting requires one fake place without USB'
+          output = Path('test-results')
+          output.mkdir(exist_ok=True)
+          (output / 'preparation-failure.json').write_text(json.dumps({
+              'status': os.environ['PREPARATION_STATUS'],
+              'qualification': 'not-run', 'real_dut_leased': False,
+              'reason': 'Candidate selection or matching tool preparation did not succeed.',
+          }, indent=2) + '\n')
+          raise SystemExit('Preparation failed; qualification was not started')
+          PY
       - uses: ./.github/actions/setup-tests
-      - name: Include queue time in the overall deadline
+      - name: Set the main window within the dispatch deadline
         id: origin
         env:
           API_TOKEN: ${{ github.token }}
         run: python3 nightly/workflow_start.py
-      - name: Resolve and verify the successful dev bundle
-        id: resolve
-        env:
-          BUILD_NUMBER: ${{ inputs.build_number }}
+      - name: Unpack the selected executable tool bundle
+        id: tools
         run: |
-          set -- --output "$RUNNER_TEMP/nightly-candidate" --download
-          if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
-          timeout 900 python3 nightly/resolve.py "$@"
+          python3 - <<'PY'
+          import json, os, tarfile
+          from pathlib import Path, PurePosixPath
+          root = Path(os.environ['RUNNER_TEMP'])
+          prepared = json.loads((root / 'nightly-selection/preparation-status.json').read_text())
+          assert prepared['status'] == 'success', 'Preparation did not succeed'
+          for key, variable in (('run_id', 'GITHUB_RUN_ID'), ('run_attempt', 'GITHUB_RUN_ATTEMPT'), ('commit', 'GITHUB_SHA')):
+              assert prepared[key] == os.environ[variable], 'Preparation belongs to a different run, attempt or commit; dispatch a new run'
+          output = root / 'nightly-tools'
+          output.mkdir()
+          with tarfile.open(root / 'nightly-selection/tools.tar.gz', 'r:gz') as archive:
+              members = archive.getmembers()
+              assert len(members) <= 10000 and sum(m.size for m in members) <= 2 * 1024**3, 'Tool archive exceeds limits'
+              names = set()
+              for member in members:
+                  path = PurePosixPath(member.name)
+                  assert not path.is_absolute() and '..' not in path.parts and '\\' not in member.name, 'Unsafe tool path'
+                  assert member.isfile() or member.isdir(), 'Tool archive must contain only files and directories'
+                  assert str(path) not in names, 'Duplicate tool archive entry'
+                  names.add(str(path))
+              archive.extractall(output, filter='data')
+          PY
+      - name: Download and verify only the previously selected firmware
+        id: download
+        run: |
+          timeout 900 python3 nightly/resolve.py \
+            --from-selection "$RUNNER_TEMP/nightly-selection" \
+            --download --output "$RUNNER_TEMP/nightly-candidate"
       - name: Install and qualify Linux in one lease
         id: qualify
         run: |
           python3 nightly/run.py --no-html \
             --candidate-dir "$RUNNER_TEMP/nightly-candidate" \
-            --started-at "$(cat "$RUNNER_TEMP/nightly-started")"
+            --tools-dir "$RUNNER_TEMP/nightly-tools" \
+            --started-at "$(cat "$RUNNER_TEMP/nightly-started")" \
+            --timeout-seconds "$(cat "$RUNNER_TEMP/nightly-timeout")"
       - name: Preserve selection metadata on early failure
         if: always()
         run: |
           mkdir -p test-results
-          for name in candidate.json provenance.json; do
-            if [ -f "$RUNNER_TEMP/nightly-candidate/$name" ]; then
-              cp "$RUNNER_TEMP/nightly-candidate/$name" test-results/
-            fi
+          for name in candidate.json provenance.json preparation-status.json; do
+            for directory in nightly-selection nightly-candidate; do
+              if [ -f "$RUNNER_TEMP/$directory/$name" ]; then
+                cp "$RUNNER_TEMP/$directory/$name" test-results/
+              fi
+            done
           done
       - name: Record workflow status
         if: always()
         env:
           ORIGIN_OUTCOME: ${{ steps.origin.outcome }}
-          RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
+          PREPARATION_OUTCOME: ${{ needs.prepare.result }}
+          SELECTION_OUTCOME: ${{ steps.selection.outcome }}
+          TOOLS_OUTCOME: ${{ steps.tools.outcome }}
+          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
           QUALIFY_OUTCOME: ${{ steps.qualify.outcome }}
           WORKFLOW_STATUS: ${{ job.status }}
         run: |
           mkdir -p test-results
           python3 - <<'PYTHON'
           import json, os
+          from datetime import datetime, timezone
           from pathlib import Path
           e = os.environ
+          prepared = Path('test-results/preparation-status.json')
+          upstream = json.loads(prepared.read_text()) if prepared.is_file() else {}
           Path('test-results/workflow-status.json').write_text(json.dumps({
               'status': e['WORKFLOW_STATUS'],
               'run_id': e['GITHUB_RUN_ID'], 'run_attempt': e['GITHUB_RUN_ATTEMPT'],
               'url': f"{e['GITHUB_SERVER_URL']}/{e['GITHUB_REPOSITORY']}/actions/runs/{e['GITHUB_RUN_ID']}",
               'commit': e['GITHUB_SHA'],
-              'steps': {k: e[k.upper() + '_OUTCOME'] for k in ('origin', 'resolve', 'qualify')},
+              'started_at': upstream.get('started_at'),
+              'finished_at': datetime.now(timezone.utc).isoformat(),
+              'upstream_preparation': {
+                  'status': e['PREPARATION_OUTCOME'],
+                  'started_at': upstream.get('started_at'),
+                  'finished_at': upstream.get('finished_at'),
+              },
+              'steps': {k: e[k.upper() + '_OUTCOME'] for k in
+                        ('preparation', 'selection', 'origin', 'tools', 'download', 'qualify')},
           }, indent=2) + '\n')
           PYTHON
       - name: Save results and diagnostics
         id: artifact
         if: always()
+        timeout-minutes: 5
         uses: actions/upload-artifact@v7
         with:
           name: nightly-linux-${{ github.run_id }}
@@ -111,6 +263,7 @@ jobs:
       - name: Finish Allure report
         id: allure
         if: always()
+        timeout-minutes: 12
         uses: ./.github/actions/allure-report
         with:
           suite: nightly-linux
