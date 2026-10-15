@@ -377,21 +377,28 @@ class Suite:
                     self.results.append({'name': 'evidence', 'status': 'failed', 'seconds': 0,
                                          'error': str(error)})
         log_dir = os.getenv('FO_LOG_DIR')
-        if log_dir and Path(log_dir).is_dir():
-            try:
-                lease = read_json(os.environ.get('FO_LEASE', '/run/fo/lease.json'))
-                secrets = [dut.get('network', {}).get('password') for dut in lease.get('duts', [])]
-                self.secrets = list(set(self.secrets + [s for s in secrets if s]))
-                exported = export_probe_events(log_dir, self.output / 'debug-probe-events', self.secrets)
-                write_json(self.output / 'probe-evidence.json', {
-                    **exported, 'raw_captures_retained_on_lab_host': True,
-                    'note': 'Raw UART streams and serial.jsonl are never exported; they can contain console credentials.'})
-                if exported.get('faults'):
-                    self.results.append({'name': 'console-faults', 'status': 'failed', 'seconds': 0,
-                                         'error': f'{len(exported["faults"])} console fault events during this lease; see probe-evidence.json'})
-            except (OSError, ValueError) as error:
-                self.results.append({'name': 'probe-evidence', 'status': 'failed', 'seconds': 0,
-                                     'error': str(error)})
+        try:
+            if not log_dir:
+                raise Failure('FO_LOG_DIR is required to verify console fault coverage')
+            lease = read_json(os.environ.get('FO_LEASE', '/run/fo/lease.json'))
+            if not isinstance(lease, dict) or not isinstance(lease.get('duts'), list):
+                raise Failure('Invalid lease contract for console fault coverage')
+            for dut in lease['duts']:
+                network = dut.get('network') if isinstance(dut, dict) else None
+                password = network.get('password') if isinstance(network, dict) else None
+                if isinstance(password, str) and password and password not in self.secrets:
+                    self.secrets.append(password)
+            exported = export_probe_events(log_dir, self.output / 'debug-probe-events',
+                                           self.secrets, lease=lease)
+            write_json(self.output / 'probe-evidence.json', {
+                **exported, 'raw_captures_retained_on_lab_host': True,
+                'note': 'Raw UART streams and serial.jsonl are never exported; they can contain console credentials.'})
+            if exported.get('faults'):
+                self.results.append({'name': 'console-faults', 'status': 'failed', 'seconds': 0,
+                                     'error': f'{len(exported["faults"])} console fault events during this lease; see probe-evidence.json'})
+        except (OSError, ValueError, Failure) as error:
+            self.results.append({'name': 'probe-evidence', 'status': 'failed', 'seconds': 0,
+                                 'error': str(error)})
         self.known_hosts.unlink(missing_ok=True)
         self.save_summary()
         # SSH banners and exception context may repeat a console password.

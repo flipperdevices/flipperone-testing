@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from datetime import datetime
 from pathlib import Path
 import re
 import shutil
@@ -100,16 +101,48 @@ def files_without_symlinks(root):
             yield Path(current) / name
 
 
-def export_probe_events(source, destination, secrets=()):
+def lease_identity(lease):
+    if not isinstance(lease, dict) or not isinstance(lease.get("lease"), str) or not lease["lease"]:
+        raise EvidenceError("Probe evidence requires an identified lease")
+    duts = lease.get("duts")
+    if not isinstance(duts, list) or not duts:
+        raise EvidenceError("Probe evidence requires leased DUTs")
+    places, names = [], set()
+    for dut in duts:
+        if not isinstance(dut, dict) or dut.get("kind") != "probe":
+            raise EvidenceError("Probe evidence requires real probe DUTs")
+        place, name = dut.get("place"), dut.get("name")
+        if (not isinstance(place, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", place)
+                or not isinstance(name, str) or not name or name in names or place in places):
+            raise EvidenceError("Invalid or duplicate leased DUT identity")
+        places.append(place)
+        names.add(name)
+    return lease["lease"], places
+
+
+def event_time(value):
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError()
+        return parsed
+    except (AttributeError, TypeError, ValueError):
+        raise EvidenceError("Probe metadata requires timezone-aware timestamps") from None
+
+
+def export_probe_events(source, destination, secrets=(), *, lease=None):
     """Atomically publish only sanitized per-DUT session.json and events.jsonl.
 
     Destination must be absent or empty. The returned manifest contains relative
     exported paths, an omitted_file_count, and sanitized fault event records
     carrying source_file. Raw captures and rotations are deliberately omitted.
-    Invalid selected metadata aborts the entire export.
+    Every DUT in the required lease contract must have matching job metadata and
+    an event stream beginning at session-start. Missing or invalid evidence
+    aborts the entire export; absence can never mean an absence of faults.
     """
     source, destination = Path(source), Path(destination)
     secrets = (secrets,) if isinstance(secrets, str) else tuple(secrets)
+    lease_id, places = lease_identity(lease)
     if source.is_symlink() or not source.is_dir():
         raise EvidenceError("Probe source must be a real directory")
     if destination.is_symlink() or (destination.exists()
@@ -119,16 +152,19 @@ def export_probe_events(source, destination, secrets=()):
         raise EvidenceError("Probe destination must be outside the source")
     all_files = list(files_without_symlinks(source))
     selected = []
-    for dut in sorted(source.iterdir()):
+    for place in places:
+        dut = source / place
         if dut.is_symlink() or not dut.is_dir():
-            continue
+            raise EvidenceError(f"Missing real probe evidence directory for {place}")
         for name in ("session.json", "events.jsonl"):
             path = dut / name
-            if not path.is_symlink() and path.is_file():
-                selected.append(path)
+            if path.is_symlink() or not path.is_file():
+                raise EvidenceError(f"Missing real probe metadata: {place}/{name}")
+            selected.append(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=".probe-evidence-", dir=destination.parent))
-    exported, faults = [], []
+    exported, faults, sessions = [], [], {}
+    started = {}
     try:
         for path in selected:
             relative = path.relative_to(source)
@@ -141,19 +177,38 @@ def export_probe_events(source, destination, secrets=()):
                 raise EvidenceError(f"Cannot read probe metadata: {relative}") from None
             target = temporary / relative
             target.parent.mkdir(exist_ok=True)
+            place = relative.parts[0]
             if path.name == "session.json":
-                value = scrub_json(parse_object(raw, str(relative)), secrets)
-                rendered = json.dumps(value, indent=2) + "\n"
+                value = parse_object(raw, str(relative))
+                if (value.get("lease") != lease_id or value.get("place") != place
+                        or value.get("phase") != "job" or not isinstance(value.get("id"), str)
+                        or not value["id"]):
+                    raise EvidenceError(f"Probe session does not match leased DUT: {place}")
+                sessions[place] = value["id"]
+                started[place] = event_time(value.get("started"))
+                rendered = json.dumps(scrub_json(value, secrets), indent=2) + "\n"
             else:
                 records = []
                 for number, line in enumerate(raw.splitlines(), 1):
                     if not line.strip():
                         continue
                     value = parse_object(line, f"{relative}, line {number}")
+                    if not isinstance(value.get("event"), str) or not value["event"]:
+                        raise EvidenceError(f"Missing event type in {relative}, line {number}")
+                    if not records and (value["event"] != "session-start" or value.get("phase") != "job"):
+                        raise EvidenceError(f"Probe event history lacks session-start: {place}")
+                    if records and value["event"] == "session-start":
+                        raise EvidenceError(f"Probe event history contains another session: {place}")
+                    if (event_time(value.get("at")) < started[place]
+                            or ("lease" in value and value["lease"] != lease_id)
+                            or ("session" in value and value["session"] != sessions[place])):
+                        raise EvidenceError(f"Probe event does not match leased session: {place}, line {number}")
                     sanitized = scrub_json(value, secrets)
                     if value.get("event") == "fault":
                         faults.append({**sanitized, "source_file": relative.as_posix()})
                     records.append(json.dumps(sanitized))
+                if not records:
+                    raise EvidenceError(f"Probe event history is empty: {place}")
                 rendered = "\n".join(records) + ("\n" if records else "")
             target.write_text(rendered, encoding="utf-8")
             exported.append(relative.as_posix())
@@ -161,4 +216,5 @@ def export_probe_events(source, destination, secrets=()):
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
-    return {"files": exported, "omitted_file_count": len(all_files) - len(selected), "faults": faults}
+    return {"files": exported, "omitted_file_count": len(all_files) - len(selected), "faults": faults,
+            "lease": lease_id, "sessions": sessions}

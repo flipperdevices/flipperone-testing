@@ -12,6 +12,22 @@ SPEC.loader.exec_module(evidence)
 
 
 class EvidenceExport(unittest.TestCase):
+    def setUp(self):
+        self.lease = {"lease": "lease-123", "duts": [
+            {"name": "dut0", "place": "fone01", "kind": "probe"}]}
+        self.session = {"id": "session-123", "place": "fone01", "phase": "job", "lease": "lease-123",
+                        "started": "2026-10-15T11:07:46.946+00:00", "ended": None}
+        self.start = {"event": "session-start", "phase": "job", "at": self.session["started"]}
+
+    def metadata(self, dut, events=(), **session_fields):
+        dut.mkdir(parents=True, exist_ok=True)
+        (dut / "session.json").write_text(json.dumps({**self.session, **session_fields}))
+        rows = [self.start, *({"at": self.session["started"], **event} for event in events)]
+        (dut / "events.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+
+    def export(self, source, destination, secrets=()):
+        return evidence.export_probe_events(source, destination, secrets, lease=self.lease)
+
     def test_scrub_json_preserves_keys_even_when_password_is_user(self):
         source = {"username": "user", "user_count": 2, "nested": [{"password": "anything",
                   "description": "logged in as user"}], "ok": True}
@@ -33,23 +49,21 @@ class EvidenceExport(unittest.TestCase):
             root = Path(directory)
             source, destination = root / "source", root / "export"
             dut = source / "fone01"
-            dut.mkdir(parents=True)
             secret = "multiline\npassword"
-            (dut / "session.json").write_text(json.dumps({
-                "lease": "lease-123", "nested": [{"PASSWORD": "hidden-key-value", "api_token": "t",
+            self.metadata(dut, [{"event": "prepared", "value": secret}, {"event": "ok", "count": 2}],
+                nested=[{"PASSWORD": "hidden-key-value", "api_token": "t",
                     "secret_info": {"value": "x"}, "message": "uses " + secret}],
-                "notice": "Default credentials: user / not-supplied-secret"}))
-            (dut / "events.jsonl").write_text(json.dumps({"event": "prepared", "value": secret}) + "\n"
-                                               + json.dumps({"event": "ok", "count": 2}) + "\n")
+                notice="Default credentials: user / not-supplied-secret")
             omitted = ["cpu-console.tx.bin", "cpu-console.tx.bin.1", "cpu-console.rx.bin",
                        "mcu-cli.tx.bin", "serial.jsonl", "serial.jsonl.1", "events.jsonl.1", "unknown.json"]
             for name in omitted:
                 (dut / name).write_text("RAW-SECRET")
             (dut / "nested").mkdir()
             (dut / "nested" / "session.json").write_text("RAW-SECRET")
-            manifest = evidence.export_probe_events(source, destination, (secret,))
+            manifest = self.export(source, destination, (secret,))
             self.assertEqual(manifest, {"files": ["fone01/session.json", "fone01/events.jsonl"],
-                                        "omitted_file_count": len(omitted) + 1, "faults": []})
+                                        "omitted_file_count": len(omitted) + 1, "faults": [],
+                                        "lease": "lease-123", "sessions": {"fone01": "session-123"}})
             self.assertEqual(sorted(p.relative_to(destination).as_posix()
                                     for p in destination.rglob("*") if p.is_file()), sorted(manifest["files"]))
             rendered = "\n".join(path.read_text() for path in destination.rglob("*") if path.is_file())
@@ -60,21 +74,27 @@ class EvidenceExport(unittest.TestCase):
             self.assertEqual(session["nested"][0]["api_token"], "[redacted]")
             self.assertEqual(session["nested"][0]["secret_info"], "[redacted]")
             self.assertEqual(session["lease"], "lease-123")
-            self.assertEqual(json.loads((destination / "fone01/events.jsonl").read_text().splitlines()[1])["count"], 2)
+            self.assertEqual(json.loads((destination / "fone01/events.jsonl").read_text().splitlines()[2])["count"], 2)
 
     def test_symlinks_are_not_exported_or_followed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, destination = root / "source", root / "export"
             dut, external = source / "fone01", root / "outside"
-            dut.mkdir(parents=True)
+            self.metadata(dut)
             external.mkdir()
             (external / "session.json").write_text('{"password":"raw"}')
+            (dut / "session.json").unlink()
             (dut / "session.json").symlink_to(external / "session.json")
             (source / "linked-dut").symlink_to(external, target_is_directory=True)
-            manifest = evidence.export_probe_events(source, destination)
-            self.assertEqual(manifest, {"files": [], "omitted_file_count": 2, "faults": []})
-            self.assertEqual(list(destination.iterdir()), [])
+            with self.assertRaises(evidence.EvidenceError):
+                self.export(source, destination)
+            self.assertFalse(destination.exists())
+            (dut / "session.json").unlink()
+            self.metadata(dut)
+            manifest = self.export(source, destination)
+            self.assertEqual(manifest["omitted_file_count"], 1)
+            self.assertFalse((destination / "linked-dut").exists())
 
     def test_invalid_metadata_fails_closed_without_raw_error_or_partial_export(self):
         for malformed in ('{"value":"SENSITIVE', '{"token":"one","token":"two"}',
@@ -83,11 +103,10 @@ class EvidenceExport(unittest.TestCase):
                 root = Path(directory)
                 source, destination = root / "source", root / "export"
                 dut = source / "fone01"
-                dut.mkdir(parents=True)
-                (dut / "session.json").write_text('{"lease":"valid"}')
+                self.metadata(dut)
                 (dut / "events.jsonl").write_text(malformed)
                 with self.assertRaises(evidence.EvidenceError) as caught:
-                    evidence.export_probe_events(source, destination)
+                    self.export(source, destination)
                 self.assertNotIn("SENSITIVE", str(caught.exception))
                 self.assertFalse(destination.exists())
                 self.assertEqual(list(root.glob(".probe-evidence-*")), [])
@@ -97,16 +116,15 @@ class EvidenceExport(unittest.TestCase):
             root = Path(directory)
             source, destination = root / "source", root / "export"
             dut = source / "fone01"
-            dut.mkdir(parents=True)
             records = [
                 {"event": "programmer-result", "verified": True},
                 {"event": "fault", "channel": "cpu-console", "text": "Kernel panic: known-secret",
                  "password": "key-only-secret", "nested": {"details": "known-secret"}},
                 {"event": "device-event", "text": "ordinary fault word is not a detected fault"},
             ]
-            (dut / "events.jsonl").write_text("\n".join(json.dumps(row) for row in records) + "\n")
+            self.metadata(dut, records)
             (dut / "cpu-console.rx.bin").write_text("RAW-PANIC-SECRET")
-            manifest = evidence.export_probe_events(source, destination, ("known-secret", "fault"))
+            manifest = self.export(source, destination, ("known-secret", "fault"))
             self.assertEqual(len(manifest["faults"]), 1)
             fault = manifest["faults"][0]
             self.assertEqual(fault["source_file"], "fone01/events.jsonl")
@@ -126,15 +144,75 @@ class EvidenceExport(unittest.TestCase):
             destination.mkdir()
             (destination / "serial.jsonl").write_text("old raw capture")
             with self.assertRaises(evidence.EvidenceError):
-                evidence.export_probe_events(source, destination)
+                self.export(source, destination)
 
     def test_empty_existing_destination_is_supported(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, destination = root / "source", root / "export"
-            source.mkdir()
+            self.metadata(source / "fone01")
             destination.mkdir()
-            self.assertEqual(evidence.export_probe_events(source, destination)["files"], [])
+            self.assertEqual(len(self.export(source, destination)["files"]), 2)
+
+    def test_missing_metadata_or_empty_event_history_fails(self):
+        for missing in ("directory", "session.json", "events.jsonl", "empty-events"):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                source, destination = Path(directory) / "source", Path(directory) / "export"
+                source.mkdir()
+                if missing != "directory":
+                    self.metadata(source / "fone01")
+                    if missing == "empty-events":
+                        (source / "fone01/events.jsonl").write_text("\n")
+                    else:
+                        (source / "fone01" / missing).unlink()
+                with self.assertRaises(evidence.EvidenceError):
+                    self.export(source, destination)
+                self.assertFalse(destination.exists())
+
+    def test_session_must_match_lease_and_place(self):
+        for field, wrong in (("lease", "other-lease"), ("place", "fone99"), ("phase", "idle"),
+                             ("id", ""), ("started", "2026-10-15T11:00:00")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                source, destination = Path(directory) / "source", Path(directory) / "export"
+                self.metadata(source / "fone01", **{field: wrong})
+                with self.assertRaises(evidence.EvidenceError):
+                    self.export(source, destination)
+                self.assertFalse(destination.exists())
+
+    def test_missing_or_foreign_event_history_is_not_fault_free(self):
+        event = {"event": "fault", "at": self.session["started"], "lease": self.lease["lease"]}
+        for rows in ([event], [{**self.start, "phase": "idle"}], [self.start, self.start],
+                     [self.start, {**event, "lease": "other"}],
+                     [self.start, {**event, "session": "other"}],
+                     [self.start, {**event, "at": "2026-10-15T10:00:00Z"}],
+                     [self.start, {"at": self.session["started"]}]):
+            with self.subTest(rows=rows), tempfile.TemporaryDirectory() as directory:
+                source, destination = Path(directory) / "source", Path(directory) / "export"
+                self.metadata(source / "fone01")
+                (source / "fone01/events.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
+                with self.assertRaises(evidence.EvidenceError):
+                    self.export(source, destination)
+                self.assertFalse(destination.exists())
+
+    def test_every_leased_dut_requires_matching_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, destination = Path(directory) / "source", Path(directory) / "export"
+            self.metadata(source / "fone01")
+            self.lease["duts"].append({"name": "dut1", "place": "fone02", "kind": "probe"})
+            with self.assertRaises(evidence.EvidenceError):
+                self.export(source, destination)
+            self.metadata(source / "fone02", place="fone02", id="session-456")
+            manifest = self.export(source, destination)
+            self.assertEqual(manifest["sessions"], {"fone01": "session-123", "fone02": "session-456"})
+            self.assertEqual(len(manifest["files"]), 4)
+
+    def test_missing_invalid_or_duplicate_lease_identity_is_rejected(self):
+        for lease in (None, {}, {"lease": "lease-123", "duts": []},
+                      {"lease": "lease-123", "duts": [None]},
+                      {"lease": "lease-123", "duts": [{"name": "dut0", "place": "../outside", "kind": "probe"}]},
+                      {"lease": "lease-123", "duts": self.lease["duts"] * 2}):
+            with self.subTest(lease=lease), self.assertRaises(evidence.EvidenceError):
+                evidence.lease_identity(lease)
 
 
 if __name__ == "__main__":

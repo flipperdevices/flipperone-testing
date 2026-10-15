@@ -4,11 +4,77 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from nightly import run
 
 
 class RunContracts(unittest.TestCase):
+    def collector(self, directory):
+        root = Path(directory)
+        suite = run.Suite(SimpleNamespace(output=root / 'results', started_at=None, timeout_seconds=60))
+        suite.results = [{'name': name, 'status': 'passed', 'seconds': 0} for name in run.REQUIRED_PHASES]
+        lease = {'lease': 'lease-123', 'duts': [{'name': 'dut0', 'place': 'fone01', 'kind': 'probe',
+                 'network': {'password': 'known-password'}}]}
+        run.write_json(root / 'lease.json', lease)
+        session = {'id': 'session-123', 'place': 'fone01', 'phase': 'job', 'lease': 'lease-123',
+                   'started': '2026-10-15T11:07:46.946+00:00', 'ended': None}
+        run.write_json(root / 'logs/fone01/session.json', session)
+        (root / 'logs/fone01/events.jsonl').write_text(json.dumps({
+            'event': 'session-start', 'phase': 'job', 'at': session['started']}) + '\n')
+        environment = {'FO_LEASE': str(root / 'lease.json'), 'FO_LOG_DIR': str(root / 'logs')}
+        return suite, root, environment
+
+    def test_collector_cannot_pass_without_console_evidence(self):
+        for missing in ('environment', 'directory', 'events', 'session', 'foreign-session'):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                suite, root, environment = self.collector(directory)
+                if missing == 'environment':
+                    del environment['FO_LOG_DIR']
+                elif missing == 'directory':
+                    environment['FO_LOG_DIR'] = str(root / 'absent')
+                elif missing == 'events':
+                    (root / 'logs/fone01/events.jsonl').unlink()
+                elif missing == 'session':
+                    (root / 'logs/fone01/session.json').unlink()
+                else:
+                    path = root / 'logs/fone01/session.json'
+                    value = run.read_json(path)
+                    value['lease'] = 'another-lease'
+                    run.write_json(path, value)
+                with patch.dict(run.os.environ, environment, clear=True):
+                    suite.collect()
+                self.assertFalse(run.complete(suite.results))
+                self.assertEqual(suite.results[-1]['name'], 'probe-evidence')
+                self.assertEqual(suite.results[-1]['status'], 'failed')
+                self.assertEqual(run.read_json(root / 'results/summary.json')['status'], 'failed')
+
+    def test_collector_checks_lease_faults_even_when_all_workloads_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite, root, environment = self.collector(directory)
+            with (root / 'logs/fone01/events.jsonl').open('a') as stream:
+                stream.write(json.dumps({'event': 'fault', 'at': '2026-10-15T11:07:50Z',
+                    'lease': 'lease-123', 'session': 'session-123',
+                    'text': 'Kernel panic: known-password'}) + '\n')
+            with patch.dict(run.os.environ, environment, clear=True):
+                suite.collect()
+            self.assertFalse(run.complete(suite.results))
+            self.assertEqual(suite.results[-1]['name'], 'console-faults')
+            manifest = run.read_json(root / 'results/probe-evidence.json')
+            self.assertEqual(manifest['lease'], 'lease-123')
+            self.assertEqual(len(manifest['faults']), 1)
+            self.assertNotIn('known-password', json.dumps(manifest))
+
+    def test_collector_passes_with_matching_complete_fault_free_events(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite, root, environment = self.collector(directory)
+            with patch.dict(run.os.environ, environment, clear=True):
+                suite.collect()
+            self.assertTrue(run.complete(suite.results))
+            self.assertEqual(run.read_json(root / 'results/summary.json')['status'], 'passed')
+            self.assertEqual(run.read_json(root / 'results/probe-evidence.json')['sessions'],
+                             {'fone01': 'session-123'})
+
     def test_incomplete_run_is_never_success(self):
         results = [{'name': name, 'status': 'passed'} for name in run.REQUIRED_PHASES]
         self.assertTrue(run.complete(results))
