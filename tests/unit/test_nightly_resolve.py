@@ -1,0 +1,191 @@
+"""Resolver tests use metadata fixtures and in-memory archives, never a DUT."""
+
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+
+SPEC = importlib.util.spec_from_file_location("nightly_resolve", Path(__file__).parents[2] / "nightly" / "resolve.py")
+resolver = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(resolver)
+NOW = 1_800_000_000
+
+
+class FakeClient:
+    def __init__(self, documents):
+        self.documents = documents
+        self.evidence = {}
+
+    def text(self, url):
+        result = self.documents[url]
+        text = result if isinstance(result, str) else json.dumps(result)
+        self.evidence[url] = hashlib.sha256(text.encode()).hexdigest()
+        return text
+
+    def json(self, url):
+        return json.loads(self.text(url))
+
+
+@pytest.fixture
+def fixture():
+    branches = {**resolver.PIN_POLICY, "update-bundles": "nightly"}
+    sources = [{"codebase": name, "branch": branch, "revision": hashlib.sha1(name.encode()).hexdigest()}
+               for name, branch in branches.items()]
+    source = {value["codebase"]: value for value in sources}
+    release = "7.3.0-rc7-g" + source["linux-mainline"]["revision"][:12]
+    digest = "b" * 64
+    build = {"builderid": 14, "buildid": 8088, "number": 97, "complete": True, "results": 0, "complete_at": NOW - 3600}
+    base = "https://update.flipper.net.flipp.dev/bundles/nightly/test-97/"
+    archive = "flipperone-update-test-nightly-97.tar.zst"
+    bundle = {"channel": "nightly", "version": "test", "archive": archive, "build": {"builder": "update-bundle", "number": 97},
+              "definition": {"branch": "nightly", "revision": source["update-bundles"]["revision"]}}
+    profiles = [{"path": name, "size": 123, "sha256": digest}
+                for name in ("Minimal_1228_stock_pack.zst", "Desktop_1228_stock_inc_pack.zst")]
+    rootfs_sources = [source[name] for name in ("linux-mainline", "buildscripts", "tests", "linux-bsp", "btrfs-tools", "flipctl")]
+    item = {"name": "profile-packs", "builder": "rootfs", "artifact_key": "rootfs/tests=pinned", "sourcestamps": rootfs_sources}
+    manifest = {"schema": 1, "bundle": bundle, "sourcestamps": sources, "items": [item],
+                "files": [{**value, "path": "profile-packs/" + value["path"]} for value in profiles]}
+    props = {"bundle_channel": "nightly", "bundle_channel_id": "nightly", "bundle_public_url": base,
+             "bundle_version": "test", "bundle_archive_file": f"{archive}\t123\t{NOW}\t{digest}",
+             "bundle_def": {"schema": 1, "pins": {name: {"ref": branch} for name, branch in resolver.PIN_POLICY.items()}},
+             "got_revision": {value["codebase"]: value["revision"] for value in sources}}
+    rootfs = {"build": {"builder": "rootfs", "number": 1228}, "sourcestamps": rootfs_sources, "files": profiles}
+    kernel = {"build": {"builder": "linux-mainline", "number": 1376}, "sourcestamps": [source["linux-mainline"], source["buildscripts"]],
+              "files": [{"path": f"linux-image-{release}_7.3.0-1_arm64.deb", "size": 456, "sha256": digest}]}
+    kernel_url = resolver.ARTIFACTS + f"linux-mainline/linux={source['linux-mainline']['revision']}__scripts={source['buildscripts']['revision']}/manifest.json"
+    documents = {
+        f"{resolver.BUILDBOT}/builders/14/builds?limit=100&order=-number": {"builds": [build]},
+        f"{resolver.BUILDBOT}/builders/14/builds/97": {"builds": [build]},
+        f"{resolver.BUILDBOT}/builds/8088/properties": {"properties": [{key: [value, "fixture"] for key, value in props.items()}]},
+        base + "manifest.json": manifest, base + "SHA256SUMS": f"{digest}  {archive}\n",
+        resolver.ARTIFACTS + "rootfs/tests=pinned/manifest.json": rootfs, kernel_url: kernel,
+        f"{resolver.BUILDBOT}/builders/11/builds/1228": {"builds": [{**build, "builderid": 11, "number": 1228}]},
+        f"{resolver.BUILDBOT}/builders/8/builds/1376": {"builds": [{**build, "builderid": 8, "number": 1376}]},
+    }
+    return {"documents": documents, "client": FakeClient(documents), "build": build, "props": props, "manifest": manifest,
+            "kernel": kernel, "rootfs": rootfs, "release": release, "base": base}
+
+
+def resolve(fixture, **kwargs):
+    return resolver.resolve(fixture["client"], now=NOW, **kwargs)
+
+
+@pytest.mark.parametrize("number", [None, 97])
+def test_resolves_exact_candidate_without_download(fixture, number):
+    candidate, provenance = resolve(fixture, build_number=number)
+    assert candidate == {"schema": 1, "hardware": "flipper-one", "linux": {
+        "format": "bundle-tar-zst", "data_policy": "reset", "sha256": "b" * 64,
+        "expect": {"BUILD_ID": "1228", "profile": "Desktop", "kernel": fixture["release"]},
+    }}
+    assert provenance["archive"]["size_bytes"] == 123
+    assert provenance["archive"]["verified_local"] is False
+    assert provenance["metadata_sha256"]
+
+
+def test_cached_artifact_branch_alias_is_allowed_only_with_identical_revision(fixture):
+    fixture["kernel"]["sourcestamps"] = copy.deepcopy(fixture["kernel"]["sourcestamps"])
+    fixture["kernel"]["sourcestamps"][0]["branch"] = "old-feature-branch"
+    resolve(fixture)
+    fixture["kernel"]["sourcestamps"][0]["revision"] = "f" * 40
+    with pytest.raises(resolver.ResolveError, match="revision mismatch"):
+        resolve(fixture)
+
+
+def test_rejects_stale_bundle_even_with_explicit_build_number(fixture):
+    fixture["build"]["complete_at"] = NOW - 49 * 3600
+    with pytest.raises(resolver.ResolveError, match="stale"):
+        resolve(fixture, build_number=97)
+
+
+def test_selects_success_not_in_progress(fixture):
+    builds = fixture["documents"][f"{resolver.BUILDBOT}/builders/14/builds?limit=100&order=-number"]["builds"]
+    builds.insert(0, {**fixture["build"], "number": 98, "complete": False, "results": None})
+    assert resolve(fixture)[1]["build"]["number"] == 97
+
+
+def test_rejects_changed_pin_policy(fixture):
+    fixture["props"]["bundle_def"]["pins"]["linux-mainline"] = {"ref": "feature"}
+    with pytest.raises(resolver.ResolveError, match="pin policy"):
+        resolve(fixture)
+
+
+def test_rejects_changed_source_branch(fixture):
+    fixture["manifest"]["sourcestamps"][0]["branch"] = "feature"
+    with pytest.raises(resolver.ResolveError, match="source branch"):
+        resolve(fixture)
+
+
+def test_rejects_mixed_profile_versions(fixture):
+    fixture["manifest"]["files"][1]["path"] = "profile-packs/Desktop_1229_stock_inc_pack.zst"
+    with pytest.raises(resolver.ResolveError, match="Desktop"):
+        resolve(fixture)
+
+
+def test_rejects_profile_content_mismatch(fixture):
+    fixture["rootfs"]["files"][0]["sha256"] = "f" * 64
+    with pytest.raises(resolver.ResolveError, match="Minimal"):
+        resolve(fixture)
+
+
+def test_rejects_failed_upstream_kernel(fixture):
+    fixture["documents"][f"{resolver.BUILDBOT}/builders/8/builds/1376"]["builds"][0]["results"] = 2
+    with pytest.raises(resolver.ResolveError, match="not successful"):
+        resolve(fixture)
+
+
+def test_rejects_disagreeing_published_checksum(fixture):
+    fixture["documents"][fixture["base"] + "SHA256SUMS"] = "f" * 64 + "  flipperone-update-test-nightly-97.tar.zst\n"
+    with pytest.raises(resolver.ResolveError, match="checksum differs"):
+        resolve(fixture)
+
+
+@pytest.mark.parametrize("name", ["linux-image-7.3.0_other_arm64.deb", "linux-image-7.3.0-gabcdef0_other_arm64.deb", "linux-image-7.3.0_other_amd64.deb"])
+def test_never_guesses_kernel_release(fixture, name):
+    fixture["kernel"]["files"][0]["path"] = name
+    with pytest.raises(resolver.ResolveError):
+        resolve(fixture)
+
+
+def test_ambiguous_kernel_packages_rejected(fixture):
+    fixture["kernel"]["files"].append({**fixture["kernel"]["files"][0], "path": "linux-image-7.3.0-gabcdef0_1_arm64.deb"})
+    with pytest.raises(resolver.ResolveError, match="exactly one"):
+        resolve(fixture)
+
+
+class Response(io.BytesIO):
+    def __init__(self, data, length=None):
+        super().__init__(data)
+        self.headers = {} if length is None else {"Content-Length": str(length)}
+
+
+def archive(data):
+    return {"url": "https://example.test/bundle.tar.zst", "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def test_download_verifies_then_reuses_only_complete_cache(tmp_path):
+    data = b"verified artifact"
+    expected = archive(data)
+    target = resolver.download_archive(expected, tmp_path, open_url=lambda _: Response(data))
+    assert target.read_bytes() == data
+    assert resolver.download_archive(expected, tmp_path, open_url=lambda _: pytest.fail("verified cache was downloaded")) == target
+    target.write_bytes(b"corrupt artifact!")
+    resolver.download_archive(expected, tmp_path, open_url=lambda _: Response(data))
+    assert target.read_bytes() == data
+
+
+@pytest.mark.parametrize("payload,length", [(b"truncated", None), (b"wrong bytes", 11), (b"01234567890123456789", None)])
+def test_failed_download_is_not_published_and_partial_is_removed(tmp_path, payload, length):
+    with pytest.raises(resolver.ResolveError):
+        resolver.download_archive(archive(b"right bytes"), tmp_path, open_url=lambda _: Response(payload, length))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_rejects_over_8gib_before_network(tmp_path):
+    expected = {**archive(b"x"), "size_bytes": resolver.MAX_ARTIFACT_BYTES + 1}
+    with pytest.raises(resolver.ResolveError, match="constraints"):
+        resolver.download_archive(expected, tmp_path, open_url=lambda _: pytest.fail("oversized download opened"))

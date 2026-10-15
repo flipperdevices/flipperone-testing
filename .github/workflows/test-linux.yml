@@ -1,10 +1,25 @@
 name: test-linux
 
+permissions:
+  contents: read
+  actions: read
+
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Linux suite to run
+        type: choice
+        options: [smoke, nightly]
+        default: smoke
+      build_number:
+        description: Nightly only; empty selects the latest successful dev bundle
+        type: string
+        default: ''
 
 jobs:
   linux:
+    if: inputs.suite != 'nightly'
     runs-on: [fone-lab]
     timeout-minutes: 15
     container:
@@ -33,3 +48,9 @@ jobs:
           name: test-linux
           # fo-lab rejects environment values containing newlines, including INPUT_PATH.
           path: test-results/
+
+  nightly:
+    if: inputs.suite == 'nightly'
+    uses: ./.github/workflows/nightly-linux.yml
+    with:
+      build_number: ${{ inputs.build_number }}

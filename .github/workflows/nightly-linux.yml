@@ -1,0 +1,73 @@
+name: nightly-linux
+
+on:
+  workflow_call:
+    inputs:
+      build_number:
+        description: Optional successful update-bundle build number; empty selects latest dev
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: Optional successful update-bundle build number; empty selects latest dev
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: fo-linux-nightly
+  cancel-in-progress: false
+
+jobs:
+  linux-nightly:
+    runs-on: [fone-lab]
+    # Leaves 15 minutes of the two-hour budget for asynchronous baseline restore.
+    timeout-minutes: 105
+    container:
+      image: fo-test:nightly
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_USB: dut
+        FO_SUITE: nightly-linux
+        FO_STATE: linux
+    steps:
+      - uses: actions/checkout@v7
+      - name: Include queue time in the overall deadline
+        env:
+          API_TOKEN: ${{ github.token }}
+        run: python3 nightly/workflow_start.py
+      - name: Resolve and verify the successful dev bundle
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -- --output "$RUNNER_TEMP/nightly-candidate" --download
+          if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
+          timeout 900 python3 nightly/resolve.py "$@"
+      - name: Install and qualify Linux in one lease
+        run: |
+          python3 nightly/run.py \
+            --candidate-dir "$RUNNER_TEMP/nightly-candidate" \
+            --started-at "$(cat "$RUNNER_TEMP/nightly-started")"
+      - name: Preserve selection metadata on early failure
+        if: always()
+        run: |
+          mkdir -p test-results
+          for name in candidate.json provenance.json; do
+            if [ -f "$RUNNER_TEMP/nightly-candidate/$name" ]; then
+              cp "$RUNNER_TEMP/nightly-candidate/$name" test-results/
+            fi
+          done
+      - name: Save results and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-linux-${{ github.run_id }}
+          path: test-results/
+          retention-days: 14
+          if-no-files-found: error
