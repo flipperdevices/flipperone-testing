@@ -1,5 +1,9 @@
 name: hw-test
 
+permissions:
+  contents: read
+  actions: read
+
 on:
   workflow_dispatch:
   push:
@@ -19,11 +23,28 @@ jobs:
         FO_TAGS: fake
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - run: fo info
       - run: fo uart dut0 mcu-cli device_info
       - run: fo uart dut1 probe-cli "gpio cpu_reset 0"
       - run: fo net dut0 && fo net dut1
-      - run: pytest tests/hw -v --lg-env "$(fo labgrid-env)"
+      - run: python3 -m reporting.run --suite hw-fake-pair --results test-results --no-html -- tests/hw -v --lg-env "$(fo labgrid-env)"
+      - name: Save native test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hw-fake-pair
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: hw-fake-pair
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
   real-console:
     # the real Flipper One, CPU console + Probe CLI only
@@ -36,6 +57,7 @@ jobs:
         FO_UARTS: cpu-console,probe-cli
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - run: fo info
       - name: only the requested interfaces are reachable
         run: |
@@ -49,9 +71,25 @@ jobs:
       - name: Probe CLI
         run: fo uart dut0 probe-cli "settings info"
       - if: always()
-        run: pytest tests/hw -v --lg-env "$(fo labgrid-env)"
+        run: python3 -m reporting.run --suite hw-real-console --results test-results --no-html -- tests/hw -v --lg-env "$(fo labgrid-env)"
       - name: hold the DUT
         run: sleep 20
+      - name: Save native test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hw-real-console
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: hw-real-console
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
   real-console-2:
     # same request as real-console: the two queue on the single real place
@@ -64,16 +102,31 @@ jobs:
         FO_UARTS: cpu-console,probe-cli
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - run: fo info
       - name: Probe CLI
         run: fo uart dut0 probe-cli "settings info"
-      - run: pytest tests/hw -v --lg-env "$(fo labgrid-env)"
+      - run: python3 -m reporting.run --suite hw-real-console-2 --results test-results --no-html -- tests/hw -v --lg-env "$(fo labgrid-env)"
       - name: hold the DUT
         run: sleep 20
+      - name: Save native test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hw-real-console-2
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: hw-real-console-2
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
   real-reenumerate:
-    # the probe re-enumerates during the job (here: a USB reset through its own
-    # USB device); udev gives the fresh nodes back to the lease, the job reopens them
     runs-on: [fone-lab]
     timeout-minutes: 30
     container:
@@ -83,14 +136,26 @@ jobs:
         FO_UARTS: probe-cli
         FO_USB: probe
     steps:
-      - run: fo info
-      - run: fo uart dut0 probe-cli "settings info"
-      - name: USB-reset the probe, wait for its nodes, talk again
-        run: |
-          fo usbreset dut0 probe
-          fo wait dut0 probe-cli --timeout 20
-          fo wait dut0 probe-usb --timeout 5
-          fo uart dut0 probe-cli "settings info"
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
+      - name: Verify USB re-enumeration
+        run: python3 -m reporting.run --suite hw-usb-reenumeration --results test-results --no-html -- tests/hw/test_usb_reenumeration.py --usb-reenumerate -v --lg-env "$(fo labgrid-env)"
+      - name: Save native test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hw-real-reenumerate
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: hw-real-reenumerate
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
   real-reboot:
     # CPU reset and MCU reset through the probe, watched from the job: what
@@ -105,8 +170,25 @@ jobs:
         FO_USB: probe,dut
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - run: fo info
-      - run: pytest tests/hw/test_reboot.py -v -s --reboot --lg-env "$(fo labgrid-env)"
+      - run: python3 -m reporting.run --suite hw-real-reboot --results test-results --no-html -- tests/hw/test_reboot.py -v -s --reboot --lg-env "$(fo labgrid-env)"
+      - name: Save native test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hw-real-reboot
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: hw-real-reboot
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
   real-mcu:
     # the real Flipper One, MCU CLI + MCU log only (known UART issue: informational)
@@ -119,6 +201,7 @@ jobs:
         FO_UARTS: mcu-cli,mcu-log
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - run: fo info
       - name: MCU log
         run: fo uart dut0 mcu-log --timeout 3
@@ -126,4 +209,20 @@ jobs:
       - name: MCU CLI
         run: fo uart dut0 mcu-cli help
         continue-on-error: true
-      - run: pytest tests/hw -v --lg-env "$(fo labgrid-env)"
+      - run: python3 -m reporting.run --suite hw-real-mcu --results test-results --no-html -- tests/hw -v --lg-env "$(fo labgrid-env)"
+      - name: Save native test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hw-real-mcu
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: hw-real-mcu
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

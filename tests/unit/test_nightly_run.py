@@ -206,55 +206,6 @@ class RunContracts(unittest.TestCase):
             with self.assertRaises(run.Failure):
                 run.check_prepare(self.candidate, response)
 
-    def test_short_profile_keeps_mandatory_phases_and_refuses_insufficient_budget(self):
-        for available in (2700, 800):
-            with self.subTest(available=available), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                run.write_json(root / 'candidate.json', self.candidate)
-                run.write_json(root / 'provenance.json', {'kernel': {'revision': 'revision'}})
-                suite = run.Suite(SimpleNamespace(output=root / 'results', started_at=None,
-                                 timeout_seconds=2700, candidate_dir=root))
-                initial = {'ok': True, 'report': {'versions': {'mcu': {
-                    'rp2350_firmware_commit': 'baseline-mcu'}}}}
-                def command(argv, label, **kwargs):
-                    if label == 'initial-state':
-                        run.write_json(suite.output / 'initial.json', initial)
-                    elif label == 'prepare':
-                        run.write_json(suite.output / 'prepared.json', self.response)
-                    return SimpleNamespace(stdout=b'baseline-mcu rp2350_hardware_uid')
-                with patch.object(suite, 'command', side_effect=command), \
-                        patch.object(suite, 'validate_tools'), patch.object(suite, 'upload_tools'), \
-                        patch.object(suite, 'identity', return_value={'boot_id': 'first'}), \
-                        patch.object(suite, 'device_smoke'), patch.object(suite, 'network_test'), \
-                        patch.object(suite, 'reboot', return_value={'boot_id': 'second'}), \
-                        patch.object(suite, 'collect'), \
-                        patch.object(suite, 'remaining', side_effect=lambda cap: min(cap, available)), \
-                        patch.object(suite, 'remote_stage') as remote, \
-                        patch.object(run, 'network_from_lease', return_value=({}, {})):
-                    if available < 900:
-                        with self.assertRaisesRegex(run.Failure, '15-minute reserve'):
-                            suite.run()
-                        self.assertEqual([call.args[0] for call in remote.call_args_list], ['baseline'])
-                        self.assertFalse(run.complete(suite.results))
-                    else:
-                        suite.run()
-                        self.assertTrue(run.complete(suite.results))
-                        remote.assert_any_call('cpu', '--seconds', '120', timeout=160)
-                        remote.assert_any_call('memory', '--memory', '16M', '--iterations', '1',
-                                               '--timeout', '60', timeout=90)
-                        remote.assert_any_call('storage', '--size-mib', '128', '--timeout', '60', timeout=90)
-
-    def test_device_smoke_rejects_skips_and_partial_collection(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'junit.xml'
-            path.write_text('<testsuites><testsuite><testcase/><testcase/></testsuite></testsuites>')
-            run.check_junit(path, 2)
-            with self.assertRaises(run.Failure):
-                run.check_junit(path, 3)
-            path.write_text('<testsuite><testcase><skipped/></testcase></testsuite>')
-            with self.assertRaises(run.Failure):
-                run.check_junit(path, 1)
-
     def test_iperf_requires_real_traffic_in_both_summaries(self):
         complete = {'end': {side: {'bytes': 100, 'bits_per_second': 1000}
                             for side in ('sum_sent', 'sum_received')}}

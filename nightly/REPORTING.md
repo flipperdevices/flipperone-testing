@@ -1,73 +1,162 @@
-# Linux qualification reporting
+# Framework result and publication contract
 
-These are reporting conventions for this repository, checked against the implementation on 2026-10-15.
-JUnit XML and TAP/KTAP are established interchange formats; LAVA and KernelCI are platform choices and useful design references.
-No LAVA, KernelCI service, or new reporting platform is deployed by this document.
+The framework executes atomic pytest cases and records them through the official
+`allure-pytest==2.16.2` adapter. Allure Report 3.20.1 is the default English HTML
+renderer. [ALLURE.md](ALLURE.md) has invocation examples, a small test example and
+historical pilot evidence. JUnit, native TAP output, JSON and CSV remain useful
+interchange/evidence formats; current Allure tests are not reconstructed from
+JUnit or from controller phase counts.
 
-For additional Linux coverage, use selected upstream kselftests and [Linux Test Project](https://linux-test-project.readthedocs.io/en/latest/) cases with explicit hardware requirements and time budgets.
-These supply test content; stress-ng, fio and iperf supply workloads and measurements.
-[Allure](https://allurereport.org/docs/how-it-works/) is an optional report generator with steps, attachments, metadata and history support.
-The [Allure 3 pilot](ALLURE.md) evaluates it on archived runs, with native numeric
-metrics and history separated by workload profile. The primary nightly report
-and qualification gates remain unchanged.
-For this small suite, the existing standalone HTML plus JUnit/JSON/CSV is sufficient; adopting Allure or a lab scheduler would be a separate integration decision.
+## Execution and completion
 
-**Recommended result contract**
+[reporting.run](../reporting/run.py) owns a fresh native results directory,
+executes pytest and generates the report by default. `--no-html` collects native
+results for the CI final reporting step. The wrapper preserves failed/interrupted
+exit codes; successful rendering cannot turn a failed test invocation into success.
+Ordinary `assert` failures appear as failed tests, while setup/execution errors
+appear as broken tests. A skip must have an explicit reason. Skipped mandatory
+nightly checks and checks blocked by a prerequisite fail qualification.
 
-- Give each case a stable ID, independent of timestamps and run IDs. Record `PASS`, `FAIL`, `SKIP`, `ERROR`, or `INCOMPLETE`, a reason, duration, and evidence references.
-  `FAIL` means an observed criterion violation; `ERROR` means execution could not be completed reliably; timeout remains an explicit reason.
-  `SKIP` needs an intentional reason. A required case that never ran is `NOT RUN` and makes qualification `INCOMPLETE`, never `PASS`.
-- Declare expected phases and cases before execution. Keep missing results visible after deploy, boot, or harness failures.
-  [LAVA's expected-case lists](https://docs.lavasoftware.org/lava/technical-references/job-definition/actions/test.html#expected) report missing cases even after earlier job errors.
-- Preserve native kernel results. [kselftest](https://www.kernel.org/doc./html/latest/dev-tools/kselftest.html) uses TAP-compatible output;
-  [KTAP](https://cdn.kernel.org/doc/html/latest/dev-tools/ktap.html) defines plans, nested cases, and `SKIP`, `TIMEOUT`, and `ERROR` directives.
-  Validate the plan and terminal results where available; an exit code alone is insufficient evidence of complete case coverage.
-- Export cases as [JUnit XML](https://docs.pytest.org/en/stable/how-to/output.html#creating-junitxml-format-files), structured measurements as JSON with units, and time series as CSV with timestamps and units.
-  Generate HTML from those records for readers; do not make HTML the only evidence or the source of the test verdict.
-- Keep DUT checks, deployment/harness errors, report publication, and restoration as separate outcomes.
-  A failed upload must not rewrite passing DUT results; a passing workload must not claim the stand has been restored.
+The [nightly tests](../tests/nightly/test_linux.py) contain **82 actual cases**:
 
-**Identity and reproducibility**
+| Cases | Coverage |
+| --- | --- |
+| 63 | 21 built-in device assertions before load, after load and after reboot |
+| 4 | pidfd, membarrier single/multi and rseq kernel selftests |
+| 2 | Forward and reverse Ethernet transfers |
+| 13 | Tool/kernel match, installation, identities, baseline, CPU/RAM/UFS, kernel health, reboot and USB return |
 
-Save source revisions, bundle URL/SHA-256/size, rootfs build ID, kernel release/configuration, MCU identity, board revision, tool versions,
-runner/test revision, parameters, UTC boundaries, and run/attempt/lease IDs alongside the results.
-Use immutable build identifiers rather than a moving branch name alone, following [LAVA's job metadata model](https://docs.lavasoftware.org/lava/technical-references/job-metadata.html).
-Compare equivalent configurations: [KernelCI's result comparison](https://docs.kernelci.org/components/kci-dev/results/) includes platform, architecture, compiler, configuration, and test path in identity and distinguishes missing/incomplete results from regressions.
-These are recommendations for the complete record, not a claim that every field is already collected here.
+[tests/nightly/conftest.py](../tests/nightly/conftest.py) declares the expected
+case count for each of ten ordered completion phases. It shares one lease and
+checkpoint inventory, records each actual case in `native-checks.json`, and
+collects bounded evidence in fixture teardown. `summary.json` and `nightly.xml`
+retain phase completion/compatibility records; phases and an overall passing
+verdict are not added as duplicate native tests. Filtering, missing results,
+mandatory skips, failed prerequisites and interrupted runs cannot pass.
 
-**Current implementation**
+The shared plugin records UTC execution boundaries, exit status and the emitted
+result UUID manifest in `fo-run.json`. [reporting.finish](../reporting/finish.py)
+validates the native sessions against that metadata before rendering. Missing
+sessions/results and abnormal termination remain explicit infrastructure findings.
+Keyboard interruption marks the actual current item broken; it does not retain
+the successful setup status as a passing test. Preparation failure before any
+test has run produces a broken infrastructure outcome, not an empty green report.
+Hard process/runner loss may prevent teardown or the final report from being saved.
 
-- [run.py](run.py) writes `summary.json` with named phases, workload parameters and budgets, plus `nightly.xml` for phases actually attempted.
-  It requires all ten phases to pass. The phase XML currently maps all phase failures to `<failure>`; it does not emit the full proposed status taxonomy or unattempted cases.
-- Device initialization uses pytest JUnit XML before load, after load, and after reboot: 21 required cases per checkpoint, with failures/skips rejected.
-  [dut_runner.py](dut_runner.py) saves stage JSON, native logs, fio/iperf JSON and temperature/frequency CSV. Four selected kernel selftests retain TAP diagnostics and case counts.
-  Parsing currently rejects failing and all-skipped TAP results; it is not a complete KTAP plan/nesting validator.
-- [resolve.py](resolve.py) records candidate/provenance metadata and verifies the bundle hash; the controller also verifies the prepared tool manifest/checksums and kernel revision.
-  [evidence.py](evidence.py) requires lease-matched probe sessions/events and fails qualification on console faults or unavailable required evidence.
-- The current `peak-smoke` profile uses 120 s CPU load; a 60 s RAM budget containing 45 s VM stress and a complete 16 MiB memtester pass;
-  one 128 MiB UFS file write/read with CRC32C verification within 60 s; and 60 s TCP traffic in each direction.
-  UFS completion requires all requested bytes to be written and verified. This is a bounded integrity check, not a full-device endurance test.
-- [report.py](report.py) renders a standalone HTML view, including missing stages, diagnostics, parameters and limitations.
-  [The workflow](../.github/workflows/nightly-linux.yml) attempts rendering and artifact collection after ordinary step failures.
-  [publish_report.py](publish_report.py) records publication separately and exposes a URL only after public GET/SHA-256 verification; upload failure still permits the workflow artifact step.
-  Hard job timeout or runner loss can prevent these final steps. Live publication was verified in
-  [run 38746796447](reports/2026-10-15-cpu120.md): the public HTML exactly matched the artifact,
-  its URL matched the archived workflow-summary Markdown, and GitHub reported no summary-upload errors.
-- Raw UART RX/TX captures stay on the host. Exported probe events and report inputs are sanitized; publication credentials are scoped to the publisher step and are not installed on the DUT.
+Use meaningful steps only for distinct operations inside one test, such as reset,
+wait and reopen. Keep separate assertions as separate cases when they represent
+independent device checks or kernel binaries. Do not create passing tests from
+metrics, controller phases, attachments or the final verdict.
 
-**Baseline and restoration**
+## Identity and reproducibility
 
-Use a separately pinned, known-good baseline for stand health, rather than treating the candidate as its own reference.
-[LAVA health checks](https://lava.readthedocs.io/en/latest/technical-references/configuration/health-check.html) recommend a golden image and remove unhealthy devices from scheduling until reviewed.
-For this suite, restoration occurs after the test job. [check_restore.py](check_restore.py) independently checks archived status snapshots:
-free stand, no work queued/leased, successful provision, later health check, and matching baseline identity.
-Its correlation is temporal: the service report does not identify the completed lease. Keep that limitation visible and retain both qualification and restore evidence.
-Recommendation: a failed restoration/health check should block further allocations until recovery is confirmed; a passing test report must not bypass that policy.
+History uses the full test name plus stable non-excluded parameters: report suite,
+checkpoint and workload profile. `--suite` selects `FO_REPORT_SUITE`; functional
+`FO_SUITE` stays available for Linux/MCU lease contracts. `fo_checkpoint(name)` or a
+`checkpoint` parameter separates before/after-load/reboot assertions. Different
+execution suites cannot collapse into retries of one shared contract test.
+Run/build IDs, source versions and secrets are excluded from history comparison.
 
-**Performance interpretation**
+Keep run/attempt/lease identities, source revisions, bundle URL/SHA-256/size,
+rootfs/kernel/MCU identity, tool manifest and actual workload parameters as
+provenance. [resolve.py](resolve.py) verifies the selected build and bundle hash;
+the controller verifies the prepared tool hashes and matching kernel revision.
+Native timestamps describe actual execution, while the renderer records its own
+generation time separately. Re-rendering an archive must not move the source run
+into a later test-history date.
 
-The current profile has correctness, completion and fault checks, but no strict performance regression threshold.
-Short-duration throughput, bogo-op and temperature observations are diagnostics; their values alone do not prove a performance regression or sustained thermal stability.
-Before adding a regression gate, define repetitions, warm-up, baseline dispersion, and a practical effect threshold; record and control cooling, starting temperature, governor/frequency policy, background load, and network peer conditions.
-[Google Benchmark's guidance](https://github.com/google/benchmark/blob/main/docs/user_guide.md) illustrates reporting repeated measurements with mean, median, standard deviation and coefficient of variation.
-This is a methodology reference; Google Benchmark is not a dependency of this suite.
+[reporting.history](../reporting/history.py) restores history from earlier completed
+runs in the same repository, workflow, branch and suite, including failed runs.
+It checks sealed provenance, SHA-256, chronological finite timestamps, unique
+launches and finite metrics. Limits are 1000 launches, 16 MiB of history and 32 MiB
+per downloaded archive. History selection/failure is recorded separately; missing
+history means no prior comparison. New history artifacts have 90-day retention.
+Source test identities still separate checkpoints/profiles inside that scope.
+
+## Workloads and measurements
+
+The current `peak-smoke` configuration is deliberately brief:
+
+- CPU: 120 seconds on all cores with `stress-ng --cpu-method all --verify`.
+- RAM: a shared 60-second budget for 45 seconds of verified VM load (two workers,
+  512 MiB total) and a complete `memtester 16M 1` pass with all 18 checks.
+- UFS: one private 128 MiB file, a complete write and CRC32C verified read within
+  60 seconds. A completed fast cycle is not prolonged; partial verification fails.
+- Ethernet: 60 seconds in each direction, requiring completed intervals and
+  positive traffic. Four kernel binaries retain their native output and checks.
+
+[dut_runner.py](dut_runner.py) saves bounded stage JSON/logs, fio/iperf JSON and
+five-second temperature/frequency CSV. TAP failures and all-skipped output are
+rejected; this is not a complete general KTAP nesting/plan validator. A partial
+memtester pass, data mismatch, unexpected reboot or critical kernel signature is
+a failure. [evidence.py](evidence.py) also checks lease-matched console sessions and
+sanitized fault events, including critical faults during installation.
+
+Performance values are diagnostic observations, **without performance thresholds**.
+CPU rate, peak temperature, memory duration, fio/network throughput, retransmits,
+drops and I²C/battery findings do not independently change the test verdict.
+Finite native metric keys include the workload profile, so changed CPU, RAM,
+storage or network settings do not silently share a performance baseline.
+Temperature peaks are calculated before export; the SVG/CSV attachments preserve
+the measured time series. No warning status or automatic retry is invented.
+
+Before adding performance regression gates, define repetition, warm-up, baseline
+variation and practical effect size. Record cooling, initial temperature, CPU
+policy, background load and network-peer conditions. Short peak survival is not
+full-memory coverage, endurance qualification or proof of sustained thermal stability.
+
+## Safe report inputs
+
+The shared `reporting` fixture attaches selected JSON, text, CSV and generated
+inactive SVG. The serializer and final render boundary redact known lease/env
+secrets, credential-bearing fields, exception details and parameters. Automatic
+stdout/stderr/log attachments and local-variable traces are disabled. A lease may
+be read to learn secret literals; the lease is not an attachment.
+
+Native inputs are bounded regular files. Symlinks, unsupported/binary attachments,
+raw UART captures, missing/orphaned attachments and active/external SVG content are
+rejected. Raw UART RX/TX and `serial.jsonl` remain on the lab host; only parsed,
+sanitized console events and session metadata are exported. The renderer clears
+inherited credentials/CI settings before importing Allure, disables its agent
+plugin, removes analytics and verifies that standalone HTML needs no external
+script/style assets. HTML is a view of records, never the only evidence or the
+source of the qualification verdict.
+
+## Same-job reporting and publication
+
+All workflow test invocations use the shared wrapper. CI runs `--no-html`, then
+calls the [allure-report action](../.github/actions/allure-report/action.yml) with
+`if: always()` in the **same local `fone-lab` job**. No GitHub-hosted report job or
+additional DUT lease is created. The action restores history, renders, publishes
+and saves artifacts after ordinary test failures. It records source, render,
+history and publication outcomes separately. Scheduling is disabled.
+
+The native report artifact `allure-<suite>-<run_id>-<attempt>` is retained for 30
+days. It includes `report/index.html`, sanitized native evidence, audit/history and
+publication records. The existing nightly source-evidence artifact keeps its
+14-day retention. [publish_report.py](publish_report.py) publishes only HTML to
+`runner-logs/fo-lab-sandbox/allure/<suite>/<run_id>/<attempt>/index.html` in the
+`bsb-qa-runners-crash-reports` bucket (`eu-central-1`). Different-content overwrites
+are refused; `report_url` is emitted only after public HTTPS bytes match.
+`QA_AWS_ACCESS_KEY_ID` and `QA_AWS_SECRET_ACCESS_KEY` are exposed only in publication.
+A failed upload does not rewrite DUT results, and artifact collection still runs.
+
+The [historical CPU120 report](reports/2026-10-15-cpu120.md) and
+[archived Allure pilot](ALLURE.md#historical-pilot-evidence) retain their earlier
+hardware/publication evidence. They do not validate the new native integration.
+The old `report.py`, `allure_export.py` and pilot commands remain tools for those
+archived artifacts; current runs emit native pytest records directly.
+
+## Baseline restoration
+
+The candidate and the stand's pinned restoration baseline are separate. Restoration
+runs asynchronously after the job releases its lease; report generation does not
+observe or certify it. [check_restore.py](check_restore.py) checks independently
+archived status snapshots for a free stand, no jobs/leases/queue, a successful new
+provision, later healthy checks and the original baseline identity.
+
+Correlation is temporal because the service provisioning report does not name the
+completed lease. Preserve the observed lease ID, workflow URL and end-of-job
+boundary alongside both snapshots. A passing DUT report must not imply restoration
+success. The manual qualification and independent restoration check both need to
+succeed before enabling a schedule.

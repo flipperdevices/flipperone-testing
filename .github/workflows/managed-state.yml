@@ -1,5 +1,9 @@
 name: managed-state
 
+permissions:
+  contents: read
+  actions: read
+
 on:
   workflow_dispatch:
 
@@ -25,20 +29,42 @@ jobs:
         FO_STATE: ${{ matrix.state }}
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - name: Prepare the leased DUT for this suite
         run: |
           fo state dut0 "$FO_STATE" --report ready.json
           cp ready.json ready-initial.json
       - name: Verify the state and unchanged baseline
-        run: pytest tests/preparation/test_contract.py "tests/preparation/test_${FO_SUITE}.py" -v -s --lg-env "$(fo labgrid-env)"
+        run: python3 -m reporting.run --suite "managed-$FO_SUITE" --results test-results/initial --no-html -- tests/preparation/test_contract.py "tests/preparation/test_${FO_SUITE}.py" -v -s --lg-env "$(fo labgrid-env)"
       - name: Return from MCU standalone to Linux in the same lease
         if: matrix.suite == 'mcu'
         run: |
           fo state dut0 linux --report ready.json
-          FO_SUITE=linux FO_STATE=linux pytest tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
-      - name: Save readiness and version evidence
+          FO_SUITE=linux FO_STATE=linux python3 -m reporting.run --suite managed-return-linux --results test-results/return-linux --no-html -- tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
+      - name: Preserve sanitized readiness evidence
+        if: always()
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+          from nightly.evidence import scrub_json
+          Path('test-results').mkdir(exist_ok=True)
+          for path in Path('.').glob('ready*.json'):
+              Path('test-results', path.name).write_text(json.dumps(scrub_json(json.loads(path.read_text())), indent=2) + '\n')
+          PYTHON
+      - name: Save native test evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: ready-${{ matrix.suite }}
-          path: ready*.json
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: managed-state-${{ matrix.suite }}
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

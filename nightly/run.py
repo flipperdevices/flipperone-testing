@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import ipaddress
 import json
 import os
@@ -11,7 +12,6 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tarfile
@@ -116,14 +116,6 @@ def check_prepare(candidate, response):
         raise Failure('written archive digest does not match candidate')
 
 
-def check_junit(path, expected_count):
-    cases = ET.parse(path).getroot().findall('.//testcase')
-    if len(cases) != expected_count:
-        raise Failure(f'expected {expected_count} device checks, collected {len(cases)}')
-    if any(c.find(tag) is not None for c in cases for tag in ('failure', 'error', 'skipped')):
-        raise Failure('mandatory device check failed, errored, or skipped')
-
-
 def network_from_lease(path):
     lease = read_json(path)
     duts = lease.get('duts', [])
@@ -172,6 +164,22 @@ class Suite:
         self.env['PYTHONUNBUFFERED'] = '1'
         self.known_hosts = self.output / '.known_hosts'
         self.current_phase = 'setup'
+        self.reporting = None
+
+    @contextlib.contextmanager
+    def command_record(self, argv, label, timeout):
+        """Attach command details without turning every subprocess into a step."""
+        if self.reporting is None:
+            yield
+            return
+        for secret in self.secrets:
+            self.reporting.register_secret(secret)
+        record = {'argv': argv, 'timeout_seconds': timeout, 'started_at': time.time()}
+        try:
+            yield
+        finally:
+            record['finished_at'] = time.time()
+            self.reporting.attach_json(label + ': command', record)
 
     def remaining(self, cap):
         remaining = self.deadline - time.time()
@@ -180,15 +188,21 @@ class Suite:
         return min(cap, remaining)
 
     def command(self, argv, label, timeout=60, input=None, check=True):
-        with (self.output / f'{label}.log').open('ab') as log:
-            log.write(('COMMAND ' + shlex.join(argv) + '\n').encode())
-            proc = subprocess.run(argv, input=input, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, env=self.env,
-                                  timeout=self.remaining(timeout))
-            log.write(safe_output(proc.stdout, self.secrets))
-        if check and proc.returncode:
-            tail = safe_output(proc.stdout, self.secrets).decode(errors='replace')[-1200:]
-            raise Failure(f'{label}: exit {proc.returncode}: {tail}')
+        with self.command_record(argv, label, timeout):
+            with (self.output / f'{label}.log').open('ab') as log:
+                log.write(safe_output(('COMMAND ' + shlex.join(argv) + '\n').encode(), self.secrets))
+                proc = subprocess.run(argv, input=input, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, env=self.env,
+                                      timeout=self.remaining(timeout))
+                log.write(safe_output(proc.stdout, self.secrets))
+            if self.reporting is not None:
+                self.reporting.attach_json('Command outcome', {'returncode': proc.returncode})
+            if check and proc.returncode:
+                # fo readiness/prepare can embed raw console excerpts. Those stay
+                # on the lab host; the report receives structured probe faults.
+                tail = ('See sanitized controller evidence' if label in {'initial-state', 'prepare', 'mcu-identity'}
+                        else safe_output(proc.stdout, self.secrets).decode(errors='replace')[-1200:])
+                raise Failure(f'{label}: exit {proc.returncode}: {tail}')
         return proc
 
     def ssh_argv(self, command):
@@ -236,7 +250,7 @@ class Suite:
     def phase(self, name):
         self.current_phase = name
         began = time.monotonic()
-        result = {'name': name, 'status': 'passed', 'seconds': 0}
+        result = {'name': name, 'status': 'passed', 'seconds': 0, 'started_at': time.time()}
         print(f'[{time.strftime("%H:%M:%S", time.gmtime())} UTC] {name}', flush=True)
         try:
             yield
@@ -245,6 +259,7 @@ class Suite:
             raise
         finally:
             result['seconds'] = round(time.monotonic() - began, 3)
+            result['finished_at'] = time.time()
             self.results.append(result)
             self.save_summary()
 
@@ -273,19 +288,61 @@ class Suite:
     def remote_stage(self, name, *extra, timeout=650):
         argv = ['sudo', '-n', 'env', f'PATH={self.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                 'python3', self.remote + '/dut_runner.py', '--output', self.remote + '/results', name, *extra]
-        return self.ssh(shlex.join(argv), 'dut-' + name, timeout)
+        response = self.ssh(shlex.join(argv), 'dut-' + name, timeout)
+        if self.reporting is not None:
+            # Only this locally authored runner's structured result is attached.
+            # fo prepare/state and UART responses are deliberately excluded.
+            value = json.loads(response.stdout.decode().strip().splitlines()[-1])
+            self.reporting.attach_json('DUT workload result', value)
+        return response
 
-    def device_smoke(self, label):
-        config = self.command(['fo', 'labgrid-env'], f'{label}-labgrid').stdout.decode().strip()
-        junit = self.output / f'{label}-devices.xml'
-        self.command(['pytest', 'tests/preparation/test_linux_devices.py', '-v',
-                      '--lg-env', config, '--junitxml=' + str(junit)], label, timeout=240)
-        check_junit(junit, 21)
-        # The existing collector intentionally writes its evidence to test-results.
-        for name in ('linux-devices.json', 'dmesg.txt', 'devices_deferred.txt'):
-            original = Path('test-results') / name
-            if original.exists():
-                shutil.copyfile(original, self.output / f'{label}-{name}')
+    def load_candidate(self):
+        candidate_dir = Path(self.args.candidate_dir)
+        self.candidate = read_json(candidate_dir / 'candidate.json')
+        self.provenance = read_json(candidate_dir / 'provenance.json')
+        self.expected = self.candidate['linux']['expect']
+        for name in ('candidate.json', 'provenance.json'):
+            shutil.copyfile(candidate_dir / name, self.output / name)
+
+    def install_candidate(self):
+        candidate_dir = Path(self.args.candidate_dir)
+        self.command(['fo', 'state', 'dut0', 'linux', '--report', str(self.output / 'initial.json')],
+                     'initial-state', timeout=240)
+        self.initial = read_json(self.output / 'initial.json')
+        write_json(self.output / 'initial.json', redact(self.initial))
+        if self.initial.get('ok') is not True:
+            raise Failure('initial baseline was not ready')
+        self.command(['fo', 'upload', str(candidate_dir / 'bundle.tar.zst')], 'upload', timeout=300)
+        self.command(['fo', 'prepare', 'dut0', '--manifest', str(candidate_dir / 'candidate.json'),
+                      '--state', 'linux', '--report', str(self.output / 'prepared.json')],
+                     'prepare', timeout=1500)
+        prepared = read_json(self.output / 'prepared.json')
+        write_json(self.output / 'prepared.json', redact(prepared))
+        check_prepare(self.candidate, prepared)
+        lease, self.network = network_from_lease(os.environ.get('FO_LEASE', '/run/fo/lease.json'))
+        write_json(self.output / 'lease-summary.json', {k: lease[k] for k in ('lease', 'slot') if k in lease})
+
+    def check_mcu_identity(self):
+        response = self.command(['fo', 'uart', 'dut0', 'mcu-cli', 'device_info', '--timeout', '15'],
+                                'mcu-identity', timeout=25).stdout.decode()
+        mcu = self.initial['report']['versions']['mcu']['rp2350_firmware_commit']
+        if mcu not in response or 'rp2350_hardware_uid' not in response:
+            raise Failure('MCU identity changed or CLI unavailable after Linux installation')
+
+    def device_inventory(self, checkpoint):
+        """Collect once per checkpoint; existing device assertions run in pytest."""
+        self.ssh('udevadm settle --timeout=30', checkpoint + '-udev', timeout=35)
+        script = (Path(__file__).resolve().parents[1] / 'tests/preparation/linux_inventory.py').read_text()
+        result = self.ssh(shlex.join(['python3', '-c', script]), checkpoint + '-inventory', timeout=45)
+        snapshot = json.loads(result.stdout.decode().strip().splitlines()[-1])
+        write_json(self.output / f'{checkpoint}-linux-devices.json', snapshot)
+        for name in ('dmesg', 'devices_deferred'):
+            value = snapshot.get('diagnostics', {}).get(name, {})
+            text = value.get('stdout', '') + value.get('stderr', '') + value.get('error', '')
+            (self.output / f'{checkpoint}-{name}.txt').write_text(scrub_text(text, self.secrets))
+        if self.reporting is not None:
+            self.reporting.attach_json('Device inventory', snapshot['devices'])
+        return snapshot['devices']
 
     def validate_tools(self, revision):
         tools_dir = Path(self.args.tools_dir).resolve()
@@ -294,11 +351,12 @@ class Suite:
             raise Failure('prepared selftests do not match selected kernel revision; rebuild nightly tools')
         shutil.copyfile(tools_dir / 'manifest.json', self.output / 'tools-manifest.json')
         # The build creates this checksum list for the complete staged runtime.
-        verified = subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=tools_dir,
-                                  capture_output=True, text=True, timeout=120)
-        (self.output / 'tools-checksums.log').write_text(verified.stdout + verified.stderr)
-        if verified.returncode:
-            raise Failure('prepared tools checksum verification failed')
+        with self.command_record(['sha256sum', '-c', 'SHA256SUMS'], 'Verify tool bundle checksums', 120):
+            verified = subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=tools_dir,
+                                      capture_output=True, text=True, timeout=120)
+            (self.output / 'tools-checksums.log').write_text(verified.stdout + verified.stderr)
+            if verified.returncode:
+                raise Failure('prepared tools checksum verification failed')
         return tools_dir
 
     def upload_tools(self, revision):
@@ -309,8 +367,10 @@ class Suite:
                 tar.add(tools_dir, arcname='tools')
                 tar.add(Path(__file__).with_name('dut_runner.py'), arcname='dut_runner.py')
             self.ssh(shlex.join(['mkdir', '-p', self.remote]), 'create-workspace')
-            with archive.open('rb') as payload, (self.output / 'upload-tools.log').open('wb') as log:
-                proc = subprocess.run(self.ssh_argv(shlex.join(['tar', '-xzf', '-', '-C', self.remote])),
+            argv = self.ssh_argv(shlex.join(['tar', '-xzf', '-', '-C', self.remote]))
+            with archive.open('rb') as payload, (self.output / 'upload-tools.log').open('wb') as log, \
+                    self.command_record(argv, 'Upload verified workload tools', 240):
+                proc = subprocess.run(argv,
                                       stdin=payload, stdout=log, stderr=log, env=self.env,
                                       timeout=self.remaining(240))
                 if proc.returncode:
@@ -323,15 +383,20 @@ class Suite:
         finally:
             archive.unlink(missing_ok=True)
 
-    def network_test(self):
-        for direction in ('forward', 'reverse'):
+    def network_test(self, direction=None):
+        directions = ('forward', 'reverse') if direction is None else (direction,)
+        if any(value not in ('forward', 'reverse') for value in directions):
+            raise ValueError('unknown network direction')
+        for direction in directions:
             command = shlex.join(['sudo', '-n', 'env',
                 f'PATH={self.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                 'python3', self.remote + '/dut_runner.py', '--output',
                 self.remote + '/results', 'network-server',
                 '--bind', self.network['address'], '--port', '5207', '--timeout', '100'])
-            with (self.output / f'network-server-{direction}.log').open('wb') as log:
-                server = subprocess.Popen(self.ssh_argv(command), env=self.env, stdout=log, stderr=log)
+            server_argv = self.ssh_argv(command)
+            with (self.output / f'network-server-{direction}.log').open('wb') as log, \
+                    self.command_record(server_argv, 'One-off Ethernet server: ' + direction, 100):
+                server = subprocess.Popen(server_argv, env=self.env, stdout=log, stderr=log)
                 try:
                     time.sleep(2)
                     if server.poll() is not None:
@@ -428,86 +493,37 @@ class Suite:
             if path.is_file() and path.suffix in ('.log', '.txt', '.json', '.jsonl', '.xml'):
                 sanitize_artifact(path, self.secrets)
 
-    def run(self):
-        candidate_dir = Path(self.args.candidate_dir)
-        candidate, provenance = read_json(candidate_dir / 'candidate.json'), read_json(candidate_dir / 'provenance.json')
-        expected = candidate['linux']['expect']
-        for name in ('candidate.json', 'provenance.json'):
-            shutil.copyfile(candidate_dir / name, self.output / name)
-        try:
-            with self.phase('tools-preflight'):
-                self.validate_tools(provenance['kernel']['revision'])
-            with self.phase('install-candidate'):
-                self.command(['fo', 'state', 'dut0', 'linux', '--report', str(self.output / 'initial.json')],
-                             'initial-state', timeout=240)
-                initial = read_json(self.output / 'initial.json')
-                write_json(self.output / 'initial.json', redact(initial))
-                if initial.get('ok') is not True:
-                    raise Failure('initial baseline was not ready')
-                self.command(['fo', 'upload', str(candidate_dir / 'bundle.tar.zst')], 'upload', timeout=300)
-                self.command(['fo', 'prepare', 'dut0', '--manifest', str(candidate_dir / 'candidate.json'),
-                              '--state', 'linux', '--report', str(self.output / 'prepared.json')],
-                             'prepare', timeout=1500)
-                prepared = read_json(self.output / 'prepared.json')
-                write_json(self.output / 'prepared.json', redact(prepared))
-                check_prepare(candidate, prepared)
-                lease, self.network = network_from_lease(os.environ.get('FO_LEASE', '/run/fo/lease.json'))
-                write_json(self.output / 'lease-summary.json', {k: lease[k] for k in ('lease', 'slot') if k in lease})
-            with self.phase('smoke-and-tools'):
-                before = self.identity(expected, 'before')
-                response = self.command(['fo', 'uart', 'dut0', 'mcu-cli', 'device_info', '--timeout', '15'],
-                                        'mcu-identity', timeout=25).stdout.decode()
-                mcu = initial['report']['versions']['mcu']['rp2350_firmware_commit']
-                if mcu not in response or 'rp2350_hardware_uid' not in response:
-                    raise Failure('MCU identity changed or CLI unavailable after Linux installation')
-                self.device_smoke('before')
-                self.upload_tools(provenance['kernel']['revision'])
-                self.remote_stage('baseline', timeout=90)
-            with self.phase('cpu-stress'):
-                if self.remaining(CPU_ADMISSION_SECONDS) < CPU_ADMISSION_SECONDS:
-                    raise Failure('insufficient overall budget: mandatory workloads require a 15-minute reserve')
-                self.remote_stage('cpu', '--seconds', '120', timeout=160)
-            with self.phase('memory-integrity'):
-                self.remote_stage('memory', '--memory', '16M', '--iterations', '1', '--timeout', '60', timeout=90)
-            with self.phase('ufs-file-integrity'):
-                self.remote_stage('storage', '--size-mib', '128', '--timeout', '60', timeout=90)
-            with self.phase('ethernet-bidirectional'):
-                self.network_test()
-            with self.phase('kernel-selftests'):
-                self.remote_stage('selftests', '--selftest-dir', self.remote + '/tools/selftests', timeout=630)
-            with self.phase('post-stress-health'):
-                self.remote_stage('final-check', timeout=90)
-                after = self.identity(expected, 'after-stress')
-                if after['boot_id'] != before['boot_id']:
-                    raise Failure('unexpected reboot during workloads')
-                self.device_smoke('after-stress')
-            with self.phase('planned-reboot'):
-                after_reboot = self.reboot(expected, before['boot_id'])
-                self.remote_stage('final-check', '--expected-boot-id', after_reboot['boot_id'], timeout=90)
-                self.device_smoke('after-reboot')
-                self.command(['fo', 'wait', 'dut0', 'dut-usb', '--timeout', '30'], 'usb-after-reboot', timeout=35)
-        finally:
-            self.collect()
 
-
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--candidate-dir', required=True)
     parser.add_argument('--tools-dir', default='/opt/nightly-tools')
     parser.add_argument('--output', default='test-results')
     parser.add_argument('--started-at', type=float)
     parser.add_argument('--timeout-seconds', type=int, default=2700)
-    args = parser.parse_args()
-    def interrupted(signum, frame):
-        raise Failure(f'run interrupted by signal {signum}')
-    signal.signal(signal.SIGTERM, interrupted)
-    suite = Suite(args)
-    try:
-        suite.run()
-    except (Exception, KeyboardInterrupt) as error:
-        print(f'Nightly failed: {error}', file=sys.stderr, flush=True)
-        return 1
-    return 0 if complete(suite.results) else 1
+    parser.add_argument('--no-html', action='store_true',
+                        help='CI: render the report in the workflow final reporting step')
+    args = parser.parse_args(argv)
+    # Native pytest is the only qualification execution path.
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from reporting.run import main as pytest_main
+    parameters = json.dumps(WORKLOAD_PARAMETERS, sort_keys=True, separators=(',', ':'))
+    profile = 'cpu120-' + hashlib.sha256(parameters.encode()).hexdigest()[:12]
+    options = ['--suite', 'nightly-linux', '--results', str(Path(args.output).resolve())]
+    if args.no_html:
+        options += ['--no-html']
+    options += ['--',
+               str(root / 'tests/nightly/test_linux.py'), '-v',
+               '--nightly-candidate-dir', str(Path(args.candidate_dir).resolve()),
+               '--nightly-tools-dir', str(Path(args.tools_dir).resolve()),
+               '--nightly-output', str(Path(args.output).resolve()),
+               '--nightly-timeout-seconds', str(args.timeout_seconds),
+               '--fo-workload-profile', profile]
+    if args.started_at is not None:
+        options += ['--nightly-started-at', str(args.started_at)]
+    return pytest_main(options)
 
 
 if __name__ == '__main__':

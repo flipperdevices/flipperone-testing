@@ -1,5 +1,9 @@
 name: logging-contract
 
+permissions:
+  contents: read
+  actions: read
+
 on:
   workflow_dispatch:
     inputs:
@@ -20,18 +24,19 @@ jobs:
         FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - name: MCU suite
         env:
           FO_MCU_STATE: ${{ inputs.mcu_state }}
         run: |
           fo state dut0 "$FO_MCU_STATE" --report ready.json
           cp ready.json ready-mcu.json
-          FO_SUITE=mcu FO_STATE="$FO_MCU_STATE" pytest tests/preparation/test_contract.py tests/preparation/test_mcu.py -v -s --lg-env "$(fo labgrid-env)"
+          FO_SUITE=mcu FO_STATE="$FO_MCU_STATE" python3 -m reporting.run --suite logging-mcu --results test-results/mcu --no-html -- tests/preparation/test_contract.py tests/preparation/test_mcu.py -v -s --lg-env "$(fo labgrid-env)"
       - name: Linux suite in the same lease
         run: |
           fo state dut0 linux --report ready.json
           cp ready.json ready-linux.json
-          FO_SUITE=linux FO_STATE=linux pytest tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
+          FO_SUITE=linux FO_STATE=linux python3 -m reporting.run --suite logging-linux --results test-results/linux --no-html -- tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
       - name: Verify capture is readable and UART clients still work
         run: |
           python3 - <<'PY'
@@ -62,17 +67,36 @@ jobs:
           assert not (root / 'crash_detected.flag').exists(), 'unexpected crash/watchdog'
           print(json.dumps({'lease': lease['lease'], 'session': metadata['id'], 'files': [p.name for p in root.iterdir()]}, indent=2))
           PY
-      - name: Save debug probe logs and readiness reports
+      - name: Save only sanitized probe events
         if: always()
         run: |
           python3 - <<'PYTHON'
-          import os, pathlib, shutil
-          shutil.copytree(os.environ['FO_LOG_DIR'], 'debug-probe-logs', dirs_exist_ok=True)
-          for path in pathlib.Path('.').glob('ready*.json'):
-              shutil.copy2(path, 'debug-probe-logs')
+          import json, os
+          from pathlib import Path
+          from nightly.evidence import export_probe_events, scrub_json
+          lease = json.loads(Path(os.environ['FO_LEASE']).read_text())
+          secrets = [dut.get('network', {}).get('password', '') for dut in lease.get('duts', [])]
+          root = Path('test-results/probe-evidence')
+          manifest = export_probe_events(os.environ['FO_LOG_DIR'], root, secrets, lease=lease)
+          Path('test-results/probe-evidence.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          for path in Path('.').glob('ready*.json'):
+              Path('test-results', path.name).write_text(json.dumps(scrub_json(json.loads(path.read_text()), secrets), indent=2) + '\n')
+          if manifest['faults']:
+              raise SystemExit('Probe fault events were recorded')
           PYTHON
-      - uses: actions/upload-artifact@v7
+      - name: Save native test evidence
         if: always()
+        uses: actions/upload-artifact@v7
         with:
-          name: debug-probe-logs
-          path: debug-probe-logs/
+          name: logging-contract
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: logging-contract-${{ inputs.mcu_state }}
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

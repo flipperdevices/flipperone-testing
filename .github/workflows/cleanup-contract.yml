@@ -1,5 +1,9 @@
 name: cleanup-contract
 
+permissions:
+  contents: read
+  actions: read
+
 on:
   workflow_dispatch:
 
@@ -15,14 +19,39 @@ jobs:
         FO_CLEANUP_STAGE: dirty
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - run: fo state dut0 linux --report ready.json
-      - run: pytest tests/preparation/test_cleanup.py -v -s --lg-env "$(fo labgrid-env)"
-      - uses: actions/upload-artifact@v7
+      - run: python3 -m reporting.run --suite cleanup-dirty --results test-results --no-html -- tests/preparation/test_cleanup.py -v -s --lg-env "$(fo labgrid-env)"
+      - name: Preserve sanitized readiness evidence
+        if: always()
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+          from nightly.evidence import scrub_json
+          Path('test-results').mkdir(exist_ok=True)
+          for path in Path('.').glob('ready*.json'):
+              Path('test-results', path.name).write_text(json.dumps(scrub_json(json.loads(path.read_text())), indent=2) + '\n')
+          PYTHON
+      - name: Save native test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
         with:
           name: cleanup-before
-          path: ready.json
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: cleanup-dirty
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
   clean:
+    if: always()
     needs: dirty
     runs-on: [fone-lab]
     timeout-minutes: 25
@@ -36,9 +65,33 @@ jobs:
         FO_STATE: linux
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - run: fo state dut0 linux --report ready.json
-      - run: pytest tests/preparation/test_cleanup.py tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
-      - uses: actions/upload-artifact@v7
+      - run: python3 -m reporting.run --suite cleanup-clean --results test-results --no-html -- tests/preparation/test_cleanup.py tests/preparation/test_contract.py tests/preparation/test_linux.py -v -s --lg-env "$(fo labgrid-env)"
+      - name: Preserve sanitized readiness evidence
+        if: always()
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+          from nightly.evidence import scrub_json
+          Path('test-results').mkdir(exist_ok=True)
+          for path in Path('.').glob('ready*.json'):
+              Path('test-results', path.name).write_text(json.dumps(scrub_json(json.loads(path.read_text())), indent=2) + '\n')
+          PYTHON
+      - name: Save native test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
         with:
           name: cleanup-after
-          path: ready.json
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: cleanup-clean
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

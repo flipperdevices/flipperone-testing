@@ -23,10 +23,16 @@ export function createConfig(audit, { output, history }) {
     throw new Error("Export audit needs a report name");
   }
   if (!Array.isArray(audit.metrics)) throw new Error("Export audit needs a metrics array");
+  const profiles = audit.profile_ids ?? [audit.profile_id];
+  if (!Array.isArray(profiles) || !profiles.length ||
+      !profiles.every((profile) => typeof profile === "string" && /^[A-Za-z0-9_-]+$/.test(profile))) {
+    throw new Error("Unsupported export workload profiles");
+  }
   const metrics = {};
   for (const metric of audit.metrics) {
-    const prefix = `${audit.profile_id}.`;
-    const definition = typeof metric.key === "string" && metric.key.startsWith(prefix)
+    const profile = profiles.find((value) => typeof metric.key === "string" && metric.key.startsWith(value + "."));
+    const prefix = `${profile}.`;
+    const definition = profile
       ? metricDefinitions[metric.key.slice(prefix.length)]
       : undefined;
     if (!definition || typeof metric.id !== "string" || !metric.id ||
@@ -63,6 +69,6 @@ export function createConfig(audit, { output, history }) {
       },
       metrics,
     },
-    // Pilot displays measurements; no new performance threshold changes verdicts.
+    // Measurements remain diagnostics; no performance threshold changes verdicts.
   };
 }

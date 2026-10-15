@@ -73,7 +73,7 @@ async function main() {
   await writeFile(temporaryHistory, originalHistory);
   try {
     const config = createConfig(audit, { output: reportOutput, history: temporaryHistory });
-    // Archived evidence supplies CI metadata. Do not let the rendering job's
+    // Validated evidence supplies CI metadata. Do not let the rendering job's
     // identity, credentials or Allure environment settings reach the renderer.
     const keepEnvironment = new Set(["PATH", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SYSTEMROOT"]);
     for (const key of Object.keys(process.env)) if (!keepEnvironment.has(key)) delete process.env[key];
@@ -85,6 +85,9 @@ async function main() {
     const loadedMetrics = await report.store.allMetrics();
     const tests = await report.store.allTestResults({ includeRetries: true });
     if (!tests.length) throw new Error("No test results were loaded");
+    if (audit.expected_results !== undefined && tests.length !== audit.expected_results) {
+      throw new Error("Loaded test results differ from native result count");
+    }
     const metricIdentity = (metric) => JSON.stringify([metric.id, metric.key, metric.value, metric.start, metric.stop]);
     if (JSON.stringify(loadedMetrics.map(metricIdentity).sort()) !== JSON.stringify(audit.metrics.map(metricIdentity).sort())) {
       throw new Error("Loaded performance metrics differ from export audit");
@@ -124,7 +127,7 @@ async function main() {
 main().catch((error) => {
   // Never print untrusted JSON bodies or a renderer stack containing input data.
   console.error(`Allure generation failed: ${error.code ?? error.name ?? "Error"}`);
-  if (error.message && /^(--|Input,|Report URL|Output directory|Export audit|Unsupported export|Invalid,|No test|Loaded performance|Allure did not|History |Unexpected Allure|Missing English|Report has|Standalone report)/.test(error.message)) {
+  if (error.message && /^(--|Input,|Report URL|Output directory|Export audit|Unsupported export|Invalid,|No test|Loaded test|Loaded performance|Allure did not|History |Unexpected Allure|Missing English|Report has|Standalone report)/.test(error.message)) {
     console.error(error.message);
   }
   process.exitCode = 1;

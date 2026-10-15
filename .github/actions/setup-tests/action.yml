@@ -1,0 +1,17 @@
+name: Install native pytest reporting
+description: Install pinned test dependencies in an isolated environment on the local job container
+inputs:
+  python:
+    description: Existing Python with labgrid available
+    default: python3
+runs:
+  using: composite
+  steps:
+    - name: Install pinned pytest and Allure dependencies
+      shell: bash
+      env:
+        TEST_PYTHON: ${{ inputs.python }}
+      run: |
+        "$TEST_PYTHON" -m venv --system-site-packages "$RUNNER_TEMP/fo-tests-venv"
+        "$RUNNER_TEMP/fo-tests-venv/bin/pip" install --disable-pip-version-check -r requirements-test.txt
+        echo "$RUNNER_TEMP/fo-tests-venv/bin" >> "$GITHUB_PATH"

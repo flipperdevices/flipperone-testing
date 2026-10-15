@@ -37,7 +37,7 @@ jobs:
     # Peak-smoke controller has 45 minutes; restoration runs after this job.
     timeout-minutes: 50
     outputs:
-      report_url: ${{ steps.publish.outputs.report_url }}
+      report_url: ${{ steps.allure.outputs.report_url }}
     container:
       image: fo-test:nightly
       env:
@@ -49,6 +49,7 @@ jobs:
         FO_STATE: linux
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - name: Include queue time in the overall deadline
         id: origin
         env:
@@ -65,7 +66,7 @@ jobs:
       - name: Install and qualify Linux in one lease
         id: qualify
         run: |
-          python3 nightly/run.py \
+          python3 nightly/run.py --no-html \
             --candidate-dir "$RUNNER_TEMP/nightly-candidate" \
             --started-at "$(cat "$RUNNER_TEMP/nightly-started")"
       - name: Preserve selection metadata on early failure
@@ -77,10 +78,8 @@ jobs:
               cp "$RUNNER_TEMP/nightly-candidate/$name" test-results/
             fi
           done
-      - name: Generate HTML report
-        id: report
+      - name: Record workflow status
         if: always()
-        timeout-minutes: 1
         env:
           ORIGIN_OUTCOME: ${{ steps.origin.outcome }}
           RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
@@ -88,7 +87,7 @@ jobs:
           WORKFLOW_STATUS: ${{ job.status }}
         run: |
           mkdir -p test-results
-          python3 - <<'PY'
+          python3 - <<'PYTHON'
           import json, os
           from pathlib import Path
           e = os.environ
@@ -99,20 +98,7 @@ jobs:
               'commit': e['GITHUB_SHA'],
               'steps': {k: e[k.upper() + '_OUTCOME'] for k in ('origin', 'resolve', 'qualify')},
           }, indent=2) + '\n')
-          PY
-          python3 nightly/report.py --results test-results --output test-results/report/index.html
-      - name: Publish HTML report to S3
-        id: publish
-        if: always() && steps.report.outcome == 'success'
-        timeout-minutes: 2
-        env:
-          # Available only during publication; never passed to the DUT or test controller.
-          AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
-          AWS_EC2_METADATA_DISABLED: 'true'
-        run: |
-          python3 nightly/publish_report.py --input test-results/report/index.html --output test-results/report-publication.json
-          cp "$GITHUB_STEP_SUMMARY" test-results/report-publication-summary.md
+          PYTHON
       - name: Save results and diagnostics
         id: artifact
         if: always()
@@ -122,23 +108,13 @@ jobs:
           path: test-results/
           retention-days: 14
           if-no-files-found: error
-      - name: Link results in workflow summary
+      - name: Finish Allure report
+        id: allure
         if: always()
-        env:
-          QUALIFY_OUTCOME: ${{ steps.qualify.outcome }}
-          REPORT_OUTCOME: ${{ steps.report.outcome }}
-          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
-          ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
-        run: |
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          e = os.environ
-          text = ('## Linux peak-smoke results\n\n'
-                  f"Qualification: **{e['QUALIFY_OUTCOME']}** · HTML: **{e['REPORT_OUTCOME']}** · S3: **{e['PUBLISH_OUTCOME']}**\n\n")
-          if e.get('ARTIFACT_URL'):
-              text += f"[Download results, including report/index.html]({e['ARTIFACT_URL']})\n\n"
-          text += 'Baseline restoration happens after this job and requires a separate check.\n'
-          with Path(e['GITHUB_STEP_SUMMARY']).open('a') as output:
-              output.write(text)
-          PY
+        uses: ./.github/actions/allure-report
+        with:
+          suite: nightly-linux
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

@@ -1,5 +1,9 @@
 name: test-mcu
 
+permissions:
+  contents: read
+  actions: read
+
 on:
   workflow_dispatch:
     inputs:
@@ -26,13 +30,14 @@ jobs:
         FO_STATE: ${{ inputs.mcu_state }}
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
       - name: Request the selected MCU mode
         run: |
           mkdir -p test-results
           fo state dut0 "$FO_STATE" --report test-results/ready.json
           cp test-results/ready.json ready.json
       - name: Verify the lease, baseline and MCU CLI
-        run: pytest tests/preparation/test_contract.py tests/preparation/test_mcu.py -v -s --lg-env "$(fo labgrid-env)" --junitxml=test-results/mcu.xml
+        run: python3 -m reporting.run --suite mcu --results test-results --no-html -- tests/preparation/test_contract.py tests/preparation/test_mcu.py -v -s --lg-env "$(fo labgrid-env)" --junitxml=test-results/mcu.xml
       - name: Save readiness and test results
         if: always()
         uses: actions/upload-artifact@v7
@@ -40,3 +45,12 @@ jobs:
           name: test-mcu
           # fo-lab rejects environment values containing newlines, including INPUT_PATH.
           path: test-results/
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: mcu-${{ inputs.mcu_state }}
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

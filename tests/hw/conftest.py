@@ -17,19 +17,23 @@ from pexpect import TIMEOUT
 def pytest_addoption(parser):
     parser.addoption("--reboot", action="store_true",
                      help="run the tests that reset the CPU or the MCU through the probe (test_reboot.py)")
+    parser.addoption("--usb-reenumerate", action="store_true",
+                     help="run the isolated probe USB reset and lease re-enumeration test")
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "reboot: resets the CPU or the MCU through the probe; opt-in with --reboot")
+    config.addinivalue_line("markers", "usb_reenumerate: resets probe USB; opt-in with --usb-reenumerate")
 
 
 def pytest_collection_modifyitems(config, items):
-    if config.getoption("--reboot"):
-        return
-    skip = pytest.mark.skip(reason="resets the DUT: run with --reboot in a job of its own")
-    for item in items:
-        if "reboot" in item.keywords:
-            item.add_marker(skip)
+    for option, marker, reason in (
+            ("--reboot", "reboot", "resets the DUT: run with --reboot in a job of its own"),
+            ("--usb-reenumerate", "usb_reenumerate", "resets probe USB: run with --usb-reenumerate in a job of its own")):
+        if not config.getoption(option):
+            for item in items:
+                if marker in item.keywords:
+                    item.add_marker(pytest.mark.skip(reason=reason))
 
 
 @pytest.fixture(scope="session")

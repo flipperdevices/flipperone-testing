@@ -1,95 +1,149 @@
-# Allure 3 pilot
+# Native Allure reporting
 
-This pilot renders archived Linux qualification results with **Allure Report
-3.20.1**. It does not replace the current nightly HTML generator, execute DUT
-commands or enable scheduling. Reports and attachments remain in English.
+Allure is the default report for this framework. Ordinary pytest tests produce
+native records through the official `allure-pytest==2.16.2` adapter; Allure Report
+3.20.1 renders a standalone English HTML file. Current test execution does not
+reconstruct results from JUnit or add aggregate phase records as extra tests.
+The earlier artifact-conversion pilot is retained below as historical evidence.
 
-Run it through the existing manual entry point:
+## Run and inspect a test
 
-```sh
-gh workflow run test-linux.yml --ref codex/nightly-linux-suite -f suite=allure-preview
-```
-
-The [report-only workflow](../.github/workflows/allure-preview.yml) uses an Ubuntu
-GitHub-hosted runner. It downloads four existing Actions artifacts, converts the
-evidence, generates standalone reports in chronological order, publishes them to
-S3 and attaches the generated results to its own workflow run.
-
-| Source run | Purpose |
-| --- | --- |
-| [38725128580](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38725128580) | Failed candidate installation and kernel panic; later checks did not run |
-| [38727230609](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38727230609) | Original passing profile: 1200 s CPU, 256 MiB memtester, 1 GiB fio, 120 s/network direction |
-| [38740590181](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38740590181) | Passing 60 s CPU profile; original S3 publication failed before credentials were configured |
-| [38746796447](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447) | Passing current 120 s CPU profile and original S3 publication |
-
-These are separate launches, each with attempt 1. They must not appear as retries
-of one launch. Source timestamps, workflow links and provenance describe the
-original hardware run; the pilot workflow only regenerates its presentation.
-
-## Results and metrics
-
-[allure_export.py](allure_export.py) converts the bounded, sanitized evidence
-already consumed by [report.py](report.py). It preserves required phases, device
-checkpoints, selftests and console faults. Missing mandatory results are visible
-as incomplete/broken, with an explicit explanation; an installation failure must
-not leave an all-green report of only the tests that happened to finish.
-
-A completed run has 78 report records: 10 phases, 63 individual device checks,
-four kernel selftests and one overall qualification verdict. These records include
-both aggregate phases and their detailed checks; they are not 78 independent tests.
-Phase duration is retained as a parameter because archived artifacts do not record
-absolute phase boundaries. Build metadata is in `export-audit.json` and the
-**Build provenance** attachment; the native Environment info panel is not populated.
-
-Native numeric metrics cover CPU rate/peak temperature, RAM duration, fio and
-Ethernet throughput, I2C recoveries, battery/status errors, drops and retransmits.
-Metric keys include the workload profile identity. Changed CPU/RAM/storage/network
-parameters therefore cannot silently become a performance baseline for one
-another. The current 120 s profile has no earlier equivalent successful launch
-in this pilot; an absent comparison is expected.
-
-Temperature samples and selected logs remain attachments. A run's peak is
-explicitly calculated before export: Allure averages multiple samples sharing a
-key, so feeding raw temperature samples into a peak metric would be incorrect.
-Numeric observations do not alter the qualification verdict. No new performance
-thresholds or automatic retries are enabled.
-
-Allure 3.20.1 supports generic metrics and history in its native reader/UI:
-[input contract](https://github.com/allure-framework/allure3/blob/v3.20.1/packages/core-api/src/metrics.ts),
-[aggregation](https://github.com/allure-framework/allure3/blob/v3.20.1/packages/web-awesome/src/stores/metrics.ts),
-[metric quality gates](https://github.com/allure-framework/allure3/blob/v3.20.1/packages/core/src/qualityGate/rules.ts).
-Its test statuses remain fixed; diagnostic observations are not represented as
-an invented warning status or an infrastructure error.
-
-## Reproduction and publication
-
-The generator dependency and transitive dependencies are pinned in
-[allure/package-lock.json](allure/package-lock.json). CI uses Node.js 24.
+Install the pinned Python dependency and locked Node dependencies. CI uses Node 24
+and an isolated Python environment with the container's labgrid packages available.
 
 ```sh
+python3 -m pip install -r requirements-test.txt
 npm ci --prefix nightly/allure --ignore-scripts
-python3 nightly/allure_pilot.py \
-  --inputs test-results/allure-inputs \
-  --output test-results/allure-pilot \
-  --publication-run-id REPORT_WORKFLOW_RUN_ID --publication-attempt 1
+python3 -m reporting.run --suite local-unit --results test-results/local-unit -- tests/unit -q
 ```
 
-The input directory contains one subdirectory per source run ID. The output
-directory must be empty. `pilot.json` records the report hashes, source run links
-and intended publication URLs; history is generated only from these real runs.
+Use a new results directory for each execution. The wrapper writes native records
+to `<results>/allure-results`, completion metadata to `fo-run.json`, and the report
+to `<results>/allure-report/report/index.html`. A test failure keeps its nonzero
+pytest exit code even if the report renders successfully. This unit-test command
+uses no DUT. Hardware suites still require an explicitly prepared lease.
 
-Only generated reports/results/history are attached. Raw source artifact trees,
-UART captures, lease credentials and tar archives are not published. The runtime
-disables Allure's agent plugin and removes the pinned template's analytics block
-from standalone HTML. AWS credentials are available only in the publisher step.
+For example, an atomic test checks one observable condition and attaches only the
+small piece of evidence useful for diagnosing it:
 
-Each standalone HTML uses a separate immutable key:
-`runner-logs/fo-lab-sandbox/linux-allure-preview/<source_run>/<pilot_run>/<attempt>/index.html`.
-The existing conditional publisher refuses different-content overwrites and
-verifies public HTTPS bytes before exposing a URL. Original qualification reports
-are preserved.
+```python
+import pytest
 
-## Pilot validation
+@pytest.mark.fo_checkpoint("after-stress")
+def test_boot_identity_is_unchanged(reporting):
+    expected = "example-boot-id"
+    observed = "example-boot-id"
+    reporting.attach_json("Boot identity", {"expected": expected, "observed": observed})
+    assert observed == expected, "Unexpected reboot during workloads"
+```
+
+This example is runnable without hardware; a real fixture supplies the observed
+identity. A simple assertion needs no step wrapper. Use `with reporting.step(...)`
+when a test has distinct operations worth inspecting, such as **reset**, **wait for
+USB re-enumeration**, and **reopen the same leased CLI**. The opt-in
+[test_usb_reenumeration.py](../tests/hw/test_usb_reenumeration.py) demonstrates that
+pattern. `reporting.attach_json`, `attach_text`, and `attach(name, content, mime)`
+provide the shared sanitization boundary for selected evidence.
+
+The [nightly test module](../tests/nightly/test_linux.py) has **82 actual pytest
+cases**: 21 device assertions at each of three checkpoints, four independently
+reported kernel selftests, two Ethernet directions and 13 preparation, workload,
+identity and health checks. The session fixture shares one lease and one inventory
+per checkpoint. The ten phases in `summary.json` enforce completion order and
+budgets; they do not inflate the native test count. A prerequisite failure blocks
+later checks with an explicit reason and fails qualification. Filtering out
+mandatory nightly cases, skipping one, or interrupting execution cannot pass.
+
+## Identity, measurements and history
+
+A test history identity includes its full pytest name and non-excluded parameters,
+including the stable report suite, checkpoint and workload profile. The wrapper's
+`--suite` sets `FO_REPORT_SUITE`; it preserves functional `FO_SUITE`, which existing
+Linux/MCU tests use to select their lease contract. Run/build IDs and component
+versions are provenance rather than comparison keys; secrets are excluded and
+redacted. A marker `fo_checkpoint(name)` overrides the session checkpoint; a
+parametrized `checkpoint` is also supported. Use `--fo-workload-profile` to identify
+a workload configuration. The nightly launcher derives this from its parameters.
+
+The same test at `before`, `after-stress` and `after-reboot` has separate history.
+MCU and Linux executions of shared contract tests also stay separate. Repeating
+the same suite/profile/checkpoint with a new run ID retains its history identity.
+
+Native numeric metrics contain finite values with units and source timestamps.
+Profile-prefixed keys prevent 60-, 120- and 1200-second CPU profiles from becoming
+one performance baseline. Throughput, bogo-ops, temperature, I²C/battery findings,
+drops and retransmits are diagnostics; no performance quality gate is enabled.
+Temperature CSV/SVG attachments retain the measured time series. Peak temperature
+is calculated explicitly instead of passing samples to Allure's average aggregator.
+
+[reporting/history.py](../reporting/history.py) restores earlier history artifacts
+for the same repository, workflow, branch and suite. Selection can include failed
+launches. It validates provenance, checksum, chronology and finite measurements,
+limits history to 1000 launches/16 MiB, and saves a new sealed history artifact
+for 90 days. Missing history is reported as an empty comparison; transport failures
+are recorded separately. It does not borrow a baseline from another branch.
+Local rendering can consume a previous `history/history.jsonl` via `--history`.
+
+## CI publication and safe evidence
+
+CI runs the wrapper with `--no-html`. Its final
+[allure-report action](../.github/actions/allure-report/action.yml) runs with
+`if: always()` inside the **same local `fone-lab` job**. It restores history,
+merges/sanitizes native sessions, renders the report, publishes HTML, then preserves
+report and history artifacts. There is no additional DUT lease or GitHub-hosted
+report job. Hard runner loss or job timeout can still prevent final steps.
+Scheduling remains disabled.
+
+The report artifact is `allure-<suite>-<run_id>-<attempt>` with 30-day retention;
+its HTML is `report/index.html`. The immutable S3 key is
+`runner-logs/fo-lab-sandbox/allure/<suite>/<run_id>/<attempt>/index.html` in
+`bsb-qa-runners-crash-reports`, `eu-central-1`. Only the HTML is published to S3.
+The publisher refuses different-content overwrites and exposes `report_url` only
+after anonymous HTTPS retrieval matches the uploaded bytes. `publication.json`,
+`publication-summary.md` and `pipeline.json` retain the separate outcomes. A
+publication failure does not rewrite test results; the artifact step still runs.
+
+AWS credentials are scoped to publication. The renderer clears inherited
+credentials/CI environment before loading Allure, disables the agent plugin and
+removes analytics/external script assets from the standalone HTML. Automatic
+stdout/stderr/log attachment capture and local-variable trace capture are disabled.
+Known lease and environment secrets are scrubbed from records, exceptions,
+parameters and allowed JSON/text/CSV/SVG attachments. Symlinks, oversized files,
+unreferenced attachments, raw UART captures and active/external SVG content are
+rejected. Raw UART RX/TX stays on the lab host; parsed, sanitized events are the
+only console evidence exported.
+
+`fo-run.json` records execution boundaries, pytest exit status and the emitted
+result UUID manifest. Final rendering checks that evidence is complete; a missing
+session, lost result or abnormal exit cannot leave an all-green report. An
+interrupted actual pytest item is broken, with its nonzero exit status preserved.
+An explicit infrastructure outcome explains execution failures that lack a native
+failed case. DUT qualification, rendering/publication, and externally observed
+baseline restoration remain separate results. See [REPORTING.md](REPORTING.md).
+
+## Historical pilot evidence
+
+The four archived source runs below predate native pytest reporting. The pilot
+used [allure_export.py](allure_export.py) to convert their bounded evidence. A
+completed archived run produced **78 report records**, including aggregate phases
+and an overall verdict; those were not 78 independent tests. The native 82-case
+suite uses a different record model. Archived phase durations remain parameters
+because absolute phase boundaries were not available.
+
+| Source run | Historical purpose |
+| --- | --- |
+| [38725128580](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38725128580) | Failed installation and kernel panic; later checks did not run |
+| [38727230609](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38727230609) | Passing 1200 s CPU, 256 MiB memtester, 1 GiB fio, 120 s/network direction |
+| [38740590181](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38740590181) | Passing 60 s CPU; original S3 publication failed before credentials were configured |
+| [38746796447](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447) | Passing 120 s CPU and original S3 publication |
+
+These are separate chronological launches, each with attempt 1. Source timestamps
+and links identify the original hardware executions, not later rendering time.
+The retained manual `suite=allure-preview` path regenerates these archives; its
+current workflow uses a local fake place. It writes separate
+`linux-allure-preview/<source_run>/<pilot_run>/<attempt>/index.html` keys, preserving
+the historical qualification reports. It does not exercise real hardware.
+
 
 [Pilot workflow 38757311721](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38757311721)
 succeeded on 15 October 2026 at commit `974cbf1`. Only the GitHub-hosted report
@@ -97,7 +151,7 @@ job ran; `linux` and `nightly` were skipped. Allure 3.20.1 ran on Node 24.21.0.
 
 | Published report | Result |
 | --- | --- |
-| [Current 120 s profile](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38746796447/38757311721/1/index.html) | 78 passed records; 12 metrics |
+| [Historical 120 s profile](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38746796447/38757311721/1/index.html) | 78 passed records; 12 metrics |
 | [60 s profile](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38740590181/38757311721/1/index.html) | 78 passed records; 12 metrics |
 | [Original 1200 s profile](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38727230609/38757311721/1/index.html) | 78 passed records; 12 metrics; prior installation failure in test history |
 | [Failed installation](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux-allure-preview/38725128580/38757311721/1/index.html) | 1 passed, 2 failed, 11 broken; no fabricated performance samples |
@@ -124,7 +178,7 @@ process-shutdown test required running outside the macOS sandbox after a denied
 process-group signal. Full checks and public hashes are recorded in
 [the validation evidence](reports/2026-10-15-allure-pilot.json).
 
-This validates Allure as a report option. Automatic generation from future nightly
-runs, persistent history across workflows and measured performance thresholds
-remain follow-up integration work. The original report and disabled schedule
-remain unchanged.
+The pilot demonstrated archived conversion, metrics and history. Its recorded
+GitHub-hosted execution describes that historical workflow only; current framework
+reporting runs in the existing local job. These results do not claim live validation
+of the new native integration. Scheduling remains disabled.

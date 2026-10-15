@@ -431,6 +431,12 @@ class Export:
             diagnostics.extend('CRITICAL: ' + str(f.get('text', 'console fault')) for f in self.model['faults'])
         if self.missing:
             diagnostics.append('INCOMPLETE measurements: ' + ', '.join(m['key'] for m in self.missing))
+        attachments = self.diagnostic_attachments()
+        self.result('qualification.verdict', 'Qualification verdict and diagnostic findings', status(evidence_status),
+                    'Controller checks', reason='\n'.join(diagnostics), description='\n\n'.join(diagnostics),
+                    start=self.start, stop=self.stop, attachments=attachments)
+
+    def diagnostic_attachments(self):
         attachments = [self.attachment('Diagnostic findings and missing measurements',
                                       {'diagnostics': self.diagnostics, 'missing_measurements': self.missing}),
                        self.attachment('Qualification summary', self.summary),
@@ -452,9 +458,7 @@ class Export:
                 svg = svg.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ', 1)
                 svg = svg.replace('<title>', '<style>text{font:11px sans-serif;fill:#526873}.grid{stroke:#dce4e5}</style><title>', 1)
                 attachments.append(self.attachment('Temperature over time', svg, 'image/svg+xml', 'svg'))
-        self.result('qualification.verdict', 'Qualification verdict and diagnostic findings', status(evidence_status),
-                    'Controller checks', reason='\n'.join(diagnostics), description='\n\n'.join(diagnostics),
-                    start=self.start, stop=self.stop, attachments=attachments)
+        return attachments
 
     def build(self):
         self.phases()

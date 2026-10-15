@@ -1,11 +1,27 @@
 # fo-lab-sandbox
 Integration sandbox for fo-lab, with fake places and real Flipper One DUTs.
 
+## Native test reports
+
+Tests use the official `allure-pytest==2.16.2` adapter and Allure Report 3.20.1.
+`python3 -m reporting.run` executes ordinary pytest tests and generates a standalone
+English report by default. CI collects native results with `--no-html`, then runs
+the final reporting action with `if: always()` in the **same local `fone-lab` job**.
+Reporting adds no separate hardware lease or GitHub-hosted job.
+
+The nightly suite contains **82 actual pytest cases**: 63 device assertions across
+three checkpoints, four kernel selftests, two network directions and 13 installation,
+identity, workload and health checks. The ten completion phases remain in
+`summary.json`; they are not duplicated as extra passing Allure tests.
+See [Allure usage and examples](nightly/ALLURE.md) and the
+[result, history and publication contract](nightly/REPORTING.md).
+The historical hardware runs below predate this native integration.
+
 ## Manual Linux nightly qualification
 
 The current `peak-smoke` profile checks that the DUT survives brief peak loads,
 with two minutes of CPU stress; it is not an endurance or full-memory qualification.
-The [15 October qualification report](nightly/reports/2026-10-15-cpu120.md) records
+The historical [15 October qualification report](nightly/reports/2026-10-15-cpu120.md) records
 [run 38746796447](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447):
 all **10 phases and 63 device checks passed**, and the workflow succeeded.
 The [English HTML report](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux/38746796447/1/index.html)
@@ -17,7 +33,7 @@ baseline time at **17 min 31 s**.
 
 The earlier [60-second CPU report](nightly/reports/2026-10-15-peak-smoke.md)
 preserves its passing DUT/restoration checks and the S3 failure before credentials
-were configured. The current run recorded 17 new I²C recoveries and 25 battery
+were configured. That 120-second CPU run recorded 17 new I²C recoveries and 25 battery
 read/status error lines; these are documented diagnostics, not current failure gates.
 
 The [earlier qualification report](nightly/reports/2026-10-15.md) preserves the
@@ -90,7 +106,7 @@ is provisioned locally on `fone-test-runner`; refreshing it for a new kernel rem
 an explicit operator step before enabling a recurring run.
 
 The `nightly-linux-RUN_ID` artifact is retained for 14 days and contains selection provenance, installation
-reports, per-phase JUnit/JSON, three device inventories, iperf JSON, sanitized lab events
+reports, native pytest results, phase JUnit/JSON, three device inventories, iperf JSON, sanitized lab events
 and `dut-evidence.tar.gz` with workload logs, selftest output, dmesg and telemetry.
 `summary.json` names the `peak-smoke` profile and records workload parameters,
 budgets and actual phase durations. `memory.log` contains memtester output;
@@ -106,42 +122,60 @@ might otherwise hide.
 Missing console session metadata or an event history that does not match the
 leased DUT also fails qualification.
 
-### HTML report and S3 publication
+### Allure report, history and S3 publication
 
 See [reporting format and publication contract](nightly/REPORTING.md).
 
-An optional [Allure 3 pilot](nightly/ALLURE.md) renders four archived runs with
-native performance metrics and profile-aware history. Run `suite=allure-preview`
-to generate and publish this comparison on a GitHub-hosted runner without a DUT.
+The shared [reporting action](.github/actions/allure-report/action.yml) renders
+native results after successful or failed execution. Its standalone
+`report/index.html`, sanitized inputs, audit and publication outcome are saved in
+`allure-<suite>-<run_id>-<attempt>` for 30 days. The report shows actual test status,
+meaningful steps, selected evidence, metrics and temperature plots. A failed
+prerequisite, interrupted execution or missing mandatory check cannot become a
+successful qualification. Report generation and publication remain separate
+outcomes from DUT testing and baseline restoration.
 
-The workflow runs [report.py](nightly/report.py) after qualification, including
-ordinary failed runs, and saves a self-contained `report/index.html` in the Actions
-artifact. It presents stages, criteria, actual commands/durations, device checks,
-performance, temperature/frequency plots and diagnostic findings. Missing stages
-remain incomplete; the HTML does not turn diagnostics into new test gates or
-claim that post-job restoration has finished. Generate it locally from downloaded
-results with:
+Run a local suite and generate its report, or regenerate from downloaded native
+results (choose a fresh output directory):
 
 ```sh
-python3 nightly/report.py --results test-results --output test-results/report/index.html
+python3 -m pip install -r requirements-test.txt
+npm ci --prefix nightly/allure --ignore-scripts
+python3 -m reporting.run --suite local-unit --results test-results/local-unit -- tests/unit -q
+python3 -m reporting.finish --results downloaded-results --output rebuilt-report \
+  --suite nightly-linux --source-status failure
 ```
+
+Use the actual source status when regenerating. The wrapper writes
+`<results>/allure-report/report/index.html`; it preserves pytest's failure exit
+code even when rendering succeeds. Native history uses test identity plus stable
+suite, checkpoint and workload profile. Build/run identifiers are provenance, not
+comparison keys. CI restores bounded history from earlier artifacts for the same
+repository, workflow, branch and suite; both failed and successful launches remain
+eligible. History artifacts are retained for 90 days. Metric keys include the
+profile, so different CPU/RAM/storage/network settings are not compared as one
+performance baseline. There are no performance thresholds.
 
 [publish_report.py](nightly/publish_report.py) publishes only that HTML to the
 existing `bsb-qa-runners-crash-reports` bucket in `eu-central-1`, using the key
-`runner-logs/fo-lab-sandbox/linux/<run_id>/<run_attempt>/index.html`. It refuses to
+`runner-logs/fo-lab-sandbox/allure/<suite>/<run_id>/<run_attempt>/index.html`. It refuses to
 overwrite different content and emits `report_url` only after an anonymous HTTPS
 GET returns the exact uploaded bytes. Publication status is saved separately in
-`report-publication.json` and the Actions job summary; the artifact remains the
+`publication.json` and the Actions job summary; the artifact remains the
 downloadable copy when publication fails.
 
 The required repository secrets are `QA_AWS_ACCESS_KEY_ID` and
 `QA_AWS_SECRET_ACCESS_KEY`; they are exposed only to the publication step, not to
-the DUT or qualification controller. **Live publication was verified in
-run 38746796447:** independent anonymous GET returned HTTP 200 and exactly the
+the DUT or qualification controller. **Historical publication was verified in
+run 38746796447 using the previous HTML generator:** anonymous GET returned HTTP 200 and exactly the
 HTML bytes from the [Actions artifact](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447/artifacts/11979347657).
 The artifact also preserves `report-publication-summary.md`, containing the exact
 S3 link submitted to the workflow summary; GitHub reported no summary-upload
-errors. There is still no schedule.
+errors. This is historical evidence, not validation of the new native workflow.
+The [archived Allure pilot](nightly/ALLURE.md#historical-pilot-evidence) and its
+original report URLs are preserved. `report.py` and `allure_export.py` remain
+archived-evidence tools; current tests produce native Allure records directly.
+There is still no schedule.
 
 **Job success is not restoration success.** After the job releases its lease,
 fo-lab restores the configured MCU/NVM and Linux baseline asynchronously. An operator
@@ -164,14 +198,15 @@ The status API does not retain a completed lease ID in its provisioning report;
 this gate records that its correlation uses the end-of-job timestamp. Keep the
 Actions run link and the observed lease ID alongside the snapshots.
 
-Local checks (no DUT): `python3 -m pytest -q tests/unit` and
+Local checks (no DUT): `python3 -m reporting.run --suite local-unit --results test-results/local-unit -- tests/unit -q` and
 `actionlint .github/workflows/test-linux.yml .github/workflows/nightly-linux.yml`.
 
 ## Independent Linux and MCU tests
 
 Two manually dispatched workflows request different configurations from
 `fone-lab`. Each leases one real DUT, prepares its state and runs only its own
-suite plus the common lease checks. Both save `ready.json` and JUnit results.
+suite plus the common lease checks. Both save `ready.json`, native Allure results
+and JUnit results, then use the shared final reporting action in the same job.
 
 | Workflow file | Test file | State | Requested UARTs | Requested USB |
 | --- | --- | --- | --- | --- |
@@ -208,7 +243,7 @@ repair devices. `linux-devices.json`, `dmesg.txt` and `devices_deferred.txt`
 are saved alongside JUnit in the `test-linux` artifact for failure triage.
 Kernel messages are diagnostic evidence, not a blanket pass/fail criterion.
 Run only the initialization checks inside a prepared Linux lease with
-`pytest tests/preparation/test_linux_devices.py -v --lg-env "$(fo labgrid-env)"`.
+`python3 -m reporting.run --suite linux-devices --results test-results/devices -- tests/preparation/test_linux_devices.py -v --lg-env "$(fo labgrid-env)"`.
 
 Edit `container.env` in each workflow to change its resource request. Managed
 preparation requires `cpu-console,mcu-cli,probe-cli` in **both** workflows.
@@ -223,11 +258,11 @@ Inside an already leased job container, the test files can also be run separatel
 ```sh
 export FO_SUITE=linux FO_STATE=linux
 fo state dut0 "$FO_STATE" --report ready.json
-pytest tests/preparation/test_contract.py tests/preparation/test_linux.py tests/preparation/test_linux_devices.py -v -s --lg-env "$(fo labgrid-env)"
+python3 -m reporting.run --suite linux-smoke --results test-results/linux -- tests/preparation/test_contract.py tests/preparation/test_linux.py tests/preparation/test_linux_devices.py -v --lg-env "$(fo labgrid-env)"
 
 export FO_SUITE=mcu FO_STATE=mcu
 fo state dut0 "$FO_STATE" --report ready.json
-pytest tests/preparation/test_contract.py tests/preparation/test_mcu.py -v -s --lg-env "$(fo labgrid-env)"
+python3 -m reporting.run --suite mcu --results test-results/mcu -- tests/preparation/test_contract.py tests/preparation/test_mcu.py -v --lg-env "$(fo labgrid-env)"
 ```
 
 One physical DUT serves these workflows in turn. After each lease the stand

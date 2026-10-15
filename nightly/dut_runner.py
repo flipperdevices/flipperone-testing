@@ -488,14 +488,22 @@ def workload(args, monitor):
         return {"storage": verified, "command": command_result, "verification": checked}
     if args.stage == "selftests":
         root = args.selftest_dir.resolve(strict=True)
+        selected = getattr(args, "test", None)
+        tests = (selected,) if selected else SELFTESTS
+        if selected:
+            previous_path = output / "selftests.json"
+            if previous_path.exists():
+                previous = json.loads(previous_path.read_text())
+                if any(value.get("test") == selected for value in previous.get("tests", [])):
+                    raise StageFailure(f"Selftest already attempted in this workspace: {selected}")
         results = []
         env = dict(os.environ)
         env["LD_LIBRARY_PATH"] = str(root / "rseq") + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
-        for relative in SELFTESTS:
+        for relative in tests:
             binary = root / relative
             if not binary.is_file() or not os.access(binary, os.X_OK):
                 raise StageFailure(f"Prepared selftest is missing or not executable: {relative}", "missing_dependency")
-        for relative in SELFTESTS:
+        for relative in tests:
             binary = root / relative
             test_log = output / ("selftest-" + relative.replace("/", "-") + ".log")
             result = run_command([str(binary)], args.timeout, test_log,
@@ -513,6 +521,35 @@ def workload(args, monitor):
             results.append(result)
         return {"tests": results}
     raise StageFailure("Unknown workload")
+
+
+def merge_selftest_result(previous, result, selected):
+    """Keep individual attempts and declare aggregate success only after all four."""
+    tests = list(previous.get("tests", []))
+    current = result.get("tests", [])
+    if not current:
+        current = [{"test": selected, "status": result["status"],
+                    "error": result.get("error", "Selftest did not complete"),
+                    "started_at": result["started_at"], "finished_at": result["finished_at"]}]
+    tests.extend(current)
+    names = [value.get("test") for value in tests]
+    failed = (previous.get("status") not in (None, "pass", "incomplete")
+              or result["status"] != "pass" or len(names) != len(set(names)))
+    complete = set(names) == set(SELFTESTS) and len(names) == len(SELFTESTS)
+    telemetry = [item.get("telemetry", {}) for item in (previous, result)]
+    maxima = [item.get("maximum_temperature_mc") for item in telemetry
+              if isinstance(item.get("maximum_temperature_mc"), (int, float))]
+    merged = {"stage": "selftests", "status": "fail" if failed else "pass" if complete else "incomplete",
+              "started_at": previous.get("started_at", result["started_at"]),
+              "finished_at": result["finished_at"],
+              "duration_seconds": round(previous.get("duration_seconds", 0) + result["duration_seconds"], 3),
+              "required_tests": list(SELFTESTS), "tests": tests,
+              "telemetry": {"samples": sum(item.get("samples", 0) for item in telemetry),
+                            "maximum_temperature_mc": max(maxima) if maxima else None,
+                            "error": next((item.get("error") for item in telemetry if item.get("error")), None)}}
+    if failed:
+        merged["error"] = previous.get("error") or result.get("error") or "Duplicate selftest attempt"
+    return merged
 
 
 def final_check(args):
@@ -580,6 +617,8 @@ def parse_args(argv=None):
     command.add_argument("--timeout", type=positive_int, default=90)
     command = commands.add_parser("selftests")
     command.add_argument("--selftest-dir", required=True, type=Path)
+    command.add_argument("--test", choices=SELFTESTS,
+                         help="run one native pytest case and retain the aggregate evidence")
     command.add_argument("--timeout", type=positive_int, default=120,
                          help="timeout in seconds per individual binary")
     command = commands.add_parser("final-check")
@@ -655,7 +694,17 @@ def main(argv=None):
         # successful baseline or make its kernel log comparison unavailable.
         if args.stage == "baseline" and result["status"] != "pass" and result_path.exists():
             result_path = args.output / "baseline-attempt.json"
-        write_json(result_path, result)
+        if args.stage == "selftests" and args.test:
+            previous = json.loads(result_path.read_text()) if result_path.exists() else {}
+            merged = merge_selftest_result(previous, result, args.test)
+            attempt = args.output / "selftest-attempts" / (args.test.replace("/", "-") + ".json")
+            attempt.parent.mkdir(exist_ok=True)
+            if attempt.exists():
+                attempt = attempt.with_name(attempt.stem + "-" + str(time.time_ns()) + ".json")
+            write_json(attempt, result)
+            write_json(result_path, merged)
+        else:
+            write_json(result_path, result)
         print(json.dumps(result, sort_keys=True), flush=True)
     return 0 if result["status"] == "pass" else 1
 
