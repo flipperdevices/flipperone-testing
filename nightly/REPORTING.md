@@ -4,6 +4,11 @@ These are reporting conventions for this repository, checked against the impleme
 JUnit XML and TAP/KTAP are established interchange formats; LAVA and KernelCI are platform choices and useful design references.
 No LAVA, KernelCI service, or new reporting platform is deployed by this document.
 
+For additional Linux coverage, use selected upstream kselftests and [Linux Test Project](https://linux-test-project.readthedocs.io/en/latest/) cases with explicit hardware requirements and time budgets.
+These supply test content; stress-ng, fio and iperf supply workloads and measurements.
+[Allure](https://allurereport.org/docs/how-it-works/) is an optional report generator with steps, attachments, metadata and history support.
+For this small suite, the existing standalone HTML plus JUnit/JSON/CSV is sufficient; adopting Allure or a lab scheduler would be a separate integration decision.
+
 **Recommended result contract**
 
 - Give each case a stable ID, independent of timestamps and run IDs. Record `PASS`, `FAIL`, `SKIP`, `ERROR`, or `INCOMPLETE`, a reason, duration, and evidence references.

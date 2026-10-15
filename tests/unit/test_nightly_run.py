@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -6,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from nightly import run
+from nightly import report, run
 
 
 class RunContracts(unittest.TestCase):
@@ -74,6 +75,72 @@ class RunContracts(unittest.TestCase):
             self.assertEqual(run.read_json(root / 'results/summary.json')['status'], 'passed')
             self.assertEqual(run.read_json(root / 'results/probe-evidence.json')['sessions'],
                              {'fone01': 'session-123'})
+
+    def test_failed_dut_download_keeps_failure_report_without_partial_or_stale_archive(self):
+        for failure in ('exit', 'timeout'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                suite, root, environment = self.collector(directory)
+                suite.network = {'address': '192.0.2.10'}
+                archive = suite.output / 'dut-evidence.tar.gz'
+                partial = suite.output / 'dut-evidence.tar.gz.partial'
+                archive.write_bytes(b'stale archive')
+                partial.write_bytes(b'stale partial')
+                def transfer(*args, stdout, stderr, **kwargs):
+                    self.assertFalse(archive.exists())
+                    self.assertEqual(Path(stdout.name), partial)
+                    stdout.write(b'incomplete gzip stream')
+                    stderr.write(b'SSH connection lost\n')
+                    if failure == 'timeout':
+                        raise run.subprocess.TimeoutExpired('ssh', 100)
+                    return SimpleNamespace(returncode=255)
+                with patch.dict(run.os.environ, environment, clear=True), \
+                        patch.object(suite, 'ssh_argv', return_value=['ssh']), \
+                        patch.object(run.subprocess, 'run', side_effect=transfer):
+                    suite.collect()
+                self.assertFalse(archive.exists())
+                self.assertFalse(partial.exists())
+                self.assertIn('SSH connection lost', (suite.output / 'collect.log').read_text())
+                summary = run.read_json(suite.output / 'summary.json')
+                self.assertEqual(summary['status'], 'failed')
+                self.assertEqual(summary['phases'][-1]['name'], 'evidence')
+                document = report.render(suite.output)
+                self.assertIn('The run failed', document)
+                self.assertIn('No workload measurements received', document)
+
+    def test_successful_dut_download_becomes_final_only_after_transfer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite, root, environment = self.collector(directory)
+            suite.network = {'address': '192.0.2.10'}
+            archive = suite.output / 'dut-evidence.tar.gz'
+            partial = suite.output / 'dut-evidence.tar.gz.partial'
+            archive.write_bytes(b'stale archive')
+            payload = io.BytesIO()
+            with run.tarfile.open(fileobj=payload, mode='w:gz'):
+                pass
+            def transfer(*args, stdout, **kwargs):
+                self.assertFalse(archive.exists())
+                self.assertEqual(Path(stdout.name), partial)
+                stdout.write(payload.getvalue())
+                return SimpleNamespace(returncode=0)
+            with patch.dict(run.os.environ, environment, clear=True), \
+                    patch.object(suite, 'ssh_argv', return_value=['ssh']), \
+                    patch.object(run.subprocess, 'run', side_effect=transfer):
+                suite.collect()
+            self.assertEqual(archive.read_bytes(), payload.getvalue())
+            self.assertFalse(partial.exists())
+            self.assertTrue(run.complete(suite.results))
+
+    def test_collector_without_dut_connection_removes_previous_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite, root, environment = self.collector(directory)
+            archive = suite.output / 'dut-evidence.tar.gz'
+            partial = suite.output / 'dut-evidence.tar.gz.partial'
+            archive.write_bytes(b'stale archive')
+            partial.write_bytes(b'stale partial')
+            with patch.dict(run.os.environ, environment, clear=True):
+                suite.collect()
+            self.assertFalse(archive.exists())
+            self.assertFalse(partial.exists())
 
     def test_incomplete_run_is_never_success(self):
         results = [{'name': name, 'status': 'passed'} for name in run.REQUIRED_PHASES]

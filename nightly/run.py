@@ -377,19 +377,26 @@ class Suite:
             path = self.output / name
             if path.exists():
                 write_json(path, redact(read_json(path)))
-        if self.network:
-            destination = self.output / 'dut-evidence.tar.gz'
-            command = shlex.join(['sudo', '-n', 'tar', '-czf', '-', '-C', self.remote,
-                                 '--exclude=tools', '--exclude=dut_runner.py', '.'])
-            with destination.open('wb') as stream, (self.output / 'collect.log').open('wb') as err:
-                try:
+        destination = self.output / 'dut-evidence.tar.gz'
+        partial = self.output / 'dut-evidence.tar.gz.partial'
+        try:
+            # A reused output directory must not expose an earlier run's archive.
+            destination.unlink(missing_ok=True)
+            partial.unlink(missing_ok=True)
+            if self.network:
+                command = shlex.join(['sudo', '-n', 'tar', '-czf', '-', '-C', self.remote,
+                                     '--exclude=tools', '--exclude=dut_runner.py', '.'])
+                with partial.open('wb') as stream, (self.output / 'collect.log').open('wb') as err:
                     proc = subprocess.run(self.ssh_argv(command), stdout=stream, stderr=err,
                                           env=self.env, timeout=100)
                     if proc.returncode:
                         raise Failure('DUT evidence download failed')
-                except Exception as error:
-                    self.results.append({'name': 'evidence', 'status': 'failed', 'seconds': 0,
-                                         'error': str(error)})
+                partial.replace(destination)
+        except Exception as error:
+            self.results.append({'name': 'evidence', 'status': 'failed', 'seconds': 0,
+                                 'error': str(error)})
+        finally:
+            partial.unlink(missing_ok=True)
         log_dir = os.getenv('FO_LOG_DIR')
         try:
             if not log_dir:
