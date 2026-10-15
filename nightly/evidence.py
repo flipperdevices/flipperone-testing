@@ -104,8 +104,9 @@ def export_probe_events(source, destination, secrets=()):
     """Atomically publish only sanitized per-DUT session.json and events.jsonl.
 
     Destination must be absent or empty. The returned manifest contains relative
-    exported paths and an omitted_file_count; raw captures and rotations are
-    deliberately omitted. Invalid selected metadata aborts the entire export.
+    exported paths, an omitted_file_count, and sanitized fault event records
+    carrying source_file. Raw captures and rotations are deliberately omitted.
+    Invalid selected metadata aborts the entire export.
     """
     source, destination = Path(source), Path(destination)
     secrets = (secrets,) if isinstance(secrets, str) else tuple(secrets)
@@ -127,7 +128,7 @@ def export_probe_events(source, destination, secrets=()):
                 selected.append(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=".probe-evidence-", dir=destination.parent))
-    exported = []
+    exported, faults = [], []
     try:
         for path in selected:
             relative = path.relative_to(source)
@@ -149,7 +150,10 @@ def export_probe_events(source, destination, secrets=()):
                     if not line.strip():
                         continue
                     value = parse_object(line, f"{relative}, line {number}")
-                    records.append(json.dumps(scrub_json(value, secrets)))
+                    sanitized = scrub_json(value, secrets)
+                    if value.get("event") == "fault":
+                        faults.append({**sanitized, "source_file": relative.as_posix()})
+                    records.append(json.dumps(sanitized))
                 rendered = "\n".join(records) + ("\n" if records else "")
             target.write_text(rendered, encoding="utf-8")
             exported.append(relative.as_posix())
@@ -157,4 +161,4 @@ def export_probe_events(source, destination, secrets=()):
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
-    return {"files": exported, "omitted_file_count": len(all_files) - len(selected)}
+    return {"files": exported, "omitted_file_count": len(all_files) - len(selected), "faults": faults}

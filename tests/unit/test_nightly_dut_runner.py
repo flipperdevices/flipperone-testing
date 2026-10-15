@@ -96,6 +96,34 @@ class DutRunnerTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(result["new_kernel_events"], [])
 
+    def test_initial_fatal_kernel_event_cannot_pass_and_keeps_evidence(self):
+        proc = self.root / "proc"
+        proc.mkdir()
+        for name in ("meminfo", "cpuinfo", "mounts", "cmdline", "uptime"):
+            (proc / name).write_text("test snapshot")
+        faults = ("Kernel panic - not syncing: fatal exception",
+                  "scheduling while atomic: swapper/0/0/0x00000002")
+        for index, fault in enumerate(faults):
+            with self.subTest(fault=fault):
+                output = self.root / f"fatal-{index}"
+                def fatal_dmesg(argv, timeout, logfile):
+                    Path(logfile).write_text(f"[0.1] {fault}\n")
+                with mock.patch.object(runner, "PROC", proc), \
+                        mock.patch.object(runner, "SYS", self.root / "missing-sys"), \
+                        mock.patch.object(runner, "boot_id", return_value="candidate-boot"), \
+                        mock.patch.object(runner, "run_command", side_effect=fatal_dmesg), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    code = runner.main(["--output", str(output), "baseline"])
+                self.assertEqual(code, 1)
+                result = json.loads((output / "baseline.json").read_text())
+                self.assertEqual(result["status"], "error")
+                self.assertIn("Baseline contains", result["error"])
+                sysinfo = json.loads((output / "baseline-sysinfo.json").read_text())
+                events = json.loads((output / "baseline-kernel-events.json").read_text())
+                self.assertEqual(events, sysinfo["existing_kernel_events"])
+                self.assertTrue(events)
+                self.assertIn(fault, (output / "baseline-dmesg.log").read_text())
+
     def test_fault_patterns_are_specific(self):
         benign = "driver: optional firmware failed\nusb: error -2, optional device\nrandom: warning"
         self.assertEqual(runner.kernel_events(benign), [])

@@ -49,7 +49,7 @@ class EvidenceExport(unittest.TestCase):
             (dut / "nested" / "session.json").write_text("RAW-SECRET")
             manifest = evidence.export_probe_events(source, destination, (secret,))
             self.assertEqual(manifest, {"files": ["fone01/session.json", "fone01/events.jsonl"],
-                                        "omitted_file_count": len(omitted) + 1})
+                                        "omitted_file_count": len(omitted) + 1, "faults": []})
             self.assertEqual(sorted(p.relative_to(destination).as_posix()
                                     for p in destination.rglob("*") if p.is_file()), sorted(manifest["files"]))
             rendered = "\n".join(path.read_text() for path in destination.rglob("*") if path.is_file())
@@ -73,7 +73,7 @@ class EvidenceExport(unittest.TestCase):
             (dut / "session.json").symlink_to(external / "session.json")
             (source / "linked-dut").symlink_to(external, target_is_directory=True)
             manifest = evidence.export_probe_events(source, destination)
-            self.assertEqual(manifest, {"files": [], "omitted_file_count": 2})
+            self.assertEqual(manifest, {"files": [], "omitted_file_count": 2, "faults": []})
             self.assertEqual(list(destination.iterdir()), [])
 
     def test_invalid_metadata_fails_closed_without_raw_error_or_partial_export(self):
@@ -91,6 +91,32 @@ class EvidenceExport(unittest.TestCase):
                 self.assertNotIn("SENSITIVE", str(caught.exception))
                 self.assertFalse(destination.exists())
                 self.assertEqual(list(root.glob(".probe-evidence-*")), [])
+
+    def test_faults_are_detected_before_scrubbing_and_return_no_raw_secrets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, destination = root / "source", root / "export"
+            dut = source / "fone01"
+            dut.mkdir(parents=True)
+            records = [
+                {"event": "programmer-result", "verified": True},
+                {"event": "fault", "channel": "cpu-console", "text": "Kernel panic: known-secret",
+                 "password": "key-only-secret", "nested": {"details": "known-secret"}},
+                {"event": "device-event", "text": "ordinary fault word is not a detected fault"},
+            ]
+            (dut / "events.jsonl").write_text("\n".join(json.dumps(row) for row in records) + "\n")
+            (dut / "cpu-console.rx.bin").write_text("RAW-PANIC-SECRET")
+            manifest = evidence.export_probe_events(source, destination, ("known-secret", "fault"))
+            self.assertEqual(len(manifest["faults"]), 1)
+            fault = manifest["faults"][0]
+            self.assertEqual(fault["source_file"], "fone01/events.jsonl")
+            self.assertEqual(fault["event"], "[redacted]")
+            self.assertEqual(fault["text"], "Kernel panic: [redacted]")
+            self.assertEqual(fault["password"], "[redacted]")
+            serialized = json.dumps(manifest) + (destination / "fone01/events.jsonl").read_text()
+            for secret in ("known-secret", "key-only-secret", "RAW-PANIC-SECRET"):
+                self.assertNotIn(secret, serialized)
+            self.assertFalse((destination / "fone01/cpu-console.rx.bin").exists())
 
     def test_existing_raw_export_is_rejected_not_reused(self):
         with tempfile.TemporaryDirectory() as directory:

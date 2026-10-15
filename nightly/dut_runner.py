@@ -39,6 +39,7 @@ NETWORK_COUNTERS = tuple(f"{direction}_{counter}" for direction in ("rx", "tx")
 KERNEL_EVENTS = (
     ("panic", re.compile(r"\bKernel panic\b", re.I)),
     ("oops", re.compile(r"\b(?:Oops:|Internal error: Oops|BUG:|Unable to handle kernel (?:paging request|NULL pointer))", re.I)),
+    ("atomic_context", re.compile(r"\b(?:scheduling while atomic|sleeping function called from invalid context)\b", re.I)),
     ("oom", re.compile(r"\b(?:Out of memory:|oom-kill:|Memory cgroup out of memory:|Killed process \d+ .*total-vm:)", re.I)),
     ("lockup", re.compile(r"\b(?:watchdog: BUG: soft lockup|watchdog: Watchdog detected hard LOCKUP|rcu: .*stall)", re.I)),
     ("storage_io", re.compile(r"\b(?:I/O error, dev |Buffer I/O error on dev |blk_update_request: I/O error|BTRFS (?:error|critical)|EXT4-fs error)", re.I)),
@@ -362,7 +363,7 @@ def baseline(args):
             raise StageFailure("Baseline already exists; use baseline --replace after an intentional reboot")
         history = output / "history" / str(time.time_ns())
         history.mkdir(parents=True)
-        for name in ("baseline.json", "baseline-dmesg.log", "baseline-sysinfo.json"):
+        for name in ("baseline.json", "baseline-dmesg.log", "baseline-sysinfo.json", "baseline-kernel-events.json"):
             if (output / name).exists():
                 shutil.copy2(output / name, history / name)
     identity = boot_id()
@@ -375,10 +376,19 @@ def baseline(args):
     for name, path in (("os_release", Path("/etc/os-release")),
                        ("device_tree_model", SYS / "firmware/devicetree/base/model")):
         info[name] = read_text(path).replace("\x00", " ") if path.exists() else None
+    info["existing_kernel_events"] = kernel_events(read_text(pending_log))
+    write_json(output / "baseline-kernel-events.json", info["existing_kernel_events"])
+    # The baseline is captured immediately after installing the candidate.
+    # A fault during that boot invalidates the candidate even if userspace
+    # recovered enough to run this collector. Keep the evidence before failing.
+    if info["existing_kernel_events"]:
+        write_json(output / "baseline-sysinfo.json", info)
+        pending_log.replace(output / "baseline-dmesg.log")
+        raise StageFailure(f"Baseline contains {len(info['existing_kernel_events'])} kernel fault signatures; "
+                           "see baseline-kernel-events.json")
     monitor = Monitor(output, "baseline", identity, args.max_temp_mc)
     monitor.sample()
     info["temperature_max_mc"] = monitor.maximum_mc
-    info["existing_kernel_events"] = kernel_events(read_text(pending_log))
     write_json(output / "baseline-sysinfo.json", info)
     pending_log.replace(output / "baseline-dmesg.log")
     return info

@@ -68,6 +68,9 @@ RX/TX and `serial.jsonl`) stay on the lab host because console login can put
 credentials there; only parsed, sanitized session metadata/events are exported.
 A missing test, skipped mandatory
 device check, all-skipped selftest or interrupted suite cannot pass.
+Critical kernel signatures at the initial baseline or captured console fault events
+also fail qualification, including faults during installation that a later boot
+might otherwise hide.
 
 **Job success is not restoration success.** After the job releases its lease,
 fo-lab restores the configured MCU/NVM and Linux baseline asynchronously. An operator

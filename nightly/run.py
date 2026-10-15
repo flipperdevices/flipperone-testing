@@ -386,6 +386,9 @@ class Suite:
                 write_json(self.output / 'probe-evidence.json', {
                     **exported, 'raw_captures_retained_on_lab_host': True,
                     'note': 'Raw UART streams and serial.jsonl are never exported; they can contain console credentials.'})
+                if exported.get('faults'):
+                    self.results.append({'name': 'console-faults', 'status': 'failed', 'seconds': 0,
+                                         'error': f'{len(exported["faults"])} console fault events during this lease; see probe-evidence.json'})
             except (OSError, ValueError) as error:
                 self.results.append({'name': 'probe-evidence', 'status': 'failed', 'seconds': 0,
                                      'error': str(error)})
