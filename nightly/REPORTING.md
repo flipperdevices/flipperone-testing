@@ -47,7 +47,9 @@ These are recommendations for the complete record, not a claim that every field 
 - [report.py](report.py) renders a standalone HTML view, including missing stages, diagnostics, parameters and limitations.
   [The workflow](../.github/workflows/nightly-linux.yml) attempts rendering and artifact collection after ordinary step failures.
   [publish_report.py](publish_report.py) records publication separately and exposes a URL only after public GET/SHA-256 verification; upload failure still permits the workflow artifact step.
-  Hard job timeout or runner loss can prevent these final steps. The user has configured the required S3 secrets; live publication verification is pending the next manual run.
+  Hard job timeout or runner loss can prevent these final steps. Live publication was verified in
+  [run 38746796447](reports/2026-10-15-cpu120.md): the public HTML exactly matched the artifact,
+  its URL matched the archived workflow-summary Markdown, and GitHub reported no summary-upload errors.
 - Raw UART RX/TX captures stay on the host. Exported probe events and report inputs are sanitized; publication credentials are scoped to the publisher step and are not installed on the DUT.
 
 **Baseline and restoration**

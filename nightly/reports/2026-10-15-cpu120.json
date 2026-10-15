@@ -1,0 +1,1522 @@
+{
+  "schema": 1,
+  "audited_at": "2026-10-15T14:09:10.868617+00:00",
+  "run": {
+    "id": "38746796447",
+    "attempt": 1,
+    "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447",
+    "commit": "2d752cbaae0b4e1f65160401c45cc1e1ab2930a7",
+    "lease": "c8c2d4fd3dd4",
+    "slot": 2,
+    "created_at": "2026-10-15T13:55:02Z",
+    "job_started_at": "2026-10-15T13:55:07Z",
+    "job_completed_at": "2026-10-15T14:06:11Z",
+    "qualification_completed_at": "2026-10-15T14:06:03.486232+00:00",
+    "run_updated_at": "2026-10-15T14:06:12Z",
+    "job_seconds": 664.0,
+    "dispatch_to_job_complete_seconds": 669.0,
+    "actions_conclusion": "success",
+    "qualification": "passed",
+    "failed_steps": [],
+    "dispatch_to_healthy_baseline_seconds": 1051
+  },
+  "artifact": {
+    "id": 11979347657,
+    "name": "nightly-linux-38746796447",
+    "size_bytes": 343098,
+    "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447/artifacts/11979347657",
+    "digest": "sha256:900d6dcf0556bc6ee15b8d840d67755e155c693d0472297d5a5fa78de124f3f1"
+  },
+  "candidate": {
+    "BUILD_ID": "1228",
+    "kernel": "7.3.0-rc7-gd66a9f4f3efa",
+    "profile": "Desktop"
+  },
+  "workload_profile": "peak-smoke",
+  "workload_parameters": {
+    "cpu": {
+      "seconds": 120,
+      "workers": "all",
+      "method": "all",
+      "verify": true
+    },
+    "memory": {
+      "budget_seconds": 60,
+      "vm_seconds": 45,
+      "vm_workers": 2,
+      "vm_total_mib": 512,
+      "verify": true,
+      "memtester_mib": 16,
+      "memtester_iterations": 1
+    },
+    "storage": {
+      "budget_seconds": 60,
+      "size_mib": 128,
+      "verification": "crc32c-full-write-read"
+    },
+    "network": {
+      "seconds_per_direction": 60,
+      "directions": [
+        "forward",
+        "reverse"
+      ]
+    }
+  },
+  "budgets": {
+    "controller_seconds": 2700,
+    "required_remaining_before_cpu_seconds": 900
+  },
+  "phases": [
+    {
+      "name": "tools-preflight",
+      "status": "passed",
+      "seconds": 0.202
+    },
+    {
+      "name": "install-candidate",
+      "status": "passed",
+      "seconds": 222.809
+    },
+    {
+      "name": "smoke-and-tools",
+      "status": "passed",
+      "seconds": 29.679
+    },
+    {
+      "name": "cpu-stress",
+      "status": "passed",
+      "seconds": 120.965
+    },
+    {
+      "name": "memory-integrity",
+      "status": "passed",
+      "seconds": 53.332
+    },
+    {
+      "name": "ufs-file-integrity",
+      "status": "passed",
+      "seconds": 2.743
+    },
+    {
+      "name": "ethernet-bidirectional",
+      "status": "passed",
+      "seconds": 124.533
+    },
+    {
+      "name": "kernel-selftests",
+      "status": "passed",
+      "seconds": 1.127
+    },
+    {
+      "name": "post-stress-health",
+      "status": "passed",
+      "seconds": 2.899
+    },
+    {
+      "name": "planned-reboot",
+      "status": "passed",
+      "seconds": 36.053
+    }
+  ],
+  "devices": {
+    "before": {
+      "status": "passed",
+      "cases": 21,
+      "passed": 21,
+      "failed": 0,
+      "skipped": 0
+    },
+    "after-stress": {
+      "status": "passed",
+      "cases": 21,
+      "passed": 21,
+      "failed": 0,
+      "skipped": 0
+    },
+    "after-reboot": {
+      "status": "passed",
+      "cases": 21,
+      "passed": 21,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "cpu": {
+    "workers": 8,
+    "bogo_ops": 118976,
+    "stressor_seconds": 120.06,
+    "bogo_ops_per_second": 990.93,
+    "failed": 0,
+    "skipped": 0,
+    "runner_seconds": 120.273,
+    "argv": [
+      "stress-ng",
+      "--cpu",
+      "0",
+      "--cpu-method",
+      "all",
+      "--verify",
+      "--timeout",
+      "120s",
+      "--metrics-brief"
+    ],
+    "telemetry": {
+      "error": null,
+      "maximum_temperature_mc": 85922,
+      "samples": 26
+    },
+    "returncode": 0
+  },
+  "memory": {
+    "stage_seconds": 52.67,
+    "budget_seconds": 60,
+    "vm": {
+      "workers": 2,
+      "bogo_ops": 3319869,
+      "stressor_seconds": 45.0,
+      "bogo_ops_per_second": 73768.89,
+      "failed": 0,
+      "skipped": 0,
+      "runner_seconds": 45.132,
+      "argv": [
+        "stress-ng",
+        "--vm",
+        "2",
+        "--vm-bytes",
+        "512M",
+        "--vm-keep",
+        "--vm-method",
+        "all",
+        "--verify",
+        "--abort",
+        "--timeout",
+        "45s",
+        "--metrics-brief"
+      ],
+      "returncode": 0
+    },
+    "memtester": {
+      "allocated_bytes": 16777216,
+      "checks": [
+        "Stuck Address",
+        "Random Value",
+        "Compare XOR",
+        "Compare SUB",
+        "Compare MUL",
+        "Compare DIV",
+        "Compare OR",
+        "Compare AND",
+        "Sequential Increment",
+        "Solid Bits",
+        "Block Sequential",
+        "Checkerboard",
+        "Bit Spread",
+        "Bit Flip",
+        "Walking Ones",
+        "Walking Zeroes",
+        "8-bit Writes",
+        "16-bit Writes"
+      ],
+      "iterations": 1,
+      "argv": [
+        "memtester",
+        "16M",
+        "1"
+      ],
+      "returncode": 0,
+      "mlock": true,
+      "seconds_derived_from_memtester_start_to_stage_finish": 7.53
+    },
+    "timing_note": "memory.json started_at is the memtester command start; its duration_seconds covers the entire RAM phase."
+  },
+  "storage": {
+    "size_bytes": 134217728,
+    "written_bytes": 134217728,
+    "verified_bytes": 134217728,
+    "write_mib_per_second": 191.33034324645996,
+    "verify_read_mib_per_second": 261.7586908340454,
+    "command_seconds": 1.805,
+    "stage_seconds": 2.031,
+    "fio_error": 0,
+    "ufs_disks": [
+      "/dev/sda"
+    ],
+    "filesystem": "btrfs"
+  },
+  "network": {
+    "directions": {
+      "forward": {
+        "seconds": 60.00682,
+        "received_bytes": 7060979712,
+        "received_mbit_per_second": 941.3569606921347,
+        "retransmits": 1629
+      },
+      "reverse": {
+        "seconds": 60.001025,
+        "received_bytes": 7060324352,
+        "received_mbit_per_second": 941.3604986914808,
+        "retransmits": 7
+      }
+    },
+    "post_stress_end0_delta": {
+      "rx_bytes": 7455376647,
+      "rx_dropped": 89,
+      "rx_errors": 0,
+      "rx_packets": 5914418,
+      "tx_bytes": 7104314223,
+      "tx_dropped": 0,
+      "tx_errors": 0,
+      "tx_packets": 645097
+    },
+    "post_reboot_end0_snapshot": {
+      "rx_bytes": 44525,
+      "rx_dropped": 1,
+      "rx_errors": 0,
+      "rx_packets": 174,
+      "tx_bytes": 21557,
+      "tx_dropped": 0,
+      "tx_errors": 0,
+      "tx_packets": 100
+    }
+  },
+  "selftests": [
+    {
+      "test": "pidfd/pidfd_open_test",
+      "returncode": 0,
+      "seconds": 0.101,
+      "tap": {
+        "cases": 4,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "test": "membarrier/membarrier_test_single_thread",
+      "returncode": 0,
+      "seconds": 0.102,
+      "tap": {
+        "cases": 18,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "test": "membarrier/membarrier_test_multi_thread",
+      "returncode": 0,
+      "seconds": 0.102,
+      "tap": {
+        "cases": 16,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "test": "rseq/basic_test",
+      "returncode": 0,
+      "seconds": 0.103,
+      "tap": {
+        "cases": 0,
+        "failed": 0,
+        "skipped": 0
+      }
+    }
+  ],
+  "reboot": {
+    "phase_seconds": 36.053,
+    "before_boot_id": "f50e92bb-0871-4e01-87aa-8acba3566548",
+    "after_stress_boot_id": "f50e92bb-0871-4e01-87aa-8acba3566548",
+    "after_reboot_boot_id": "43246455-1d6d-4d92-9178-144f80b1bda9",
+    "final_scan_scope": "whole_expected_boot"
+  },
+  "kernel": {
+    "console_faults": 0,
+    "initial_critical_events": 0,
+    "post_stress_critical_events": 0,
+    "post_reboot_critical_events": 0,
+    "counts": {
+      "initial": {
+        "lines": 762,
+        "i2c_sda_held_low": 2,
+        "module_warning": 1,
+        "hdmi_asoc_errors": 30,
+        "battery_read_errors": 0,
+        "power_supply_status_errors": 0,
+        "bluetooth_timeout": 1,
+        "bluetooth_urb_failed": 1,
+        "ucsi_lines": 1
+      },
+      "post_stress_delta": {
+        "lines": 42,
+        "i2c_sda_held_low": 17,
+        "module_warning": 0,
+        "hdmi_asoc_errors": 0,
+        "battery_read_errors": 15,
+        "power_supply_status_errors": 10,
+        "bluetooth_timeout": 0,
+        "bluetooth_urb_failed": 0,
+        "ucsi_lines": 0
+      },
+      "after_reboot": {
+        "lines": 771,
+        "i2c_sda_held_low": 0,
+        "module_warning": 1,
+        "hdmi_asoc_errors": 30,
+        "battery_read_errors": 0,
+        "power_supply_status_errors": 0,
+        "bluetooth_timeout": 1,
+        "bluetooth_urb_failed": 1,
+        "ucsi_lines": 1
+      }
+    },
+    "battery_error_examples": [
+      "<3>[  204.012941] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.046765] bq27xxx-battery 2-0055: error reading temperature",
+      "<3>[  204.047364] bq27xxx-battery 2-0055: error reading average power register 11: -6",
+      "<3>[  204.012951] power_supply bq28z620-0: driver failed to report `status' property: -6"
+    ],
+    "post_stress_delta": [
+      "<4>[  141.742028] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  141.744359] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  141.745228] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  141.753081] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  141.756586] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  141.810888] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  141.813522] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  141.815272] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  142.741486] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  196.993349] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  196.994550] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<3>[  204.012941] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.012951] power_supply bq28z620-0: driver failed to report `status' property: -6",
+      "<3>[  204.017883] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.017891] power_supply bq28z620-0: driver failed to report `status' property: -6",
+      "<3>[  204.018994] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.019000] power_supply bq28z620-0: driver failed to report `status' property: -6",
+      "<3>[  204.019976] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.019981] power_supply bq28z620-0: driver failed to report `status' property: -6",
+      "<3>[  204.020915] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.020921] power_supply bq28z620-0: driver failed to report `status' property: -6",
+      "<3>[  204.021920] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.021927] power_supply bq28z620-0: driver failed to report `status' property: -6",
+      "<3>[  204.022913] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.022919] power_supply bq28z620-0: driver failed to report `status' property: -6",
+      "<3>[  204.023774] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.023779] power_supply bq28z620-0: driver failed to report `status' property: -6",
+      "<3>[  204.024519] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.024524] power_supply bq28z620-0: driver failed to report `status' property: -6",
+      "<3>[  204.025409] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.025417] power_supply bq28z620-0: driver failed to report `status' property: -6",
+      "<3>[  204.026293] bq27xxx-battery 2-0055: error reading current",
+      "<3>[  204.046765] bq27xxx-battery 2-0055: error reading temperature",
+      "<3>[  204.046943] bq27xxx-battery 2-0055: error reading temperature",
+      "<3>[  204.047364] bq27xxx-battery 2-0055: error reading average power register 11: -6",
+      "<3>[  204.047502] bq27xxx-battery 2-0055: error reading current",
+      "<4>[  206.911671] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  206.914464] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  206.916285] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  207.026293] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  207.027478] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus",
+      "<4>[  240.162678] rk3x-i2c 2ac50000.i2c: SDA held low, recovering the bus"
+    ]
+  },
+  "telemetry_statistics": [
+    {
+      "stage": "baseline",
+      "kind": "temperature",
+      "sensor": "thermal_zone0:bq28z620-0",
+      "unit": "mC",
+      "count": 1,
+      "minimum": 28600.0,
+      "maximum": 28600.0,
+      "median": 28600.0
+    },
+    {
+      "stage": "baseline",
+      "kind": "temperature",
+      "sensor": "thermal_zone1:package-thermal",
+      "unit": "mC",
+      "count": 1,
+      "minimum": 52692.0,
+      "maximum": 52692.0,
+      "median": 52692.0
+    },
+    {
+      "stage": "baseline",
+      "kind": "temperature",
+      "sensor": "thermal_zone2:bigcore-thermal",
+      "unit": "mC",
+      "count": 1,
+      "minimum": 53615.0,
+      "maximum": 53615.0,
+      "median": 53615.0
+    },
+    {
+      "stage": "baseline",
+      "kind": "temperature",
+      "sensor": "thermal_zone3:littlecore-thermal",
+      "unit": "mC",
+      "count": 1,
+      "minimum": 53615.0,
+      "maximum": 53615.0,
+      "median": 53615.0
+    },
+    {
+      "stage": "baseline",
+      "kind": "temperature",
+      "sensor": "thermal_zone4:gpu-thermal",
+      "unit": "mC",
+      "count": 1,
+      "minimum": 51769.0,
+      "maximum": 51769.0,
+      "median": 51769.0
+    },
+    {
+      "stage": "baseline",
+      "kind": "temperature",
+      "sensor": "thermal_zone5:npu-thermal",
+      "unit": "mC",
+      "count": 1,
+      "minimum": 51769.0,
+      "maximum": 51769.0,
+      "median": 51769.0
+    },
+    {
+      "stage": "baseline",
+      "kind": "temperature",
+      "sensor": "thermal_zone6:ddr-thermal",
+      "unit": "mC",
+      "count": 1,
+      "minimum": 53615.0,
+      "maximum": 53615.0,
+      "median": 53615.0
+    },
+    {
+      "stage": "baseline",
+      "kind": "cpu_frequency",
+      "sensor": "policy0",
+      "unit": "kHz",
+      "count": 1,
+      "minimum": 1008000.0,
+      "maximum": 1008000.0,
+      "median": 1008000.0
+    },
+    {
+      "stage": "baseline",
+      "kind": "cpu_frequency",
+      "sensor": "policy4",
+      "unit": "kHz",
+      "count": 1,
+      "minimum": 2208000.0,
+      "maximum": 2208000.0,
+      "median": 2208000.0
+    },
+    {
+      "stage": "cpu",
+      "kind": "temperature",
+      "sensor": "thermal_zone0:bq28z620-0",
+      "unit": "mC",
+      "count": 26,
+      "minimum": 28600.0,
+      "maximum": 28800.0,
+      "median": 28700.0
+    },
+    {
+      "stage": "cpu",
+      "kind": "temperature",
+      "sensor": "thermal_zone1:package-thermal",
+      "unit": "mC",
+      "count": 26,
+      "minimum": 51769.0,
+      "maximum": 77615.0,
+      "median": 76692.0
+    },
+    {
+      "stage": "cpu",
+      "kind": "temperature",
+      "sensor": "thermal_zone2:bigcore-thermal",
+      "unit": "mC",
+      "count": 26,
+      "minimum": 53615.0,
+      "maximum": 85922.0,
+      "median": 83614.5
+    },
+    {
+      "stage": "cpu",
+      "kind": "temperature",
+      "sensor": "thermal_zone3:littlecore-thermal",
+      "unit": "mC",
+      "count": 26,
+      "minimum": 54538.0,
+      "maximum": 84999.0,
+      "median": 83153.0
+    },
+    {
+      "stage": "cpu",
+      "kind": "temperature",
+      "sensor": "thermal_zone4:gpu-thermal",
+      "unit": "mC",
+      "count": 26,
+      "minimum": 51769.0,
+      "maximum": 76692.0,
+      "median": 75769.0
+    },
+    {
+      "stage": "cpu",
+      "kind": "temperature",
+      "sensor": "thermal_zone5:npu-thermal",
+      "unit": "mC",
+      "count": 26,
+      "minimum": 51769.0,
+      "maximum": 75769.0,
+      "median": 73922.0
+    },
+    {
+      "stage": "cpu",
+      "kind": "temperature",
+      "sensor": "thermal_zone6:ddr-thermal",
+      "unit": "mC",
+      "count": 26,
+      "minimum": 53615.0,
+      "maximum": 79461.0,
+      "median": 78538.0
+    },
+    {
+      "stage": "cpu",
+      "kind": "cpu_frequency",
+      "sensor": "policy0",
+      "unit": "kHz",
+      "count": 26,
+      "minimum": 1008000.0,
+      "maximum": 2016000.0,
+      "median": 1800000.0
+    },
+    {
+      "stage": "cpu",
+      "kind": "cpu_frequency",
+      "sensor": "policy4",
+      "unit": "kHz",
+      "count": 26,
+      "minimum": 1200000.0,
+      "maximum": 2208000.0,
+      "median": 2208000.0
+    },
+    {
+      "stage": "memory",
+      "kind": "temperature",
+      "sensor": "thermal_zone0:bq28z620-0",
+      "unit": "mC",
+      "count": 12,
+      "minimum": 28800.0,
+      "maximum": 28900.0,
+      "median": 28800.0
+    },
+    {
+      "stage": "memory",
+      "kind": "temperature",
+      "sensor": "thermal_zone1:package-thermal",
+      "unit": "mC",
+      "count": 12,
+      "minimum": 62845.0,
+      "maximum": 72076.0,
+      "median": 66538.0
+    },
+    {
+      "stage": "memory",
+      "kind": "temperature",
+      "sensor": "thermal_zone2:bigcore-thermal",
+      "unit": "mC",
+      "count": 12,
+      "minimum": 63769.0,
+      "maximum": 74845.0,
+      "median": 68845.5
+    },
+    {
+      "stage": "memory",
+      "kind": "temperature",
+      "sensor": "thermal_zone3:littlecore-thermal",
+      "unit": "mC",
+      "count": 12,
+      "minimum": 63769.0,
+      "maximum": 75769.0,
+      "median": 69768.5
+    },
+    {
+      "stage": "memory",
+      "kind": "temperature",
+      "sensor": "thermal_zone4:gpu-thermal",
+      "unit": "mC",
+      "count": 12,
+      "minimum": 62845.0,
+      "maximum": 71153.0,
+      "median": 66538.0
+    },
+    {
+      "stage": "memory",
+      "kind": "temperature",
+      "sensor": "thermal_zone5:npu-thermal",
+      "unit": "mC",
+      "count": 12,
+      "minimum": 61922.0,
+      "maximum": 70230.0,
+      "median": 65615.0
+    },
+    {
+      "stage": "memory",
+      "kind": "temperature",
+      "sensor": "thermal_zone6:ddr-thermal",
+      "unit": "mC",
+      "count": 12,
+      "minimum": 64692.0,
+      "maximum": 73922.0,
+      "median": 68845.5
+    },
+    {
+      "stage": "memory",
+      "kind": "cpu_frequency",
+      "sensor": "policy0",
+      "unit": "kHz",
+      "count": 12,
+      "minimum": 1008000.0,
+      "maximum": 1008000.0,
+      "median": 1008000.0
+    },
+    {
+      "stage": "memory",
+      "kind": "cpu_frequency",
+      "sensor": "policy4",
+      "unit": "kHz",
+      "count": 12,
+      "minimum": 1200000.0,
+      "maximum": 2208000.0,
+      "median": 2208000.0
+    },
+    {
+      "stage": "storage",
+      "kind": "temperature",
+      "sensor": "thermal_zone0:bq28z620-0",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 28900.0,
+      "maximum": 28900.0,
+      "median": 28900.0
+    },
+    {
+      "stage": "storage",
+      "kind": "temperature",
+      "sensor": "thermal_zone1:package-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 60076.0,
+      "maximum": 61922.0,
+      "median": 60999.0
+    },
+    {
+      "stage": "storage",
+      "kind": "temperature",
+      "sensor": "thermal_zone2:bigcore-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 60999.0,
+      "maximum": 62845.0,
+      "median": 61922.0
+    },
+    {
+      "stage": "storage",
+      "kind": "temperature",
+      "sensor": "thermal_zone3:littlecore-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 60999.0,
+      "maximum": 63769.0,
+      "median": 62384.0
+    },
+    {
+      "stage": "storage",
+      "kind": "temperature",
+      "sensor": "thermal_zone4:gpu-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 60076.0,
+      "maximum": 61922.0,
+      "median": 60999.0
+    },
+    {
+      "stage": "storage",
+      "kind": "temperature",
+      "sensor": "thermal_zone5:npu-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 60076.0,
+      "maximum": 60999.0,
+      "median": 60537.5
+    },
+    {
+      "stage": "storage",
+      "kind": "temperature",
+      "sensor": "thermal_zone6:ddr-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 61922.0,
+      "maximum": 63769.0,
+      "median": 62845.5
+    },
+    {
+      "stage": "storage",
+      "kind": "cpu_frequency",
+      "sensor": "policy0",
+      "unit": "kHz",
+      "count": 2,
+      "minimum": 1008000.0,
+      "maximum": 1008000.0,
+      "median": 1008000.0
+    },
+    {
+      "stage": "storage",
+      "kind": "cpu_frequency",
+      "sensor": "policy4",
+      "unit": "kHz",
+      "count": 2,
+      "minimum": 1200000.0,
+      "maximum": 2208000.0,
+      "median": 1704000.0
+    },
+    {
+      "stage": "network-server",
+      "kind": "temperature",
+      "sensor": "thermal_zone0:bq28z620-0",
+      "unit": "mC",
+      "count": 28,
+      "minimum": 28900.0,
+      "maximum": 29100.0,
+      "median": 29000.0
+    },
+    {
+      "stage": "network-server",
+      "kind": "temperature",
+      "sensor": "thermal_zone1:package-thermal",
+      "unit": "mC",
+      "count": 28,
+      "minimum": 50845.0,
+      "maximum": 60999.0,
+      "median": 53615.0
+    },
+    {
+      "stage": "network-server",
+      "kind": "temperature",
+      "sensor": "thermal_zone2:bigcore-thermal",
+      "unit": "mC",
+      "count": 28,
+      "minimum": 50845.0,
+      "maximum": 61922.0,
+      "median": 54538.0
+    },
+    {
+      "stage": "network-server",
+      "kind": "temperature",
+      "sensor": "thermal_zone3:littlecore-thermal",
+      "unit": "mC",
+      "count": 28,
+      "minimum": 51769.0,
+      "maximum": 62845.0,
+      "median": 54999.5
+    },
+    {
+      "stage": "network-server",
+      "kind": "temperature",
+      "sensor": "thermal_zone4:gpu-thermal",
+      "unit": "mC",
+      "count": 28,
+      "minimum": 50845.0,
+      "maximum": 60999.0,
+      "median": 54538.0
+    },
+    {
+      "stage": "network-server",
+      "kind": "temperature",
+      "sensor": "thermal_zone5:npu-thermal",
+      "unit": "mC",
+      "count": 28,
+      "minimum": 50845.0,
+      "maximum": 60076.0,
+      "median": 53615.0
+    },
+    {
+      "stage": "network-server",
+      "kind": "temperature",
+      "sensor": "thermal_zone6:ddr-thermal",
+      "unit": "mC",
+      "count": 28,
+      "minimum": 51769.0,
+      "maximum": 62845.0,
+      "median": 54999.5
+    },
+    {
+      "stage": "network-server",
+      "kind": "cpu_frequency",
+      "sensor": "policy0",
+      "unit": "kHz",
+      "count": 28,
+      "minimum": 1008000.0,
+      "maximum": 1416000.0,
+      "median": 1008000.0
+    },
+    {
+      "stage": "network-server",
+      "kind": "cpu_frequency",
+      "sensor": "policy4",
+      "unit": "kHz",
+      "count": 28,
+      "minimum": 1200000.0,
+      "maximum": 2208000.0,
+      "median": 1200000.0
+    },
+    {
+      "stage": "selftests",
+      "kind": "temperature",
+      "sensor": "thermal_zone0:bq28z620-0",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 29000.0,
+      "maximum": 29100.0,
+      "median": 29050.0
+    },
+    {
+      "stage": "selftests",
+      "kind": "temperature",
+      "sensor": "thermal_zone1:package-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 50845.0,
+      "maximum": 51769.0,
+      "median": 51307.0
+    },
+    {
+      "stage": "selftests",
+      "kind": "temperature",
+      "sensor": "thermal_zone2:bigcore-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 51769.0,
+      "maximum": 52692.0,
+      "median": 52230.5
+    },
+    {
+      "stage": "selftests",
+      "kind": "temperature",
+      "sensor": "thermal_zone3:littlecore-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 52692.0,
+      "maximum": 53615.0,
+      "median": 53153.5
+    },
+    {
+      "stage": "selftests",
+      "kind": "temperature",
+      "sensor": "thermal_zone4:gpu-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 50845.0,
+      "maximum": 51769.0,
+      "median": 51307.0
+    },
+    {
+      "stage": "selftests",
+      "kind": "temperature",
+      "sensor": "thermal_zone5:npu-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 50845.0,
+      "maximum": 50845.0,
+      "median": 50845.0
+    },
+    {
+      "stage": "selftests",
+      "kind": "temperature",
+      "sensor": "thermal_zone6:ddr-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 52692.0,
+      "maximum": 52692.0,
+      "median": 52692.0
+    },
+    {
+      "stage": "selftests",
+      "kind": "cpu_frequency",
+      "sensor": "policy0",
+      "unit": "kHz",
+      "count": 2,
+      "minimum": 1008000.0,
+      "maximum": 1008000.0,
+      "median": 1008000.0
+    },
+    {
+      "stage": "selftests",
+      "kind": "cpu_frequency",
+      "sensor": "policy4",
+      "unit": "kHz",
+      "count": 2,
+      "minimum": 1200000.0,
+      "maximum": 2208000.0,
+      "median": 1704000.0
+    },
+    {
+      "stage": "final-check",
+      "kind": "temperature",
+      "sensor": "thermal_zone0:bq28z620-0",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 28900.0,
+      "maximum": 29100.0,
+      "median": 29000.0
+    },
+    {
+      "stage": "final-check",
+      "kind": "temperature",
+      "sensor": "thermal_zone1:package-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 51769.0,
+      "maximum": 56384.0,
+      "median": 54076.5
+    },
+    {
+      "stage": "final-check",
+      "kind": "temperature",
+      "sensor": "thermal_zone2:bigcore-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 52692.0,
+      "maximum": 57307.0,
+      "median": 54999.5
+    },
+    {
+      "stage": "final-check",
+      "kind": "temperature",
+      "sensor": "thermal_zone3:littlecore-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 52692.0,
+      "maximum": 59153.0,
+      "median": 55922.5
+    },
+    {
+      "stage": "final-check",
+      "kind": "temperature",
+      "sensor": "thermal_zone4:gpu-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 51769.0,
+      "maximum": 56384.0,
+      "median": 54076.5
+    },
+    {
+      "stage": "final-check",
+      "kind": "temperature",
+      "sensor": "thermal_zone5:npu-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 50845.0,
+      "maximum": 55461.0,
+      "median": 53153.0
+    },
+    {
+      "stage": "final-check",
+      "kind": "temperature",
+      "sensor": "thermal_zone6:ddr-thermal",
+      "unit": "mC",
+      "count": 2,
+      "minimum": 52692.0,
+      "maximum": 58230.0,
+      "median": 55461.0
+    },
+    {
+      "stage": "final-check",
+      "kind": "cpu_frequency",
+      "sensor": "policy0",
+      "unit": "kHz",
+      "count": 2,
+      "minimum": 1008000.0,
+      "maximum": 1200000.0,
+      "median": 1104000.0
+    },
+    {
+      "stage": "final-check",
+      "kind": "cpu_frequency",
+      "sensor": "policy4",
+      "unit": "kHz",
+      "count": 2,
+      "minimum": 2016000.0,
+      "maximum": 2208000.0,
+      "median": 2112000.0
+    }
+  ],
+  "html": {
+    "path": "report/index.html",
+    "size_bytes": 28180,
+    "sha256": "b61de2fce388348220332ed8b1fb00cff6c3925870963fcdfbb7a2f1fb926fbc",
+    "language": "en",
+    "cyrillic_present": false,
+    "exact_regeneration_match": true,
+    "model_status": "passed",
+    "removed_texts_absent": true
+  },
+  "publication": {
+    "schema": 1,
+    "status": "published",
+    "stage": "complete",
+    "bucket": "bsb-qa-runners-crash-reports",
+    "region": "eu-central-1",
+    "key": "runner-logs/fo-lab-sandbox/linux/38746796447/1/index.html",
+    "sha256": "b61de2fce388348220332ed8b1fb00cff6c3925870963fcdfbb7a2f1fb926fbc",
+    "size_bytes": 28180,
+    "uploaded": true,
+    "idempotent": false,
+    "report_url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux/38746796447/1/index.html"
+  },
+  "publication_summary": {
+    "path": "report-publication-summary.md",
+    "present": true,
+    "url_matches": true
+  },
+  "restoration": {
+    "schema": 1,
+    "ok": true,
+    "place": "fone01",
+    "not_before": "2026-10-15T14:06:11Z",
+    "checks": [
+      {
+        "name": "status-objects",
+        "ok": true,
+        "detail": "Both inputs must be fo-lab status JSON objects"
+      },
+      {
+        "name": "before-real-place",
+        "ok": true,
+        "detail": "fone01 must be a real probe place"
+      },
+      {
+        "name": "after-real-place",
+        "ok": true,
+        "detail": "fone01 must be a real probe place"
+      },
+      {
+        "name": "place-free",
+        "ok": true,
+        "detail": {
+          "state": "free"
+        }
+      },
+      {
+        "name": "place-unleased",
+        "ok": true,
+        "detail": {
+          "lease": null,
+          "field_present": true
+        }
+      },
+      {
+        "name": "place-linux",
+        "ok": true,
+        "detail": {
+          "dut_state": "linux"
+        }
+      },
+      {
+        "name": "no-leases",
+        "ok": true,
+        "detail": {
+          "count": 0
+        }
+      },
+      {
+        "name": "no-jobs",
+        "ok": true,
+        "detail": {
+          "count": 0
+        }
+      },
+      {
+        "name": "no-queue",
+        "ok": true,
+        "detail": {
+          "count": 0
+        }
+      },
+      {
+        "name": "before-baseline",
+        "ok": true,
+        "detail": "Expected MCU and Linux identity comes from the successful pre-run baseline step"
+      },
+      {
+        "name": "provision-ok",
+        "ok": true,
+        "detail": {
+          "ok": true,
+          "error": null
+        }
+      },
+      {
+        "name": "provision-steps",
+        "ok": true,
+        "detail": {
+          "required": [
+            "baseline",
+            "cpu",
+            "dut-usb",
+            "mcu-cli",
+            "probe-cli",
+            "probe-nodes",
+            "ssh"
+          ],
+          "observed": [
+            "probe-nodes",
+            "probe-cli",
+            "mcu-cli",
+            "cpu",
+            "ssh",
+            "dut-usb",
+            "baseline"
+          ]
+        }
+      },
+      {
+        "name": "provision-baseline",
+        "ok": true,
+        "detail": {
+          "observed": {
+            "mcu": {
+              "rp2350_firmware_commit": "93d73772",
+              "rp2350_firmware_commit_dirty": "false",
+              "rp2350_firmware_target": "2"
+            },
+            "linux": {
+              "BUILD_ID": "1178",
+              "kernel": "7.3.0-rc2-g28eede17bed1",
+              "profile": "Desktop"
+            }
+          }
+        }
+      },
+      {
+        "name": "not-before-timestamp",
+        "ok": true,
+        "detail": "Boundary must be timezone-aware ISO 8601"
+      },
+      {
+        "name": "provision-after-job",
+        "ok": true,
+        "detail": {
+          "report_at": "2026-10-15T14:12:09+00:00",
+          "not_before": "2026-10-15T14:06:11Z"
+        }
+      },
+      {
+        "name": "health-ok",
+        "ok": true,
+        "detail": {
+          "ok": true
+        }
+      },
+      {
+        "name": "health-checks",
+        "ok": true,
+        "detail": {
+          "required": [
+            "baseline",
+            "cpu",
+            "dut-usb",
+            "mcu-cli",
+            "nodes",
+            "probe-cli",
+            "ssh"
+          ],
+          "observed": [
+            "baseline",
+            "cpu",
+            "dut-usb",
+            "mcu-cli",
+            "nodes",
+            "probe-cli",
+            "ssh"
+          ]
+        }
+      },
+      {
+        "name": "health-after-provision",
+        "ok": true,
+        "detail": {
+          "health_at": "2026-10-15T14:12:33+00:00",
+          "report_at": "2026-10-15T14:12:09+00:00"
+        }
+      },
+      {
+        "name": "health-baseline",
+        "ok": true,
+        "detail": {
+          "observed": {
+            "mcu": {
+              "rp2350_firmware_commit": "93d73772",
+              "rp2350_firmware_commit_dirty": "false",
+              "rp2350_firmware_target": "2"
+            },
+            "linux": {
+              "BUILD_ID": "1178",
+              "kernel": "7.3.0-rc2-g28eede17bed1",
+              "profile": "Desktop"
+            }
+          }
+        }
+      }
+    ],
+    "correlation": {
+      "kind": "temporal",
+      "lease_id": null,
+      "limitation": "Status snapshots and provision reports do not identify the completed lease/job. This check proves baseline identity and temporal ordering against the caller's --not-before boundary, not attribution to a particular lease."
+    },
+    "expected_baseline": {
+      "mcu": {
+        "rp2350_firmware_commit": "93d73772",
+        "rp2350_firmware_commit_dirty": "false",
+        "rp2350_firmware_target": "2"
+      },
+      "linux": {
+        "BUILD_ID": "1178",
+        "kernel": "7.3.0-rc2-g28eede17bed1",
+        "profile": "Desktop"
+      }
+    },
+    "advisories": {
+      "before": [
+        {
+          "place": "fone01",
+          "kind": "driver-failed",
+          "driver": "usb-mux",
+          "detail": "42 \u001b[0;31m[E][Hd3ss3220] \u001b[0mHD3SS3220 device not ready at address 0x47\r"
+        }
+      ],
+      "after": [
+        {
+          "place": "fone01",
+          "kind": "driver-failed",
+          "driver": "usb-mux",
+          "detail": "41 \u001b[0;31m[E][Hd3ss3220] \u001b[0mHD3SS3220 device not ready at address 0x47\r"
+        }
+      ],
+      "new": [
+        {
+          "place": "fone01",
+          "kind": "driver-failed",
+          "driver": "usb-mux",
+          "detail": "41 \u001b[0;31m[E][Hd3ss3220] \u001b[0mHD3SS3220 device not ready at address 0x47\r"
+        }
+      ],
+      "affects_result": false
+    },
+    "failed_checks": [],
+    "inputs": {
+      "before": {
+        "path": "status-before.json",
+        "sha256": "2a5f589066a6285fda5f1ce5eba7f9dd80efe51e50fe5b94536b0b85f5b0acea"
+      },
+      "after": {
+        "path": "status-after.json",
+        "sha256": "b1b3aaf31f795b552da93c837c3ee738768e2f83d0229b5134cb8b96c2fd8def"
+      }
+    },
+    "advisory_interpretation": "The same usb-mux/Hd3ss3220 not-ready advisory persists. Its CLI counter changed from 42 to 41, so the raw exact-value comparison lists the refreshed entry as new; the driver and error are unchanged."
+  },
+  "audit_method": "Read-only GitHub status/artifact download; DUT tar streamed through nightly.report.Evidence allowlist; no archive extraction or live DUT access.",
+  "checks": {
+    "all_ten_phases_passed": true,
+    "all_63_device_checks_passed_no_skips": true,
+    "cpu_120_seconds_all_eight_cores_verified": true,
+    "complete_memory_within_60_seconds": true,
+    "full_128_mib_fio_crc_cycle_within_60_seconds": true,
+    "both_network_directions_complete_60_seconds": true,
+    "all_four_selftests_38_tap_no_skips": true,
+    "boot_id_stable_under_load_then_changes_on_planned_reboot": true,
+    "no_gated_kernel_or_console_faults": true,
+    "english_html_matches_evidence_and_removed_texts_absent": true,
+    "publisher_success_and_summary_url_match": true
+  },
+  "independent_s3_verification": {
+    "checked_at": "2026-10-15T14:07:59.188675+00:00",
+    "url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux/38746796447/1/index.html",
+    "http_status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "content_disposition": "inline",
+    "server_side_encryption": "AES256",
+    "size_bytes": 28180,
+    "sha256": "b61de2fce388348220332ed8b1fb00cff6c3925870963fcdfbb7a2f1fb926fbc",
+    "matches_artifact": true,
+    "matches_publication_sha256": true,
+    "removed_banner_absent": true,
+    "restoration_section_absent": true,
+    "cpu_120s_present": true,
+    "ok": true,
+    "browser_visual_check": {
+      "ok": true,
+      "observed_run_id": "38746796447",
+      "observed_profile_cpu_seconds": 120,
+      "notes": "Live public S3 report inspected through browser accessibility state and screenshot; layout and requested text removals confirmed."
+    }
+  },
+  "workflow_summary_verification": {
+    "schema": 1,
+    "checked_at": "2026-10-15T14:09:17.535007+00:00",
+    "run_id": 38746796447,
+    "run_attempt": 1,
+    "run_url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447",
+    "head_sha": "2d752cbaae0b4e1f65160401c45cc1e1ab2930a7",
+    "status": "completed",
+    "conclusion": "success",
+    "checks": [
+      {
+        "job_id": 116462463536,
+        "check_run_id": 116462463536,
+        "name": "nightly / linux-nightly",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-10-15T14:06:11Z",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Initialize containers",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 3,
+            "name": "Run actions/checkout@v7",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 4,
+            "name": "Include queue time in the overall deadline",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 5,
+            "name": "Resolve and verify the successful dev bundle",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 6,
+            "name": "Install and qualify Linux in one lease",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 7,
+            "name": "Preserve selection metadata on early failure",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 8,
+            "name": "Generate HTML report",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 9,
+            "name": "Publish HTML report to S3",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 10,
+            "name": "Save results and diagnostics",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 11,
+            "name": "Link results in workflow summary",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 21,
+            "name": "Post Run actions/checkout@v7",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 22,
+            "name": "Stop containers",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 23,
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ],
+        "annotation_count": 0,
+        "reported_annotation_count": 0,
+        "summary_related_annotation_count": 0,
+        "failure_annotation_count": 0,
+        "annotations": [],
+        "check_output_summary_available": false
+      },
+      {
+        "job_id": 116462465379,
+        "check_run_id": 116462465379,
+        "name": "linux",
+        "status": "completed",
+        "conclusion": "skipped",
+        "completed_at": "2026-10-15T13:55:05Z",
+        "steps": [],
+        "annotation_count": 0,
+        "reported_annotation_count": 0,
+        "summary_related_annotation_count": 0,
+        "failure_annotation_count": 0,
+        "annotations": [],
+        "check_output_summary_available": false
+      }
+    ],
+    "summary_snapshot": {
+      "path": "run/report-publication-summary.md",
+      "sha256": "3c3a140611ff4b8100defb31444ad7bca962c5fc54b322698e8da7733b3fe9bc",
+      "size_bytes": 183,
+      "report_url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux/38746796447/1/index.html"
+    },
+    "publication": {
+      "path": "run/report-publication.json",
+      "status": "published",
+      "html_sha256": "b61de2fce388348220332ed8b1fb00cff6c3925870963fcdfbb7a2f1fb926fbc",
+      "html_size_bytes": 28180
+    },
+    "verification": {
+      "run_success": true,
+      "publication_success": true,
+      "exact_summary_link_matches_publication": true,
+      "publication_html_hash_matches": true,
+      "publication_html_size_matches": true,
+      "publication_artifact_and_summary_steps_success": true,
+      "all_check_annotations_accounted_for": true,
+      "no_summary_upload_annotations": true,
+      "no_failure_annotations": true
+    },
+    "ok": true,
+    "evidence_scope": "The artifact contains the Markdown written to GITHUB_STEP_SUMMARY in the successful publisher step. Its exact link matches the verified publication record. All job check-run annotations were queried; no summary upload error was reported.",
+    "limitations": [
+      "GitHub UI rendering was not visually inspected because the browser is logged out.",
+      "The Checks API does not expose the step-summary attachment body; absence of an upload error is not an independent readback of the rendered summary.",
+      "Public S3 HTTP verification is performed separately; this audit compares the downloaded artifact and publication record."
+    ]
+  }
+}

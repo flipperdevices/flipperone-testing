@@ -5,15 +5,20 @@ Integration sandbox for fo-lab, with fake places and real Flipper One DUTs.
 
 The current `peak-smoke` profile checks that the DUT survives brief peak loads,
 with two minutes of CPU stress; it is not an endurance or full-memory qualification.
-The two-minute CPU profile awaits a fresh manual qualification. The
-[15 October peak-smoke report](nightly/reports/2026-10-15-peak-smoke.md) records
-[run 38740590181](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38740590181),
-which used the earlier **60-second CPU profile**:
-all **10 phases and 63 device checks passed**, and the English HTML artifact was
-generated and verified. Baseline restoration passed all **19 checks**, with
-provisioning complete at 13:27:17 UTC and fresh health at 13:27:24 UTC. Dispatch to
-job completion took **9 min 55 s**; dispatch to healthy baseline took **16 min 2 s**.
-The overall Actions run failed only at S3 publication (`NoCredentialsError`).
+The [15 October qualification report](nightly/reports/2026-10-15-cpu120.md) records
+[run 38746796447](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447):
+all **10 phases and 63 device checks passed**, and the workflow succeeded.
+The [English HTML report](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/linux/38746796447/1/index.html)
+was published to S3 and attached to the workflow results; its URL was submitted
+to the workflow summary.
+Dispatch to job completion took **11 min 9 s**. Baseline restoration
+passed **19/19 checks**; fresh health at **14:12:33 UTC** put dispatch-to-restored
+baseline time at **17 min 31 s**.
+
+The earlier [60-second CPU report](nightly/reports/2026-10-15-peak-smoke.md)
+preserves its passing DUT/restoration checks and the S3 failure before credentials
+were configured. The current run recorded 17 new I²C recoveries and 25 battery
+read/status error lines; these are documented diagnostics, not current failure gates.
 
 The [earlier qualification report](nightly/reports/2026-10-15.md) preserves the
 **20-minute CPU profile** and its original results. The dev build still has an
@@ -103,7 +108,7 @@ leased DUT also fails qualification.
 
 ### HTML report and S3 publication
 
-See [reporting format, publication contract and remaining setup](nightly/REPORTING.md).
+See [reporting format and publication contract](nightly/REPORTING.md).
 
 The workflow runs [report.py](nightly/report.py) after qualification, including
 ordinary failed runs, and saves a self-contained `report/index.html` in the Actions
@@ -127,12 +132,12 @@ downloadable copy when publication fails.
 
 The required repository secrets are `QA_AWS_ACCESS_KEY_ID` and
 `QA_AWS_SECRET_ACCESS_KEY`; they are exposed only to the publication step, not to
-the DUT or qualification controller. **The user has configured both secrets;
-live publication verification is pending the next manual run.** Run 38740590181,
-before that setup, confirmed that HTML generation and
-[artifact upload](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38740590181/artifacts/11975233965)
-work; S3 publication failed with `NoCredentialsError`, so no public `report_url`
-was emitted. S3 publication remains unverified. There is still no schedule.
+the DUT or qualification controller. **Live publication was verified in
+run 38746796447:** independent anonymous GET returned HTTP 200 and exactly the
+HTML bytes from the [Actions artifact](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38746796447/artifacts/11979347657).
+The artifact also preserves `report-publication-summary.md`, containing the exact
+S3 link submitted to the workflow summary; GitHub reported no summary-upload
+errors. There is still no schedule.
 
 **Job success is not restoration success.** After the job releases its lease,
 fo-lab restores the configured MCU/NVM and Linux baseline asynchronously. An operator
@@ -140,7 +145,8 @@ must check `fo-lab status --json` or the runner's `/api/status`: no active lease
 fone01 free, a new successful provisioning report after this lease, and current
 baseline health checks passing. The known USB-mux driver advisory is reported
 separately. Archive that observation with the run; `summary.json` deliberately
-leaves `restoration: pending-external-observer` until then. Enable a schedule only
+retains `restoration: pending-external-observer`; the independent audit is separate.
+Enable a schedule only
 after the complete manual run **and** this restoration check succeed.
 
 Save `/api/status` before leasing and after restoration, then verify the snapshots:
