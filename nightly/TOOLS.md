@@ -37,6 +37,14 @@ its exported UAPI headers. For `rseq/basic_test`, unmodified `basic_test.c` and
 `rseq.c` are linked together instead of using the upstream shared-library rule.
 All four are checked for AArch64 ELF and absence of dynamic linkage.
 
+The current `peak-smoke` profile uses the same tools: CPU verification for 60 s;
+VM verification for 45 s with two workers sharing 512 MiB, followed by a full
+16 MiB memtester pass within the same 60 s budget; one complete 128 MiB fio CRC32C
+write/read cycle capped at 60 s; and iperf3 for 60 s in each direction. A smaller
+memory allocation is deliberate coverage, not a claim to test all RAM. A partial
+memtester pass or fio verification never passes. Rebuild the kernel-matched tools
+for each new kernel revision; this refresh is still a manual operator step.
+
 Copy the complete bundle to an executable filesystem on the DUT. Verify it there
 with `sha256sum -c SHA256SUMS`, and invoke runtime tools through `bin/`, preserving
 the sibling `lib/` and `libexec/` directories. The wrappers use their own loader

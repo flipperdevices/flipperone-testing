@@ -21,6 +21,31 @@ SPEC = importlib.util.spec_from_file_location(
 runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 
+MEMTESTER_OUTPUT = """memtester version 4.7.1 (64-bit)
+got  16MB (16777216 bytes), trying mlock ...locked.
+Loop 1/1:
+  Stuck Address       : ok
+  Random Value        : ok
+  Compare XOR         : ok
+  Compare SUB         : ok
+  Compare MUL         : ok
+  Compare DIV         : ok
+  Compare OR          : ok
+  Compare AND         : ok
+  Sequential Increment: ok
+  Solid Bits          : testing 0\b\b\b\b\b\b\b\b\bok
+  Block Sequential    : ok
+  Checkerboard        : ok
+  Bit Spread          : ok
+  Bit Flip            : ok
+  Walking Ones        : ok
+  Walking Zeroes      : ok
+  8-bit Writes        : ok
+  16-bit Writes       : ok
+
+Done.
+"""
+
 
 class DutRunnerTests(unittest.TestCase):
     def setUp(self):
@@ -242,6 +267,79 @@ class DutRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(runner.StageFailure, "error 84"):
             runner.validate_fio_result(path, 1024)
 
+    def test_memtester_requires_complete_unmasked_pass_and_allocation(self):
+        path = self.root / "memory.log"
+        path.write_text(MEMTESTER_OUTPUT)
+        result = runner.validate_memtester_result(path, 16 * 1024 * 1024)
+        self.assertEqual(len(result["checks"]), 18)
+        for partial in (
+            MEMTESTER_OUTPUT.replace("Done.", ""),
+            MEMTESTER_OUTPUT.replace("Loop 1/1:", "Loop 1/2:"),
+            MEMTESTER_OUTPUT.replace("  Random Value        : ok\n", ""),
+            MEMTESTER_OUTPUT.replace("  Random Value        : ok", "  Random Value        : FAILURE"),
+            MEMTESTER_OUTPUT.replace("16777216 bytes", "8388608 bytes"),
+        ):
+            with self.subTest(partial=partial):
+                path.write_text(partial)
+                with self.assertRaises(runner.StageFailure):
+                    runner.validate_memtester_result(path, 16 * 1024 * 1024)
+
+    def test_memory_peak_and_full_integrity_share_one_minute_budget(self):
+        args = runner.parse_args(["--output", str(self.root), "memory"])
+        calls = []
+        def command(argv, timeout, logfile, monitor, **kwargs):
+            calls.append((argv, timeout, kwargs))
+            Path(logfile).write_text(MEMTESTER_OUTPUT if argv[0] == "memtester" else "vm metrics")
+            return {"argv": argv, "returncode": 0}
+        with mock.patch.object(runner, "run_command", side_effect=command), \
+                mock.patch.object(runner.time, "monotonic", side_effect=[100, 145, 153]), \
+                mock.patch.dict(runner.os.environ, {"MEMTESTER_TEST_MASK": "1"}):
+            result = runner.workload(args, None)
+        self.assertEqual(calls[0][0], ["stress-ng", "--vm", "2", "--vm-bytes", "512M",
+                                      "--vm-keep", "--vm-method", "all", "--verify", "--abort",
+                                      "--timeout", "45s", "--metrics-brief"])
+        self.assertEqual(calls[1][0], ["memtester", "16M", "1"])
+        self.assertEqual(calls[1][1], 15)
+        self.assertNotIn("MEMTESTER_TEST_MASK", calls[1][2]["env"])
+        self.assertEqual(result["budget_seconds"], 60)
+        self.assertEqual(len(result["integrity"]["checks"]), 18)
+        self.assertEqual(result["vm_stress"]["returncode"], 0)
+
+    def test_memory_timeout_and_incomplete_zero_exit_are_failures(self):
+        args = runner.parse_args(["--output", str(self.root), "memory"])
+        for failure in ("timeout", "partial"):
+            with self.subTest(failure=failure):
+                def command(argv, timeout, logfile, monitor, **kwargs):
+                    if argv[0] == "memtester":
+                        Path(logfile).write_text(MEMTESTER_OUTPUT.replace("Done.", ""))
+                        if failure == "timeout":
+                            raise runner.StageFailure("memtester exceeded deadline", "timeout")
+                    return {"returncode": 0}
+                with mock.patch.object(runner, "run_command", side_effect=command), \
+                        mock.patch.object(runner.time, "monotonic", side_effect=[100, 145]):
+                    with self.assertRaises(runner.StageFailure):
+                        runner.workload(args, None)
+
+    def test_storage_completes_verification_within_cap_without_time_based_cutoff(self):
+        args = runner.parse_args(["--output", str(self.root), "storage"])
+        paths = []
+        def command(argv, timeout, logfile, monitor, **kwargs):
+            self.assertEqual(timeout, 60)
+            self.assertFalse(any(arg.startswith(("--time_based", "--runtime")) for arg in argv))
+            self.assertIn("--size=134217728", argv)
+            self.assertIn("--do_verify=1", argv)
+            path = Path(next(arg.split("=", 1)[1] for arg in argv if arg.startswith("--filename=")))
+            paths.append(path)
+            path.write_bytes(b"fake data")
+            runner.write_json(self.root / "storage-fio.json", {"jobs": [{"error": 0,
+                "write": {"io_bytes": 134217728}, "read": {"io_bytes": 134217728}}]})
+            return {"returncode": 0}
+        with mock.patch.object(runner, "verify_ufs_storage", return_value={"root": str(self.root)}), \
+                mock.patch.object(runner, "run_command", side_effect=command):
+            result = runner.workload(args, None)
+        self.assertEqual(result["verification"]["verified_bytes"], 134217728)
+        self.assertFalse(paths[0].parent.exists())
+
     def test_storage_rejects_overlay_and_non_ufs(self):
         with mock.patch.object(runner, "command_json", return_value={"filesystems": [{"fstype": "overlay"}]}):
             with self.assertRaisesRegex(runner.StageFailure, "Unsupported storage"):
@@ -376,10 +474,12 @@ class DutRunnerTests(unittest.TestCase):
 
     def test_resource_limits_are_enforced_at_cli(self):
         invalid = [
-            ["cpu", "--seconds", "1201"],
+            ["cpu", "--seconds", "61"],
             ["memory", "--memory", "8G"],
-            ["memory", "--timeout", "601"],
-            ["storage", "--size-mib", "2048"],
+            ["memory", "--timeout", "61"],
+            ["memory", "--iterations", "2"],
+            ["storage", "--size-mib", "129"],
+            ["storage", "--timeout", "61"],
             ["network-server", "--bind", "127.0.0.1", "--port", "65536"],
             ["network-server", "--bind", "127.0.0.1", "--timeout", "181"],
             ["network-server", "--bind", "127.0.0.1", "--timeout", "0"],

@@ -3,9 +3,13 @@ Integration sandbox for fo-lab, with fake places and real Flipper One DUTs.
 
 ## Manual Linux nightly qualification
 
-The [15 October manual qualification report](nightly/reports/2026-10-15.md)
-records one complete passing run and verified baseline restoration, plus an
-intermittent dev boot panic and diagnostic findings. Scheduling remains disabled.
+The current `peak-smoke` profile checks that the DUT survives brief peak loads;
+it is not an endurance or full-memory qualification. The
+[15 October manual qualification report](nightly/reports/2026-10-15.md) records
+the earlier **20-minute CPU profile**, with one complete passing run and verified
+baseline restoration, plus an intermittent dev boot panic and diagnostic findings.
+That historical result does not qualify the new one-minute profile. Scheduling
+remains disabled.
 
 The [nightly workflow](.github/workflows/nightly-linux.yml) installs the latest
 successful dev update bundle and runs an extended Linux suite on one real DUT.
@@ -27,15 +31,15 @@ MCU firmware is checked against the original baseline, not upgraded by this suit
 | --- | --- |
 | Install | Managed `fo prepare`, verified archive SHA; exact rootfs, kernel and Desktop profile |
 | Device smoke | 21 initialization checks, MCU CLI, SSH, working thermal sensors |
-| CPU | 20 minutes of `stress-ng`, verification enabled |
-| Memory | `memtester`, 256 MiB × one complete pass, ≤10 minutes |
-| UFS | A private 1 GiB file, fio CRC32C write/read verification, ≤10 minutes |
-| Ethernet | iperf3 to the runner, 120 seconds each direction; positive traffic required |
+| CPU | 60 seconds of `stress-ng --cpu 0 --cpu-method all --verify`, using all CPU cores |
+| Memory | 45 seconds of verified VM stress, two workers sharing 512 MiB, then one complete `memtester 16M 1` pass; shared 60-second budget |
+| UFS | A private 128 MiB file, one complete fio CRC32C write/read verification cycle, ≤60 seconds; a faster successful cycle is not prolonged |
+| Ethernet | iperf3 to the runner, 60 seconds each direction; positive traffic and a completed measurement interval required |
 | Kernel | Four selftests from the running kernel commit: pidfd, membarrier single/multi, rseq |
 | Health | No unexpected reboot or new critical kernel errors; repeat 21 device checks |
 | Planned reboot | Same installed identity, new boot ID, clean critical-error scan, repeat device/USB checks |
 
-The controller has a 100-minute budget from dispatch, including queue and download, with a 105-minute job
+The controller has a 45-minute budget from dispatch, including queue and download, with a 50-minute job
 limit and a 15-minute allowance for automatic restoration. Each DUT command also
 has its own timeout and process-group cleanup. Temperatures/frequencies are sampled
 every five seconds. The suite does not alter governors or reload drivers. Storage
@@ -43,8 +47,15 @@ must be verified as UFS; fio only touches its own temporary file. Wi-Fi associat
 Bluetooth pairing, sound output, both physical Ethernet links and external displays
 are outside this suite; their device initialization is checked.
 Queue/setup over 20 minutes fails before selection; starting CPU stress requires
-75 minutes left for all remaining mandatory stages. Reruns use a new dispatch so
+15 minutes left for all remaining mandatory stages. Reruns use a new dispatch so
 the original run's creation timestamp cannot accidentally extend the budget.
+The memory pass must allocate the full 16 MiB and complete all 18 memtester checks;
+timeout, a partial pass or a reduced test mask cannot pass. fio never uses
+`time_based` to stop verification early: both the full write and full verified read
+must complete. The VM allocation and small memtester pass do not cover all RAM.
+Performance metrics, I2C recovery events, ordinary driver warnings and network
+retransmits/drops remain diagnostics without arbitrary failure thresholds; explicit
+critical kernel faults, data mismatches and incomplete mandatory tests fail.
 
 Before a kernel revision is first tested, build its matching tools **outside a DUT
 lease**, on the Linux runner host. Use an immutable source export so case-folding
@@ -64,9 +75,12 @@ A mismatched tool/kernel revision fails before flashing. Currently `fo-test:nigh
 is provisioned locally on `fone-test-runner`; refreshing it for a new kernel remains
 an explicit operator step before enabling a recurring run.
 
-The `nightly-linux-RUN_ID` artifact contains selection provenance, installation
+The `nightly-linux-RUN_ID` artifact is retained for 14 days and contains selection provenance, installation
 reports, per-phase JUnit/JSON, three device inventories, iperf JSON, sanitized lab events
 and `dut-evidence.tar.gz` with workload logs, selftest output, dmesg and telemetry.
+`summary.json` names the `peak-smoke` profile and records workload parameters,
+budgets and actual phase durations. `memory.log` contains memtester output;
+`memory-stress.log` and `memory-stress.json` describe the separate VM load.
 Passwords are redacted from reports and text logs. Raw UART streams (including
 RX/TX and `serial.jsonl`) stay on the lab host because console login can put
 credentials there; only parsed, sanitized session metadata/events are exported.
@@ -77,6 +91,36 @@ also fail qualification, including faults during installation that a later boot
 might otherwise hide.
 Missing console session metadata or an event history that does not match the
 leased DUT also fails qualification.
+
+### HTML report and S3 publication
+
+See [reporting format, publication contract and remaining setup](nightly/REPORTING.md).
+
+The workflow runs [report.py](nightly/report.py) after qualification, including
+ordinary failed runs, and saves a self-contained `report/index.html` in the Actions
+artifact. It presents stages, criteria, actual commands/durations, device checks,
+performance, temperature/frequency plots and diagnostic findings. Missing stages
+remain incomplete; the HTML does not turn diagnostics into new test gates or
+claim that post-job restoration has finished. Generate it locally from downloaded
+results with:
+
+```sh
+python3 nightly/report.py --results test-results --output test-results/report/index.html
+```
+
+[publish_report.py](nightly/publish_report.py) publishes only that HTML to the
+existing `bsb-qa-runners-crash-reports` bucket in `eu-central-1`, using the key
+`runner-logs/fo-lab-sandbox/linux/<run_id>/<run_attempt>/index.html`. It refuses to
+overwrite different content and emits `report_url` only after an anonymous HTTPS
+GET returns the exact uploaded bytes. Publication status is saved separately in
+`report-publication.json` and the Actions job summary; the artifact remains the
+downloadable copy when publication fails.
+
+The required repository secrets are `QA_AWS_ACCESS_KEY_ID` and
+`QA_AWS_SECRET_ACCESS_KEY`; they are exposed only to the publication step, not to
+the DUT or qualification controller. **They are not configured yet; the user will
+configure them separately.** S3 publication and its public URL are not yet verified.
+There is still no schedule.
 
 **Job success is not restoration success.** After the job releases its lease,
 fo-lab restores the configured MCU/NVM and Linux baseline asynchronously. An operator

@@ -83,6 +83,22 @@ class RunContracts(unittest.TestCase):
         results[2]['status'] = 'failed'
         self.assertFalse(run.complete(results))
 
+    def test_summary_names_peak_smoke_and_records_real_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite = run.Suite(SimpleNamespace(output=directory, started_at=None, timeout_seconds=2700))
+            suite.save_summary()
+            summary = run.read_json(Path(directory) / 'summary.json')
+        self.assertEqual(summary['workload_profile'], 'peak-smoke')
+        self.assertEqual(summary['budgets']['controller_seconds'], 2700)
+        self.assertEqual(summary['budgets']['required_remaining_before_cpu_seconds'], 900)
+        parameters = summary['workload_parameters']
+        self.assertEqual(parameters['cpu']['seconds'], 60)
+        self.assertEqual(parameters['memory']['vm_total_mib'], 512)
+        self.assertEqual(parameters['memory']['memtester_mib'], 16)
+        self.assertEqual(parameters['storage']['budget_seconds'], 60)
+        self.assertEqual(parameters['storage']['size_mib'], 128)
+        self.assertEqual(parameters['network']['seconds_per_direction'], 60)
+
     def test_interrupt_marks_active_phase_failed(self):
         with tempfile.TemporaryDirectory() as directory:
             suite = run.Suite(SimpleNamespace(output=directory, started_at=None, timeout_seconds=60))
@@ -123,6 +139,44 @@ class RunContracts(unittest.TestCase):
             with self.assertRaises(run.Failure):
                 run.check_prepare(self.candidate, response)
 
+    def test_short_profile_keeps_mandatory_phases_and_refuses_insufficient_budget(self):
+        for available in (2700, 800):
+            with self.subTest(available=available), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                run.write_json(root / 'candidate.json', self.candidate)
+                run.write_json(root / 'provenance.json', {'kernel': {'revision': 'revision'}})
+                suite = run.Suite(SimpleNamespace(output=root / 'results', started_at=None,
+                                 timeout_seconds=2700, candidate_dir=root))
+                initial = {'ok': True, 'report': {'versions': {'mcu': {
+                    'rp2350_firmware_commit': 'baseline-mcu'}}}}
+                def command(argv, label, **kwargs):
+                    if label == 'initial-state':
+                        run.write_json(suite.output / 'initial.json', initial)
+                    elif label == 'prepare':
+                        run.write_json(suite.output / 'prepared.json', self.response)
+                    return SimpleNamespace(stdout=b'baseline-mcu rp2350_hardware_uid')
+                with patch.object(suite, 'command', side_effect=command), \
+                        patch.object(suite, 'validate_tools'), patch.object(suite, 'upload_tools'), \
+                        patch.object(suite, 'identity', return_value={'boot_id': 'first'}), \
+                        patch.object(suite, 'device_smoke'), patch.object(suite, 'network_test'), \
+                        patch.object(suite, 'reboot', return_value={'boot_id': 'second'}), \
+                        patch.object(suite, 'collect'), \
+                        patch.object(suite, 'remaining', side_effect=lambda cap: min(cap, available)), \
+                        patch.object(suite, 'remote_stage') as remote, \
+                        patch.object(run, 'network_from_lease', return_value=({}, {})):
+                    if available < 900:
+                        with self.assertRaisesRegex(run.Failure, '15-minute reserve'):
+                            suite.run()
+                        self.assertEqual([call.args[0] for call in remote.call_args_list], ['baseline'])
+                        self.assertFalse(run.complete(suite.results))
+                    else:
+                        suite.run()
+                        self.assertTrue(run.complete(suite.results))
+                        remote.assert_any_call('cpu', '--seconds', '60', timeout=100)
+                        remote.assert_any_call('memory', '--memory', '16M', '--iterations', '1',
+                                               '--timeout', '60', timeout=90)
+                        remote.assert_any_call('storage', '--size-mib', '128', '--timeout', '60', timeout=90)
+
     def test_device_smoke_rejects_skips_and_partial_collection(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'junit.xml'
@@ -141,6 +195,37 @@ class RunContracts(unittest.TestCase):
         for bad in [{}, {'error': 'connection refused'}, {'end': {'sum_sent': complete['end']['sum_sent']}}]:
             with self.assertRaises(run.Failure):
                 run.check_iperf(bad)
+
+    def test_iperf_short_partial_transfer_is_not_a_peak_smoke_pass(self):
+        data = {'end': {side: {'bytes': 100, 'bits_per_second': 1000, 'seconds': 60.01}
+                        for side in ('sum_sent', 'sum_received')}}
+        run.check_iperf(data, minimum_seconds=59)
+        for side in ('sum_sent', 'sum_received'):
+            partial = copy.deepcopy(data)
+            partial['end'][side]['seconds'] = 10
+            with self.subTest(side=side), self.assertRaisesRegex(run.Failure, 'measurement interval'):
+                run.check_iperf(partial, minimum_seconds=59)
+
+    def test_network_requests_one_minute_in_each_direction_with_bounded_servers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite = run.Suite(SimpleNamespace(output=directory, started_at=None, timeout_seconds=2700))
+            suite.network = {'address': '192.0.2.10', 'username': 'user'}
+            result = {'end': {side: {'bytes': 100, 'bits_per_second': 1000, 'seconds': 60}
+                              for side in ('sum_sent', 'sum_received')}}
+            server = SimpleNamespace(poll=lambda: None, wait=lambda **kwargs: 0,
+                                     terminate=lambda: None)
+            with patch.object(run.subprocess, 'Popen', return_value=server) as popen, \
+                    patch.object(run.time, 'sleep'), \
+                    patch.object(suite, 'command', return_value=SimpleNamespace(stdout=json.dumps(result))) as command:
+                suite.network_test()
+            self.assertEqual(command.call_count, 2)
+            for call in command.call_args_list:
+                argv = call.args[0]
+                self.assertEqual(argv[argv.index('-t') + 1], '60')
+                self.assertEqual(call.kwargs['timeout'], 85)
+            self.assertNotIn('-R', command.call_args_list[0].args[0])
+            self.assertIn('-R', command.call_args_list[1].args[0])
+            self.assertTrue(all('--timeout 100' in call.args[0][-1] for call in popen.call_args_list))
 
     def test_diagnostics_redact_nested_credentials_without_mutating_runtime(self):
         response = {'lease': {'duts': [{'network': {'password': 'sensitive', 'address': '10.1.1.1'}}]},

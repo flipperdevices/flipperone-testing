@@ -32,6 +32,15 @@ class Failure(RuntimeError):
 REQUIRED_PHASES = ('tools-preflight', 'install-candidate', 'smoke-and-tools', 'cpu-stress',
                    'memory-integrity', 'ufs-file-integrity', 'ethernet-bidirectional',
                    'kernel-selftests', 'post-stress-health', 'planned-reboot')
+WORKLOAD_PROFILE = 'peak-smoke'
+CPU_ADMISSION_SECONDS = 15 * 60
+WORKLOAD_PARAMETERS = {
+    'cpu': {'seconds': 60, 'workers': 'all', 'method': 'all', 'verify': True},
+    'memory': {'budget_seconds': 60, 'vm_seconds': 45, 'vm_workers': 2,
+               'vm_total_mib': 512, 'verify': True, 'memtester_mib': 16, 'memtester_iterations': 1},
+    'storage': {'budget_seconds': 60, 'size_mib': 128, 'verification': 'crc32c-full-write-read'},
+    'network': {'seconds_per_direction': 60, 'directions': ['forward', 'reverse']},
+}
 
 
 def complete(results):
@@ -135,13 +144,15 @@ def network_from_lease(path):
     return lease, network
 
 
-def check_iperf(data):
+def check_iperf(data, minimum_seconds=None):
     if data.get('error'):
         raise Failure(f'iperf3: {data["error"]}')
     for side in ('sum_sent', 'sum_received'):
         result = data.get('end', {}).get(side, {})
         if result.get('bytes', 0) <= 0 or result.get('bits_per_second', 0) <= 0:
             raise Failure(f'iperf3 returned no successful {side} traffic')
+        if minimum_seconds is not None and result.get('seconds', 0) < minimum_seconds:
+            raise Failure(f'iperf3 {side} stopped before the required measurement interval')
 
 
 class Suite:
@@ -206,6 +217,9 @@ class Suite:
                 'finished_at': time.time() if self.finalized else None, 'updated_at': time.time(),
                 'run_id': self.run_id, 'remote_directory': self.remote,
                 'github_run_id': os.getenv('GITHUB_RUN_ID'),
+                'workload_profile': WORKLOAD_PROFILE, 'workload_parameters': WORKLOAD_PARAMETERS,
+                'budgets': {'controller_seconds': self.args.timeout_seconds,
+                            'required_remaining_before_cpu_seconds': CPU_ADMISSION_SECONDS},
                 'status': status,
                 'restoration': 'pending-external-observer', 'phases': self.results}
         write_json(self.output / 'summary.json', data)
@@ -315,21 +329,21 @@ class Suite:
                 f'PATH={self.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                 'python3', self.remote + '/dut_runner.py', '--output',
                 self.remote + '/results', 'network-server',
-                '--bind', self.network['address'], '--port', '5207', '--timeout', '160'])
+                '--bind', self.network['address'], '--port', '5207', '--timeout', '100'])
             with (self.output / f'network-server-{direction}.log').open('wb') as log:
                 server = subprocess.Popen(self.ssh_argv(command), env=self.env, stdout=log, stderr=log)
                 try:
                     time.sleep(2)
                     if server.poll() is not None:
                         raise Failure('iperf3 server exited before the test')
-                    args = ['iperf3', '-c', self.network['address'], '-p', '5207', '-t', '120',
+                    args = ['iperf3', '-c', self.network['address'], '-p', '5207', '-t', '60',
                             '-J', '--connect-timeout', '10000', '-P', '2']
                     if direction == 'reverse':
                         args += ['-R']
-                    proc = self.command(args, 'iperf-' + direction, timeout=145)
+                    proc = self.command(args, 'iperf-' + direction, timeout=85)
                     data = json.loads(proc.stdout)
                     write_json(self.output / f'iperf-{direction}.json', data)
-                    check_iperf(data)
+                    check_iperf(data, minimum_seconds=59)
                     if server.wait(timeout=self.remaining(20)):
                         raise Failure('iperf3 server did not complete successfully')
                 finally:
@@ -443,13 +457,13 @@ class Suite:
                 self.upload_tools(provenance['kernel']['revision'])
                 self.remote_stage('baseline', timeout=90)
             with self.phase('cpu-stress'):
-                if self.remaining(4500) < 4500:
-                    raise Failure('insufficient overall budget: mandatory workloads require a 75-minute reserve')
-                self.remote_stage('cpu', '--seconds', '1200', timeout=1260)
+                if self.remaining(CPU_ADMISSION_SECONDS) < CPU_ADMISSION_SECONDS:
+                    raise Failure('insufficient overall budget: mandatory workloads require a 15-minute reserve')
+                self.remote_stage('cpu', '--seconds', '60', timeout=100)
             with self.phase('memory-integrity'):
-                self.remote_stage('memory', '--memory', '256M', '--iterations', '1', '--timeout', '600', timeout=630)
+                self.remote_stage('memory', '--memory', '16M', '--iterations', '1', '--timeout', '60', timeout=90)
             with self.phase('ufs-file-integrity'):
-                self.remote_stage('storage', '--size-mib', '1024', '--timeout', '600', timeout=630)
+                self.remote_stage('storage', '--size-mib', '128', '--timeout', '60', timeout=90)
             with self.phase('ethernet-bidirectional'):
                 self.network_test()
             with self.phase('kernel-selftests'):
@@ -475,7 +489,7 @@ def main():
     parser.add_argument('--tools-dir', default='/opt/nightly-tools')
     parser.add_argument('--output', default='test-results')
     parser.add_argument('--started-at', type=float)
-    parser.add_argument('--timeout-seconds', type=int, default=6000)
+    parser.add_argument('--timeout-seconds', type=int, default=2700)
     args = parser.parse_args()
     def interrupted(signum, frame):
         raise Failure(f'run interrupted by signal {signum}')

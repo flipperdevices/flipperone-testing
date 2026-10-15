@@ -7,6 +7,15 @@ on:
         description: Optional successful update-bundle build number; empty selects latest dev
         type: string
         default: ''
+    secrets:
+      QA_AWS_ACCESS_KEY_ID:
+        required: true
+      QA_AWS_SECRET_ACCESS_KEY:
+        required: true
+    outputs:
+      report_url:
+        description: Verified HTML report in the BSB S3 bucket
+        value: ${{ jobs.linux-nightly.outputs.report_url }}
   workflow_dispatch:
     inputs:
       build_number:
@@ -25,8 +34,10 @@ concurrency:
 jobs:
   linux-nightly:
     runs-on: [fone-lab]
-    # Leaves 15 minutes of the two-hour budget for asynchronous baseline restore.
-    timeout-minutes: 105
+    # Peak-smoke controller has 45 minutes; restoration runs after this job.
+    timeout-minutes: 50
+    outputs:
+      report_url: ${{ steps.publish.outputs.report_url }}
     container:
       image: fo-test:nightly
       env:
@@ -39,10 +50,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Include queue time in the overall deadline
+        id: origin
         env:
           API_TOKEN: ${{ github.token }}
         run: python3 nightly/workflow_start.py
       - name: Resolve and verify the successful dev bundle
+        id: resolve
         env:
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
@@ -50,6 +63,7 @@ jobs:
           if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
           timeout 900 python3 nightly/resolve.py "$@"
       - name: Install and qualify Linux in one lease
+        id: qualify
         run: |
           python3 nightly/run.py \
             --candidate-dir "$RUNNER_TEMP/nightly-candidate" \
@@ -63,7 +77,42 @@ jobs:
               cp "$RUNNER_TEMP/nightly-candidate/$name" test-results/
             fi
           done
+      - name: Generate HTML report
+        id: report
+        if: always()
+        timeout-minutes: 1
+        env:
+          ORIGIN_OUTCOME: ${{ steps.origin.outcome }}
+          RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
+          QUALIFY_OUTCOME: ${{ steps.qualify.outcome }}
+          WORKFLOW_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p test-results
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          e = os.environ
+          Path('test-results/workflow-status.json').write_text(json.dumps({
+              'status': e['WORKFLOW_STATUS'],
+              'run_id': e['GITHUB_RUN_ID'], 'run_attempt': e['GITHUB_RUN_ATTEMPT'],
+              'url': f"{e['GITHUB_SERVER_URL']}/{e['GITHUB_REPOSITORY']}/actions/runs/{e['GITHUB_RUN_ID']}",
+              'commit': e['GITHUB_SHA'],
+              'steps': {k: e[k.upper() + '_OUTCOME'] for k in ('origin', 'resolve', 'qualify')},
+          }, indent=2) + '\n')
+          PY
+          python3 nightly/report.py --results test-results --output test-results/report/index.html
+      - name: Publish HTML report to S3
+        id: publish
+        if: always() && steps.report.outcome == 'success'
+        timeout-minutes: 2
+        env:
+          # Available only during publication; never passed to the DUT or test controller.
+          AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: python3 nightly/publish_report.py --input test-results/report/index.html --output test-results/report-publication.json
       - name: Save results and diagnostics
+        id: artifact
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -71,3 +120,23 @@ jobs:
           path: test-results/
           retention-days: 14
           if-no-files-found: error
+      - name: Link results in workflow summary
+        if: always()
+        env:
+          QUALIFY_OUTCOME: ${{ steps.qualify.outcome }}
+          REPORT_OUTCOME: ${{ steps.report.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          e = os.environ
+          text = ('## Linux peak-smoke results\n\n'
+                  f"Qualification: **{e['QUALIFY_OUTCOME']}** · HTML: **{e['REPORT_OUTCOME']}** · S3: **{e['PUBLISH_OUTCOME']}**\n\n")
+          if e.get('ARTIFACT_URL'):
+              text += f"[Download results, including report/index.html]({e['ARTIFACT_URL']})\n\n"
+          text += 'Baseline restoration happens after this job and requires a separate check.\n'
+          with Path(e['GITHUB_STEP_SUMMARY']).open('a') as output:
+              output.write(text)
+          PY

@@ -34,6 +34,12 @@ SELFTESTS = (
 )
 NETWORK_COUNTERS = tuple(f"{direction}_{counter}" for direction in ("rx", "tx")
                          for counter in ("bytes", "packets", "errors", "dropped"))
+MEMTESTER_CHECKS = (
+    "Stuck Address", "Random Value", "Compare XOR", "Compare SUB", "Compare MUL",
+    "Compare DIV", "Compare OR", "Compare AND", "Sequential Increment", "Solid Bits",
+    "Block Sequential", "Checkerboard", "Bit Spread", "Bit Flip", "Walking Ones",
+    "Walking Zeroes", "8-bit Writes", "16-bit Writes",
+)
 # Explicit kernel fault signatures; ordinary words such as error/failed/warning
 # are deliberately not a blanket failure rule.
 KERNEL_EVENTS = (
@@ -355,6 +361,22 @@ def validate_fio_result(path, expected_bytes):
     return {"written_bytes": written, "verified_bytes": verified, "job": job}
 
 
+def validate_memtester_result(path, expected_bytes):
+    """Require a complete, unmasked pass, including the requested allocation."""
+    text = Path(path).read_text(errors="replace")
+    allocations = re.findall(r"got\s+\d+MB\s+\((\d+) bytes\)", text)
+    if not allocations or int(allocations[-1]) != expected_bytes:
+        raise StageFailure("memtester did not allocate the complete requested memory")
+    if not re.search(r"^Loop 1/1:\s*$", text, re.M) or not re.search(r"^Done\.\s*$", text, re.M):
+        raise StageFailure("memtester did not complete its full pass")
+    # Some tests print progress/backspaces before their final 'ok'. Keep the
+    # result's name and terminal status rather than accepting a count alone.
+    checks = re.findall(r"^\s*([A-Za-z0-9][A-Za-z0-9 -]+?)\s*:[^\n]*\bok\s*$", text, re.M)
+    if sorted(checks) != sorted(MEMTESTER_CHECKS):
+        raise StageFailure("memtester did not complete all required integrity checks")
+    return {"allocated_bytes": expected_bytes, "iterations": 1, "checks": checks}
+
+
 def baseline(args):
     output = args.output
     saved = output / "baseline.json"
@@ -411,7 +433,25 @@ def workload(args, monitor):
         return run_command(["stress-ng", "--cpu", "0", "--cpu-method", "all", "--verify",
                             "--timeout", f"{args.seconds}s", "--metrics-brief"], args.seconds + 30, log, monitor)
     if args.stage == "memory":
-        return run_command(["memtester", args.memory, str(args.iterations)], args.timeout, log, monitor)
+        deadline = time.monotonic() + args.timeout
+        # --vm-bytes is shared across workers: two workers use 256 MiB each.
+        stress = run_command(["stress-ng", "--vm", "2", "--vm-bytes", "512M",
+                              "--vm-keep", "--vm-method", "all", "--verify", "--abort",
+                              "--timeout", "45s", "--metrics-brief"],
+                             min(args.timeout, 50), output / "memory-stress.log", monitor)
+        write_json(output / "memory-stress.json", stress)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise StageFailure("Memory stage exhausted its budget before the integrity pass", "timeout")
+        env = dict(os.environ)
+        # A caller's mask must not silently reduce the mandatory integrity pass.
+        env.pop("MEMTESTER_TEST_MASK", None)
+        result = run_command(["memtester", args.memory, str(args.iterations)], remaining, log, monitor, env=env)
+        integrity = validate_memtester_result(log, 16 * 1024 * 1024)
+        if time.monotonic() > deadline:
+            raise StageFailure("Memory stage exceeded its complete-pass budget", "timeout")
+        return {**result, "vm_stress": stress, "integrity": integrity,
+                "budget_seconds": args.timeout}
     if args.stage == "network-server":
         address = ipaddress.ip_address(args.bind)
         if address.is_unspecified or address.is_multicast:
@@ -525,15 +565,15 @@ def parse_args(argv=None):
     command = commands.add_parser("baseline")
     command.add_argument("--replace", action="store_true")
     command = commands.add_parser("cpu")
-    command.add_argument("--seconds", type=positive_int, default=1200)
+    command.add_argument("--seconds", type=positive_int, default=60)
     command = commands.add_parser("memory")
-    command.add_argument("--memory", default="256M")
+    command.add_argument("--memory", default="16M")
     command.add_argument("--iterations", type=positive_int, default=1)
-    command.add_argument("--timeout", type=positive_int, default=600)
+    command.add_argument("--timeout", type=positive_int, default=60)
     command = commands.add_parser("storage")
     command.add_argument("--storage-root", type=Path)
-    command.add_argument("--size-mib", type=positive_int, default=1024)
-    command.add_argument("--timeout", type=positive_int, default=600)
+    command.add_argument("--size-mib", type=positive_int, default=128)
+    command.add_argument("--timeout", type=positive_int, default=60)
     command = commands.add_parser("network-server")
     command.add_argument("--bind", required=True)
     command.add_argument("--port", type=positive_int, default=5201)
@@ -546,14 +586,14 @@ def parse_args(argv=None):
     command.add_argument("--expected-boot-id")
     commands.add_parser("collect")
     args = parser.parse_args(argv)
-    if args.stage == "cpu" and args.seconds > 1200:
-        parser.error("CPU stage cannot exceed 1200 seconds")
-    if args.stage == "memory" and (args.memory != "256M" or args.iterations != 1):
-        parser.error("Memory workload is bounded to 256M and one iteration")
-    if args.stage in {"storage", "memory"} and args.timeout > 600:
-        parser.error("Storage/memory stage timeout cannot exceed 600 seconds")
-    if args.stage == "storage" and args.size_mib > 1024:
-        parser.error("Storage test cannot exceed 1024 MiB")
+    if args.stage == "cpu" and args.seconds > 60:
+        parser.error("CPU stage cannot exceed 60 seconds")
+    if args.stage == "memory" and (args.memory != "16M" or args.iterations != 1):
+        parser.error("Memory integrity workload is bounded to 16M and one complete iteration")
+    if args.stage in {"storage", "memory"} and args.timeout > 60:
+        parser.error("Storage/memory stage timeout cannot exceed 60 seconds")
+    if args.stage == "storage" and args.size_mib > 128:
+        parser.error("Storage test cannot exceed 128 MiB")
     if args.stage == "network-server" and (args.port > 65535 or args.timeout > 180):
         parser.error("Network server needs a valid port and timeout <=180 seconds")
     if args.stage == "selftests" and args.timeout > 300:
