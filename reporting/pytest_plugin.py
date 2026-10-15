@@ -188,6 +188,11 @@ def pytest_runtest_setup(item):
         allure.dynamic.parameter('checkpoint', facade.sanitizer.clean_text(checkpoint(item)))
         allure.dynamic.parameter('workload_profile', facade.sanitizer.clean_text(item.config.getoption('--fo-workload-profile')))
         allure.dynamic.parameter('suite', facade.sanitizer.clean_text(report_suite()))
+        callspec = getattr(item, 'callspec', None)
+        if callspec is not None:
+            # Allure represents distinct bytes values as the same type string.
+            # Pytest's stable collection ID keeps those actual cases separate.
+            allure.dynamic.parameter('case_id', facade.sanitizer.clean_text(callspec.id))
         allure.dynamic.parameter('run_id', facade.sanitizer.clean_text(os.getenv('GITHUB_RUN_ID', 'local')), excluded=True)
         allure.dynamic.label('suite', facade.sanitizer.clean_text(report_suite()))
     yield

@@ -57,8 +57,10 @@ mandatory nightly cases, skipping one, or interrupting execution cannot pass.
 ## Identity, measurements and history
 
 A test history identity includes its full pytest name and non-excluded parameters,
-including the stable report suite, checkpoint and workload profile. The wrapper's
-`--suite` sets `FO_REPORT_SUITE`; it preserves functional `FO_SUITE`, which existing
+including the stable report suite, checkpoint and workload profile. Parametrized
+cases also retain their pytest case ID, so values with the same
+display representation (for example two byte strings) remain separate tests. The
+wrapper's `--suite` sets `FO_REPORT_SUITE`; it preserves functional `FO_SUITE`, which existing
 Linux/MCU tests use to select their lease contract. Run/build IDs and component
 versions are provenance rather than comparison keys; secrets are excluded and
 redacted. A marker `fo_checkpoint(name)` overrides the session checkpoint; a
@@ -98,6 +100,7 @@ The report artifact is `allure-<suite>-<run_id>-<attempt>` with 30-day retention
 its HTML is `report/index.html`. The immutable S3 key is
 `runner-logs/fo-lab-sandbox/allure/<suite>/<run_id>/<attempt>/index.html` in
 `bsb-qa-runners-crash-reports`, `eu-central-1`. Only the HTML is published to S3.
+The bucket's existing 30-day lifecycle also applies to these HTML objects.
 The publisher refuses different-content overwrites and exposes `report_url` only
 after anonymous HTTPS retrieval matches the uploaded bytes. `publication.json`,
 `publication-summary.md` and `pipeline.json` retain the separate outcomes. A

@@ -148,6 +148,29 @@ def test_native_history_keeps_linux_and_mcu_execution_contexts_separate(tmp_path
     assert history[0] == history[2]
 
 
+def test_distinct_bytes_parameter_cases_keep_separate_history_across_runs(tmp_path):
+    source = '''
+import pytest
+@pytest.mark.parametrize('payload,length', [(b'bytesA', None), (b'bytesB', None)])
+def test_download(payload, length):
+    assert payload and length is None
+'''
+    histories = []
+    for run_id in ('40', '41'):
+        result, _, records = run_pytest(tmp_path, source, run_id=run_id)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert len(records) == 2
+        # The official adapter's representation alone cannot distinguish these.
+        assert len({p['value'] for r in records for p in r['parameters'] if p['name'] == 'payload'}) == 1
+        cases = {next(p['value'] for p in r['parameters'] if p['name'] == 'case_id'): r['historyId']
+                 for r in records}
+        assert set(cases) == {"'bytesA-None'", "'bytesB-None'"}
+        assert len(set(cases.values())) == 2
+        assert all(next(p['excluded'] for p in r['parameters'] if p['name'] == 'run_id') for r in records)
+        histories.append(cases)
+    assert histories[0] == histories[1]
+
+
 def test_wrapper_preserves_functional_suite_and_records_separate_report_identity(tmp_path):
     result, directory, records = run_pytest(tmp_path, '''
 import os
