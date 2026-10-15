@@ -5,11 +5,18 @@ Integration sandbox for fo-lab, with fake places and real Flipper One DUTs.
 
 The current `peak-smoke` profile checks that the DUT survives brief peak loads;
 it is not an endurance or full-memory qualification. The
-[15 October manual qualification report](nightly/reports/2026-10-15.md) records
-the earlier **20-minute CPU profile**, with one complete passing run and verified
-baseline restoration, plus an intermittent dev boot panic and diagnostic findings.
-That historical result does not qualify the new one-minute profile. Scheduling
-remains disabled.
+[15 October peak-smoke report](nightly/reports/2026-10-15-peak-smoke.md) records
+[run 38740590181](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38740590181):
+all **10 phases and 63 device checks passed**, and the English HTML artifact was
+generated and verified. Baseline restoration passed all **19 checks**, with
+provisioning complete at 13:27:17 UTC and fresh health at 13:27:24 UTC. Dispatch to
+job completion took **9 min 55 s**; dispatch to healthy baseline took **16 min 2 s**.
+The overall Actions run failed only at S3 publication (`NoCredentialsError`).
+
+The [earlier qualification report](nightly/reports/2026-10-15.md) preserves the
+**20-minute CPU profile** and its original results. The dev build still has an
+observed intermittent boot panic and diagnostic findings; passing selected checks
+does not establish that it is defect-free. Scheduling remains disabled.
 
 The [nightly workflow](.github/workflows/nightly-linux.yml) installs the latest
 successful dev update bundle and runs an extended Linux suite on one real DUT.
@@ -119,8 +126,10 @@ downloadable copy when publication fails.
 The required repository secrets are `QA_AWS_ACCESS_KEY_ID` and
 `QA_AWS_SECRET_ACCESS_KEY`; they are exposed only to the publication step, not to
 the DUT or qualification controller. **They are not configured yet; the user will
-configure them separately.** S3 publication and its public URL are not yet verified.
-There is still no schedule.
+configure them separately.** Run 38740590181 confirmed that HTML generation and
+[artifact upload](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38740590181/artifacts/11975233965)
+work; S3 publication failed with `NoCredentialsError`, so no public `report_url`
+was emitted. S3 publication remains unverified. There is still no schedule.
 
 **Job success is not restoration success.** After the job releases its lease,
 fo-lab restores the configured MCU/NVM and Linux baseline asynchronously. An operator
