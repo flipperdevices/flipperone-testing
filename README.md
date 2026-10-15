@@ -15,20 +15,22 @@ identity, workload and health checks. The ten completion phases remain in
 `summary.json`; they are not duplicated as extra passing Allure tests.
 See [Allure usage and examples](nightly/ALLURE.md) and the
 [result, history and publication contract](nightly/REPORTING.md).
-The [complete nightly validation](nightly/reports/2026-10-15-nightly-workflow.md)
+The [single-job physical validation](nightly/reports/2026-10-15-single-job-nightly.md)
 passed **82/82 native tests on the real FO**, using the latest successful dev
-bundle selected at dispatch. Its
-[Allure report](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/allure/nightly-linux/38775772762/1/index.html)
-is published in S3 and attached to
-[workflow 38775772762](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38775772762).
-That run used the earlier two-job workflow. Its validation record also preserves
-the separately verified compact artifact transfer. The current workflow performs
-preparation and qualification in one job; this orchestration change has not yet
-had a new physical run.
-Local validation passed 68 relevant unit tests and 32 subtests, plus `actionlint`
-for all ten workflows. Executing the current workflow's status scripts with a
-simulated selftest-build failure produced a single broken Allure case, preserving
-the failed build and skipped qualification outcomes.
+bundle selected at dispatch. Selection, selftest compilation, installation,
+qualification and Allure publication all ran in **one local job**. Its
+[Allure report](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/allure/nightly-linux/38805230985/1/index.html)
+is verified in S3 and attached to
+[workflow 38805230985](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38805230985).
+The workflow completed in **12 min 2 s**; restoration passed **19/19 checks**,
+with the complete dispatch-to-restored cycle taking **18 min 43 s**.
+The report preserves the previous physical nightly in its history.
+
+Local orchestration validation also passed 68 relevant unit tests and 32 subtests,
+plus `actionlint` for all ten workflows. A simulated selftest-build failure
+produced a single broken Allure case with the failed build and skipped
+qualification outcomes. The [earlier two-job validation](nightly/reports/2026-10-15-nightly-workflow.md)
+is retained as historical evidence.
 
 [Native framework validation](nightly/reports/2026-10-15-native-allure.md) passed
 on our local fake FO: 165 unit tests, 140 subtests and two console tests. The
