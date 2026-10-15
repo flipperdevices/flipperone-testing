@@ -1,0 +1,298 @@
+{
+  "schema": 1,
+  "date": "2026-10-15",
+  "scope": "Native framework validation on local fone-lab fake places; no physical DUT workloads",
+  "tested_commit": "ee19b6653aff2077fc0c9a28dcda53b4c49d50a0",
+  "workflow": {
+    "conclusion": "success",
+    "createdAt": "2026-10-15T16:14:13Z",
+    "headSha": "ee19b6653aff2077fc0c9a28dcda53b4c49d50a0",
+    "jobs": [
+      {
+        "completedAt": "2026-10-15T16:15:19Z",
+        "conclusion": "success",
+        "databaseId": 116533649764,
+        "name": "framework-check / check",
+        "startedAt": "2026-10-15T16:14:16Z",
+        "status": "completed",
+        "steps": [
+          {
+            "completedAt": "2026-10-15T16:14:18Z",
+            "conclusion": "success",
+            "name": "Set up job",
+            "number": 1,
+            "startedAt": "2026-10-15T16:14:17Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:14:19Z",
+            "conclusion": "success",
+            "name": "Initialize containers",
+            "number": 2,
+            "startedAt": "2026-10-15T16:14:18Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:14:19Z",
+            "conclusion": "success",
+            "name": "Run actions/checkout@v7",
+            "number": 3,
+            "startedAt": "2026-10-15T16:14:19Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:14:21Z",
+            "conclusion": "success",
+            "name": "Run ./.github/actions/setup-tests",
+            "number": 4,
+            "startedAt": "2026-10-15T16:14:19Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:14:49Z",
+            "conclusion": "success",
+            "name": "Unit and synthetic native-report tests",
+            "number": 5,
+            "startedAt": "2026-10-15T16:14:21Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:14:55Z",
+            "conclusion": "success",
+            "name": "Native tests against the fake lease",
+            "number": 6,
+            "startedAt": "2026-10-15T16:14:49Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:14:57Z",
+            "conclusion": "success",
+            "name": "Save native evidence",
+            "number": 7,
+            "startedAt": "2026-10-15T16:14:55Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:15:14Z",
+            "conclusion": "success",
+            "name": "Finish Allure report",
+            "number": 8,
+            "startedAt": "2026-10-15T16:14:57Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:15:14Z",
+            "conclusion": "success",
+            "name": "Post Finish Allure report",
+            "number": 14,
+            "startedAt": "2026-10-15T16:15:14Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:15:14Z",
+            "conclusion": "success",
+            "name": "Post Run actions/checkout@v7",
+            "number": 15,
+            "startedAt": "2026-10-15T16:15:14Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:15:17Z",
+            "conclusion": "success",
+            "name": "Stop containers",
+            "number": 16,
+            "startedAt": "2026-10-15T16:15:14Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-15T16:15:17Z",
+            "conclusion": "success",
+            "name": "Complete job",
+            "number": 17,
+            "startedAt": "2026-10-15T16:15:17Z",
+            "status": "completed"
+          }
+        ],
+        "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38767271251/job/116533649764"
+      },
+      {
+        "completedAt": "2026-10-15T16:14:14Z",
+        "conclusion": "skipped",
+        "databaseId": 116533652983,
+        "name": "nightly",
+        "startedAt": "2026-10-15T16:14:15Z",
+        "status": "completed",
+        "steps": [],
+        "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38767271251/job/116533652983"
+      },
+      {
+        "completedAt": "2026-10-15T16:14:14Z",
+        "conclusion": "skipped",
+        "databaseId": 116533658909,
+        "name": "linux",
+        "startedAt": "2026-10-15T16:14:16Z",
+        "status": "completed",
+        "steps": [],
+        "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38767271251/job/116533658909"
+      },
+      {
+        "completedAt": "2026-10-15T16:14:14Z",
+        "conclusion": "skipped",
+        "databaseId": 116533696965,
+        "name": "allure-preview",
+        "startedAt": "2026-10-15T16:14:20Z",
+        "status": "completed",
+        "steps": [],
+        "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38767271251/job/116533696965"
+      }
+    ],
+    "status": "completed",
+    "updatedAt": "2026-10-15T16:15:20Z",
+    "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38767271251"
+  },
+  "checks": {
+    "unit_passed": 165,
+    "unit_subtests_passed": 140,
+    "fake_console_passed": 2,
+    "native_records": 167,
+    "distinct_history_ids": 167,
+    "ui_tests": 167,
+    "ui_retries": 0,
+    "native_nightly_synthetic_cases": 82,
+    "fake_nightly_failure_scenarios": 9,
+    "failed_wrapper_exit": 1,
+    "failed_wrapper_native_failed_cases": 1,
+    "actionlint": "passed"
+  },
+  "generation": {
+    "schema": 1,
+    "generator": "allure",
+    "version": "3.20.1",
+    "node_version": "v24.22.0",
+    "generated_at": "2026-10-15T16:15:09.349Z",
+    "source_run": {
+      "id": "38767271251",
+      "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38767271251",
+      "started_at": 1792080862366,
+      "finished_at": 1792080895506
+    },
+    "profile_id": "default",
+    "report_name": "Flipper One \u00b7 framework-check \u00b7 run 38767271251",
+    "report_url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/allure/framework-check/38767271251/1/index.html",
+    "html": "index.html",
+    "html_bytes": 5762938,
+    "html_sha256": "5334a7ef25a4587efc1d1af245cdc8908e1636521d903d990373e2103de73a30",
+    "tests": 167,
+    "metrics": 0,
+    "history_entries": 3,
+    "standalone": true,
+    "analytics_removed": true,
+    "quality_gates_enabled": false
+  },
+  "publication": {
+    "schema": 1,
+    "status": "published",
+    "stage": "complete",
+    "bucket": "bsb-qa-runners-crash-reports",
+    "region": "eu-central-1",
+    "key": "runner-logs/fo-lab-sandbox/allure/framework-check/38767271251/1/index.html",
+    "sha256": "5334a7ef25a4587efc1d1af245cdc8908e1636521d903d990373e2103de73a30",
+    "size_bytes": 5762938,
+    "uploaded": true,
+    "idempotent": false,
+    "report_url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/allure/framework-check/38767271251/1/index.html"
+  },
+  "pipeline": {
+    "source_status": "success",
+    "install": "success",
+    "render": "success",
+    "history": "success"
+  },
+  "history_selection": {
+    "current": {
+      "schema": 1,
+      "suite": "framework-check",
+      "workflow_id": 382242880,
+      "branch": "codex/nightly-linux-suite",
+      "repository": "flipperdevices/fo-lab-sandbox",
+      "run_id": "38767271251",
+      "run_attempt": "1"
+    },
+    "status": "restored",
+    "selected": {
+      "run_id": "38766490125",
+      "artifact_id": 11990096162,
+      "sha256": "fa5370b97ccd674e963415eac2fb61fa644cde986522c2efbb4c110415054d2c"
+    },
+    "rejected": []
+  },
+  "artifacts": [
+    {
+      "id": 11989922495,
+      "name": "allure-history-framework-check-38767271251-1",
+      "size_in_bytes": 60079
+    },
+    {
+      "id": 11989552644,
+      "name": "allure-framework-check-38767271251-1",
+      "size_in_bytes": 2038533
+    },
+    {
+      "id": 11988014312,
+      "name": "framework-check-38767271251",
+      "size_in_bytes": 165103
+    }
+  ],
+  "public_verification": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "content_disposition": "inline",
+    "bytes_equal_to_artifact": true,
+    "sha256_equal_to_artifact": true,
+    "url_matches_archived_workflow_summary": true,
+    "private_github_summary_ui_inspected": false
+  },
+  "browser_verification": {
+    "english": true,
+    "native_cases": 167,
+    "retries": 0,
+    "fake_probe_history_links": [
+      "38766490125",
+      "38766178458"
+    ]
+  },
+  "cleanup": {
+    "places": {
+      "fone01": "free",
+      "fo1": "free",
+      "fo2": "free"
+    },
+    "slots_idle": true,
+    "leases": 0,
+    "queue": 0,
+    "jobs": 0,
+    "real_baseline_unchanged": true,
+    "real_provision_report_unchanged": true,
+    "health_ok": true,
+    "health_at": "2026-10-15T16:15:37+00:00"
+  },
+  "prior_validation_runs": [
+    {
+      "run_id": "38766178458",
+      "conclusion": "success",
+      "history_launches": 1
+    },
+    {
+      "run_id": "38766490125",
+      "conclusion": "success",
+      "history_launches": 2
+    }
+  ],
+  "limitations": [
+    "No physical Linux qualification was executed with the native framework in this validation.",
+    "Fake runs have no measured DUT performance values.",
+    "First two runs exposed a parameter-history collision in the UI; corrected in tested commit.",
+    "Hard runner loss or hard timeout can prevent final job report steps.",
+    "Scheduling remains disabled."
+  ]
+}

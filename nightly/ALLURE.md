@@ -5,6 +5,8 @@ native records through the official `allure-pytest==2.16.2` adapter; Allure Repo
 3.20.1 renders a standalone English HTML file. Current test execution does not
 reconstruct results from JUnit or add aggregate phase records as extra tests.
 The earlier artifact-conversion pilot is retained below as historical evidence.
+The [native framework validation](reports/2026-10-15-native-allure.md) records the
+successful local fake runs, public report verification and stand cleanup.
 
 ## Run and inspect a test
 

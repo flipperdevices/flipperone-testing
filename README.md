@@ -17,6 +17,11 @@ See [Allure usage and examples](nightly/ALLURE.md) and the
 [result, history and publication contract](nightly/REPORTING.md).
 The historical hardware runs below predate this native integration.
 
+[Native framework validation](nightly/reports/2026-10-15-native-allure.md) passed
+on our local fake FO: 165 unit tests, 140 subtests and two console tests. The
+[published report](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/allure/framework-check/38767271251/1/index.html)
+shows 167 distinct cases and three launches of history. The real DUT was not used.
+
 ## Manual Linux nightly qualification
 
 The current `peak-smoke` profile checks that the DUT survives brief peak loads,
