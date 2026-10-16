@@ -66,10 +66,10 @@ def test_workload_tools_and_baseline(suite):
 
 
 class McuRuntimeChecks:
-    @pytest.mark.parametrize('command,parser', [('free', mcu.heap), ('power info', mcu.power),
-                                              ('desktop get_run_app', mcu.desktop)],
-                             ids=['heap', 'power', 'desktop'])
-    def test_mcu_runtime(self, suite, command, parser):
+    @pytest.mark.parametrize('check', ['heap', 'power', 'desktop'])
+    def test_mcu_runtime(self, suite, check):
+        command, parser = {'heap': ('free', mcu.heap), 'power': ('power info', mcu.power),
+                           'desktop': ('desktop get_run_app', mcu.desktop)}[check]
         suite.mcu_check(command, parser, checkpoint=self.checkpoint)
 
 

@@ -204,6 +204,20 @@ class NativeNightly(unittest.TestCase):
                     cpu = next(row for row in summary['phases'] if row['name'] == 'cpu-stress')
                     self.assertEqual(cpu['status'], 'failed')
 
+    def test_mcu_history_ids_are_stable_across_python_processes(self):
+        histories = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as directory:
+                output = Path(directory).resolve() / 'results'
+                proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, 'passed', str(output)],
+                                      cwd=ROOT, capture_output=True, text=True, timeout=45)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                records = [run.read_json(p) for p in (output/'allure-results').glob('*-result.json')]
+                histories.append({(r['fullName'], r['name']): r['historyId'] for r in records
+                                  if 'test_mcu_runtime' in r['fullName']})
+                self.assertEqual(len(histories[-1]), 6)
+        self.assertEqual(histories[0], histories[1])
+
     def test_cli_uses_native_wrapper_and_html_is_default(self):
         for ci in (False, True):
             with self.subTest(ci=ci), mock.patch('reporting.run.main', return_value=7) as main:
