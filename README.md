@@ -15,6 +15,18 @@ MCU, identity, workload and health checks. The twelve completion phases remain i
 `summary.json`; they are not duplicated as extra passing Allure tests.
 See [Allure usage and examples](nightly/ALLURE.md) and the
 [result, history and publication contract](nightly/REPORTING.md).
+The [Linux + MCU physical validation](nightly/reports/2026-10-16-mcu-nightly.md)
+installed fresh coherent dev Linux and MCU in one local job. It produced
+**89 passed, 1 failed and 3 skipped**: the new MCU power check detected a reported
+battery level of **165%** after Linux workloads and reboot. All 82 existing Linux
+cases and the MCU's 20 embedded checks passed. The
+[Allure report](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/allure/nightly-linux/38887812564/1/index.html)
+is verified in S3 and attached to the
+[workflow](https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38887812564).
+Qualification remains red; the remaining MCU checks were skipped after failure.
+Baseline restoration passed **19/19 checks**, including verified MCU/NVM/Linux
+recovery and the original NVM readback digest.
+
 The earlier Linux-only [single-job physical validation](nightly/reports/2026-10-15-single-job-nightly.md)
 passed **82/82 native tests on the real FO**, using the latest successful dev
 bundle selected at dispatch. Selection, selftest compilation, installation,
@@ -62,7 +74,7 @@ observed intermittent boot panic and diagnostic findings; passing selected check
 does not establish that it is defect-free. Scheduling remains disabled.
 
 The [nightly workflow](.github/workflows/nightly-linux.yml) installs the latest
-successful dev update bundle and runs an extended Linux suite on one real DUT.
+successful dev update bundle and runs Linux and MCU checks on one real DUT.
 There is **no schedule**. One `linux-nightly` job uses our local `fone-lab` runner
 and the `fo-test:nightly-builder-v1` image. It leases the real FO, selects one
 successful dev bundle, builds its four kernel selftests, then downloads that exact

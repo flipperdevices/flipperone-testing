@@ -1,0 +1,897 @@
+{
+  "schema": 1,
+  "verified_at": "2026-10-16T10:55:34.679922+00:00",
+  "run_id": 38887812564,
+  "run_url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38887812564",
+  "executed_commit": "bbbcb6001003858b5f60bf710550de940b5d7859",
+  "workflow_conclusion": "failure",
+  "qualification_passed": false,
+  "dispatched_at": "2026-10-16T10:31:39Z",
+  "main_completed_at": "2026-10-16T10:47:56Z",
+  "executed_job_count": 1,
+  "job": {
+    "id": 116929747915,
+    "name": "nightly / linux-nightly",
+    "runner_name": "fo-slot-1-94a3eb31",
+    "labels": [
+      "fone-lab"
+    ],
+    "started_at": "2026-10-16T10:31:42Z",
+    "completed_at": "2026-10-16T10:47:56Z",
+    "conclusion": "failure",
+    "steps": [
+      {
+        "name": "Set up job",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 1,
+        "started_at": "2026-10-16T10:31:43Z",
+        "completed_at": "2026-10-16T10:31:44Z"
+      },
+      {
+        "name": "Initialize containers",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 2,
+        "started_at": "2026-10-16T10:31:44Z",
+        "completed_at": "2026-10-16T10:31:45Z"
+      },
+      {
+        "name": "Run actions/checkout@v7",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 3,
+        "started_at": "2026-10-16T10:31:45Z",
+        "completed_at": "2026-10-16T10:31:45Z"
+      },
+      {
+        "name": "Record job start for early failure reports",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 4,
+        "started_at": "2026-10-16T10:31:45Z",
+        "completed_at": "2026-10-16T10:31:46Z"
+      },
+      {
+        "name": "Run ./.github/actions/setup-tests",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 5,
+        "started_at": "2026-10-16T10:31:46Z",
+        "completed_at": "2026-10-16T10:31:47Z"
+      },
+      {
+        "name": "Select the successful dev build once, without downloading firmware",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 6,
+        "started_at": "2026-10-16T10:31:47Z",
+        "completed_at": "2026-10-16T10:31:50Z"
+      },
+      {
+        "name": "Build the selected kernel selftests and verified workload bundle",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 7,
+        "started_at": "2026-10-16T10:31:50Z",
+        "completed_at": "2026-10-16T10:33:52Z"
+      },
+      {
+        "name": "Set the qualification window within the dispatch deadline",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 8,
+        "started_at": "2026-10-16T10:33:52Z",
+        "completed_at": "2026-10-16T10:33:52Z"
+      },
+      {
+        "name": "Download and verify only the previously selected firmware",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 9,
+        "started_at": "2026-10-16T10:33:52Z",
+        "completed_at": "2026-10-16T10:34:32Z"
+      },
+      {
+        "name": "Install and qualify Linux and MCU in one lease",
+        "status": "completed",
+        "conclusion": "failure",
+        "number": 10,
+        "started_at": "2026-10-16T10:34:32Z",
+        "completed_at": "2026-10-16T10:47:05Z"
+      },
+      {
+        "name": "Preserve selection metadata on early failure",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 11,
+        "started_at": "2026-10-16T10:47:05Z",
+        "completed_at": "2026-10-16T10:47:05Z"
+      },
+      {
+        "name": "Record workflow status",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 12,
+        "started_at": "2026-10-16T10:47:05Z",
+        "completed_at": "2026-10-16T10:47:05Z"
+      },
+      {
+        "name": "Save results and diagnostics",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 13,
+        "started_at": "2026-10-16T10:47:05Z",
+        "completed_at": "2026-10-16T10:47:07Z"
+      },
+      {
+        "name": "Finish Allure report",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 14,
+        "started_at": "2026-10-16T10:47:07Z",
+        "completed_at": "2026-10-16T10:47:33Z"
+      },
+      {
+        "name": "Post Finish Allure report",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 26,
+        "started_at": "2026-10-16T10:47:33Z",
+        "completed_at": "2026-10-16T10:47:33Z"
+      },
+      {
+        "name": "Post Run actions/checkout@v7",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 27,
+        "started_at": "2026-10-16T10:47:33Z",
+        "completed_at": "2026-10-16T10:47:33Z"
+      },
+      {
+        "name": "Stop containers",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 28,
+        "started_at": "2026-10-16T10:47:33Z",
+        "completed_at": "2026-10-16T10:47:54Z"
+      },
+      {
+        "name": "Complete job",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 29,
+        "started_at": "2026-10-16T10:47:54Z",
+        "completed_at": "2026-10-16T10:47:54Z"
+      }
+    ]
+  },
+  "schedule_enabled": false,
+  "candidate": {
+    "bundle": 98,
+    "rootfs": "1237",
+    "kernel": "7.3.0-rc7-gd66a9f4f3efa",
+    "kernel_revision": "d66a9f4f3efa5f14df5db733ef77f8abe68c371a",
+    "resolved_at": "2026-10-16T10:31:48.507686+00:00",
+    "archive_sha256": "f75ceac93d1d3416997ec9ad05f2f5365c35920abf214a758f378a770e7930df",
+    "archive_verified_local": true,
+    "same_selection_used": true
+  },
+  "native": {
+    "records": 93,
+    "statuses": {
+      "passed": 89,
+      "skipped": 3,
+      "failed": 1
+    },
+    "distinct_history_ids": 93,
+    "uuid_manifest_matches": true,
+    "pytest_exit_code": 1
+  },
+  "phases": [
+    {
+      "name": "tools-preflight",
+      "status": "passed",
+      "seconds": 1.177,
+      "started_at": 1792146874.0866334,
+      "finished_at": 1792146875.264075
+    },
+    {
+      "name": "install-candidate",
+      "status": "passed",
+      "seconds": 364.604,
+      "started_at": 1792146875.2642887,
+      "finished_at": 1792147239.867981
+    },
+    {
+      "name": "mcu-runtime",
+      "status": "passed",
+      "seconds": 2.901,
+      "started_at": 1792147239.8682258,
+      "finished_at": 1792147242.7694738
+    },
+    {
+      "name": "smoke-and-tools",
+      "status": "passed",
+      "seconds": 29.352,
+      "started_at": 1792147242.7697432,
+      "finished_at": 1792147272.1219032
+    },
+    {
+      "name": "cpu-stress",
+      "status": "passed",
+      "seconds": 120.836,
+      "started_at": 1792147272.1221437,
+      "finished_at": 1792147392.9584327
+    },
+    {
+      "name": "memory-integrity",
+      "status": "passed",
+      "seconds": 52.962,
+      "started_at": 1792147392.9586978,
+      "finished_at": 1792147445.920355
+    },
+    {
+      "name": "ufs-file-integrity",
+      "status": "passed",
+      "seconds": 2.819,
+      "started_at": 1792147445.9206204,
+      "finished_at": 1792147448.7394967
+    },
+    {
+      "name": "ethernet-bidirectional",
+      "status": "passed",
+      "seconds": 124.496,
+      "started_at": 1792147448.7397504,
+      "finished_at": 1792147573.2355053
+    },
+    {
+      "name": "kernel-selftests",
+      "status": "passed",
+      "seconds": 3.374,
+      "started_at": 1792147573.2358248,
+      "finished_at": 1792147576.6095142
+    },
+    {
+      "name": "post-stress-health",
+      "status": "passed",
+      "seconds": 2.745,
+      "started_at": 1792147576.6098175,
+      "finished_at": 1792147579.3545098
+    },
+    {
+      "name": "planned-reboot",
+      "status": "passed",
+      "seconds": 44.103,
+      "started_at": 1792147579.3547626,
+      "finished_at": 1792147623.4577796
+    },
+    {
+      "name": "mcu-after-reboot",
+      "status": "failed",
+      "seconds": 0.885,
+      "started_at": 1792147623.4580896,
+      "error": "fo-lab-sandbox/fo-lab-sandbox/tests/nightly/test_linux.py::TestMcuAfterReboot::test_mcu_runtime[power] failed",
+      "finished_at": 1792147624.3430836
+    },
+    {
+      "name": "native-coverage",
+      "status": "failed",
+      "seconds": 0,
+      "error": "Mandatory native checks were failed, skipped, interrupted, or filtered",
+      "expected": {
+        "tools-preflight": 1,
+        "install-candidate": 2,
+        "mcu-runtime": 6,
+        "smoke-and-tools": 23,
+        "cpu-stress": 1,
+        "memory-integrity": 1,
+        "ufs-file-integrity": 1,
+        "ethernet-bidirectional": 2,
+        "kernel-selftests": 4,
+        "post-stress-health": 23,
+        "planned-reboot": 24,
+        "mcu-after-reboot": 5
+      },
+      "passed": {
+        "tools-preflight": 1,
+        "install-candidate": 2,
+        "mcu-runtime": 6,
+        "smoke-and-tools": 23,
+        "cpu-stress": 1,
+        "memory-integrity": 1,
+        "ufs-file-integrity": 1,
+        "ethernet-bidirectional": 2,
+        "kernel-selftests": 4,
+        "post-stress-health": 23,
+        "planned-reboot": 24,
+        "mcu-after-reboot": 1
+      }
+    }
+  ],
+  "workload_parameters": {
+    "cpu": {
+      "seconds": 120,
+      "workers": "all",
+      "method": "all",
+      "verify": true
+    },
+    "memory": {
+      "budget_seconds": 60,
+      "vm_seconds": 45,
+      "vm_workers": 2,
+      "vm_total_mib": 512,
+      "verify": true,
+      "memtester_mib": 16,
+      "memtester_iterations": 1
+    },
+    "storage": {
+      "budget_seconds": 60,
+      "size_mib": 128,
+      "verification": "crc32c-full-write-read"
+    },
+    "network": {
+      "seconds_per_direction": 60,
+      "directions": [
+        "forward",
+        "reverse"
+      ]
+    }
+  },
+  "mcu": {
+    "source_revision": "93d73772144451b582d0ebbd5af61db41e40145e",
+    "runtime_expect": {
+      "rp2350_firmware_commit": "93d7377",
+      "rp2350_firmware_commit_dirty": "false",
+      "rp2350_firmware_target": "2"
+    },
+    "image": {
+      "data_start": "0x10f02000",
+      "filename": "mcu-swd.uf2",
+      "layout": "qualified-f1-f2-ab",
+      "runtime_commit": "93d7377",
+      "sha256": "16b55f7465a8035ccc256c213a86d500b7702d2db99ec5b8f4fe3a9b78cea4fd",
+      "size_bytes": 942080,
+      "verified_local": true
+    },
+    "embedded_tests": {
+      "status": "passed",
+      "executed_cases": [
+        "test_test_basic",
+        "cb_overwrite_true_overflow",
+        "cb_overwrite_true_max_write",
+        "cb_overwrite_true_empty_read",
+        "cb_overwrite_true_fifo_accumulate",
+        "cb_overwrite_false_basic",
+        "cb_overwrite_false_overflow",
+        "cb_overwrite_false_fifo_accumulate",
+        "nvm_int32_set_get",
+        "nvm_uint32_set_get",
+        "nvm_bool_set_get",
+        "nvm_str_set_get",
+        "nvm_struct_set_get",
+        "nvm_delete",
+        "nvm_not_found",
+        "clay_stable_ids_keep_hashmap_bounded",
+        "clay_local_id_scoped_to_parent",
+        "clay_id_churn_does_not_exhaust_hashmap",
+        "clay_new_ids_resolvable_after_long_session",
+        "clay_floating_attachment_survives_full_hashmap"
+      ],
+      "duration_ms": 61
+    },
+    "heap_before": {
+      "Free heap size": 148216,
+      "Total heap size": 498704,
+      "Minimum heap size": 147904,
+      "Maximum heap block": 145984
+    },
+    "heap_after": {
+      "Free heap size": 148088,
+      "Total heap size": 498704,
+      "Minimum heap size": 115424,
+      "Maximum heap block": 145984
+    }
+  },
+  "metrics": [
+    {
+      "id": "cpu120-c56f23067d78.cpu.bogo_ops_per_second",
+      "key": "cpu120-c56f23067d78.cpu.bogo_ops_per_second",
+      "value": 994.16,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.cpu.peak_temperature_c",
+      "key": "cpu120-c56f23067d78.cpu.peak_temperature_c",
+      "value": 84.999,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.memory.duration_seconds",
+      "key": "cpu120-c56f23067d78.memory.duration_seconds",
+      "value": 52.196,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.ufs.write_mib_s",
+      "key": "cpu120-c56f23067d78.ufs.write_mib_s",
+      "value": 191.0447759628296,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.ufs.read_mib_s",
+      "key": "cpu120-c56f23067d78.ufs.read_mib_s",
+      "value": 256.5130252838135,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.ethernet.forward_mbit_s",
+      "key": "cpu120-c56f23067d78.ethernet.forward_mbit_s",
+      "value": 941.3593278725194,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.ethernet.reverse_mbit_s",
+      "key": "cpu120-c56f23067d78.ethernet.reverse_mbit_s",
+      "value": 941.3779275915073,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.diagnostics.i2c_recoveries",
+      "key": "cpu120-c56f23067d78.diagnostics.i2c_recoveries",
+      "value": 21,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.diagnostics.battery_errors",
+      "key": "cpu120-c56f23067d78.diagnostics.battery_errors",
+      "value": 0,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.diagnostics.rx_drops",
+      "key": "cpu120-c56f23067d78.diagnostics.rx_drops",
+      "value": 132,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.diagnostics.tcp_retransmits_forward",
+      "key": "cpu120-c56f23067d78.diagnostics.tcp_retransmits_forward",
+      "value": 1561,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    },
+    {
+      "id": "cpu120-c56f23067d78.diagnostics.tcp_retransmits_reverse",
+      "key": "cpu120-c56f23067d78.diagnostics.tcp_retransmits_reverse",
+      "value": 0,
+      "start": 1792146832675,
+      "stop": 1792147625030
+    }
+  ],
+  "report": {
+    "url": "https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/fo-lab-sandbox/allure/nightly-linux/38887812564/1/index.html",
+    "bytes": 6276156,
+    "sha256": "18dd089a91f31a84308ab62addd5f2f11a2b22b12c187c71092ffd28f1ea3e52",
+    "anonymous_http_status": 200,
+    "byte_for_byte_artifact_match": true,
+    "summary_exact_url_count": 1,
+    "s3_report_browser_inspected": true,
+    "browser_observations": [
+      "89 passed, 1 failed, 3 skipped",
+      "0 global errors",
+      "MCU power failure displayed with response attachment and prior history link"
+    ],
+    "github_summary_ui_visually_inspected": false,
+    "github_summary_ui_limitation": "Private repository; in-app browser has no GitHub session. Submitted summary and successful reporting/check annotations are inspected instead.",
+    "history_entries": 5,
+    "generation_manifest_matches": true
+  },
+  "artifacts": [
+    {
+      "name": "nightly-linux-38887812564",
+      "id": 12040473934,
+      "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38887812564/artifacts/12040473934",
+      "digest": "sha256:9914c566f5357279fabb28faa7675614cd8fc3d3aa3fb010f0f3eebf043b7766"
+    },
+    {
+      "name": "allure-nightly-linux-38887812564-1",
+      "id": 12040089623,
+      "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38887812564/artifacts/12040089623",
+      "digest": "sha256:1450f2190739ad321c893816bcb2929cc3d8eec67dbaceac10da6c562e8279f3"
+    },
+    {
+      "name": "allure-history-nightly-linux-38887812564-1",
+      "id": 12040014733,
+      "url": "https://github.com/flipperdevices/fo-lab-sandbox/actions/runs/38887812564/artifacts/12040014733",
+      "digest": "sha256:364ae4021e5ef3a226d302d7a2cb303ecb4974f62b02a5139543c2a37a07de81"
+    }
+  ],
+  "ok": true,
+  "verification_scope": "Integrity of selection, outcomes, publication and evidence; qualification itself failed",
+  "findings": [],
+  "firmware_failure": {
+    "checkpoint": "mcu-after-reboot",
+    "command": "power info",
+    "battery_level_before": "96%",
+    "battery_level_after": "165%",
+    "charger_enabled_before": "1",
+    "charger_enabled_after": "165",
+    "root_cause_confirmed": false,
+    "skipped_after_failure": [
+      "desktop",
+      "MCU identity",
+      "MCU uptime continuity"
+    ],
+    "responses": {
+      "before": {
+        "state": "charged",
+        "BAT.level": "96%",
+        "BAT.voltage": "8594 mV",
+        "BAT.current": "-28 mA",
+        "BAT.NTC": "27.9C",
+        "USB.voltage": "5011 mV",
+        "USB.current": "482 mA",
+        "USB.current_limit": "500 mA",
+        "charger.enabled": "1",
+        "charger.level_limit": "255%",
+        "charger.current_limit": "3100 mA",
+        "charger.temperature": "36.5C"
+      },
+      "after-reboot": {
+        "state": "charged",
+        "BAT.level": "165%",
+        "BAT.voltage": "8573 mV",
+        "BAT.current": "-13 mA",
+        "BAT.NTC": "28.4C",
+        "USB.voltage": "5011 mV",
+        "USB.current": "478 mA",
+        "USB.current_limit": "500 mA",
+        "charger.enabled": "165",
+        "charger.level_limit": "255%",
+        "charger.current_limit": "3100 mA",
+        "charger.temperature": "40.0C"
+      }
+    }
+  },
+  "check_annotations": [
+    {
+      "path": ".github",
+      "blob_href": "https://github.com/flipperdevices/fo-lab-sandbox/blob/bbbcb6001003858b5f60bf710550de940b5d7859/.github",
+      "start_line": 164,
+      "start_column": null,
+      "end_line": 164,
+      "end_column": null,
+      "annotation_level": "failure",
+      "title": "",
+      "message": "Executing the custom container implementation failed. Please contact your self hosted runner administrator.",
+      "raw_details": ""
+    },
+    {
+      "path": ".github",
+      "blob_href": "https://github.com/flipperdevices/fo-lab-sandbox/blob/bbbcb6001003858b5f60bf710550de940b5d7859/.github",
+      "start_line": 163,
+      "start_column": null,
+      "end_line": 163,
+      "end_column": null,
+      "annotation_level": "failure",
+      "title": "",
+      "message": "Process completed with exit code 1.",
+      "raw_details": ""
+    }
+  ],
+  "local_validation": {
+    "unit_tests": 230,
+    "subtests": 162,
+    "actionlint_workflows": 10,
+    "passed": true
+  },
+  "restoration": {
+    "schema": 1,
+    "ok": true,
+    "place": "fone01",
+    "not_before": "2026-10-16T10:47:56Z",
+    "checks": [
+      {
+        "name": "status-objects",
+        "ok": true,
+        "detail": "Both inputs must be fo-lab status JSON objects"
+      },
+      {
+        "name": "before-real-place",
+        "ok": true,
+        "detail": "fone01 must be a real probe place"
+      },
+      {
+        "name": "after-real-place",
+        "ok": true,
+        "detail": "fone01 must be a real probe place"
+      },
+      {
+        "name": "place-free",
+        "ok": true,
+        "detail": {
+          "state": "free"
+        }
+      },
+      {
+        "name": "place-unleased",
+        "ok": true,
+        "detail": {
+          "lease": null,
+          "field_present": true
+        }
+      },
+      {
+        "name": "place-linux",
+        "ok": true,
+        "detail": {
+          "dut_state": "linux"
+        }
+      },
+      {
+        "name": "no-leases",
+        "ok": true,
+        "detail": {
+          "count": 0
+        }
+      },
+      {
+        "name": "no-jobs",
+        "ok": true,
+        "detail": {
+          "count": 0
+        }
+      },
+      {
+        "name": "no-queue",
+        "ok": true,
+        "detail": {
+          "count": 0
+        }
+      },
+      {
+        "name": "before-baseline",
+        "ok": true,
+        "detail": "Expected MCU and Linux identity comes from the successful pre-run baseline step"
+      },
+      {
+        "name": "provision-ok",
+        "ok": true,
+        "detail": {
+          "ok": true,
+          "error": null
+        }
+      },
+      {
+        "name": "provision-steps",
+        "ok": true,
+        "detail": {
+          "required": [
+            "baseline",
+            "cpu",
+            "dut-usb",
+            "mcu-cli",
+            "probe-cli",
+            "probe-nodes",
+            "ssh"
+          ],
+          "observed": [
+            "probe-nodes",
+            "probe-cli",
+            "mcu-cli",
+            "cpu",
+            "ssh",
+            "dut-usb",
+            "baseline"
+          ]
+        }
+      },
+      {
+        "name": "provision-baseline",
+        "ok": true,
+        "detail": {
+          "observed": {
+            "mcu": {
+              "rp2350_firmware_commit": "93d73772",
+              "rp2350_firmware_commit_dirty": "false",
+              "rp2350_firmware_target": "2"
+            },
+            "linux": {
+              "BUILD_ID": "1178",
+              "kernel": "7.3.0-rc2-g28eede17bed1",
+              "profile": "Desktop"
+            }
+          }
+        }
+      },
+      {
+        "name": "not-before-timestamp",
+        "ok": true,
+        "detail": "Boundary must be timezone-aware ISO 8601"
+      },
+      {
+        "name": "provision-after-job",
+        "ok": true,
+        "detail": {
+          "report_at": "2026-10-16T10:54:00+00:00",
+          "not_before": "2026-10-16T10:47:56Z"
+        }
+      },
+      {
+        "name": "health-ok",
+        "ok": true,
+        "detail": {
+          "ok": true
+        }
+      },
+      {
+        "name": "health-checks",
+        "ok": true,
+        "detail": {
+          "required": [
+            "baseline",
+            "cpu",
+            "dut-usb",
+            "mcu-cli",
+            "nodes",
+            "probe-cli",
+            "ssh"
+          ],
+          "observed": [
+            "baseline",
+            "cpu",
+            "dut-usb",
+            "mcu-cli",
+            "nodes",
+            "probe-cli",
+            "ssh"
+          ]
+        }
+      },
+      {
+        "name": "health-after-provision",
+        "ok": true,
+        "detail": {
+          "health_at": "2026-10-16T10:54:38+00:00",
+          "report_at": "2026-10-16T10:54:00+00:00"
+        }
+      },
+      {
+        "name": "health-baseline",
+        "ok": true,
+        "detail": {
+          "observed": {
+            "mcu": {
+              "rp2350_firmware_commit": "93d73772",
+              "rp2350_firmware_commit_dirty": "false",
+              "rp2350_firmware_target": "2"
+            },
+            "linux": {
+              "BUILD_ID": "1178",
+              "kernel": "7.3.0-rc2-g28eede17bed1",
+              "profile": "Desktop"
+            }
+          }
+        }
+      }
+    ],
+    "correlation": {
+      "kind": "temporal",
+      "lease_id": null,
+      "limitation": "Status snapshots and provision reports do not identify the completed lease/job. This check proves baseline identity and temporal ordering against the caller's --not-before boundary, not attribution to a particular lease."
+    },
+    "expected_baseline": {
+      "mcu": {
+        "rp2350_firmware_commit": "93d73772",
+        "rp2350_firmware_commit_dirty": "false",
+        "rp2350_firmware_target": "2"
+      },
+      "linux": {
+        "BUILD_ID": "1178",
+        "kernel": "7.3.0-rc2-g28eede17bed1",
+        "profile": "Desktop"
+      }
+    },
+    "advisories": {
+      "before": [
+        {
+          "place": "fone01",
+          "kind": "driver-failed",
+          "driver": "usb-mux",
+          "detail": "42 \u001b[0;31m[E][Hd3ss3220] \u001b[0mHD3SS3220 device not ready at address 0x47\r"
+        }
+      ],
+      "after": [
+        {
+          "place": "fone01",
+          "kind": "driver-failed",
+          "driver": "usb-mux",
+          "detail": "42 \u001b[0;31m[E][Hd3ss3220] \u001b[0mHD3SS3220 device not ready at address 0x47\r"
+        }
+      ],
+      "new": [],
+      "affects_result": false
+    },
+    "failed_checks": [],
+    "inputs": {
+      "before": {
+        "path": "/Users/ee-flipper/Projects/flipperone/fo-lab-sandbox/test-results/mcu-integration-20261016/status-before-final.json",
+        "sha256": "d6194b3f9f70459dae71fe5d1e0673482f5c14990776ef0dbbd33df740c0761f"
+      },
+      "after": {
+        "path": "/Users/ee-flipper/Projects/flipperone/fo-lab-sandbox/test-results/mcu-integration-20261016/status-after.json",
+        "sha256": "b3f26fd81a1e441eba7e2fefab963639ca3bdd105f6d8eac52e7909077e342c4"
+      }
+    },
+    "managed_programming": {
+      "ok": true,
+      "steps": {
+        "flash-mcu": {
+          "verified": true,
+          "sha256": "dfa85200bb0ec7675533c111b7ab3a3af2333e7a96692a0de336a5447e5f7945",
+          "probe_port": "19-1.4.4",
+          "recovery": true,
+          "nvm_sha256": "989d50f1399d9c1887aa3eeb01be87e982b7320fd85d9368d1fd94aad4bb7da4"
+        },
+        "flash-linux": {
+          "verified": true,
+          "sha256": "e67321123875080ed261594be12e83d46635046551492d02564460debf03ed3d",
+          "build": "1178",
+          "profile": "Desktop"
+        }
+      },
+      "versions": {
+        "mcu": {
+          "name": "Flipper One",
+          "rp2350_firmware_commit": "93d73772",
+          "rp2350_firmware_branch": "dev",
+          "rp2350_firmware_commit_dirty": "false",
+          "rp2350_firmware_version": "dev-18092026-93d73772",
+          "rp2350_firmware_builddate": "2026-09-18",
+          "rp2350_firmware_target": "2",
+          "rp2350_firmware_api_major": "0",
+          "rp2350_firmware_api_minor": "0",
+          "rp2350_firmware_origin_fork": "Official",
+          "rp2350_firmware_origin_git": "https://github.com/flipperdevices/flipperone-mcu-firmware",
+          "rp2350_hardware_uid": "53f7fa826042c38f"
+        },
+        "linux": {
+          "kernel": "7.3.0-rc2-g28eede17bed1",
+          "profile": "Desktop",
+          "PRETTY_NAME": "Debian GNU/Linux 13 (trixie)",
+          "NAME": "Debian GNU/Linux",
+          "VERSION_ID": "13",
+          "VERSION": "13 (trixie)",
+          "VERSION_CODENAME": "trixie",
+          "DEBIAN_VERSION_FULL": "13.7",
+          "ID": "debian",
+          "HOME_URL": "https://www.debian.org/",
+          "SUPPORT_URL": "https://www.debian.org/support",
+          "BUG_REPORT_URL": "https://bugs.debian.org/",
+          "BUILD_GIT": "dev8bb8f39 ospack Take duperemove from the Flipper repository",
+          "BUILD_ID": "1178"
+        }
+      },
+      "nvm_readback_matches_baseline": true
+    },
+    "provision_at": "2026-10-16T10:54:00+00:00",
+    "fresh_health_at": "2026-10-16T10:54:38+00:00",
+    "all_places_free": true
+  },
+  "durations_seconds": {
+    "dispatch_to_job_completed": 977.0,
+    "job_completed_to_restored_health": 402.0,
+    "dispatch_to_restored_health": 1379.0
+  }
+}
