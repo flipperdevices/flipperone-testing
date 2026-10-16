@@ -189,7 +189,10 @@ def power(text):
 
 def desktop(text):
     values = re.findall(r'^running app: ([a-z0-9_]+)$', clean(text), re.M)
-    require(values == ['cpu_app_start'], 'MCU desktop is not running the Linux CPU app')
+    # RAM installation starts cpu_app_maskrom; its app ID survives CPU reboot.
+    # Both app variants are accepted by fo-lab's ordinary Linux-ready contract.
+    require(len(values) == 1 and values[0] in ('cpu_app_start', 'cpu_app_maskrom'),
+            'MCU desktop is not running a CPU app')
     return {'running_app': values[0]}
 
 

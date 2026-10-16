@@ -22,6 +22,7 @@ def test_finite_runtime_outputs_are_parsed_without_invented_passes():
     assert mcu.power(POWER)['state'] == 'charged'
     assert mcu.uptime('uptime\nUptime: 2h3m4s\ncontrol>: \n') == 7384
     assert mcu.desktop('running app: cpu_app_start\n')['running_app'] == 'cpu_app_start'
+    assert mcu.desktop('running app: cpu_app_maskrom\n')['running_app'] == 'cpu_app_maskrom'
     assert len(mcu.unit_tests(UNITS)['executed_cases']) == 4
     mcu.continuous_uptime(10, 610, 601)
 

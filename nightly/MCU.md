@@ -28,7 +28,7 @@ The 93-case collection contains the existing Linux checks plus 11 new MCU cases:
 | Firmware and hardware UID | Selected commit, clean build, target 2, original UID | Same identity and UID |
 | Heap | Complete nonzero heap accounting, valid minimum and largest block | Same accounting checks |
 | Power | State, battery percentage/voltage and finite temperature/USB readings | Same property checks |
-| Desktop | `cpu_app_start` remains active | CPU app remains active |
+| Desktop | `cpu_app_start` or installer-retained `cpu_app_maskrom` remains active | CPU app remains active |
 | Uptime | Record MCU uptime and observer clock | Uptime advances with elapsed time, allowing five seconds of sampling skew |
 | Embedded tests | `unit_tests`, bounded to 60 seconds | — |
 
