@@ -239,3 +239,40 @@ def test_download_prepared_selection_does_not_query_latest(fixture, tmp_path, mo
     assert len(downloads) == 1
     assert json.loads((output / "candidate.json").read_text()) == candidate
     assert json.loads((output / "provenance.json").read_text())["archive"]["verified_local"] is True
+
+
+def mcu_fixture(fixture):
+    from nightly.mcu import INDEX
+    source = next(s for s in fixture['manifest']['sourcestamps'] if s['codebase']=='mcu-firmware')
+    revision = source['revision']
+    key = 'mcu-firmware/mcu='+revision
+    file = {'path':'f2/flipperone-mcu-firmware.uf2','sha256':'c'*64,'size':512}
+    fixture['manifest']['items'].append({'name':'mcu-firmware','builder':'mcu-firmware','artifact_key':key,'sourcestamps':[source]})
+    fixture['manifest']['files'].append({**file,'path':'mcu/'+file['path']})
+    fixture['documents'][resolver.ARTIFACTS+key+'/manifest.json'] = {
+        'build':{'builder':'mcu-firmware','number':240},'sourcestamps':[source], 'files':[file]}
+    fixture['documents'][f'{resolver.BUILDBOT}/builders/12/builds/240'] = {
+        'builds':[{**fixture['build'],'builderid':12,'number':240}]}
+    fixture['documents'][INDEX] = '<a href="flipper-one-mcu-partition-table-dev-18092026-'+revision[:8]+'.uf2">table</a>'
+    return file
+
+
+def test_coherent_dev_mcu_is_selected_without_downloading_or_changing_linux(fixture, tmp_path):
+    mcu_fixture(fixture)
+    candidate, provenance = resolver.resolve(fixture['client'], now=NOW, with_mcu=True)
+    assert 'mcu' not in candidate and provenance['mcu']['branch']=='dev'
+    assert provenance['mcu']['target']=='2' and provenance['mcu']['build']['results']==0
+    for name, value in [('candidate.json',candidate),('provenance.json',provenance)]:
+        (tmp_path/name).write_text(json.dumps(value))
+    observed, selected = resolver.load_selection(tmp_path, now=NOW)
+    assert observed==candidate and selected['mcu']==provenance['mcu']
+    provenance['mcu']['partition_table']['sha256']='d'*64
+    (tmp_path/'provenance.json').write_text(json.dumps(provenance))
+    with pytest.raises(ValueError, match='partition'):
+        resolver.load_selection(tmp_path, now=NOW)
+
+
+def test_mcu_bundle_and_component_checksum_must_agree(fixture):
+    file=mcu_fixture(fixture);file['sha256']='d'*64
+    with pytest.raises(ValueError, match='checksum'):
+        resolver.resolve(fixture['client'], now=NOW, with_mcu=True)

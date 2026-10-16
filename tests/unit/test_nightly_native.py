@@ -30,7 +30,7 @@ os.environ['FO_SUITE'] = 'synthetic-nightly-framework'
 os.environ['FO_REPORT_SUITE'] = 'synthetic-nightly-framework'
 os.environ['GITHUB_RUN_ID'] = 'synthetic-local-preview'
 candidate = output / 'candidate'
-run.write_json(candidate / 'candidate.json', {'linux': {'expect': {'BUILD_ID': 'fake', 'kernel': 'fake', 'profile': 'fake'}}})
+run.write_json(candidate / 'candidate.json', {'linux': {'expect': {'BUILD_ID': 'fake', 'kernel': 'fake', 'profile': 'fake'}}, 'mcu': {'sha256': 'e'*64, 'expect': {'rp2350_firmware_commit':'fake'}}})
 run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
 
 def inventory():
@@ -71,10 +71,25 @@ class FakeSuite(run.Suite):
         self.event('install')
         if mode in ('install-failed', 'maxfail'): raise run.Failure('Fake verified installation failed')
         self.network = {'address':'192.0.2.1','username':'fake'}
+        run.write_json(self.output / 'prepared.json', {'ok':True,'report':{
+            'ok':True,'manifest':self.candidate,'versions':{'mcu':self.candidate['mcu']['expect']},
+            'steps':[{'name':'flash-mcu','result':{'verified':True,'sha256':'e'*64}}]}})
     def identity(self, expected, label):
         self.event(label)
         return {'boot_id':'unexpected' if mode == 'rebooted' and label == 'after-stress' else 'before'}
-    def check_mcu_identity(self): self.event('mcu')
+    def check_mcu_identity(self, **kwargs): self.event('mcu')
+    def mcu_check(self, command, parser, *args, **kwargs):
+        self.event('mcu-'+command)
+        outputs = {
+            'free': 'Free heap size: 1000\nTotal heap size: 2000\nMinimum heap size: 900\nMaximum heap block: 500\n',
+            'uptime': 'Uptime: 0h1m40s\n',
+            'power info': 'state: charged\nBAT.level: 90%\nBAT.voltage: 8000 mV\nBAT.NTC: 30.0C\nUSB.voltage: 5000 mV\ncharger.temperature: 35.0C\n',
+            'desktop get_run_app': 'running app: cpu_app_start\n',
+            'unit_tests': 'test_test_basic()\n..cb_basic()\n.nvm_basic()\n.clay_basic()\nConsumed: 50 ms\nStatus: PASSED\n',
+        }
+        text = outputs[command]
+        if mode == 'mcu-failed' and command == 'unit_tests': text = text.replace('PASSED','FAILED')
+        return parser(text, *args)
     def device_inventory(self, checkpoint):
         self.event(checkpoint+'-devices')
         value = inventory()
@@ -124,7 +139,7 @@ class NativeNightly(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec('allure_pytest'), 'requires the pinned official allure-pytest adapter')
     def test_native_collection_failure_gates_and_cleanup(self):
         for mode in ('passed', 'install-failed', 'missing-device', 'console-fault', 'rebooted',
-                     'interrupted', 'maxfail', 'filtered', 'insufficient-budget'):
+                     'interrupted', 'maxfail', 'filtered', 'insufficient-budget', 'mcu-failed'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory).resolve() / 'results'
                 proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, mode, str(output)],
@@ -141,10 +156,10 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if mode == 'passed' else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 82)
-                    self.assertEqual(len(native), 82)
+                    self.assertEqual(len(checks), 93)
+                    self.assertEqual(len(native), 93)
                     self.assertTrue(all(row['status'] == 'passed' for row in native))
-                    self.assertEqual(sum(bool(row['checkpoint']) for row in checks), 63)
+                    self.assertEqual(sum(row['checkpoint'] in ('before','after-stress','after-reboot') for row in checks), 63)
                     self.assertEqual(calls.count('selftests'), 4)
                     self.assertEqual(calls.count('network-forward'), 1)
                     self.assertEqual(calls.count('network-reverse'), 1)
@@ -159,7 +174,10 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn({'stage': 'storage', 'args': ['--size-mib', '128', '--timeout', '60'], 'timeout': 90}, commands)
                 elif mode == 'install-failed':
                     self.assertEqual(calls, ['tools', 'install', 'collect'])
-                    self.assertEqual(sum(row['status'] == 'skipped' for row in native), 80)
+                    self.assertEqual(sum(row['status'] == 'skipped' for row in native), 91)
+                elif mode == 'mcu-failed':
+                    self.assertIn('mcu-unit_tests', calls)
+                    self.assertNotIn('cpu', calls)
                 elif mode == 'missing-device':
                     self.assertNotIn('cpu', calls)
                 elif mode == 'rebooted':

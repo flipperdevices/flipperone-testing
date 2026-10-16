@@ -1,0 +1,48 @@
+# MCU checks in nightly
+
+The same local nightly job installs both Linux and MCU from the latest successful
+dev update bundle. The bundle pins their exact revisions. The MCU's component
+build must also have succeeded, and the f2 UF2 checksum must match both manifests.
+The MCU commit may remain unchanged across multiple fresh Linux bundles.
+
+The runner downloads the matching official dev partition table and requires the
+operator-qualified SHA-256. The pure A/B converter is copied from
+`fo-lab` commit `c897a39687c82a7a7cf00e42f5dfcfa6b2131f5d`; it places firmware in
+slot A, invalidates slot B and preserves the Data/NVM boundary at `0x10f02000`.
+An unknown table or malformed UF2 fails before upload or flashing. The generated
+image has its own recorded size and SHA-256. See [mcu_image.py](mcu_image.py).
+
+The job leases the probe and DUT USB connectors and uses `fo upload` / `fo prepare`
+for both components. fo-lab verifies cached fallback images before writes,
+performs SWD readback verification and checks runtime identities. Its cleanup
+restores the original MCU, NVM snapshot and Linux after the lease is released.
+
+The 93-case collection contains the existing Linux checks plus 11 new MCU cases:
+
+| Check | Before Linux workloads | After planned Linux reboot |
+| --- | --- | --- |
+| MCU write/readback | Exact desired SHA-256 and selected runtime identity | — |
+| Firmware and hardware UID | Selected commit, clean build, target 2, original UID | Same identity and UID |
+| Heap | Complete nonzero heap accounting, valid minimum and largest block | Same accounting checks |
+| Power | State, battery percentage/voltage and finite temperature/USB readings | Same property checks |
+| Desktop | `cpu_app_start` remains active | CPU app remains active |
+| Uptime | Record MCU uptime and observer clock | Uptime advances with elapsed time, allowing five seconds of sampling skew |
+| Embedded tests | `unit_tests`, bounded to 60 seconds | — |
+
+The existing pre-install MCU baseline is retained as the hardware-UID reference.
+The two MCU runtime groups are mandatory completion phases; failures stop later
+qualification and remain visible in Allure. Missing output, a timeout, incomplete
+unit-test groups or `FAILED` cannot pass.
+
+The firmware's `unit_tests` command runs MinUnit's self-check, circular buffer,
+NVM and Clay suites. NVM tests write and remove their `ut_*` test keys; the stand's
+baseline NVM snapshot is restored after the job. The firmware currently exposes
+one aggregate command, so Allure records one atomic embedded-suite invocation
+with the executed case names and final firmware status. It does not manufacture
+individual passing firmware cases from partial output.
+
+Allure receives the selected firmware provenance, finite command responses and
+parsed results. Complete sanitized command logs remain in the raw workflow
+artifact. These checks validate software-visible interfaces and embedded tests;
+physical button actuation, audio, haptics and USB-PD partner negotiation require
+additional fixtures and are outside this initial MCU coverage.

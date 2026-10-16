@@ -45,7 +45,7 @@ jobs:
         FO_DUTS: '1'
         FO_TAGS: real
         FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
-        FO_USB: dut
+        FO_USB: probe,dut
         FO_SUITE: nightly-linux
         FO_STATE: linux
     steps:
@@ -67,7 +67,7 @@ jobs:
         env:
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
-          set -- --output "$RUNNER_TEMP/nightly-selection"
+          set -- --with-mcu --output "$RUNNER_TEMP/nightly-selection"
           if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
           timeout 180 python3 nightly/resolve.py "$@"
       - name: Build the selected kernel selftests and verified workload bundle
@@ -86,9 +86,9 @@ jobs:
         id: download
         run: |
           timeout 900 python3 nightly/resolve.py \
-            --from-selection "$RUNNER_TEMP/nightly-selection" \
+            --with-mcu --from-selection "$RUNNER_TEMP/nightly-selection" \
             --download --output "$RUNNER_TEMP/nightly-candidate"
-      - name: Install and qualify Linux in one lease
+      - name: Install and qualify Linux and MCU in one lease
         id: qualify
         run: |
           python3 nightly/run.py --no-html \

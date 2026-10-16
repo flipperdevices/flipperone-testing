@@ -1,10 +1,13 @@
 """Atomic Linux qualification checks, executed in order inside one managed lease."""
 import importlib.util
+import time
 from pathlib import Path
 
 import pytest
 
 from nightly.dut_runner import SELFTESTS
+from nightly import mcu
+from nightly.run import check_mcu_prepare, read_json
 from nightly.run import CPU_ADMISSION_SECONDS, Failure
 
 
@@ -35,6 +38,11 @@ def test_candidate_installation_is_verified(suite, reporting):
         suite.install_candidate()
 
 
+@pytest.mark.nightly_phase('install-candidate')
+def test_mcu_firmware_write_is_verified(suite):
+    check_mcu_prepare(suite.candidate, read_json(suite.output / 'prepared.json'))
+
+
 @pytest.mark.nightly_phase('smoke-and-tools')
 def test_candidate_identity(suite):
     suite.before = suite.identity(suite.expected, 'before')
@@ -55,6 +63,28 @@ class TestBeforeDevices(DeviceChecks):
 def test_workload_tools_and_baseline(suite):
     suite.upload_tools(suite.provenance['kernel']['revision'])
     suite.remote_stage('baseline', timeout=90)
+
+
+class McuRuntimeChecks:
+    @pytest.mark.parametrize('command,parser', [('free', mcu.heap), ('power info', mcu.power),
+                                              ('desktop get_run_app', mcu.desktop)],
+                             ids=['heap', 'power', 'desktop'])
+    def test_mcu_runtime(self, suite, command, parser):
+        suite.mcu_check(command, parser, checkpoint=self.checkpoint)
+
+
+@pytest.mark.nightly_phase('mcu-runtime')
+@pytest.mark.fo_checkpoint('mcu-before')
+class TestMcuBefore(McuRuntimeChecks):
+    checkpoint = 'before'
+
+    def test_mcu_uptime_baseline(self, suite):
+        suite.mcu_uptime_before = suite.mcu_check('uptime', mcu.uptime)
+        suite.mcu_uptime_clock = time.monotonic()
+
+    def test_mcu_embedded_unit_tests(self, suite):
+        # The firmware exposes one aggregate command, not individually invocable tests.
+        suite.mcu_check('unit_tests', mcu.unit_tests, timeout=60)
 
 
 @pytest.mark.nightly_phase('cpu-stress')
@@ -124,3 +154,17 @@ class TestAfterRebootDevices(DeviceChecks):
 @pytest.mark.nightly_phase('planned-reboot')
 def test_dut_usb_returns_after_reboot(suite):
     suite.command(['fo', 'wait', 'dut0', 'dut-usb', '--timeout', '30'], 'usb-after-reboot', timeout=35)
+
+
+@pytest.mark.nightly_phase('mcu-after-reboot')
+@pytest.mark.fo_checkpoint('mcu-after-reboot')
+class TestMcuAfterReboot(McuRuntimeChecks):
+    checkpoint = 'after-reboot'
+
+    def test_mcu_candidate_identity_after_linux_reboot(self, suite):
+        suite.check_mcu_identity(checkpoint=self.checkpoint)
+
+    def test_mcu_did_not_reset_during_linux_workloads(self, suite):
+        current = suite.mcu_check('uptime', mcu.uptime, checkpoint=self.checkpoint)
+        mcu.continuous_uptime(suite.mcu_uptime_before, current,
+                              time.monotonic() - suite.mcu_uptime_clock)

@@ -29,9 +29,9 @@ class Failure(RuntimeError):
     pass
 
 
-REQUIRED_PHASES = ('tools-preflight', 'install-candidate', 'smoke-and-tools', 'cpu-stress',
+REQUIRED_PHASES = ('tools-preflight', 'install-candidate', 'smoke-and-tools', 'mcu-runtime', 'cpu-stress',
                    'memory-integrity', 'ufs-file-integrity', 'ethernet-bidirectional',
-                   'kernel-selftests', 'post-stress-health', 'planned-reboot')
+                   'kernel-selftests', 'post-stress-health', 'planned-reboot', 'mcu-after-reboot')
 WORKLOAD_PROFILE = 'peak-smoke'
 CPU_ADMISSION_SECONDS = 15 * 60
 WORKLOAD_PARAMETERS = {
@@ -114,6 +114,19 @@ def check_prepare(candidate, response):
         raise Failure('missing verified Linux write')
     if writes[0]['result'].get('sha256') != candidate['linux']['sha256']:
         raise Failure('written archive digest does not match candidate')
+
+
+def check_mcu_prepare(candidate, response):
+    report = response.get('report', {})
+    writes = [step for step in report.get('steps', []) if step.get('name') == 'flash-mcu']
+    if (response.get('ok') is not True or report.get('ok') is not True
+            or report.get('manifest') != candidate or len(writes) != 1
+            or writes[0].get('result', {}).get('verified') is not True
+            or writes[0]['result'].get('sha256') != candidate['mcu']['sha256']):
+        raise Failure('MCU write/readback verification is missing or mismatched')
+    observed = report.get('versions', {}).get('mcu', {})
+    if any(observed.get(k) != v for k, v in candidate['mcu']['expect'].items()):
+        raise Failure('Installed MCU does not match the selected dev identity')
 
 
 def network_from_lease(path):
@@ -301,6 +314,8 @@ class Suite:
         self.candidate = read_json(candidate_dir / 'candidate.json')
         self.provenance = read_json(candidate_dir / 'provenance.json')
         self.expected = self.candidate['linux']['expect']
+        if 'mcu' not in self.candidate:
+            raise Failure('Nightly requires an explicitly selected MCU candidate')
         for name in ('candidate.json', 'provenance.json'):
             shutil.copyfile(candidate_dir / name, self.output / name)
 
@@ -312,6 +327,12 @@ class Suite:
         write_json(self.output / 'initial.json', redact(self.initial))
         if self.initial.get('ok') is not True:
             raise Failure('initial baseline was not ready')
+        mcu_path = candidate_dir / 'mcu-swd.uf2'
+        if (mcu_path.is_symlink() or not mcu_path.is_file()
+                or mcu_path.stat().st_size > 32 * 1024**2
+                or hashlib.sha256(mcu_path.read_bytes()).hexdigest() != self.candidate['mcu']['sha256']):
+            raise Failure('Selected MCU image is missing or has a different SHA-256')
+        self.command(['fo', 'upload', str(mcu_path)], 'upload-mcu', timeout=60)
         self.command(['fo', 'upload', str(candidate_dir / 'bundle.tar.zst')], 'upload', timeout=300)
         self.command(['fo', 'prepare', 'dut0', '--manifest', str(candidate_dir / 'candidate.json'),
                       '--state', 'linux', '--report', str(self.output / 'prepared.json')],
@@ -322,12 +343,24 @@ class Suite:
         lease, self.network = network_from_lease(os.environ.get('FO_LEASE', '/run/fo/lease.json'))
         write_json(self.output / 'lease-summary.json', {k: lease[k] for k in ('lease', 'slot') if k in lease})
 
-    def check_mcu_identity(self):
-        response = self.command(['fo', 'uart', 'dut0', 'mcu-cli', 'device_info', '--timeout', '15'],
-                                'mcu-identity', timeout=25).stdout.decode()
-        mcu = self.initial['report']['versions']['mcu']['rp2350_firmware_commit']
-        if mcu not in response or 'rp2350_hardware_uid' not in response:
-            raise Failure('MCU identity changed or CLI unavailable after Linux installation')
+    def check_mcu_identity(self, checkpoint='before'):
+        from nightly.mcu import identity
+        uid = self.initial['report']['versions']['mcu']['rp2350_hardware_uid']
+        return self.mcu_check('device_info', identity, self.candidate['mcu']['expect'], uid,
+                              checkpoint=checkpoint)
+
+    def mcu_check(self, command, parser, *args, checkpoint='before', timeout=15):
+        response = self.command(['fo', 'uart', 'dut0', 'mcu-cli', command, '--timeout', str(timeout)],
+                                'mcu-' + checkpoint + '-' + command.replace(' ', '-'),
+                                timeout=timeout + 10)
+        text = safe_output(response.stdout, self.secrets).decode(errors='replace')
+        if self.reporting is not None:
+            self.reporting.attach_text('MCU ' + command + ' response', text)
+        value = parser(text, *args)
+        if self.reporting is not None:
+            self.reporting.attach_json('MCU ' + command + ' result', value)
+        write_json(self.output / ('mcu-' + checkpoint + '-' + command.replace(' ', '-') + '.json'), value)
+        return value
 
     def device_inventory(self, checkpoint):
         """Collect once per checkpoint; existing device assertions run in pytest."""

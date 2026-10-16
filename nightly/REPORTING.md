@@ -17,17 +17,17 @@ Ordinary `assert` failures appear as failed tests, while setup/execution errors
 appear as broken tests. A skip must have an explicit reason. Skipped mandatory
 nightly checks and checks blocked by a prerequisite fail qualification.
 
-The [nightly tests](../tests/nightly/test_linux.py) contain **82 actual cases**:
+The [nightly tests](../tests/nightly/test_linux.py) contain **93 actual cases**:
 
 | Cases | Coverage |
 | --- | --- |
 | 63 | 21 built-in device assertions before load, after load and after reboot |
 | 4 | pidfd, membarrier single/multi and rseq kernel selftests |
 | 2 | Forward and reverse Ethernet transfers |
-| 13 | Tool/kernel match, installation, identities, baseline, CPU/RAM/UFS, kernel health, reboot and USB return |
+| 24 | Linux/MCU installation, identities, MCU runtime/embedded tests, tool/kernel match, workloads, health, reboot and USB return |
 
 [tests/nightly/conftest.py](../tests/nightly/conftest.py) declares the expected
-case count for each of ten ordered completion phases. It shares one lease and
+case count for each of twelve ordered completion phases. It shares one lease and
 checkpoint inventory, records each actual case in `native-checks.json`, and
 collects bounded evidence in fixture teardown. `summary.json` and `nightly.xml`
 retain phase completion/compatibility records; phases and an overall passing

@@ -9,13 +9,13 @@ English report by default. CI collects native results with `--no-html`, then run
 the final reporting action with `if: always()` in the **same local `fone-lab` job**.
 Reporting adds no separate hardware lease or GitHub-hosted job.
 
-The nightly suite contains **82 actual pytest cases**: 63 device assertions across
-three checkpoints, four kernel selftests, two network directions and 13 installation,
-identity, workload and health checks. The ten completion phases remain in
+The nightly suite contains **93 actual pytest cases**: 63 device assertions across
+three checkpoints, four kernel selftests, two network directions and 24 installation,
+MCU, identity, workload and health checks. The twelve completion phases remain in
 `summary.json`; they are not duplicated as extra passing Allure tests.
 See [Allure usage and examples](nightly/ALLURE.md) and the
 [result, history and publication contract](nightly/REPORTING.md).
-The [single-job physical validation](nightly/reports/2026-10-15-single-job-nightly.md)
+The earlier Linux-only [single-job physical validation](nightly/reports/2026-10-15-single-job-nightly.md)
 passed **82/82 native tests on the real FO**, using the latest successful dev
 bundle selected at dispatch. Selection, selftest compilation, installation,
 qualification and Allure publication all ran in **one local job**. Its
@@ -84,11 +84,15 @@ gh workflow run test-linux.yml --ref codex/nightly-linux-suite -f suite=nightly 
 builds, dev branch pins, exact component revisions, archive size and SHA-256.
 Bundles older than 48 hours are rejected. The resulting manifest installs Linux
 with `data_policy: reset`; the stand's cached restoration baseline stays separate.
-MCU firmware is checked against the original baseline, not upgraded by this suite.
+The matching successful dev MCU is also installed and verified. MCU identity, heap,
+power, desktop, embedded unit tests and uptime continuity are checked before loads
+and after Linux reboot; see [MCU coverage and installation](nightly/MCU.md).
+The original MCU/NVM and Linux baseline is restored after the lease.
 
 | Stage | Required result / budget |
 | --- | --- |
 | Install | Managed `fo prepare`, verified archive SHA; exact rootfs, kernel and Desktop profile |
+| MCU | Verified f2 dev write; CLI identity/UID, heap, power, desktop, uptime continuity and the built-in `unit_tests` suite |
 | Device smoke | 21 initialization checks, MCU CLI, SSH, working thermal sensors |
 | CPU | 120 seconds of `stress-ng --cpu 0 --cpu-method all --verify`, using all CPU cores |
 | Memory | 45 seconds of verified VM stress, two workers sharing 512 MiB, then one complete `memtester 16M 1` pass; shared 60-second budget |

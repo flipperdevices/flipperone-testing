@@ -172,7 +172,7 @@ def kernel_release(files, revision):
     return release, package
 
 
-def resolve(client, build_number=None, *, now=None, max_age_hours=MAX_AGE_HOURS):
+def resolve(client, build_number=None, *, now=None, max_age_hours=MAX_AGE_HOURS, with_mcu=False):
     build, props = choose_build(client, build_number)
     require(build["builderid"] == 14, "Unexpected bundle builder")
     now = time.time() if now is None else now
@@ -242,6 +242,11 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=MAX_AGE_HOURS)
                    "manifest_url": kernel_url, "build": kernel["build"], "package": package, "sourcestamps": kernel["sourcestamps"]},
         "metadata_sha256": dict(client.evidence),
     }
+    if with_mcu:
+        from nightly.mcu import resolve_metadata, validate_metadata
+        provenance['mcu'] = resolve_metadata(client, manifest, sources)
+        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'])
+        provenance['metadata_sha256'] = dict(client.evidence)
     return candidate, provenance
 
 
@@ -341,6 +346,12 @@ def load_selection(directory, *, now=None, max_age_hours=MAX_AGE_HOURS):
         "format": "bundle-tar-zst", "sha256": archive["sha256"], "data_policy": "reset",
         "expect": {"BUILD_ID": rootfs["build_id"], "kernel": release, "profile": "Desktop"},
     }}
+    if 'mcu' in provenance:
+        from nightly.mcu import candidate_spec, validate_metadata
+        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'])
+        if 'image' in provenance['mcu']:
+            expected['mcu'] = candidate_spec(provenance['mcu'])
+            provenance['mcu']['image']['verified_local'] = False
     require(candidate == expected, "Prepared candidate does not match its provenance")
     # A different job's download flag is never evidence of a local archive.
     archive["verified_local"] = False
@@ -348,6 +359,8 @@ def load_selection(directory, *, now=None, max_age_hours=MAX_AGE_HOURS):
 
 
 def main(argv=None):
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     selection = parser.add_mutually_exclusive_group()
@@ -355,6 +368,7 @@ def main(argv=None):
     selection.add_argument("--from-selection", type=Path,
                            help="Use candidate/provenance from the preparation job; never reselect latest")
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--with-mcu", action="store_true", help="Select and install the coherent dev MCU image too")
     parser.add_argument("--max-age-hours", type=float, default=MAX_AGE_HOURS, help="Maximum bundle age; default: 48 hours")
     args = parser.parse_args(argv)
     try:
@@ -362,13 +376,19 @@ def main(argv=None):
         if args.from_selection:
             candidate, provenance = load_selection(args.from_selection, max_age_hours=args.max_age_hours)
         else:
-            candidate, provenance = resolve(Client(), args.build_number, max_age_hours=args.max_age_hours)
+            candidate, provenance = resolve(Client(), args.build_number, max_age_hours=args.max_age_hours,
+                                            with_mcu=args.with_mcu)
+        require(not args.with_mcu or 'mcu' in provenance, 'Prepared selection has no MCU firmware')
         args.output.mkdir(parents=True, exist_ok=True)
         write_json(args.output / "candidate.json", candidate)
         write_json(args.output / "provenance.json", provenance)
         if args.download:
             download_archive(provenance["archive"], args.output)
             provenance["archive"]["verified_local"] = True
+            if 'mcu' in provenance:
+                from nightly.mcu import download_image
+                candidate['mcu'] = download_image(provenance['mcu'], args.output, open_url=request)
+                write_json(args.output / 'candidate.json', candidate)
             write_json(args.output / "provenance.json", provenance)
         print(json.dumps({"candidate": str(args.output / "candidate.json"), "build_number": provenance["build"]["number"],
                           "archive": provenance["archive"], "expect": candidate["linux"]["expect"]}, indent=2))
