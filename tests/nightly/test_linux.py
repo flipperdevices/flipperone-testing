@@ -43,26 +43,9 @@ def test_mcu_firmware_write_is_verified(suite):
     check_mcu_prepare(suite.candidate, read_json(suite.output / 'prepared.json'))
 
 
-@pytest.mark.nightly_phase('smoke-and-tools')
-def test_candidate_identity(suite):
-    suite.before = suite.identity(suite.expected, 'before')
-
-
-@pytest.mark.nightly_phase('smoke-and-tools')
+@pytest.mark.nightly_phase('mcu-runtime')
 def test_mcu_identity_survives_installation(suite):
     suite.check_mcu_identity()
-
-
-@pytest.mark.nightly_phase('smoke-and-tools')
-@pytest.mark.fo_checkpoint('before')
-class TestBeforeDevices(DeviceChecks):
-    """Each built-in device must initialize on the installed candidate."""
-
-
-@pytest.mark.nightly_phase('smoke-and-tools')
-def test_workload_tools_and_baseline(suite):
-    suite.upload_tools(suite.provenance['kernel']['revision'])
-    suite.remote_stage('baseline', timeout=90)
 
 
 class McuRuntimeChecks:
@@ -85,6 +68,23 @@ class TestMcuBefore(McuRuntimeChecks):
     def test_mcu_embedded_unit_tests(self, suite):
         # The firmware exposes one aggregate command, not individually invocable tests.
         suite.mcu_check('unit_tests', mcu.unit_tests, timeout=60)
+
+
+@pytest.mark.nightly_phase('smoke-and-tools')
+def test_candidate_identity(suite):
+    suite.before = suite.identity(suite.expected, 'before')
+
+
+@pytest.mark.nightly_phase('smoke-and-tools')
+@pytest.mark.fo_checkpoint('before')
+class TestBeforeDevices(DeviceChecks):
+    """Each built-in device must initialize on the installed candidate."""
+
+
+@pytest.mark.nightly_phase('smoke-and-tools')
+def test_workload_tools_and_baseline(suite):
+    suite.upload_tools(suite.provenance['kernel']['revision'])
+    suite.remote_stage('baseline', timeout=90)
 
 
 @pytest.mark.nightly_phase('cpu-stress')

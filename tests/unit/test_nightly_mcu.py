@@ -7,7 +7,9 @@ import struct
 import pytest
 
 from nightly import mcu, mcu_image as image
-from nightly.run import Failure, check_mcu_prepare
+from nightly.run import Failure, Suite, check_mcu_prepare
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 UNITS = ('test_test_basic()\r\n..cb_overwrite_true_basic()\r\n.nvm_int32_set_get()\r\n'
@@ -48,6 +50,13 @@ def test_bad_or_partial_mcu_output_cannot_pass(parser, text):
 def test_uptime_catches_a_reset_even_when_new_uptime_exceeds_the_baseline():
     with pytest.raises(ValueError, match='discontinuity'):
         mcu.continuous_uptime(10, 70, 600)
+
+
+def test_mcu_firmware_failed_status_is_a_test_assertion(tmp_path):
+    suite = Suite(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=60))
+    response = SimpleNamespace(stdout=UNITS.replace('PASSED', 'FAILED').encode())
+    with patch.object(suite, 'command', return_value=response), pytest.raises(AssertionError, match='explicitly pass'):
+        suite.mcu_check('unit_tests', mcu.unit_tests)
 
 
 def test_identity_requires_exact_fields_and_original_hardware_uid():

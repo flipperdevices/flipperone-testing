@@ -36,6 +36,9 @@ The existing pre-install MCU baseline is retained as the hardware-UID reference.
 The two MCU runtime groups are mandatory completion phases; failures stop later
 qualification and remain visible in Allure. Missing output, a timeout, incomplete
 unit-test groups or `FAILED` cannot pass.
+The first MCU group runs immediately after installation, before Linux device
+smoke checks. Linux inventory uses read-only privileged access and records RGB
+attribute permissions/read errors; it still requires all three color channels.
 
 The firmware's `unit_tests` command runs MinUnit's self-check, circular buffer,
 NVM and Clay suites. NVM tests write and remove their `ut_*` test keys; the stand's

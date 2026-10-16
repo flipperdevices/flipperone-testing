@@ -29,7 +29,7 @@ class Failure(RuntimeError):
     pass
 
 
-REQUIRED_PHASES = ('tools-preflight', 'install-candidate', 'smoke-and-tools', 'mcu-runtime', 'cpu-stress',
+REQUIRED_PHASES = ('tools-preflight', 'install-candidate', 'mcu-runtime', 'smoke-and-tools', 'cpu-stress',
                    'memory-integrity', 'ufs-file-integrity', 'ethernet-bidirectional',
                    'kernel-selftests', 'post-stress-health', 'planned-reboot', 'mcu-after-reboot')
 WORKLOAD_PROFILE = 'peak-smoke'
@@ -171,6 +171,7 @@ class Suite:
         self.finalized = False
         self.secrets = []
         self.network = None
+        self.remote_created = False
         self.remote = '/var/tmp/fo-nightly-' + uuid.uuid4().hex[:12]
         self.run_id = self.remote.rsplit('-', 1)[1]
         self.env = os.environ.copy()
@@ -356,7 +357,10 @@ class Suite:
         text = safe_output(response.stdout, self.secrets).decode(errors='replace')
         if self.reporting is not None:
             self.reporting.attach_text('MCU ' + command + ' response', text)
-        value = parser(text, *args)
+        try:
+            value = parser(text, *args)
+        except ValueError as error:
+            raise AssertionError('MCU ' + command + ': ' + str(error)) from None
         if self.reporting is not None:
             self.reporting.attach_json('MCU ' + command + ' result', value)
         write_json(self.output / ('mcu-' + checkpoint + '-' + command.replace(' ', '-') + '.json'), value)
@@ -366,7 +370,7 @@ class Suite:
         """Collect once per checkpoint; existing device assertions run in pytest."""
         self.ssh('udevadm settle --timeout=30', checkpoint + '-udev', timeout=35)
         script = (Path(__file__).resolve().parents[1] / 'tests/preparation/linux_inventory.py').read_text()
-        result = self.ssh(shlex.join(['python3', '-c', script]), checkpoint + '-inventory', timeout=45)
+        result = self.ssh(shlex.join(['sudo', '-n', 'python3', '-c', script]), checkpoint + '-inventory', timeout=45)
         snapshot = json.loads(result.stdout.decode().strip().splitlines()[-1])
         write_json(self.output / f'{checkpoint}-linux-devices.json', snapshot)
         for name in ('dmesg', 'devices_deferred'):
@@ -400,6 +404,7 @@ class Suite:
                 tar.add(tools_dir, arcname='tools')
                 tar.add(Path(__file__).with_name('dut_runner.py'), arcname='dut_runner.py')
             self.ssh(shlex.join(['mkdir', '-p', self.remote]), 'create-workspace')
+            self.remote_created = True
             argv = self.ssh_argv(shlex.join(['tar', '-xzf', '-', '-C', self.remote]))
             with archive.open('rb') as payload, (self.output / 'upload-tools.log').open('wb') as log, \
                     self.command_record(argv, 'Upload verified workload tools', 240):
@@ -488,7 +493,7 @@ class Suite:
             # A reused output directory must not expose an earlier run's archive.
             destination.unlink(missing_ok=True)
             partial.unlink(missing_ok=True)
-            if self.network:
+            if self.network and self.remote_created:
                 command = shlex.join(['sudo', '-n', 'tar', '-czf', '-', '-C', self.remote,
                                      '--exclude=tools', '--exclude=dut_runner.py', '.'])
                 with partial.open('wb') as stream, (self.output / 'collect.log').open('wb') as err:

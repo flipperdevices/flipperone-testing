@@ -94,6 +94,7 @@ class RunContracts(unittest.TestCase):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 suite, root, environment = self.collector(directory)
                 suite.network = {'address': '192.0.2.10'}
+                suite.remote_created = True
                 archive = suite.output / 'dut-evidence.tar.gz'
                 partial = suite.output / 'dut-evidence.tar.gz.partial'
                 archive.write_bytes(b'stale archive')
@@ -124,6 +125,7 @@ class RunContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             suite, root, environment = self.collector(directory)
             suite.network = {'address': '192.0.2.10'}
+            suite.remote_created = True
             archive = suite.output / 'dut-evidence.tar.gz'
             partial = suite.output / 'dut-evidence.tar.gz.partial'
             archive.write_bytes(b'stale archive')
@@ -154,6 +156,18 @@ class RunContracts(unittest.TestCase):
                 suite.collect()
             self.assertFalse(archive.exists())
             self.assertFalse(partial.exists())
+
+    def test_early_failure_before_workloads_does_not_download_absent_workspace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite, root, environment = self.collector(directory)
+            suite.network = {'address': '192.0.2.10'}
+            suite.results = [{'name':'smoke-and-tools','status':'failed','seconds':0,'error':'device failed'}]
+            with patch.dict(run.os.environ, environment, clear=True), \
+                    patch.object(run.subprocess, 'run') as transfer:
+                suite.collect()
+            transfer.assert_not_called()
+            self.assertFalse(run.complete(suite.results))
+            self.assertFalse(any(row['name']=='evidence' for row in suite.results))
 
     def test_incomplete_run_is_never_success(self):
         results = [{'name': name, 'status': 'passed'} for name in run.REQUIRED_PHASES]

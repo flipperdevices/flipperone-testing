@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import os
+import stat
 
 
 def read(path):
@@ -24,6 +26,21 @@ def identity(path):
         'driver': driver(path),
         'compatible': (read(path / 'of_node/compatible') or '').splitlines(),
     }
+
+
+def led(path):
+    result = {'name': path.name, 'driver': driver(path / 'device'), 'colors': [],
+              'reader_uid': os.geteuid()}
+    try:
+        attribute = path / 'multi_index'
+        info = attribute.stat()
+        result['attribute_mode'] = oct(stat.S_IMODE(info.st_mode))
+        result['attribute_uid'] = info.st_uid
+        result['attribute_gid'] = info.st_gid
+        result['colors'] = attribute.read_text().strip().split()
+    except OSError as error:
+        result['read_error'] = {'errno': error.errno, 'message': error.strerror}
+    return result
 
 
 def usb_id(path):
@@ -97,9 +114,7 @@ def collect():
         'rtc': [{**identity(p / 'device'), 'name': p.name, 'date': read(p / 'date'),
                  'devnode': (Path('/dev') / p.name).is_char_device()}
                 for p in sorted(Path('/sys/class/rtc').glob('rtc[0-9]*'))],
-        'leds': [{'name': p.name, 'driver': driver(p / 'device'),
-                  'colors': (read(p / 'multi_index') or '').split()}
-                 for p in sorted(Path('/sys/class/leds').glob('flipper-one:rgb:*'))],
+        'leds': [led(p) for p in sorted(Path('/sys/class/leds').glob('flipper-one:rgb:*'))],
     }
 
 
