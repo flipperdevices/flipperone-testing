@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "source_run_id": "38887812564",
+  "mcu_revision": "93d73772144451b582d0ebbd5af61db41e40145e",
+  "cause": "Failed charger/gauge reads leave uninitialized PowerInfo fields untouched; CLI ignores failures and prints stack fill 0xA5 (165).",
+  "underlying_i2c_failure_trigger_confirmed": false,
+  "read_failures": [
+    {
+      "at": "2026-10-16T10:47:04.314+00:00",
+      "channel": "mcu-log",
+      "text": "719989 [E][Bq2579x] Failed to write reg address 0x0F for reading\r\n719990 [E][Bq2579x] Failed to get charge enable status!\r\n719991 [E][Bq28z620] Failed to send std cmd 0x2C\r\n719991 [E][Bq28z620] Failed to get relative state of charge\r\n"
+    }
+  ],
+  "proposed_patch": {
+    "path": "mcu-power-info.patch",
+    "applied": false,
+    "flashed": false,
+    "host_fault_injection": {
+      "passed": true,
+      "failed_reads_injected": 12,
+      "valid_sample_preserved": true,
+      "invalid_soc_rejected": true,
+      "unmodified_source_reproduced_0xa5": true
+    },
+    "patch_dry_run_passed": true,
+    "full_firmware_build_tested": false
+  },
+  "report_replay": {
+    "new_hardware_execution": false,
+    "counts": {
+      "passed": 89,
+      "failed": 1,
+      "skipped": 3
+    },
+    "evidence": {
+      "files": 656,
+      "expanded_bytes": 2392005,
+      "zip_bytes": 700470,
+      "zip_sha256": "95720209e456ed4a78f2438b1b6e93a9924047ef385d6d5b1873d65b6f38b839",
+      "global_attachments": 125,
+      "manifest": "evidence/evidence-index.json",
+      "archive": "evidence/run-evidence.zip"
+    },
+    "html": {
+      "html_bytes": 8825610,
+      "html_sha256": "f307e8a4d3458a3a2ebf4fb63a84abaaa7e17ef2a32364c9134b74f7a0ce7dd3",
+      "global_attachments": 125
+    },
+    "browser_download_zip_sha256_matches": true,
+    "zip_members_verified": 656,
+    "global_errors": 0,
+    "published_to_s3": false,
+    "historical_transcripts_complete": false
+  },
+  "local_validation": {
+    "tests": 236,
+    "subtests": 162,
+    "passed": true
+  }
+}

@@ -48,7 +48,10 @@ with the executed case names and final firmware status. It does not manufacture
 individual passing firmware cases from partial output.
 
 Allure receives the selected firmware provenance, finite command responses and
-parsed results. Complete sanitized command logs remain in the raw workflow
-artifact. These checks validate software-visible interfaces and embedded tests;
+parsed results. Complete sanitized command logs and decoded probe/programmer
+transcripts are embedded under Global Attachments and in `run-evidence.zip`,
+as well as the workflow artifact. `charger.enabled` must be exactly `0` or `1`;
+invalid or missing flags fail even when the battery percentage looks valid.
+These checks validate software-visible interfaces and embedded tests;
 physical button actuation, audio, haptics and USB-PD partner negotiation require
 additional fixtures and are outside this initial MCU coverage.

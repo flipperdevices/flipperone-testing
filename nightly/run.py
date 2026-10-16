@@ -521,9 +521,14 @@ class Suite:
                     self.secrets.append(password)
             exported = export_probe_events(log_dir, self.output / 'debug-probe-events',
                                            self.secrets, lease=lease)
+            from reporting.evidence import transcripts
+            from reporting.sanitize import Sanitizer
+            transcript_manifest = transcripts(log_dir, self.output / 'diagnostic-transcripts',
+                                              Sanitizer(self.secrets), lease=lease)
             write_json(self.output / 'probe-evidence.json', {
-                **exported, 'raw_captures_retained_on_lab_host': True,
-                'note': 'Raw UART streams and serial.jsonl are never exported; they can contain console credentials.'})
+                **exported, 'transcripts': transcript_manifest,
+                'raw_captures_retained_on_lab_host': True,
+                'note': 'Decoded diagnostic transcripts are scrubbed before export; raw binaries and serial.jsonl remain on the lab host.'})
             if exported.get('faults'):
                 self.results.append({'name': 'console-faults', 'status': 'failed', 'seconds': 0,
                                      'error': f'{len(exported["faults"])} console fault events during this lease; see probe-evidence.json'})

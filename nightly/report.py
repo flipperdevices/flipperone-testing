@@ -105,13 +105,14 @@ def selected_dut(name):
 
 
 class Evidence:
-    def __init__(self, root):
+    def __init__(self, root, *, select_dut=None):
         root = Path(root)
         if root.is_symlink() or not root.is_dir():
             raise ReportError('Results must be an existing real directory')
         self.root = root.resolve()
         self.secrets = set()
         self.dut = {}
+        self.select_dut = select_dut or selected_dut
         self.load_dut()
 
     def read(self, relative, limit=MAX_FILE):
@@ -154,7 +155,7 @@ class Evidence:
                             if item.isfile() and name in seen:
                                 raise ReportError('Duplicate archive member')
                             seen.add(name)
-                            if item.isfile() and selected_dut(name):
+                            if item.isfile() and self.select_dut(name):
                                 self.dut[name] = source.extractfile(item).read(MAX_FILE + 1)
             except (tarfile.TarError, OSError, EOFError):
                 raise ReportError('Invalid DUT evidence archive') from None
@@ -175,7 +176,7 @@ class Evidence:
                         count += 1
                         if count > MAX_MEMBERS:
                             raise ReportError('Evidence member limit exceeded')
-                        if selected_dut(relative):
+                        if self.select_dut(relative):
                             data = self.read('dut-evidence/' + relative)
                             total += len(data)
                             if total > MAX_ARCHIVE:

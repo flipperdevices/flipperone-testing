@@ -60,6 +60,21 @@ def test_failed_native_case_is_not_counted_twice(tmp_path):
     assert result['audit']['counts'] == {'failed': 1}
 
 
+def test_nightly_packages_evidence_after_failure_without_extra_test_results(tmp_path):
+    import zipfile
+    source = tmp_path / 'source'
+    native(source, status='failed', exit_code=1)
+    (source / 'mcu-after-reboot-power-info.log').write_text('BAT.level: 165%')
+    (source / 'workflow-status.json').write_text('{"status":"failure"}')
+    with patch('reporting.finish.subprocess.run', side_effect=renderer) as render:
+        result = finish(source, tmp_path / 'output', suite='nightly-linux', source_status='failure')
+    assert result['audit']['counts'] == {'failed': 1}
+    assert '--evidence' in render.call_args.args[0]
+    with zipfile.ZipFile(tmp_path / 'output/evidence/run-evidence.zip') as archive:
+        assert archive.read('runner/mcu-after-reboot-power-info.log') == b'BAT.level: 165%'
+        assert json.loads(archive.read('native/one-result.json'))['status'] == 'failed'
+
+
 def test_empty_early_failure_still_has_explicit_broken_report(tmp_path):
     source = tmp_path / 'source'
     source.mkdir()

@@ -15,7 +15,7 @@ from unittest.mock import patch
 UNITS = ('test_test_basic()\r\n..cb_overwrite_true_basic()\r\n.nvm_int32_set_get()\r\n'
          '.clay_duplicate_id_reports_details()\r\n...Consumed: 123 ms\r\nStatus: \x1b[32mPASSED\x1b[0m\r\n')
 POWER = ('state : charged\nBAT.level : 95%\nBAT.voltage : 8100 mV\nBAT.NTC : 30.5C\n'
-         'USB.voltage : 5000 mV\ncharger.temperature : 35.0C\n')
+         'USB.voltage : 5000 mV\ncharger.temperature : 35.0C\ncharger.enabled : 1\n')
 HEAP = 'Free heap size: 1000\nTotal heap size: 2000\nMinimum heap size: 900\nMaximum heap block: 500\n'
 
 
@@ -33,6 +33,8 @@ def test_finite_runtime_outputs_are_parsed_without_invented_passes():
     (mcu.heap, HEAP.replace('900', '0')), (mcu.heap, HEAP.replace('500', '1500')),
     (mcu.heap, HEAP + 'Free heap size: 1000\n'),
     (mcu.power, POWER.replace('95%', '101%')), (mcu.power, POWER.replace('8100 mV', '0 mV')),
+    (mcu.power, POWER.replace('charger.enabled : 1', 'charger.enabled : 165')),
+    (mcu.power, POWER.replace('charger.enabled : 1\n', '')),
     (mcu.power, POWER.replace('5000 mV', '5000C')), (mcu.power, POWER.replace('30.5C', 'nanC')),
     (mcu.uptime, 'Uptime: 0h60m0s'), (mcu.uptime, 'help'),
     (mcu.desktop, 'no app is running'), (mcu.desktop, 'running app: self_check'),

@@ -115,8 +115,11 @@ stdout/stderr/log attachment capture and local-variable trace capture are disabl
 Known lease and environment secrets are scrubbed from records, exceptions,
 parameters and allowed JSON/text/CSV/SVG attachments. Symlinks, oversized files,
 unreferenced attachments, raw UART captures and active/external SVG content are
-rejected. Raw UART RX/TX stays on the lab host; parsed, sanitized events are the
-only console evidence exported.
+rejected. Raw UART RX/TX stays on the lab host. Nightly exports decoded,
+redacted diagnostic transcripts from the active lease, alongside sanitized events.
+Its **Global Attachments** tab embeds all collected text diagnostics, an indexed
+`run-evidence.zip` download and per-file checksums; see the
+[complete evidence contract](REPORTING.md#same-job-reporting-and-publication).
 
 `fo-run.json` records execution boundaries, pytest exit status and the emitted
 result UUID manifest. Final rendering checks that evidence is complete; a missing

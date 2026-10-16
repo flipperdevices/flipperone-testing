@@ -172,7 +172,11 @@ budgets and actual phase durations. `memory.log` contains memtester output;
 `memory-stress.log` and `memory-stress.json` describe the separate VM load.
 Passwords are redacted from reports and text logs. Raw UART streams (including
 RX/TX and `serial.jsonl`) stay on the lab host because console login can put
-credentials there; only parsed, sanitized session metadata/events are exported.
+credentials there. Nightly exports decoded transcripts only after redacting known
+lease secrets and credential fields. Its Allure **Global Attachments** embeds all
+collected text diagnostics, `run-evidence.zip` and an index with per-file SHA-256.
+See the [MCU power failure investigation](nightly/investigations/2026-10-16-mcu-power.md)
+for the confirmed cause of the observed `165%` and a proposed firmware patch.
 A missing test, skipped mandatory
 device check, all-skipped selftest or interrupted suite cannot pass.
 Critical kernel signatures at the initial baseline or captured console fault events

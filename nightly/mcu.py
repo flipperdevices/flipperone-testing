@@ -183,6 +183,7 @@ def power(text):
         require(number is not None and number[2] == unit and math.isfinite(float(number[1])),
                 'Invalid MCU power reading: ' + name)
     require(0 <= float(value['BAT.level'].rstrip('%')) <= 100, 'Invalid battery percentage')
+    require(value.get('charger.enabled') in ('0', '1'), 'Invalid MCU charger enable flag')
     require(float(value['BAT.voltage'].split()[0]) > 0, 'MCU reports no battery voltage')
     return value
 

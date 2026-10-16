@@ -37,6 +37,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     results: { type: "string" }, output: { type: "string" }, history: { type: "string" },
     "report-url": { type: "string" }, help: { type: "boolean" },
+    evidence: { type: "string" },
   } });
   if (values.help) {
     console.log("node nightly/allure/generate.mjs --results DIR --output DIR --history FILE [--report-url HTTPS_URL]");
@@ -73,6 +74,10 @@ async function main() {
   await writeFile(temporaryHistory, originalHistory);
   try {
     const config = createConfig(audit, { output: reportOutput, history: temporaryHistory });
+    if (values.evidence) {
+      const evidenceDirectory = resolve(values.evidence);
+      config.globalAttachments = (await readdir(evidenceDirectory)).sort().map((name) => join(evidenceDirectory, name));
+    }
     // Validated evidence supplies CI metadata. Do not let the rendering job's
     // identity, credentials or Allure environment settings reach the renderer.
     const keepEnvironment = new Set(["PATH", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SYSTEMROOT"]);
@@ -83,6 +88,10 @@ async function main() {
     await report.start();
     await report.readDirectory(results);
     const loadedMetrics = await report.store.allMetrics();
+    const globalAttachments = await report.store.allGlobalAttachments();
+    if (audit.evidence && globalAttachments.length !== audit.evidence.global_attachments) {
+      throw new Error("Loaded global attachments differ from evidence inventory");
+    }
     const tests = await report.store.allTestResults({ includeRetries: true });
     if (!tests.length) throw new Error("No test results were loaded");
     if (audit.expected_results !== undefined && tests.length !== audit.expected_results) {
@@ -108,7 +117,9 @@ async function main() {
       report_name: audit.report_name, report_url: reportUrl ?? null,
       html: "index.html", html_bytes: Buffer.byteLength(html), html_sha256: hash(html),
       tests: tests.length, metrics: loadedMetrics.length, history_entries: historyRows.length,
+      global_attachments: globalAttachments.length,
       standalone: true, analytics_removed: true, quality_gates_enabled: false,
+      evidence: audit.evidence ?? null,
     };
     await writeFile(join(reportOutput, "generation-audit.json"), JSON.stringify(manifest, null, 2) + "\n");
     if (hash(await optionalFile(history)) !== hash(originalHistory)) throw new Error("History changed during generation; rerun sequentially");

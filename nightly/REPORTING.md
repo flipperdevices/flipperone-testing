@@ -115,12 +115,26 @@ be read to learn secret literals; the lease is not an attachment.
 
 Native inputs are bounded regular files. Symlinks, unsupported/binary attachments,
 raw UART captures, missing/orphaned attachments and active/external SVG content are
-rejected. Raw UART RX/TX and `serial.jsonl` remain on the lab host; only parsed,
-sanitized console events and session metadata are exported. The renderer clears
+rejected. Raw UART RX/TX and `serial.jsonl` remain on the lab host. Nightly also
+decodes retained probe/programmer streams inside the active lease and redacts
+them before writing text transcripts. Rotations are joined before redaction,
+so a secret split between segments is still removed. The renderer clears
 inherited credentials/CI settings before importing Allure, disables its agent
 plugin, removes analytics and verifies that standalone HTML needs no external
 script/style assets. HTML is a view of records, never the only evidence or the
 source of the qualification verdict.
+
+Nightly's final reporting step packages collected runner logs and metadata,
+all text diagnostics under the DUT archive's `results/` tree (including command
+history and selftest attempts), sanitized probe metadata/transcripts, and native
+Allure records. **Global Attachments** contains readable diagnostics,
+`evidence-index.json` with per-file size/SHA-256 and a downloadable
+`run-evidence.zip`. All are embedded in the standalone HTML published to S3;
+the report artifact also contains the `evidence/` directory. No additional test
+results are created. Firmware/tool binaries, the lease file and host raw captures
+are excluded. Size limits fail explicitly rather than silently truncating logs.
+The ZIP covers evidence available before report generation; publication metadata
+and baseline restoration happen later and remain separate workflow artifacts.
 
 ## Same-job reporting and publication
 

@@ -268,6 +268,11 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                  'test_results_source': 'Native allure-pytest results; no JUnit reconstruction or phase duplication.'}
         audit = sanitizer.clean_json(audit)
         write_json(native / 'export-audit.json', audit)
+        if suite == 'nightly-linux':
+            from .evidence import package
+            audit['evidence'] = package(results, native, temporary / 'evidence', sanitizer,
+                                        session_sources=sources)
+            write_json(native / 'export-audit.json', audit)
         write_json(temporary / 'audit.json', audit)
         history_output = temporary / 'history/history.jsonl'
         history_output.parent.mkdir()
@@ -280,6 +285,8 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                    '--history', str(history_output)]
         if report_url:
             command.extend(['--report-url', report_url])
+        if audit.get('evidence'):
+            command.extend(['--evidence', str(temporary / 'evidence')])
         subprocess.run(command, check=True)
         if output.exists():
             output.rmdir()
