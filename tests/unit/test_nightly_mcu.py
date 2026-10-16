@@ -108,7 +108,8 @@ def test_unknown_partition_table_and_nvm_overflow_fail(uf2):
 
 
 def test_downloads_are_verified_before_atomic_image_publication(tmp_path, uf2):
-    firmware, table = uf2
+    _, table = uf2
+    firmware = image.uf2_block(image.BASE, b'\0aaaaaaa\0' + bytes(247), 0, 1, family=0xe48bff59)
     value = {'revision': 'a'*40,
              'firmware': {'url': 'firmware', 'sha256': hashlib.sha256(firmware).hexdigest(), 'size_bytes': len(firmware)},
              'partition_table': {'url':'table', 'sha256':hashlib.sha256(table).hexdigest(), 'size_bytes':len(table)}}
@@ -118,8 +119,21 @@ def test_downloads_are_verified_before_atomic_image_publication(tmp_path, uf2):
     target = tmp_path/'mcu-swd.uf2'
     assert hashlib.sha256(target.read_bytes()).hexdigest() == result['sha256']
     assert result['expect']['rp2350_firmware_target'] == '2'
+    assert result['expect']['rp2350_firmware_commit'] == 'aaaaaaa'
     before = target.read_bytes()
     data['firmware'] = firmware[:-1]
     with pytest.raises(ValueError, match='SHA-256'):
         mcu.download_image(value, tmp_path, open_url=open_url)
     assert target.read_bytes() == before
+
+
+def test_runtime_commit_uses_the_exact_embedded_source_prefix_across_pages():
+    data = b'x'*250 + b'\0aaaaaaa\0' + bytes(253)
+    assert len(data) == 512
+    blocks = b''.join(image.uf2_block(image.BASE+i*256, data[i*256:(i+1)*256], i, 2) for i in range(2))
+    assert mcu.runtime_commit(blocks, 'a'*40) == 'aaaaaaa'
+    with pytest.raises(ValueError, match='ambiguous'):
+        mcu.runtime_commit(blocks, 'b'*40)
+    payload = b'\0aaaaaaa\0aaaaaaaa\0' + bytes(238)
+    with pytest.raises(ValueError, match='ambiguous'):
+        mcu.runtime_commit(image.uf2_block(image.BASE, payload, 0, 1), 'a'*40)

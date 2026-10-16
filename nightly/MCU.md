@@ -11,6 +11,9 @@ operator-qualified SHA-256. The pure A/B converter is copied from
 slot A, invalidates slot B and preserves the Data/NVM boundary at `0x10f02000`.
 An unknown table or malformed UF2 fails before upload or flashing. The generated
 image has its own recorded size and SHA-256. See [mcu_image.py](mcu_image.py).
+The runtime commit string is read from the verified UF2 and checked against the
+full source revision, accommodating the builders' different SHA abbreviation
+lengths while keeping an exact runtime identity assertion.
 
 The job leases the probe and DUT USB connectors and uses `fo upload` / `fo prepare`
 for both components. fo-lab verifies cached fallback images before writes,

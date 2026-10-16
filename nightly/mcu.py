@@ -79,9 +79,26 @@ def candidate_spec(value):
     require(re.fullmatch(r'[0-9a-f]{64}', image['sha256'])
             and type(image['size_bytes']) is int and 0 < image['size_bytes'] <= MAX_UF2_BYTES,
             'Invalid addressed MCU image')
+    runtime_commit = image['runtime_commit']
+    require(re.fullmatch(r'[0-9a-f]{7,40}', runtime_commit)
+            and value['revision'].startswith(runtime_commit), 'MCU runtime commit is not a source prefix')
     return {'format': 'uf2', 'sha256': image['sha256'], 'expect': {
-        'rp2350_firmware_commit': value['revision'][:8], 'rp2350_firmware_commit_dirty': 'false',
+        'rp2350_firmware_commit': runtime_commit, 'rp2350_firmware_commit_dirty': 'false',
         'rp2350_firmware_target': '2'}}
+
+
+def runtime_commit(image, revision):
+    """Read the exact NUL-terminated SHA literal from verified UF2 payloads.
+
+    Builders abbreviate git SHAs differently. The full source revision remains
+    pinned; missing or ambiguous literals fail. Exclude UF2 headers and padding
+    before matching, because a string may span multiple payload pages.
+    """
+    payload = b''.join(image[i+32:i+288] for i in range(0, len(image), 512))
+    values = {v.decode('ascii') for v in re.findall(rb'\x00([0-9a-f]{7,40})(?=\x00)', payload)
+              if revision.startswith(v.decode('ascii'))}
+    require(len(values) == 1, 'Missing or ambiguous embedded MCU commit')
+    return values.pop()
 
 
 def download_image(value, output, *, open_url):
@@ -97,6 +114,7 @@ def download_image(value, output, *, open_url):
     image = swd_image(firmware, table)
     value['image'] = {'sha256': hashlib.sha256(image).hexdigest(), 'size_bytes': len(image),
                       'filename': 'mcu-swd.uf2', 'verified_local': True,
+                      'runtime_commit': runtime_commit(image, value['revision']),
                       'layout': 'qualified-f1-f2-ab', 'data_start': '0x10f02000'}
     target = output / 'mcu-swd.uf2'
     require(not target.is_symlink(), 'Refusing symlink MCU image')
