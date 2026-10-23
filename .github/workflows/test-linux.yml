@@ -10,7 +10,7 @@ on:
       suite:
         description: Linux suite; nightly prepares pinned tools, qualifies Linux, then publishes Allure
         type: choice
-        options: [smoke, nightly, allure-preview, framework-check]
+        options: [smoke, nightly, framework-check]
         default: smoke
       build_number:
         description: Nightly only; selects once before tool preparation, empty uses latest successful dev
@@ -23,7 +23,7 @@ jobs:
     runs-on: [fone-lab]
     timeout-minutes: 15
     container:
-      image: fo-test:preparation
+      image: fo-test:nightly
       env:
         FO_DUTS: "1"
         FO_TAGS: real
@@ -35,13 +35,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-tests
-      - name: Request Linux with working SSH
-        run: |
-          mkdir -p test-results
-          fo state dut0 "$FO_STATE" --report test-results/ready.json
-          cp test-results/ready.json ready.json
-      - name: Verify the lease, baseline and device initialization
-        run: python3 -m reporting.run --suite linux-smoke --results test-results --no-html -- tests/preparation/test_contract.py tests/preparation/test_linux.py tests/preparation/test_linux_devices.py -v -s --lg-env "$(fo labgrid-env)" --junitxml=test-results/linux.xml
+      - name: Run the Linux product smoke suite
+        run: python3 -m reporting.run --suite linux-smoke --results test-results --no-html -- tests/linux -v -s --system-output test-results --junitxml=test-results/linux.xml
       - name: Save readiness and test results
         if: always()
         uses: actions/upload-artifact@v7
@@ -65,13 +60,6 @@ jobs:
     uses: ./.github/workflows/nightly-linux.yml
     with:
       build_number: ${{ inputs.build_number }}
-    secrets:
-      QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
-      QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
-
-  allure-preview:
-    if: inputs.suite == 'allure-preview'
-    uses: ./.github/workflows/allure-preview.yml
     secrets:
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
       QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

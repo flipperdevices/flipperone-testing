@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from nightly.mcu_image import TABLE_SHA256, swd_image
+from nightly import lab_tools
 
 INDEX = 'https://update.flipperzero.one/builds/flipper-one-mcu/dev/'
 MAX_UF2_BYTES = 32 * 1024**2
@@ -18,6 +18,21 @@ ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def converter():
+    """The installed tool owns the qualified layout and partition-table pin."""
+    digest = lab_tools.tool_sha256()
+    policy = lab_tools.mcu_image('--describe')
+    require(policy.get('schema') == 1
+            and isinstance(policy.get('layout'), str)
+            and re.fullmatch(r'[a-z0-9-]+', policy['layout'])
+            and isinstance(policy.get('partition_table_sha256'), str)
+            and re.fullmatch(r'[0-9a-f]{64}', policy['partition_table_sha256'])
+            and isinstance(policy.get('flash_end'), str)
+            and re.fullmatch(r'0x[0-9a-f]+', policy['flash_end']), 'Invalid MCU converter policy')
+    require(lab_tools.tool_sha256() == digest, 'MCU converter changed while reading policy')
+    return {'sha256': digest, 'policy': policy}
 
 
 class Links(HTMLParser):
@@ -49,11 +64,14 @@ def resolve_metadata(client, bundle_manifest, sources):
     parser.feed(client.text(INDEX))
     table = one((v for v in parser.links if re.fullmatch(
         rf'flipper-one-mcu-partition-table-dev-\d{{8}}-{revision[:8]}\.uf2', v)), 'published dev partition table')
+    tool = converter()
     return {'revision': revision, 'branch': 'dev', 'target': '2', 'manifest_url': url,
+            'converter': tool,
             'build': build, 'sourcestamps': manifest['sourcestamps'],
             'firmware': {'url': ARTIFACTS + key + '/' + firmware['path'],
                          'sha256': firmware['sha256'], 'size_bytes': firmware['size']},
-            'partition_table': {'url': INDEX + table, 'sha256': TABLE_SHA256, 'size_bytes': 512}}
+            'partition_table': {'url': INDEX + table,
+                                'sha256': tool['policy']['partition_table_sha256'], 'size_bytes': 512}}
 
 
 def validate_metadata(value, revision):
@@ -66,11 +84,13 @@ def validate_metadata(value, revision):
     build = value['build']
     require(build['builderid'] == 12 and build['complete'] is True and build['results'] == 0,
             'MCU build is not successful')
+    tool = converter()
+    require(value.get('converter') == tool, 'MCU converter does not match the saved selection')
     firmware, table = value['firmware'], value['partition_table']
     require(type(firmware['size_bytes']) is int and 0 < firmware['size_bytes'] <= MAX_UF2_BYTES
             and SHA256.fullmatch(firmware['sha256']), 'Invalid MCU firmware constraints')
     require(re.fullmatch(re.escape(INDEX) + rf'flipper-one-mcu-partition-table-dev-\d{{8}}-{revision[:8]}\.uf2', table['url'])
-            and table['sha256'] == TABLE_SHA256 and table['size_bytes'] == 512,
+            and table['sha256'] == tool['policy']['partition_table_sha256'] and table['size_bytes'] == 512,
             'Unqualified MCU partition table')
 
 
@@ -110,12 +130,31 @@ def download_image(value, output, *, open_url):
         require(len(data) == spec['size_bytes'] and hashlib.sha256(data).hexdigest() == spec['sha256'],
                 'MCU artifact size/SHA-256 mismatch')
         return data
+    tool = converter()
+    require(value.get('converter') == tool, 'MCU converter does not match the saved selection')
     firmware, table = fetch(value['firmware']), fetch(value['partition_table'])
-    image = swd_image(firmware, table)
-    value['image'] = {'sha256': hashlib.sha256(image).hexdigest(), 'size_bytes': len(image),
-                      'filename': 'mcu-swd.uf2', 'verified_local': True,
-                      'runtime_commit': runtime_commit(image, value['revision']),
-                      'layout': 'qualified-f1-f2-ab', 'data_start': '0x10f02000'}
+    require(value['partition_table']['sha256'] == tool['policy']['partition_table_sha256'],
+            'Unqualified MCU partition table')
+    with tempfile.TemporaryDirectory(dir=output, prefix='.mcu-convert-') as directory:
+        root = Path(directory)
+        (root / 'firmware.uf2').write_bytes(firmware)
+        (root / 'table.uf2').write_bytes(table)
+        converted = root / 'image.uf2'
+        receipt = lab_tools.mcu_image('--firmware', root / 'firmware.uf2',
+                                      '--partition-table', root / 'table.uf2', '--output', converted)
+        require(lab_tools.tool_sha256() == tool['sha256'], 'MCU converter changed during conversion')
+        require(converted.is_file() and not converted.is_symlink()
+                and 0 < converted.stat().st_size <= MAX_UF2_BYTES, 'Missing or oversized converted MCU image')
+        image = converted.read_bytes()
+        expected = {**tool['policy'], 'firmware_sha256': value['firmware']['sha256'],
+                    'sha256': hashlib.sha256(image).hexdigest(), 'bytes': len(image)}
+        require(all(receipt.get(k) == v for k, v in expected.items()), 'MCU converter receipt mismatch')
+    image_spec = {'sha256': expected['sha256'], 'size_bytes': len(image),
+                  'filename': 'mcu-swd.uf2', 'verified_local': True,
+                  'runtime_commit': runtime_commit(image, value['revision']),
+                  'layout': tool['policy']['layout'], 'data_start': tool['policy']['flash_end'],
+                  'converter_sha256': tool['sha256']}
+    spec = candidate_spec({**value, 'image': image_spec})
     target = output / 'mcu-swd.uf2'
     require(not target.is_symlink(), 'Refusing symlink MCU image')
     with tempfile.NamedTemporaryFile(dir=output, prefix='.mcu-', delete=False) as stream:
@@ -128,7 +167,8 @@ def download_image(value, output, *, open_url):
             temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
-    return candidate_spec(value)
+    value['image'] = image_spec
+    return spec
 
 
 def clean(text):
@@ -195,6 +235,20 @@ def desktop(text):
     require(len(values) == 1 and values[0] in ('cpu_app_start', 'cpu_app_maskrom'),
             'MCU desktop is not running a CPU app')
     return {'running_app': values[0]}
+
+
+def standalone_desktop(text):
+    text = clean(text)
+    require(len(re.findall(r'^no app is running\s*$', text, re.M)) == 1
+            and not re.search(r'^running app:', text, re.M), 'MCU desktop still runs an app in standalone mode')
+    return {'running_app': None}
+
+
+def smoke_desktop(text):
+    # The state-only MCU mode leaves CPU power unchanged.
+    if re.search(r'^no app is running\s*$', clean(text), re.M):
+        return standalone_desktop(text)
+    return desktop(text)
 
 
 def unit_tests(text):

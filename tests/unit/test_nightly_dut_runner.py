@@ -244,6 +244,32 @@ class DutRunnerTests(unittest.TestCase):
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(log.read_text().strip()), 0)
 
+    def test_cleanup_reaps_darwin_zombie_before_retrying_group_signal(self):
+        for at_probe in (False, True):
+            with self.subTest(at_probe=at_probe):
+                process = mock.Mock(pid=12345)
+                process.poll.return_value = 0
+                signals = ([None] if at_probe else []) + [PermissionError('zombie'), ProcessLookupError()]
+                if at_probe:
+                    signals.append(ProcessLookupError())
+                with mock.patch.object(runner.sys, 'platform', 'darwin'), \
+                        mock.patch.object(runner.os, 'killpg', side_effect=signals):
+                    runner.terminate_group(process)
+                self.assertEqual(process.wait.call_args_list,
+                                 [mock.call(timeout=0.1), mock.call(timeout=2)])
+
+    def test_cleanup_does_not_hide_a_real_group_permission_error(self):
+        for platform, exited in (('darwin', None), ('darwin', 0), ('linux', 0)):
+            with self.subTest(platform=platform, exited=exited):
+                process = mock.Mock(pid=12345)
+                process.poll.return_value = exited
+                if exited is None:
+                    process.wait.side_effect = subprocess.TimeoutExpired('child', 0.1)
+                with mock.patch.object(runner.sys, 'platform', platform), \
+                        mock.patch.object(runner.os, 'killpg', side_effect=PermissionError('denied')):
+                    with self.assertRaises(PermissionError):
+                        runner.terminate_group(process)
+
     def test_workload_never_starts_after_unintended_reboot(self):
         runner.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "old"})
         with mock.patch.object(runner, "boot_id", return_value="new"), \

@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from nightly.evidence import event_time, lease_identity, parse_object
-from nightly.report import Evidence
+from .inputs import Evidence
 from .sanitize import MAX_FILE, MAX_TOTAL, RAW_CAPTURE, SENSITIVE, SanitizationError, read_file
 
 TEXT_SUFFIXES = {'.json', '.jsonl', '.log', '.txt', '.csv', '.xml', '.svg'}

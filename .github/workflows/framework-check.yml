@@ -29,9 +29,6 @@ jobs:
       - uses: ./.github/actions/setup-tests
       - name: Unit and synthetic native-report tests
         run: python3 -m reporting.run --suite framework-unit --results test-results/unit --no-html -- tests/unit -q
-      - name: Native tests against the fake lease
-        if: always()
-        run: python3 -m reporting.run --suite framework-fake --results test-results/fake --no-html -- tests/hw/test_console.py -v --lg-env "$(fo labgrid-env)"
       - name: Save native evidence
         if: always()
         uses: actions/upload-artifact@v7

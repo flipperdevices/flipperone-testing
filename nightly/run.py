@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the strict, manual Linux qualification inside one fo-lab lease."""
+"""Run the strict Linux + MCU integration qualification inside one fo-lab lease."""
 from __future__ import annotations
 
 import argparse
@@ -369,7 +369,7 @@ class Suite:
     def device_inventory(self, checkpoint):
         """Collect once per checkpoint; existing device assertions run in pytest."""
         self.ssh('udevadm settle --timeout=30', checkpoint + '-udev', timeout=35)
-        script = (Path(__file__).resolve().parents[1] / 'tests/preparation/linux_inventory.py').read_text()
+        script = (Path(__file__).resolve().parents[1] / 'system_tests/checks/linux_inventory.py').read_text()
         result = self.ssh(shlex.join(['sudo', '-n', 'python3', '-c', script]), checkpoint + '-inventory', timeout=45)
         snapshot = json.loads(result.stdout.decode().strip().splitlines()[-1])
         write_json(self.output / f'{checkpoint}-linux-devices.json', snapshot)
@@ -565,7 +565,7 @@ def main(argv=None):
     if args.no_html:
         options += ['--no-html']
     options += ['--',
-               str(root / 'tests/nightly/test_linux.py'), '-v',
+               str(root / 'tests/integration/test_nightly.py'), '-v',
                '--nightly-candidate-dir', str(Path(args.candidate_dir).resolve()),
                '--nightly-tools-dir', str(Path(args.tools_dir).resolve()),
                '--nightly-output', str(Path(args.output).resolve()),

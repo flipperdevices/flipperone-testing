@@ -9,14 +9,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from nightly.allure_export import Export, METRIC_KEYS, clean
+from .measurements import Measurements, METRIC_KEYS, clean
 
 
 def collect_measurements(results, native_dir):
-    exporter = Export(results)
+    exporter = Measurements(results)
     exporter.measurements()
-    # Reuse the existing allowlisted attachment construction, but never export
-    # its synthetic phase/device/controller test records into a live run.
+    # Attach measured diagnostics to the native session; pytest owns outcomes.
     selected_attachments = exporter.diagnostic_attachments()
     metrics = []
     for key in METRIC_KEYS:

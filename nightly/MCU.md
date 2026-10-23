@@ -5,12 +5,20 @@ dev update bundle. The bundle pins their exact revisions. The MCU's component
 build must also have succeeded, and the f2 UF2 checksum must match both manifests.
 The MCU commit may remain unchanged across multiple fresh Linux bundles.
 
-The runner downloads the matching official dev partition table and requires the
-operator-qualified SHA-256. The pure A/B converter is copied from
-`fo-lab` commit `c897a39687c82a7a7cf00e42f5dfcfa6b2131f5d`; it places firmware in
-slot A, invalidates slot B and preserves the Data/NVM boundary at `0x10f02000`.
-An unknown table or malformed UF2 fails before upload or flashing. The generated
-image has its own recorded size and SHA-256. See [mcu_image.py](mcu_image.py).
+The runner downloads the matching official dev partition table. The single
+qualified A/B converter lives in `fo-lab`; nightly invokes its standalone offline
+archive, never a copied converter or a private Python import. The tool's
+`mcu-image --describe` command supplies the qualified table SHA-256 and layout.
+Selection records that policy and the archive SHA-256. A different tool at download
+time is rejected. Unknown tables and malformed UF2s fail before upload or flashing.
+
+The converter places firmware in slot A, invalidates slot B and preserves the
+Data/NVM boundary at `0x10f02000`. Nightly verifies the conversion receipt against
+both input hashes, output bytes/hash and selected policy before atomically publishing
+`mcu-swd.uf2`. Conversion itself has no hardware access. See the
+[fo-lab converter](https://github.com/flipperdevices/flipperone-github-runner/blob/dev/fo_lab/programmers/mcu_ab.py)
+and the runtime image preparation instructions in the repository README.
+Previously saved selections without converter provenance must be selected again.
 The runtime commit string is read from the verified UF2 and checked against the
 full source revision, accommodating the builders' different SHA abbreviation
 lengths while keeping an exact runtime identity assertion.

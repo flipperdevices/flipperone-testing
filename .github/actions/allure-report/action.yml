@@ -62,10 +62,11 @@ runs:
         python3 - <<'PY'
         import os
         from pathlib import Path
-        from nightly.publish_report import DEFAULT_BUCKET, DEFAULT_REGION, object_key, public_url
+        from nightly.publish_report import object_key, public_url
+        from nightly.report_config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
         e = os.environ
         url = public_url(DEFAULT_BUCKET, DEFAULT_REGION, None, object_key(
-            'runner-logs/fo-lab-sandbox/allure/' + e['REPORT_SUITE'], e['GITHUB_RUN_ID'], e['GITHUB_RUN_ATTEMPT']))
+            report_prefix(e['REPORT_SUITE']), e['GITHUB_RUN_ID'], e['GITHUB_RUN_ATTEMPT']))
         Path(e['RUNNER_TEMP'], 'allure-report-url').write_text(url)
         PY
         set -- --results "$RESULTS" --output "$RUNNER_TEMP/allure-report" \
@@ -121,7 +122,7 @@ runs:
         "$RUNNER_TEMP/fo-report-venv/bin/python" nightly/publish_report.py \
           --input "$RUNNER_TEMP/allure-report/report/index.html" \
           --output "$RUNNER_TEMP/allure-report/publication.json" \
-          --prefix "runner-logs/fo-lab-sandbox/allure/$REPORT_SUITE" || status=$?
+          --suite "$REPORT_SUITE" || status=$?
         cp "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/allure-report/publication-summary.md"
         exit "$status"
     - name: Save reports and sanitized evidence

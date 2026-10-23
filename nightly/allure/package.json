@@ -1,9 +1,9 @@
 {
-  "name": "fo-lab-nightly-allure-pilot",
+  "name": "flipperone-native-test-report",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Offline Allure 3 preview of archived Flipper One Linux qualification results",
+  "description": "Native Allure reporting for Flipper One Linux and MCU tests",
   "engines": {
     "node": ">=20.19.0"
   },

@@ -8,6 +8,27 @@ publication. Compilation runs on the runner, before DUT workload measurements.
 The saved selection and tools stay in the job workspace; there is no fake place
 or intermediate tool artifact.
 
+First package the reviewed fo-lab checkout as a standalone offline tool:
+
+```sh
+# Run from the fo-lab source checkout:
+python3 -m fo_lab.offline build --output /path/to/system-tests/fo-lab-tools.pyz
+```
+
+Place that archive in the system-tests Docker build context alongside the runtime
+tool bundle. To bootstrap or update the runtime on the Linux Docker host:
+
+```sh
+python3 nightly/build_tools.py --kernel-revision KERNEL_SHA \
+  --kernel-archive kernel.tar --output tools
+sudo docker build -f nightly/Dockerfile -t fo-test:nightly .
+```
+
+`kernel.tar` must be a Git archive of the selected revision. Rebuild both runtime
+and builder images when changing `fo-lab-tools.pyz`. Its SHA-256 and converter
+policy are recorded in MCU provenance. `FO_LAB_TOOLS` overrides the installed
+`/opt/fo-lab-tools.pyz` for local offline use.
+
 Provision the builder image once on the Linux runner host, after `fo-test:nightly`
 has its pinned runtime tool bundle:
 

@@ -6,7 +6,7 @@ import struct
 
 import pytest
 
-from nightly import mcu, mcu_image as image
+from nightly import mcu
 from nightly.run import Failure, Suite, check_mcu_prepare
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -87,65 +87,87 @@ def test_verified_mcu_write_requires_readback_digest_and_runtime_identity():
         check_mcu_prepare(candidate, response)
 
 
+def uf2_block(payload, number=0, count=1):
+    # Test input only: one absolute UF2 page, not an image converter.
+    return (struct.pack('<8I', 0x0A324655, 0x9E5D5157, 0x2000, 0x10000000+number*256,
+                        256, number, count, 0xe48bff59) + payload + bytes(220)
+            + struct.pack('<I', 0x0AB16F30))
+
+
 @pytest.fixture
-def uf2(monkeypatch):
-    table = image.uf2_block(image.BASE, bytes(range(256)), 0, 1)
-    digest = hashlib.sha256(table).hexdigest()
-    monkeypatch.setattr(image, 'TABLE_SHA256', digest)
-    monkeypatch.setattr(mcu, 'TABLE_SHA256', digest)
-    return image.uf2_block(image.BASE, bytes(range(256)), 0, 1, family=0xe48bff59), table
-
-
-def test_addressed_image_uses_a_invalidates_b_and_preserves_nvm(uf2):
-    firmware, table = uf2
-    data = image.swd_image(firmware, table)
-    pages = {struct.unpack_from('<I', data, i+12)[0]: data[i+32:i+288] for i in range(0,len(data),512)}
-    assert pages[image.BASE] == table[32:288]
-    assert pages[image.SLOT_A] == bytes(range(256))
-    assert all(pages[a] == bytes([255])*256 for a in range(image.SLOT_B,image.SLOT_B+4096,256))
-    assert max(pages)+256 < image.DATA_START == 0x10f02000
-
-
-@pytest.mark.parametrize('bad', [b'', bytes(511), bytes(512)])
-def test_invalid_firmware_never_produces_an_image(uf2, bad):
-    with pytest.raises(ValueError):
-        image.swd_image(bad, uf2[1])
-
-
-def test_unknown_partition_table_and_nvm_overflow_fail(uf2):
-    with pytest.raises(ValueError, match='unqualified'):
-        image.swd_image(uf2[0], bytes(512))
-    with pytest.raises(ValueError):
-        image.swd_image(image.uf2_block(image.DATA_START, bytes(256), 0, 1, family=0xe48bff59), uf2[1])
-
-
-def test_downloads_are_verified_before_atomic_image_publication(tmp_path, uf2):
-    _, table = uf2
-    firmware = image.uf2_block(image.BASE, b'\0aaaaaaa\0' + bytes(247), 0, 1, family=0xe48bff59)
-    value = {'revision': 'a'*40,
+def conversion(monkeypatch):
+    firmware = uf2_block(b'\0aaaaaaa\0' + bytes(247))
+    table = b'qualified table'
+    policy = {'schema': 1, 'layout': 'qualified-f1-f2-ab', 'flash_end': '0x10f02000',
+              'partition_table_sha256': hashlib.sha256(table).hexdigest()}
+    tool = {'sha256': 'e'*64, 'policy': policy}
+    monkeypatch.setattr(mcu.lab_tools, 'tool_sha256', lambda: tool['sha256'])
+    receipt = {**policy, 'sha256': hashlib.sha256(firmware).hexdigest(),
+               'bytes': len(firmware), 'firmware_sha256': hashlib.sha256(firmware).hexdigest()}
+    calls = []
+    def convert(*args):
+        calls.append(args)
+        if args == ('--describe',):
+            return policy.copy()
+        assert Path(args[1]).read_bytes() == firmware
+        assert Path(args[3]).read_bytes() == table
+        Path(args[5]).write_bytes(firmware)
+        return receipt.copy()
+    monkeypatch.setattr(mcu.lab_tools, 'mcu_image', convert)
+    value = {'revision': 'a'*40, 'converter': tool,
              'firmware': {'url': 'firmware', 'sha256': hashlib.sha256(firmware).hexdigest(), 'size_bytes': len(firmware)},
-             'partition_table': {'url':'table', 'sha256':hashlib.sha256(table).hexdigest(), 'size_bytes':len(table)}}
-    data = {'firmware': firmware, 'table': table}
+             'partition_table': {'url': 'table', 'sha256': hashlib.sha256(table).hexdigest(), 'size_bytes': len(table)}}
+    return value, {'firmware': firmware, 'table': table}, receipt, calls
+
+
+def test_downloads_are_verified_before_delegation_and_atomic_publication(tmp_path, conversion):
+    value, data, receipt, calls = conversion
     open_url = lambda url: io.BytesIO(data[url])
     result = mcu.download_image(value, tmp_path, open_url=open_url)
     target = tmp_path/'mcu-swd.uf2'
     assert hashlib.sha256(target.read_bytes()).hexdigest() == result['sha256']
     assert result['expect']['rp2350_firmware_target'] == '2'
     assert result['expect']['rp2350_firmware_commit'] == 'aaaaaaa'
+    assert value['image']['converter_sha256'] == value['converter']['sha256']
+    assert any(args[0] == '--firmware' for args in calls)
     before = target.read_bytes()
-    data['firmware'] = firmware[:-1]
+    calls.clear()
+    data['firmware'] = data['firmware'][:-1]
     with pytest.raises(ValueError, match='SHA-256'):
         mcu.download_image(value, tmp_path, open_url=open_url)
+    assert not any(args[0] == '--firmware' for args in calls)
     assert target.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize('field,bad', [('sha256', 'f'*64), ('firmware_sha256', 'f'*64),
+    ('partition_table_sha256', 'f'*64), ('bytes', 999), ('flash_end', '0x20000000'),
+    ('layout', 'unknown'), ('schema', 2)])
+def test_converter_receipt_must_match_inputs_output_and_policy(tmp_path, conversion, field, bad):
+    value, data, receipt, _ = conversion
+    target = tmp_path/'mcu-swd.uf2'
+    target.write_bytes(b'previous image')
+    receipt[field] = bad
+    with pytest.raises(ValueError, match='receipt mismatch'):
+        mcu.download_image(value, tmp_path, open_url=lambda url: io.BytesIO(data[url]))
+    assert target.read_bytes() == b'previous image'
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_changed_converter_is_rejected_before_download(tmp_path, conversion):
+    value, _, _, _ = conversion
+    value['converter'] = {**value['converter'], 'sha256': 'f'*64}
+    with pytest.raises(ValueError, match='saved selection'):
+        mcu.download_image(value, tmp_path, open_url=lambda _: pytest.fail('downloaded before checking tool'))
 
 
 def test_runtime_commit_uses_the_exact_embedded_source_prefix_across_pages():
     data = b'x'*250 + b'\0aaaaaaa\0' + bytes(253)
     assert len(data) == 512
-    blocks = b''.join(image.uf2_block(image.BASE+i*256, data[i*256:(i+1)*256], i, 2) for i in range(2))
+    blocks = b''.join(uf2_block(data[i*256:(i+1)*256], i, 2) for i in range(2))
     assert mcu.runtime_commit(blocks, 'a'*40) == 'aaaaaaa'
     with pytest.raises(ValueError, match='ambiguous'):
         mcu.runtime_commit(blocks, 'b'*40)
     payload = b'\0aaaaaaa\0aaaaaaaa\0' + bytes(238)
     with pytest.raises(ValueError, match='ambiguous'):
-        mcu.runtime_commit(image.uf2_block(image.BASE, payload, 0, 1), 'a'*40)
+        mcu.runtime_commit(uf2_block(payload), 'a'*40)

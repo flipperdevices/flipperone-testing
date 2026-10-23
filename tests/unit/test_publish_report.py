@@ -8,6 +8,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from nightly import publish_report as publish
+from nightly.report_config import report_prefix
 
 
 class S3Error(Exception):
@@ -43,8 +44,8 @@ class Response(io.BytesIO):
 
 class PublishReport(unittest.TestCase):
     def test_key_requires_positive_ids_and_nontraversing_prefix(self):
-        self.assertEqual(publish.object_key("fo-lab-sandbox/linux", "123", "2"),
-                         "fo-lab-sandbox/linux/123/2/index.html")
+        self.assertEqual(publish.object_key("reports/linux", "123", "2"),
+                         "reports/linux/123/2/index.html")
         for run_id, attempt in ((None, "1"), ("", "1"), ("../1", "1"), ("0", "1"),
                                 ("1", "-1"), ("1\nother=x", "1")):
             with self.subTest(run_id=run_id, attempt=attempt), self.assertRaises(publish.PublicationError):
@@ -91,14 +92,15 @@ class PublishReport(unittest.TestCase):
             publish.verify_public("https://example.com/report", b"report",
                                   opener=lambda *_a, **_k: Response(b"report"))
 
-    def invoke(self, directory, *, client=None, verification=None, extra=()):
+    def invoke(self, directory, *, client=None, verification=None, extra=(), extra_env=None):
         root = Path(directory)
         html, state = root / "index.html", root / "report-publication.json"
         html.write_text("<!doctype html><html>report</html>")
         environment = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2",
                        "GITHUB_OUTPUT": str(root / "github-output"),
                        "GITHUB_STEP_SUMMARY": str(root / "github-summary"),
-                       "AWS_ACCESS_KEY_ID": "EXAMPLE_ACCESS", "AWS_SECRET_ACCESS_KEY": "EXAMPLE_SECRET"}
+                       "AWS_ACCESS_KEY_ID": "EXAMPLE_ACCESS", "AWS_SECRET_ACCESS_KEY": "EXAMPLE_SECRET",
+                       **(extra_env or {})}
         with patch.dict(publish.os.environ, environment, clear=True), \
              patch.object(publish, "make_client", return_value=client or FakeS3()), \
              patch.object(publish, "verify_public", side_effect=verification):
@@ -110,9 +112,28 @@ class PublishReport(unittest.TestCase):
             code, root, state = self.invoke(directory)
             self.assertEqual(code, 0)
             self.assertEqual(state["status"], "published")
-            self.assertEqual(state["key"], "runner-logs/fo-lab-sandbox/linux/123/2/index.html")
+            self.assertEqual(state["key"], "runner-logs/flipperone-system-tests/allure/nightly-linux/123/2/index.html")
             self.assertEqual((root / "github-output").read_text(), f"report_url={state['report_url']}\n")
             self.assertIn("S3 report publication: **published**", (root / "github-summary").read_text())
+
+    def test_configured_prefix_matches_report_link_and_upload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = FakeS3()
+            with patch.dict(publish.os.environ, {'FO_REPORT_S3_PREFIX': 'reports/custom'}, clear=True):
+                prefix = report_prefix('mcu-smoke')
+                expected_url = publish.public_url(publish.DEFAULT_BUCKET, publish.DEFAULT_REGION,
+                                                None, publish.object_key(prefix, '123', '2'))
+            code, _, state = self.invoke(directory, client=client, extra=('--suite', 'mcu-smoke'),
+                                        extra_env={'FO_REPORT_S3_PREFIX': 'reports/custom'})
+            self.assertEqual(code, 0)
+            self.assertEqual(state['report_url'], expected_url)
+            self.assertEqual(client.writes[0]['Key'], 'reports/custom/mcu-smoke/123/2/index.html')
+
+    def test_explicit_prefix_overrides_the_shared_setting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            code, _, state = self.invoke(directory, extra=('--prefix', 'reports/override'))
+            self.assertEqual(code, 0)
+            self.assertEqual(state['key'], 'reports/override/123/2/index.html')
 
     def test_403_has_failed_state_and_no_url_or_service_body(self):
         with tempfile.TemporaryDirectory() as directory:

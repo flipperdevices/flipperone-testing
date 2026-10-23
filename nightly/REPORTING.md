@@ -2,8 +2,8 @@
 
 The framework executes atomic pytest cases and records them through the official
 `allure-pytest==2.16.2` adapter. Allure Report 3.20.1 is the default English HTML
-renderer. [ALLURE.md](ALLURE.md) has invocation examples, a small test example and
-historical pilot evidence. JUnit, native TAP output, JSON and CSV remain useful
+renderer. [ALLURE.md](ALLURE.md) has invocation and test examples.
+JUnit, native TAP output, JSON and CSV remain useful
 interchange/evidence formats; current Allure tests are not reconstructed from
 JUnit or from controller phase counts.
 
@@ -17,7 +17,7 @@ Ordinary `assert` failures appear as failed tests, while setup/execution errors
 appear as broken tests. A skip must have an explicit reason. Skipped mandatory
 nightly checks and checks blocked by a prerequisite fail qualification.
 
-The [nightly tests](../tests/nightly/test_linux.py) contain **93 actual cases**:
+The [nightly tests](../tests/integration/test_nightly.py) contain **93 actual cases**:
 
 | Cases | Coverage |
 | --- | --- |
@@ -26,7 +26,7 @@ The [nightly tests](../tests/nightly/test_linux.py) contain **93 actual cases**:
 | 2 | Forward and reverse Ethernet transfers |
 | 24 | Linux/MCU installation, identities, MCU runtime/embedded tests, tool/kernel match, workloads, health, reboot and USB return |
 
-[tests/nightly/conftest.py](../tests/nightly/conftest.py) declares the expected
+[tests/integration/conftest.py](../tests/integration/conftest.py) declares the expected
 case count for each of twelve ordered completion phases. It shares one lease and
 checkpoint inventory, records each actual case in `native-checks.json`, and
 collects bounded evidence in fixture teardown. `summary.json` and `nightly.xml`
@@ -149,24 +149,25 @@ The native report artifact `allure-<suite>-<run_id>-<attempt>` is retained for 3
 days. It includes `report/index.html`, sanitized native evidence, audit/history and
 publication records. The existing nightly source-evidence artifact keeps its
 14-day retention. [publish_report.py](publish_report.py) publishes only HTML to
-`runner-logs/fo-lab-sandbox/allure/<suite>/<run_id>/<attempt>/index.html` in the
+`runner-logs/flipperone-system-tests/allure/<suite>/<run_id>/<attempt>/index.html` in the
 `bsb-qa-runners-crash-reports` bucket (`eu-central-1`). Different-content overwrites
 are refused; `report_url` is emitted only after public HTTPS bytes match.
 `QA_AWS_ACCESS_KEY_ID` and `QA_AWS_SECRET_ACCESS_KEY` are exposed only in publication.
 A failed upload does not rewrite DUT results, and artifact collection still runs.
 
-The [historical CPU120 report](reports/2026-10-15-cpu120.md) and
-[archived Allure pilot](ALLURE.md#historical-pilot-evidence) retain their earlier
-hardware/publication evidence. They do not validate the new native integration.
-The old `report.py`, `allure_export.py` and pilot commands remain tools for those
-archived artifacts; current runs emit native pytest records directly.
+[report_config.py](report_config.py) defines the common publication prefix.
+`FO_REPORT_S3_PREFIX` overrides its root for both the generated report URL and
+upload destination. The publisher's `--suite` appends the suite; explicit `--prefix`
+overrides the complete prefix. Native pytest records are the source of outcomes;
+`reporting/inputs.py`, `reporting/measurements.py` and `reporting/charts.py` provide
+bounded evidence, measured values and chart attachments.
 
 ## Baseline restoration
 
 The candidate and the stand's pinned restoration baseline are separate. Restoration
 runs asynchronously after the job releases its lease; report generation does not
-observe or certify it. [check_restore.py](check_restore.py) checks independently
-archived status snapshots for a free stand, no jobs/leases/queue, a successful new
+observe or certify it. The independent restoration audit belongs to fo-lab and
+checks archived status snapshots for a free stand, no jobs/leases/queue, a successful new
 provision, later healthy checks and the original baseline identity.
 
 Correlation is temporal because the service provisioning report does not name the

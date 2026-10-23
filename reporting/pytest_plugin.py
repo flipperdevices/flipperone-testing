@@ -80,7 +80,6 @@ def pytest_addoption(parser):
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     config.addinivalue_line('markers', 'fo_checkpoint(name): stable reporting checkpoint identity')
-    config.addinivalue_line('markers', 'usb_reenumerate: isolated probe USB reset; opt-in in tests/hw')
     enabled = bool(getattr(config.option, 'allure_report_dir', None))
     # Allure's automatic streams may contain UART output or credential-bearing exceptions.
     if enabled and hasattr(config.option, 'attach_capture'):

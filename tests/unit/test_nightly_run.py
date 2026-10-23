@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from nightly import report, run
+from nightly import run
+from reporting.nightly import collect_measurements
 
 
 class RunContracts(unittest.TestCase):
@@ -117,9 +118,9 @@ class RunContracts(unittest.TestCase):
                 summary = run.read_json(suite.output / 'summary.json')
                 self.assertEqual(summary['status'], 'failed')
                 self.assertEqual(summary['phases'][-1]['name'], 'evidence')
-                document = report.render(suite.output)
-                self.assertIn('The run failed', document)
-                self.assertIn('No workload measurements received', document)
+                measured = collect_measurements(suite.output, root / 'native-results')
+                self.assertEqual(measured['metrics'], [])
+                self.assertTrue(measured['missing'])
 
     def test_successful_dut_download_becomes_final_only_after_transfer(self):
         with tempfile.TemporaryDirectory() as directory:

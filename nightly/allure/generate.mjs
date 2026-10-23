@@ -61,13 +61,13 @@ async function main() {
   const audit = JSON.parse(await readFile(join(results, "export-audit.json"), "utf8"));
   const sourceTime = audit.run?.finished_at ?? audit.run?.started_at;
   const sourceTimestamp = typeof sourceTime === "number" ? sourceTime : Date.parse(sourceTime);
-  if (!Number.isFinite(sourceTimestamp)) throw new Error("Export audit needs the source run timestamp");
+  if (!Number.isFinite(sourceTimestamp)) throw new Error("Native report audit needs the source run timestamp");
   try {
     if ((await readdir(output)).length) throw new Error("Output directory must be absent or empty");
   } catch (error) { if (error.code !== "ENOENT") throw error; }
   await mkdir(dirname(output), { recursive: true });
   await mkdir(dirname(history), { recursive: true });
-  const temporary = await mkdtemp(join(dirname(output), ".allure-pilot-"));
+  const temporary = await mkdtemp(join(dirname(output), ".allure-report-"));
   const reportOutput = join(temporary, "report");
   const temporaryHistory = join(temporary, "history.jsonl");
   const originalHistory = await optionalFile(history);

@@ -139,11 +139,22 @@ class StageFailure(Exception):
 def terminate_group(process, grace=2.0):
     """Terminate descendants too, including children left by an exited leader."""
     def send(sig):
-        try:
-            os.killpg(process.pid, sig)
-            return True
-        except ProcessLookupError:
-            return False
+        for retry in (False, True):
+            try:
+                os.killpg(process.pid, sig)
+                return True
+            except ProcessLookupError:
+                return False
+            except PermissionError as error:
+                # Darwin skips zombies when signalling a group and can return
+                # EPERM for a group containing only our unreaped child. Reap it
+                # and retry once; real permission failures must still propagate.
+                if retry or sys.platform != 'darwin':
+                    raise
+                try:
+                    process.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    raise error from None
 
     if send(signal.SIGTERM):
         deadline = time.monotonic() + grace

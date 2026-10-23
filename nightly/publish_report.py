@@ -17,13 +17,12 @@ from urllib.request import Request, urlopen
 
 try:
     from .evidence import scrub_text
+    from .report_config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
 except ImportError:
     from evidence import scrub_text
+    from report_config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
 
 
-DEFAULT_BUCKET = "bsb-qa-runners-crash-reports"
-DEFAULT_REGION = "eu-central-1"
-DEFAULT_PREFIX = "runner-logs/fo-lab-sandbox/linux"
 MAX_REPORT_BYTES = 16 * 1024 * 1024
 CONTENT_TYPE = "text/html; charset=utf-8"
 
@@ -90,7 +89,7 @@ def put_report(client, bucket, key, body, digest):
 def verify_public(url, body, *, opener=None):
     """A bounded, anonymous GET must return the exact uploaded report bytes."""
     opener = opener or urlopen
-    request = Request(url, headers={"Accept": "text/html", "User-Agent": "fo-lab-report/1"})
+    request = Request(url, headers={"Accept": "text/html", "User-Agent": "flipperone-system-tests-report/1"})
     deadline = time.monotonic() + 30
     with opener(request, timeout=15) as response:
         if response.status != 200:
@@ -176,7 +175,8 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, default=Path("test-results/report-publication.json"))
     parser.add_argument("--bucket", default=DEFAULT_BUCKET)
     parser.add_argument("--region", default=DEFAULT_REGION)
-    parser.add_argument("--prefix", default=DEFAULT_PREFIX)
+    parser.add_argument("--suite", default="nightly-linux")
+    parser.add_argument("--prefix", help="Override the configured S3 prefix including the suite")
     parser.add_argument("--run-id", default=os.getenv("GITHUB_RUN_ID"))
     parser.add_argument("--run-attempt", default=os.getenv("GITHUB_RUN_ATTEMPT"))
     parser.add_argument("--public-base-url")
@@ -189,7 +189,8 @@ def main(argv=None):
     try:
         # A kill/timeout must leave an explicitly unsuccessful state on disk.
         write_json(args.output, state)
-        key = object_key(args.prefix, args.run_id, args.run_attempt)
+        prefix = report_prefix(args.suite) if args.prefix is None else args.prefix
+        key = object_key(prefix, args.run_id, args.run_attempt)
         url = public_url(args.bucket, args.region, args.public_base_url, key)
         if args.input.is_symlink() or not args.input.is_file() or args.input.suffix.lower() != ".html":
             raise PublicationError("Input must be one regular HTML file")

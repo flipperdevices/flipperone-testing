@@ -55,7 +55,7 @@ def one(values, description):
 
 def request(url):
     require(urlparse(url).scheme == "https", "Only HTTPS downloads are allowed")
-    return urlopen(Request(url, headers={"User-Agent": "fo-lab-nightly/1", "Accept": "application/json, text/plain, */*"}), timeout=60)
+    return urlopen(Request(url, headers={"User-Agent": "flipperone-system-tests/1", "Accept": "application/json, text/plain, */*"}), timeout=60)
 
 
 class Client:

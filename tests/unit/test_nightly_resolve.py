@@ -257,7 +257,11 @@ def mcu_fixture(fixture):
     return file
 
 
-def test_coherent_dev_mcu_is_selected_without_downloading_or_changing_linux(fixture, tmp_path):
+def test_coherent_dev_mcu_is_selected_without_downloading_or_changing_linux(fixture, tmp_path, monkeypatch):
+    from nightly import mcu
+    monkeypatch.setattr(mcu, 'converter', lambda: {'sha256': 'e'*64, 'policy': {
+        'schema': 1, 'layout': 'qualified-f1-f2-ab', 'flash_end': '0x10f02000',
+        'partition_table_sha256': 'f'*64}})
     mcu_fixture(fixture)
     candidate, provenance = resolver.resolve(fixture['client'], now=NOW, with_mcu=True)
     assert 'mcu' not in candidate and provenance['mcu']['branch']=='dev'

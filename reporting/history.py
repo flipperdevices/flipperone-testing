@@ -108,7 +108,7 @@ class GitHub:
             raise ValueError("History lookup exceeded its deadline")
         request = Request(self.base + path, headers={
             "Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "fo-lab-allure-history/1",
+            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "flipperone-system-tests-history/1",
         })
         limit = MAX_ARCHIVE if archive else 2 * 1024 * 1024
         with self.opener.open(request, timeout=min(15, remaining)) as response:

@@ -143,6 +143,17 @@ class Sanitizer:
             if SENSITIVE.search(str(parameter.get('name', ''))):
                 self.register_secret(parameter.get('value'))
         result = self.clean_json(value)
+        # Preserve existing history when moving product checks into their suites.
+        # Runtime parameters still keep Linux, MCU and integration histories apart.
+        for current, stable in (
+            ('tests.integration.test_nightly', 'tests.nightly.test_linux'),
+            ('tests.linux.test_devices.TestLinuxDevices', 'tests.preparation.test_linux_devices'),
+        ):
+            full_name = result.get('fullName', '')
+            if isinstance(full_name, str) and full_name.startswith((current + '#', current + '.')):
+                result['fullName'] = stable + full_name[len(current):]
+                result['testCaseId'] = hashlib.md5(result['fullName'].encode()).hexdigest()
+                break
         for parameter in result.get('parameters') or []:
             name = str(parameter.get('name', ''))
             if SENSITIVE.search(name) or VOLATILE.fullmatch(name):
