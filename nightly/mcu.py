@@ -11,6 +11,7 @@ import tempfile
 from nightly import lab_tools
 
 INDEX = 'https://update.flipperzero.one/builds/flipper-one-mcu/dev/'
+TABLE_NAME = r'flipper-one-mcu-partition-table-dev-\d{8}-[0-9a-f]{8}\.uf2'
 MAX_UF2_BYTES = 32 * 1024**2
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 
@@ -62,8 +63,9 @@ def resolve_metadata(client, bundle_manifest, sources):
     require(all(firmware[k] == bundled[k] for k in ('sha256', 'size')), 'MCU bundle/checksum mismatch')
     parser = Links()
     parser.feed(client.text(INDEX))
-    table = one((v for v in parser.links if re.fullmatch(
-        rf'flipper-one-mcu-partition-table-dev-\d{{8}}-{revision[:8]}\.uf2', v)), 'published dev partition table')
+    # Buildbot and GitHub publish independently. The table's content is pinned
+    # by the qualified converter; its publishing commit need not match firmware.
+    table = one((v for v in parser.links if re.fullmatch(TABLE_NAME, v)), 'published dev partition table')
     tool = converter()
     return {'revision': revision, 'branch': 'dev', 'target': '2', 'manifest_url': url,
             'converter': tool,
@@ -89,7 +91,7 @@ def validate_metadata(value, revision):
     firmware, table = value['firmware'], value['partition_table']
     require(type(firmware['size_bytes']) is int and 0 < firmware['size_bytes'] <= MAX_UF2_BYTES
             and SHA256.fullmatch(firmware['sha256']), 'Invalid MCU firmware constraints')
-    require(re.fullmatch(re.escape(INDEX) + rf'flipper-one-mcu-partition-table-dev-\d{{8}}-{revision[:8]}\.uf2', table['url'])
+    require(re.fullmatch(re.escape(INDEX) + TABLE_NAME, table['url'])
             and table['sha256'] == tool['policy']['partition_table_sha256'] and table['size_bytes'] == 512,
             'Unqualified MCU partition table')
 

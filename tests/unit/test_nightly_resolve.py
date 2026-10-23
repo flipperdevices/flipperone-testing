@@ -257,12 +257,16 @@ def mcu_fixture(fixture):
     return file
 
 
-def test_coherent_dev_mcu_is_selected_without_downloading_or_changing_linux(fixture, tmp_path, monkeypatch):
+@pytest.mark.parametrize('table_revision', [None, 'b73307de'])
+def test_coherent_dev_mcu_is_selected_without_downloading_or_changing_linux(fixture, tmp_path, monkeypatch, table_revision):
     from nightly import mcu
     monkeypatch.setattr(mcu, 'converter', lambda: {'sha256': 'e'*64, 'policy': {
         'schema': 1, 'layout': 'qualified-f1-f2-ab', 'flash_end': '0x10f02000',
         'partition_table_sha256': 'f'*64}})
     mcu_fixture(fixture)
+    if table_revision:
+        fixture['documents'][mcu.INDEX] = (
+            f'<a href="flipper-one-mcu-partition-table-dev-23102026-{table_revision}.uf2">table</a>')
     candidate, provenance = resolver.resolve(fixture['client'], now=NOW, with_mcu=True)
     assert 'mcu' not in candidate and provenance['mcu']['branch']=='dev'
     assert provenance['mcu']['target']=='2' and provenance['mcu']['build']['results']==0
@@ -274,6 +278,20 @@ def test_coherent_dev_mcu_is_selected_without_downloading_or_changing_linux(fixt
     (tmp_path/'provenance.json').write_text(json.dumps(provenance))
     with pytest.raises(ValueError, match='partition'):
         resolver.load_selection(tmp_path, now=NOW)
+
+
+@pytest.mark.parametrize('table_link', [
+    'https://example.test/flipper-one-mcu-partition-table-dev-23102026-b73307de.uf2',
+    '../flipper-one-mcu-partition-table-dev-23102026-b73307de.uf2',
+    'flipper-one-mcu-partition-table-release-23102026-b73307de.uf2',
+    'flipper-one-mcu-partition-table-dev-23102026-b73307de.uf2?other=1',
+])
+def test_mcu_partition_table_must_be_an_official_dev_index_entry(fixture, table_link):
+    from nightly.mcu import INDEX
+    mcu_fixture(fixture)
+    fixture['documents'][INDEX] = f'<a href="{table_link}">table</a>'
+    with pytest.raises(ValueError, match='published dev partition table'):
+        resolver.resolve(fixture['client'], now=NOW, with_mcu=True)
 
 
 def test_mcu_bundle_and_component_checksum_must_agree(fixture):

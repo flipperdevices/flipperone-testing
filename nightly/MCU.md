@@ -5,7 +5,9 @@ dev update bundle. The bundle pins their exact revisions. The MCU's component
 build must also have succeeded, and the f2 UF2 checksum must match both manifests.
 The MCU commit may remain unchanged across multiple fresh Linux bundles.
 
-The runner downloads the matching official dev partition table. The single
+The runner downloads the official dev partition table pinned by the converter's
+SHA-256. Its publishing commit may differ from the firmware commit because
+Buildbot firmware and GitHub dev artifacts are published independently. The single
 qualified A/B converter lives in `fo-lab`; nightly invokes its standalone offline
 archive, never a copied converter or a private Python import. The tool's
 `mcu-image --describe` command supplies the qualified table SHA-256 and layout.
