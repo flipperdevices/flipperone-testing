@@ -15,7 +15,7 @@ def tool_sha256():
     try:
         return hashlib.sha256(tool_path().read_bytes()).hexdigest()
     except OSError as error:
-        raise ValueError('fo-lab offline tools unavailable; build the nightly image with fo-lab-tools.pyz') from error
+        raise ValueError('fo-lab offline tools unavailable; provision the shared fo-lab runtime image') from error
 
 
 def mcu_image(*arguments):

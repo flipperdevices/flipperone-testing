@@ -45,9 +45,9 @@ def fake_selftests(root, marker=b"old"):
     return values
 
 
-def fake_bundle(root):
+def fake_bundle(root, runtime_only=False):
     root.mkdir()
-    tests = fake_selftests(root)
+    tests = [] if runtime_only else fake_selftests(root)
     for name in ("bin", "lib", "libexec", "packages", "licenses"):
         (root / name).mkdir()
     (root / "lib/ld-linux-aarch64.so.1").write_bytes(elf(segments=(2,)))
@@ -55,7 +55,7 @@ def fake_bundle(root):
     tools = []
     for name in builder.TOOLS:
         entry = root / "bin" / name
-        entry.write_text(builder.wrapper(name))
+        entry.write_text('#!/bin/sh\nexit 0\n')
         entry.chmod(0o755)
         binary = root / "libexec" / name
         binary.write_bytes(elf(segments=(3,)))
@@ -68,19 +68,20 @@ def fake_bundle(root):
     packages = [{"name": "runtime", "version": "1.2.3", "architecture": "arm64",
                  "path": "packages/runtime.deb", "sha256": builder.sha256(package)}]
     builder.finish_bundle(root, {"source_date_epoch": 1700000000, "kernel_revision": "a" * 40,
-        "debian_snapshot": builder.DEFAULT_SNAPSHOT}, tests, tools, packages, "fixture gcc", "fixture\t1\tamd64\n")
-    return builder.verify_bundle(root)[0]
+        "debian_snapshot": builder.DEFAULT_SNAPSHOT, **({"kind": "fo-workload-runtime"} if runtime_only else {})}, tests, tools, packages, "fixture gcc", "fixture\t1\tamd64\n")
+    return builder.verify_bundle(root, runtime_only=runtime_only)[0]
 
 
 def job_fixture(root):
     runtime = root / "runtime"
-    fake_bundle(runtime)
+    fake_bundle(runtime, runtime_only=True)
     metadata = root / "toolchain.json"
     installed = "fixture\t1\tamd64\n"
     metadata.write_text(json.dumps({"schema": 1, "debian_snapshot": builder.DEFAULT_SNAPSHOT,
-        "builder_image": "fo-test:nightly-builder-v1", "base_image_id": "sha256:" + "b" * 64,
-        "runtime_manifest_sha256": builder.sha256(runtime / "manifest.json"),
-        "compiler": "fixture gcc", "builder_packages_sha256": hashlib.sha256(installed.encode()).hexdigest()}))
+        "role": "builder", "target_architecture": "aarch64", "base_image_id": "sha256:" + "b" * 64,
+        "compiler": "fixture gcc", "builder_packages_sha256": hashlib.sha256(installed.encode()).hexdigest(),
+        "workload_manifest_sha256": builder.sha256(runtime / "manifest.json"),
+        "workload_checksums_sha256": builder.sha256(runtime / "SHA256SUMS")}))
     output = root / "output"
     output.mkdir()
     args = SimpleNamespace(timeout=60, jobs=2, runtime_bundle=runtime, toolchain_metadata=metadata,
@@ -96,7 +97,7 @@ def source_fixture(_args, staging):
 
 def prepared_full_fixture(root):
     args, full, installed = job_fixture(root)
-    original, sums = builder.verify_bundle(args.runtime_bundle)
+    original, sums = builder.verify_bundle(args.runtime_bundle, runtime_only=True)
     builder.copy_members(args.runtime_bundle, full, sums)
     tests = fake_selftests(full, b"new selected commit")
     shutil.copy2(args.runtime_bundle / "manifest.json", full / "runtime-provenance.json")
@@ -283,6 +284,45 @@ class BuildToolsTests(unittest.TestCase):
             self.assertIsNone(builder.DEADLINE)
             self.assertEqual(list(output.parent.glob("fo-nightly-build-*")), [])
 
+
+    def test_job_rejects_an_incompatible_generic_builder_before_downloading_sources(self):
+        for changes in ({'role': 'runtime'}, {'target_architecture': 'x86_64'},
+                        {'debian_snapshot': '20260901T000000Z'}, {'base_image_id': 'mutable-tag'},
+                        {'workload_manifest_sha256': 'f'*64}, {'workload_checksums_sha256': 'f'*64}):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as directory:
+                args, output, _ = job_fixture(Path(directory).resolve())
+                metadata = json.loads(args.toolchain_metadata.read_text())
+                args.toolchain_metadata.write_text(json.dumps({**metadata, **changes}))
+                with mock.patch.object(builder.sys, 'platform', 'linux'), \
+                     mock.patch.object(builder.os, 'geteuid', return_value=1000), \
+                     mock.patch.object(builder, 'source_archive') as source:
+                    with self.assertRaisesRegex(ValueError, 'builder metadata'):
+                        builder.build_in_job(args, output)
+                source.assert_not_called()
+                self.assertEqual(list(output.iterdir()), [])
+
+    def test_missing_image_workloads_fail_without_downloading_dependencies_or_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args, output, _ = job_fixture(Path(directory).resolve())
+            args.runtime_bundle = None
+            with mock.patch.object(builder.sys, 'platform', 'linux'), \
+                 mock.patch.object(builder.os, 'geteuid', return_value=1000), \
+                 mock.patch.object(builder, 'WORKLOAD_RUNTIME', output.parent / 'missing-runtime'), \
+                 mock.patch.object(builder, 'source_archive') as source, \
+                 mock.patch.object(builder, 'run', side_effect=AssertionError('unexpected dependency download')):
+                with self.assertRaisesRegex(ValueError, 'checksum list'):
+                    builder.build_in_job(args, output)
+            source.assert_not_called()
+            self.assertEqual(list(output.iterdir()), [])
+
+    def test_image_workload_runtime_must_not_include_precompiled_kernel_tests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory) / 'bundle'
+            fake_bundle(bundle)
+            with self.assertRaisesRegex(ValueError, 'must not contain kernel selftests'):
+                builder.verify_bundle(bundle, runtime_only=True)
+
+
     def test_failed_build_never_publishes_partial_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
             args, output, installed = job_fixture(Path(directory).resolve())
@@ -391,24 +431,6 @@ except InterruptedError:
             with self.assertRaisesRegex(ValueError, "truncated ELF"):
                 builder.elf_info(binary)
 
-    def test_wrapper_preserves_arguments_spaces_and_failure_status(self):
-        with tempfile.TemporaryDirectory(prefix="tool bundle ") as directory:
-            root = Path(directory)
-            (root / "bin").mkdir()
-            (root / "lib").mkdir()
-            loader = root / "lib/ld-linux-aarch64.so.1"
-            loader.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 37\n")
-            loader.chmod(0o755)
-            entry = root / "bin/fio"
-            entry.write_text(builder.wrapper("fio"))
-            entry.chmod(0o755)
-            result = subprocess.run([entry, "--name=some test", "$(false)"],
-                                    capture_output=True, text=True, check=False)
-            self.assertEqual(result.returncode, 37)
-            self.assertEqual(result.stdout.splitlines(), [
-                "--inhibit-cache", "--library-path", str(root / "lib"),
-                str(root / "libexec/fio"), "--name=some test", "$(false)",
-            ])
 
     def test_source_export_uses_requested_commit_not_dirty_working_tree(self):
         with tempfile.TemporaryDirectory() as directory:

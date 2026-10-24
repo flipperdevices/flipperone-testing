@@ -21,7 +21,7 @@ EXPECTED_COUNTS = {
 def pytest_addoption(parser):
     group = parser.getgroup('nightly')
     group.addoption('--nightly-candidate-dir', default=None)
-    group.addoption('--nightly-tools-dir', default='/opt/nightly-tools')
+    group.addoption('--nightly-tools-dir', default='tools')
     group.addoption('--nightly-output', default='test-results')
     group.addoption('--nightly-started-at', type=float)
     group.addoption('--nightly-timeout-seconds', type=int, default=2700)

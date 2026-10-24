@@ -40,7 +40,7 @@ jobs:
     outputs:
       report_url: ${{ steps.allure.outputs.report_url }}
     container:
-      image: fo-test:nightly-builder-v1
+      image: fo-test:builder
       env:
         FO_DUTS: '1'
         FO_TAGS: real
@@ -76,7 +76,7 @@ jobs:
         run: |
           kernel=$(python3 -c 'import json,os,pathlib; print(json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"nightly-selection/provenance.json").read_text())["kernel"]["revision"])')
           python3 nightly/build_tools.py --in-job --kernel-revision "$kernel" \
-            --runtime-bundle /opt/nightly-tools --output "$RUNNER_TEMP/nightly-tools" --timeout 1500
+            --output "$RUNNER_TEMP/nightly-tools" --timeout 1500
       - name: Set the qualification window within the dispatch deadline
         id: origin
         env:

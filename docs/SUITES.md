@@ -63,7 +63,7 @@ python3 -m reporting.run --suite mcu-smoke-mcu-standalone --results test-results
   -- tests/mcu --system-output test-results/standalone --mcu-state mcu-standalone -v
 ```
 
-The workflows use `fo-test:nightly`, which supplies the SSH client/sshpass used by
+The workflows use the shared fo-lab `fo-test:runtime` image, which supplies the SSH client/sshpass used by
 the shared controller. CI adds `--no-html` and runs the final Allure action with
 `if: always()` in the same hardware job. Native outcomes and sanitized diagnostics
 are preserved when checks fail. Raw readiness credentials are not uploaded.

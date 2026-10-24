@@ -547,7 +547,7 @@ class Suite:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--candidate-dir', required=True)
-    parser.add_argument('--tools-dir', default='/opt/nightly-tools')
+    parser.add_argument('--tools-dir', default='tools')
     parser.add_argument('--output', default='test-results')
     parser.add_argument('--started-at', type=float)
     parser.add_argument('--timeout-seconds', type=int, default=2700)

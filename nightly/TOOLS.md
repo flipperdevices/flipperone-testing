@@ -1,79 +1,62 @@
-# Tools built inside the nightly job
+# Tools prepared by the job
 
-The nightly workflow automatically rebuilds the four selftests from its selected
-kernel commit at the beginning of the same local `fone-lab` job that runs the
-qualification. The job uses `fo-test:nightly-builder-v1` and holds one real FO lease
-throughout selection, compilation, firmware download, testing and Allure
-publication. Compilation runs on the runner, before DUT workload measurements.
-The saved selection and tools stay in the job workspace; there is no fake place
-or intermediate tool artifact.
+Job environments belong to [fo-lab](https://github.com/flipperdevices/flipperone-github-runner/blob/dev/docs/job-images.md).
+`fo-test:runtime` provides Python, labgrid, the lease client, SSH and fo-lab's
+standalone offline tools. `fo-test:builder` adds a general AArch64 toolchain
+and the prepared ARM64 workload runtime with all shared libraries.
+This repository has no job Dockerfiles. Tests, Python dependencies, Allure and
+this preparation script come from the checked-out test revision.
 
-First package the reviewed fo-lab checkout as a standalone offline tool:
-
-```sh
-# Run from the fo-lab source checkout:
-python3 -m fo_lab.offline build --output /path/to/system-tests/fo-lab-tools.pyz
-```
-
-Place that archive in the system-tests Docker build context alongside the runtime
-tool bundle. To bootstrap or update the runtime on the Linux Docker host:
-
-```sh
-python3 nightly/build_tools.py --kernel-revision KERNEL_SHA \
-  --kernel-archive kernel.tar --output tools
-sudo docker build -f nightly/Dockerfile -t fo-test:nightly .
-```
-
-`kernel.tar` must be a Git archive of the selected revision. Rebuild both runtime
-and builder images when changing `fo-lab-tools.pyz`. Its SHA-256 and converter
-policy are recorded in MCU provenance. `FO_LAB_TOOLS` overrides the installed
-`/opt/fo-lab-tools.pyz` for local offline use.
-
-Provision the builder image once on the Linux runner host, after `fo-test:nightly`
-has its pinned runtime tool bundle:
-
-```sh
-sudo docker build -f nightly/Dockerfile.builder \
-  --build-arg BASE_IMAGE_ID="$(sudo docker image inspect fo-test:nightly --format '{{.Id}}')" \
-  -t fo-test:nightly-builder-v1 .
-```
-
-Inside this image the runner's unprivileged user can build without Docker or apt:
+The combined nightly uses one builder job and one real FO lease for selection,
+preparation, download, qualification and final Allure publication. Scheduling
+remains disabled. The job selects one successful coherent Linux + MCU bundle,
+then builds its selected kselftests without root, Docker, dependency downloads
+or system package installation:
 
 ```sh
 python3 nightly/build_tools.py --in-job --kernel-revision KERNEL_SHA \
-  --runtime-bundle /opt/nightly-tools --output "$RUNNER_TEMP/nightly-tools" --timeout 1500
+  --output "$RUNNER_TEMP/nightly-tools" --timeout 1500
 ```
 
-The workload runtime is checksum-verified and reused; old selftests are replaced.
-Kernel sources and exported headers are rebuilt in a temporary Linux directory.
-The source commit, archive hash, builder script, compiler and runtime provenance
-are recorded in the resulting manifest. This automatic path does not update
-stress-ng, memtester, fio, iperf3 or their libraries. The firmware is downloaded
-from the saved selection without resolving dev again, and its kernel identity
-must match the built selftests before installation.
+Preparation validates `/opt/fo-lab/toolchain.json` against the selected Debian
+snapshot, compiler and installed package-list SHA-256. It also checks the exact
+workload manifest/checksum-list hashes recorded by the image and every runtime
+file hash. Missing or incompatible image dependencies fail before source download;
+there is no fallback package download or installation.
 
-To bootstrap or update those runtime packages, use the host builder on the Linux
-VM with Docker, outside the measurement window:
+Only the selected kernel sources are fetched during this step. All four selftests
+are rebuilt in CI with that commit's UAPI headers. The ready workload runtime in
+`/opt/fo-lab/workloads` is copied from the image into the verified job bundle.
+Its stress-ng, memtester, fio, iperf3, ARM64 libraries and loader are prepared once
+when fo-lab builds the common builder image, from signed Debian snapshot packages.
+No selected kernel sources, compiled kselftests or test script is baked into the image.
+
+The complete tools bundle records the source archive, compiler, generic toolchain
+metadata, preparation script, Debian snapshot, package versions and package/file
+hashes. It is verified before atomic publication into the job's output directory.
+The selected firmware is downloaded from saved selection metadata, and its kernel
+identity must match the new selftests before installation. A preparation failure
+stops qualification and is still reported by the final Allure action.
+
+For local preparation on a Linux Docker host, provision the same shared builder
+through fo-lab, then run as an unprivileged user:
 
 ```sh
-python3 nightly/build_tools.py \
-  --kernel-revision d66a9f4f3efa5f14df5db733ef77f8abe68c371a \
-  --kernel-archive kernel.tar \
-  --output /path/to/new-tools-directory
+python3 nightly/build_tools.py --kernel-revision KERNEL_SHA \
+  --kernel-archive kernel.tar --output /path/to/new-tools-directory
 ```
 
-`kernel.tar` must be a plain `git archive --format=tar COMMIT`; its embedded
-commit ID is checked. Alternatively use `--kernel-source` with a Git repository,
-or omit both source arguments to fetch the exact commit. Working-tree files are
-never used. Extraction and compilation happen on the container's Linux filesystem.
+The host command resolves the installed builder to its immutable image ID and
+runs the checked-out script with the caller's UID, bounded CPU/memory/PID limits
+and no hardware resources. `kernel.tar` must be a plain
+`git archive --format=tar COMMIT`; its embedded commit ID is checked. Alternatively
+use `--kernel-source` with a Git repository, or omit both source arguments to
+fetch the exact commit. Working-tree files are never used.
 
-The default builder is `python:3.13-slim-trixie`, resolved to an immutable digest,
-with Debian packages from snapshot `20261001T000000Z`. The manifest records both
-identities, all package versions/hashes, the compiler, source archive hash and
-builder script hash. Pass the recorded digest as `--builder-image` and the same
-`--debian-snapshot` to replay. The Docker phase has a 30-minute timeout and is
-limited to four CPUs, 6 GiB RAM and 512 processes; it never executes a DUT test.
+`--runtime-bundle PATH` can explicitly select the same verified image workload
+runtime. Its manifest and checksum-list hashes must still match the toolchain
+metadata. The compact `--pack-prepared` / `--assemble-prepared` commands transfer
+only compiled selftests and provenance; assembly requires the identical runtime.
 
 Output layout:
 
@@ -82,34 +65,24 @@ Output layout:
 - `selftests/membarrier/membarrier_test_multi_thread`
 - `selftests/rseq/basic_test`
 - `bin/{stress-ng,memtester,fio,iperf3}`: relocatable entrypoints
-- `libexec/` and `lib/`: tool executables and their bundled AArch64 loader/libraries
-- `packages/`: original arm64/all Debian packages; maintainer scripts are not run
-- `manifest.json`, `SHA256SUMS`, `builder-packages.tsv`, `build.log`, `licenses/`
+- `libexec/` and `lib/`: tool executables and bundled AArch64 loader/libraries
+- `packages/`: original arm64/all Debian packages
+- `manifest.json`, `SHA256SUMS`, `builder-packages.tsv`, `toolchain-provenance.json`, `licenses/`
 
-The four selftests are statically linked from the selected kernel, including
-its exported UAPI headers. For `rseq/basic_test`, unmodified `basic_test.c` and
-`rseq.c` are linked together instead of using the upstream shared-library rule.
-All four are checked for AArch64 ELF and absence of dynamic linkage.
+Selftests are statically linked. For `rseq/basic_test`, unmodified `basic_test.c`
+and `rseq.c` are linked together instead of using the upstream shared-library
+rule. All four are checked for AArch64 ELF and absence of dynamic linkage.
+Workload wrappers use the staged loader/libraries rather than replacing target
+libc. The build checks ELF architecture, direct/transitive library dependencies
+and executable modes; runtime behavior is qualified on the DUT.
 
-The current `peak-smoke` profile uses the same tools: CPU verification for 120 s;
-VM verification for 45 s with two workers sharing 512 MiB, followed by a full
-16 MiB memtester pass within the same 60 s budget; one complete 128 MiB fio CRC32C
-write/read cycle capped at 60 s; and iperf3 for 60 s in each direction. A smaller
-memory allocation is deliberate coverage, not a claim to test all RAM. A partial
-memtester pass or fio verification never passes. The workflow rebuilds the
-kernel-matched selftests for each run; runtime package updates remain deliberate
-operator changes to the versioned builder image.
+The workload budgets remain CPU verification for 120 seconds, VM verification
+for 45 seconds with two workers sharing 512 MiB followed by a full 16 MiB
+memtester pass within a total 60-second budget, one complete 128 MiB fio CRC32C
+write/read cycle capped at 60 seconds, and iperf3 for 60 seconds per direction.
+Partial memtester/fio runs and mandatory kselftest SKIPs cannot pass.
 
-Copy the complete bundle to an executable filesystem on the DUT. Verify it there
-with `sha256sum -c SHA256SUMS`, and invoke runtime tools through `bin/`, preserving
-the sibling `lib/` and `libexec/` directories. The wrappers use their own loader
-and libraries; no package installation or target libc replacement is required.
-The build validates direct/transitive ELF dependencies, but does not qualify
-runtime behavior, optional `dlopen` modules, kernel support, or target permissions.
-Check required tool versions and the selected workloads during setup before the
-measurement timer; a build success is not a DUT test result. Use numeric DUT IPs
-for iperf3 so this staged runtime does not depend on target NSS configuration.
-
-Selftests report their own exit status/TAP; preserve it. In particular, a kselftest
-SKIP is not a pass for an obligatory case. The runner, not this builder, supplies
-per-process timeouts and invokes tools with the permissions each workload needs.
+The MCU converter remains owned by fo-lab. Its offline archive is included in the
+shared runtime as `/opt/fo-lab-tools.pyz`; `FO_LAB_TOOLS` can point to a separately
+packaged reviewed archive for local offline checks. Selection records the archive
+SHA-256 and conversion policy, and conversion requires the same archive.

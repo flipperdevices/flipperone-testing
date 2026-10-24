@@ -18,7 +18,7 @@ jobs:
     runs-on: [fone-lab]
     timeout-minutes: 15
     container:
-      image: fo-test:nightly
+      image: fo-test:runtime
       env:
         FO_DUTS: '1'
         FO_TAGS: real

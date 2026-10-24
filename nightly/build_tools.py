@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the nightly's AArch64 tools without accessing a DUT.
 
-Run on a Linux Docker host, or with --in-job inside the prebuilt nonroot
-fo-test:nightly-builder-v1 image, before qualification. The source is
+Run on a Linux Docker host, or with --in-job inside fo-lab's shared nonroot
+fo-test:builder image, before qualification. The source is
 an immutable Git commit, never the working tree (which may be on case-folding
 APFS). Outputs are four static selftests, staged Debian tools and their shared
 libraries, package archives, hashes, and replayable build provenance.
@@ -35,9 +35,10 @@ import uuid
 
 
 REPOSITORY = "https://github.com/flipperdevices/flipper-linux-kernel.git"
-DEFAULT_IMAGE = "python:3.13-slim-trixie"
+DEFAULT_IMAGE = "fo-test:builder"
 DEFAULT_SNAPSHOT = "20261001T000000Z"
-BUILDER_METADATA = Path("/opt/nightly-builder/toolchain.json")
+BUILDER_METADATA = Path("/opt/fo-lab/toolchain.json")
+WORKLOAD_RUNTIME = Path("/opt/fo-lab/workloads")
 MAX_SOURCE_FETCH = 2 * 1024**3
 MAX_SOURCE_ARCHIVE = 3 * 1024**3
 MAX_SOURCE_MEMBERS = 200_000
@@ -56,11 +57,6 @@ SELFTESTS = (
 TOOLS = ("stress-ng", "memtester", "fio", "iperf3")
 PREPARED_FILES = {"manifest.json", "runtime-provenance.json", "toolchain-provenance.json",
                   "builder-packages.tsv", *("selftests/" + name for name in SELFTESTS)}
-BUILD_PACKAGES = (
-    "gcc-aarch64-linux-gnu", "libc6-dev-arm64-cross", "binutils-aarch64-linux-gnu",
-    "build-essential", "make", "rsync", "bc", "flex", "bison",
-    "ca-certificates", "xz-utils", "zstd", "file", "git",
-)
 
 
 def sha256(path: Path) -> str:
@@ -196,32 +192,6 @@ def source_archive(args, staging: Path) -> tuple[Path, int]:
     return archive, epoch
 
 
-def wrapper(name: str) -> str:
-    if name not in TOOLS:
-        raise ValueError("unknown runtime tool")
-    return f'''#!/bin/sh
-set -eu
-tool_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-exec "$tool_root/lib/ld-linux-aarch64.so.1" --inhibit-cache \\
-  --library-path "$tool_root/lib" "$tool_root/libexec/{name}" "$@"
-'''
-
-
-def configure_apt(stamp: str):
-    # Only the disposable container's repositories are changed. Archive Release
-    # signatures remain mandatory; expired metadata is expected for a snapshot.
-    sources = Path("/etc/apt/sources.list.d")
-    for item in list(sources.glob("*.list")) + list(sources.glob("*.sources")):
-        item.unlink()
-    Path("/etc/apt/sources.list").write_text(
-        f"deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/{stamp}/ trixie main\n")
-    Path("/etc/apt/apt.conf.d/99-nightly").write_text(
-        'Acquire::Retries "2";\nAcquire::http::Timeout "30";\n'
-        'Acquire::https::Timeout "30";\nAPT::Install-Recommends "false";\n')
-    run(["apt-get", "update"], timeout=360)
-    run(["apt-get", "install", "-y", "--no-install-recommends", *BUILD_PACKAGES], timeout=600)
-
-
 def extract_source(archive_path: Path, source: Path):
     """Accept bounded Git archives, including only safe internal source links."""
     total, names = 0, set()
@@ -286,92 +256,6 @@ def build_selftests(output: Path, archive_path=Path("/input/kernel.tar"), work=P
     return result
 
 
-def dynamic_entries(path: Path) -> tuple[str | None, list[str]]:
-    text = run(["aarch64-linux-gnu-readelf", "--dynamic", path], capture=True).stdout
-    soname = re.findall(r"\(SONAME\).*?\[([^]]+)\]", text)
-    needed = re.findall(r"\(NEEDED\).*?\[([^]]+)\]", text)
-    return soname[0] if soname else None, needed
-
-
-def stage_runtime_tools(output: Path):
-    # Empty dpkg status gives apt a clean arm64 dependency solve, rather than
-    # treating the builder's installed amd64 libraries as runtime dependencies.
-    archives = output / "packages"
-    archives.mkdir()
-    (archives / "partial").mkdir()
-    apt = ["apt-get", "-o", "APT::Architecture=arm64", "-o", "Dir::State::status=/dev/null",
-           "-o", "Dir::Cache::archives=" + str(archives)]
-    run([*apt, "update"], timeout=360)
-    run([*apt, "install", "-y", "--download-only", "--no-install-recommends", *TOOLS], timeout=600)
-    package_info = []
-    rootfs = Path("/build/runtime-rootfs")
-    rootfs.mkdir()
-    for package in sorted(archives.glob("*.deb")):
-        info = run(["dpkg-deb", "-f", package, "Package", "Version", "Architecture"],
-                   capture=True).stdout
-        fields = dict(line.split(": ", 1) for line in info.splitlines())
-        if fields.get("Architecture") not in ("arm64", "all"):
-            raise ValueError(f"wrong package architecture: {info}")
-        package_info.append({"name": fields["Package"], "version": fields["Version"],
-                             "architecture": fields["Architecture"],
-                             "path": "packages/" + package.name, "sha256": sha256(package)})
-        run(["dpkg-deb", "--extract", package, rootfs])
-    shutil.rmtree(archives / "partial")
-    (archives / "lock").unlink(missing_ok=True)
-    for directory in ("bin", "lib", "libexec", "licenses"):
-        (output / directory).mkdir()
-    # Copy actual library files by SONAME. This avoids requiring dpkg postinst,
-    # ldconfig, absolute package symlinks or /etc/alternatives on the DUT.
-    dependencies = {}
-    for path in sorted(rootfs.rglob("*")):
-        if path.is_symlink() or not path.is_file() or ".so" not in path.name:
-            continue
-        try:
-            elf_info(path)
-        except ValueError:
-            continue
-        soname, needed = dynamic_entries(path)
-        if not soname:
-            continue
-        if Path(soname).name != soname:
-            raise ValueError("invalid library SONAME")
-        target = output / "lib" / soname
-        if target.exists() and sha256(target) != sha256(path):
-            raise ValueError(f"ambiguous shared library {soname}")
-        shutil.copy2(path, target)
-        dependencies[soname] = needed
-    loader = output / "lib/ld-linux-aarch64.so.1"
-    if not loader.is_file():
-        raise ValueError("arm64 glibc loader missing from package closure")
-    tools = []
-    versions = {p["name"]: p["version"] for p in package_info}
-    for name in TOOLS:
-        matches = [p for prefix in ("usr/bin", "usr/sbin", "bin", "sbin")
-                   if (p := rootfs / prefix / name).is_file() and not p.is_symlink()]
-        if len(matches) != 1:
-            raise ValueError(f"expected one packaged executable for {name}: {matches}")
-        binary = output / "libexec" / name
-        shutil.copy2(matches[0], binary)
-        info = elf_info(binary)
-        _, needed = dynamic_entries(binary)
-        dependencies["tool:" + name] = needed
-        entry = output / "bin" / name
-        entry.write_text(wrapper(name))
-        entry.chmod(0o755)
-        tools.append({"name": name, "version": versions[name], "path": "bin/" + name,
-                      "binary": "libexec/" + name, "sha256": sha256(binary), **info})
-    missing = {name: [lib for lib in needed if not (output / "lib" / lib).is_file()]
-               for name, needed in dependencies.items()}
-    missing = {name: libs for name, libs in missing.items() if libs}
-    if missing:
-        raise ValueError(f"incomplete shared library closure: {missing}")
-    for package in package_info:
-        copyright_file = rootfs / "usr/share/doc" / package["name"] / "copyright"
-        if copyright_file.is_file():
-            shutil.copyfile(copyright_file, output / "licenses" / (package["name"] + ".copyright"))
-    return tools, package_info
-
-
 def relative_file(name):
     if not isinstance(name, str):
         raise ValueError("unsafe tool bundle path")
@@ -399,7 +283,7 @@ def read_checksums(root: Path):
     return expected
 
 
-def verify_bundle(root: Path):
+def verify_bundle(root: Path, *, runtime_only=False):
     """Validate the complete regular-file bundle before reuse or publication."""
     root = root.resolve()
     expected = read_checksums(root)
@@ -431,7 +315,11 @@ def verify_bundle(root: Path):
     if manifest.get("schema") != 1 or manifest.get("architecture") != "aarch64":
         raise ValueError("unsupported tool bundle manifest")
     tests = manifest.get("selftests", [])
-    if (len(tests) != len(SELFTESTS)
+    if runtime_only:
+        if (manifest.get('kind') != 'fo-workload-runtime' or tests
+                or any(relative_file(name).parts[0] == 'selftests' for name in expected)):
+            raise ValueError('workload runtime must not contain kernel selftests')
+    elif (len(tests) != len(SELFTESTS)
             or {value.get("path") for value in tests} != {"selftests/" + name for name in SELFTESTS}):
         raise ValueError("tool bundle must contain exactly the four required selftests")
     for value in tests:
@@ -543,7 +431,7 @@ def assemble_prepared(source: Path, runtime: Path, output: Path):
     if (sha256(runtime / "manifest.json") != manifest["runtime_source_manifest_sha256"]
             or sha256(runtime / "SHA256SUMS") != manifest["runtime_source_checksums_sha256"]):
         raise ValueError("local runtime does not match prepared artifact provenance")
-    original, runtime_sums = verify_bundle(runtime)
+    original, runtime_sums = verify_bundle(runtime, runtime_only=True)
     runtime_names = {name for name in runtime_sums if relative_file(name).parts[0] in RUNTIME_PREFIXES}
     if (set(expected) != PREPARED_FILES | runtime_names
             or any(expected[name] != runtime_sums[name] for name in runtime_names)
@@ -564,27 +452,6 @@ def toolchain_state():
     installed = run(["dpkg-query", "-W", "-f=${Package}\t${Version}\t${Architecture}\n"],
                     capture=True).stdout
     return compiler, installed
-
-
-def install_toolchain(args):
-    """Image-build-only setup. CI's --in-job path never calls this function."""
-    if os.geteuid() != 0:
-        raise ValueError("toolchain installation is only permitted during a root image build")
-    if not re.fullmatch(r"sha256:[a-f0-9]{64}", args.base_image_id or ""):
-        raise ValueError("record the immutable base image ID with --base-image-id")
-    os.environ.update(DEBIAN_FRONTEND="noninteractive", LC_ALL="C", TZ="UTC")
-    configure_apt(args.debian_snapshot)
-    manifest, _ = verify_bundle(args.runtime_bundle)
-    compiler, installed = toolchain_state()
-    details = {"schema": 1, "builder_image": "fo-test:nightly-builder-v1",
-        "base_image_id": args.base_image_id, "debian_snapshot": args.debian_snapshot,
-        "compiler": compiler, "builder_packages_sha256": hashlib.sha256(installed.encode()).hexdigest(),
-        "runtime_manifest_sha256": sha256(args.runtime_bundle / "manifest.json"),
-        "runtime_debian_snapshot": manifest["debian_snapshot"],
-        "installer_script_sha256": sha256(Path(__file__))}
-    args.toolchain_metadata.parent.mkdir(parents=True, exist_ok=True)
-    args.toolchain_metadata.write_text(json.dumps(details, indent=2, allow_nan=False) + "\n")
-    args.toolchain_metadata.chmod(0o644)
 
 
 def finish_bundle(output, details, selftests, tools, packages, compiler, installed):
@@ -620,17 +487,20 @@ def build_in_job(args, output):
         raise InterruptedError("tool preparation received SIGTERM")
     signal.signal(signal.SIGTERM, terminated)
     try:
-        runtime = args.runtime_bundle.resolve()
-        original, checksums = verify_bundle(runtime)
+        runtime = (args.runtime_bundle or WORKLOAD_RUNTIME).resolve()
+        original, checksums = verify_bundle(runtime, runtime_only=True)
         metadata_path = args.toolchain_metadata
         if metadata_path.is_symlink() or metadata_path.stat().st_size > 1024**2:
             raise ValueError("invalid builder toolchain metadata")
         metadata = json.loads(metadata_path.read_text())
         if (metadata.get("schema") != 1 or metadata.get("debian_snapshot") != args.debian_snapshot
-                or metadata.get("runtime_manifest_sha256") != sha256(runtime / "manifest.json")
-                or metadata.get("builder_image") != "fo-test:nightly-builder-v1"
+                or metadata.get("role") != "builder" or metadata.get("target_architecture") != "aarch64"
+                or metadata.get('workload_manifest_sha256') != sha256(runtime / 'manifest.json')
+                or metadata.get('workload_checksums_sha256') != sha256(runtime / 'SHA256SUMS')
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", metadata.get("base_image_id", ""))):
-            raise ValueError("builder metadata does not match the pinned toolchain/runtime")
+            raise ValueError("builder metadata does not match the pinned AArch64 toolchain")
+        if original.get("debian_snapshot") != args.debian_snapshot:
+            raise ValueError("runtime bundle does not match the selected Debian snapshot")
         os.environ.update(LC_ALL="C", TZ="UTC")
         compiler, installed = toolchain_state()
         if (compiler != metadata.get("compiler")
@@ -656,7 +526,7 @@ def build_in_job(args, output):
             shutil.copyfile(metadata_path, prepared / "toolchain-provenance.json")
             details = {"build_mode": "unprivileged-job", "kernel_repository": REPOSITORY,
                 "kernel_revision": args.kernel_revision, "source_archive_sha256": sha256(archive),
-                "source_date_epoch": epoch, "builder_image": metadata["builder_image"],
+                "source_date_epoch": epoch, "builder_role": metadata["role"],
                 "builder_base_image_id": metadata["base_image_id"],
                 "builder_toolchain_sha256": sha256(metadata_path),
                 "builder_script_sha256": sha256(Path(__file__)),
@@ -667,7 +537,7 @@ def build_in_job(args, output):
                 "limits": {"timeout_seconds": args.timeout, "make_jobs": args.jobs,
                            "source_fetch_bytes": MAX_SOURCE_FETCH, "source_archive_bytes": MAX_SOURCE_ARCHIVE,
                            "source_members": MAX_SOURCE_MEMBERS}}
-            finish_bundle(prepared, details, selftests, original["tools"], original["packages"], compiler, installed)
+            finish_bundle(prepared, details, selftests, original['tools'], original['packages'], compiler, installed)
             verify_bundle(prepared)
             check_deadline()
             # Publication is atomic; a failed build leaves only an empty output.
@@ -678,26 +548,10 @@ def build_in_job(args, output):
         signal.signal(signal.SIGTERM, previous_handler)
 
 
-def build_inside():
-    output = Path("/out")
-    details = json.loads(Path("/input/provenance.json").read_text())
-    os.environ.update(DEBIAN_FRONTEND="noninteractive", LC_ALL="C", TZ="UTC",
-                      SOURCE_DATE_EPOCH=str(details["source_date_epoch"]))
-    configure_apt(details["debian_snapshot"])
-    selftests = build_selftests(output)
-    tools, packages = stage_runtime_tools(output)
-    compiler, installed = toolchain_state()
-    finish_bundle(output, details, selftests, tools, packages, compiler, installed)
-    uid, gid = int(os.environ["OUTPUT_UID"]), int(os.environ["OUTPUT_GID"])
-    for path in output.rglob("*"):
-        os.chown(path, uid, gid, follow_symlinks=False)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--in-job", action="store_true", help="use the preinstalled nonroot builder image; no Docker or apt")
-    mode.add_argument("--install-toolchain", action="store_true", help="root image-build setup only")
+    mode.add_argument("--in-job", action="store_true", help="use the shared nonroot builder; no Docker or package installation")
     mode.add_argument("--pack-prepared", type=Path, metavar="FULL_BUNDLE",
                       help="pack only new selftests and provenance for transfer")
     mode.add_argument("--assemble-prepared", type=Path, metavar="PREPARED_DIR",
@@ -707,12 +561,12 @@ def main(argv=None):
     source.add_argument("--kernel-source", type=Path, help="Git repository; only committed objects are read")
     source.add_argument("--kernel-archive", type=Path, help="plain git archive tar with embedded commit ID")
     parser.add_argument("--output", type=Path, help="new or empty output directory")
-    parser.add_argument("--runtime-bundle", type=Path, default=Path("/opt/nightly-tools"))
+    parser.add_argument("--runtime-bundle", type=Path,
+                        help="verified image workloads; default /opt/fo-lab/workloads inside the builder")
     parser.add_argument("--toolchain-metadata", type=Path, default=BUILDER_METADATA)
-    parser.add_argument("--base-image-id", help="immutable Docker base image ID, required when installing the toolchain")
     parser.add_argument("--jobs", type=int, default=2, help="parallel headers jobs for --in-job (1–4)")
     parser.add_argument("--builder-image", default=DEFAULT_IMAGE,
-                        help="Debian trixie image with python3; digest may be supplied for replay")
+                        help="shared fo-lab builder image, already provisioned by the lab operator")
     parser.add_argument("--debian-snapshot", type=snapshot, default=DEFAULT_SNAPSHOT)
     parser.add_argument("--timeout", type=int, default=1800,
                         help="complete in-job preparation budget, or host Docker phase budget, in seconds")
@@ -721,9 +575,8 @@ def main(argv=None):
         parser.error("--timeout must be between 60 and 7200 seconds")
     if not 1 <= args.jobs <= 4:
         parser.error("--jobs must be between 1 and 4")
-    if args.install_toolchain:
-        install_toolchain(args)
-        return
+    if args.assemble_prepared and args.runtime_bundle is None:
+        parser.error("--assemble-prepared requires --runtime-bundle")
     if args.output is None or (args.kernel_revision is None and not (args.pack_prepared or args.assemble_prepared)):
         parser.error("--kernel-revision and --output are required when building tools")
     output = args.output.resolve()
@@ -753,30 +606,31 @@ def main(argv=None):
         build_in_job(args, output)
         print(f"Tool bundle ready: {output}")
         return
-    with tempfile.TemporaryDirectory(prefix="fo-nightly-tools-") as directory:
+    if os.getuid() == 0:
+        parser.error("run the host builder as an unprivileged user")
+    with tempfile.TemporaryDirectory(prefix="fo-tools-", dir=output.parent) as directory:
         staging = Path(directory)
-        archive, epoch = source_archive(args, staging)
-        run(["docker", "pull", "--platform=linux/amd64", args.builder_image], timeout=600)
+        archive, _epoch = source_archive(args, staging)
         inspected = json.loads(run(["docker", "image", "inspect", args.builder_image], capture=True).stdout)[0]
-        digests = inspected.get("RepoDigests") or []
-        if not digests:
-            raise ValueError("builder image must have a repository digest for replay")
         if inspected.get("Architecture") != "amd64":
             raise ValueError("builder image must be linux/amd64")
-        details = {"kernel_repository": REPOSITORY, "kernel_revision": args.kernel_revision,
-                   "source_archive_sha256": sha256(archive), "source_date_epoch": epoch,
-                   "builder_image": digests[0], "builder_image_id": inspected["Id"],
-                   "builder_script_sha256": sha256(Path(__file__)),
-                   "debian_snapshot": args.debian_snapshot}
-        (staging / "provenance.json").write_text(json.dumps(details))
         shutil.copyfile(__file__, staging / "build_tools.py")
-        name = "fo-nightly-builder-" + uuid.uuid4().hex[:12]
+        result = staging / "result"
+        result.mkdir()
+        name = "fo-tools-builder-" + uuid.uuid4().hex[:12]
         command = ["docker", "run", "--rm", "--name", name, "--platform=linux/amd64",
-                   "--cpus=4", "--memory=6g", "--pids-limit=512",
+                   "--cpus=4", "--memory=6g", "--pids-limit=512", "--cap-drop=ALL",
+                   "--user", f"{os.getuid()}:{os.getgid()}",
                    "--mount", f"type=bind,source={staging},target=/input,readonly",
-                   "--mount", f"type=bind,source={output},target=/out",
-                   "--env", f"OUTPUT_UID={os.getuid()}", "--env", f"OUTPUT_GID={os.getgid()}",
-                   inspected["Id"], "python3", "-u", "/input/build_tools.py", "--inside-container"]
+                   "--mount", f"type=bind,source={result},target=/workspace"]
+        if args.runtime_bundle:
+            command += ["--mount", f"type=bind,source={args.runtime_bundle.resolve()},target=/runtime,readonly"]
+        command += [inspected["Id"], "python3", "-u", "/input/build_tools.py", "--in-job",
+                    "--kernel-revision", args.kernel_revision, "--kernel-archive", "/input/" + archive.name,
+                    "--output", "/workspace/tools", "--debian-snapshot", args.debian_snapshot,
+                    "--timeout", str(args.timeout), "--jobs", str(args.jobs)]
+        if args.runtime_bundle:
+            command += ["--runtime-bundle", "/runtime"]
         try:
             with (output / "build.log").open("w") as log:
                 print(f"Building tools; detailed output: {output / 'build.log'}", flush=True)
@@ -784,17 +638,16 @@ def main(argv=None):
         finally:
             subprocess.run(["docker", "rm", "--force", name], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=30)
-    if not (output / "manifest.json").is_file() or not (output / "SHA256SUMS").is_file():
-        raise ValueError("builder did not produce a complete tool bundle")
+        verify_bundle(result / "tools")
+        shutil.copyfile(output / "build.log", result / "tools/build.log")
+        (output / "build.log").unlink()
+        publish_prepared_output(result / "tools", output)
     print(f"Tool bundle ready: {output}\nVerify with: (cd {output} && sha256sum -c SHA256SUMS)")
 
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["--inside-container"]:
-            build_inside()
-        else:
-            main()
+        main()
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"tool build failed: {error}", file=sys.stderr)
         sys.exit(1)
