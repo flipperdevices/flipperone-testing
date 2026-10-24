@@ -182,6 +182,88 @@ Permanent infrastructure removal is administrator-only:
 [uninstall.rsc](../system_tests/wifi/routeros/uninstall.rsc) refuses an active
 lease or bridge/account ownership drift and removes only the dedicated scaffold.
 
+## Applied MikroTik changes — 2026-10-24
+
+This is the administration record for `eegoshin@10.46.20.17`. The inventory
+below was checked against the private post-qualification `/export terse`.
+Record every subsequent manual router change here, including temporary probes,
+script updates, access/key changes and removal: date, purpose, exact resources
+and properties, verification, and the resulting cleanup/restoration state.
+Keep passwords, private keys and full router exports outside the repository.
+
+### Permanent resources installed
+
+The infrastructure ownership comment is `fo-system-testing/wifi-infrastructure`,
+except that Netwatch's comment stores the current lease JSON. The user group and
+imported SSH key are identified by the dedicated account/group name.
+
+| RouterOS resource | Applied configuration |
+| --- | --- |
+| Bridge `fo-wifi-test` | `protocol-mode=none`; no physical/wired ports |
+| IPv4 address | `172.31.250.1/24`, network `172.31.250.0`, on `fo-wifi-test` |
+| IP pool `fo-wifi-test` | `172.31.250.10-172.31.250.200` |
+| DHCP server `fo-wifi-test` | Enabled on the test bridge, pool `fo-wifi-test`, `lease-time=2m` |
+| DHCP network `172.31.250.0/24` | Gateway `172.31.250.1`; `dns-server=""` (no explicit DNS server configured) |
+| IPv4 / IPv6 firewall | Five IPv4 and three IPv6 filter rules; exact rules below |
+| Group / user `fo-wifi-ci` | Group policy `ssh,read`; user enabled; final source restriction `10.46.30.241/32`; dedicated imported public key |
+| Script `fo-wifi-control` | [Checked-in source](../system_tests/wifi/routeros/control.rsc), `policy=read,write,test`, `dont-require-permissions=yes` |
+| Script `fo-wifi-gc` | [Checked-in source](../system_tests/wifi/routeros/watchdog.rsc), `policy=read,write,test`, `dont-require-permissions=no` |
+| Netwatch `fo-wifi-watchdog` | Enabled, `host=127.0.0.1`, `type=simple`, `interval=15s`, `timeout=1s`, `start-delay=1s`, `startup-delay=15s`; test script `/system script run fo-wifi-gc use-script-permissions`; idle comment `{"token":""}` |
+
+The new filter rules precede the original static rules, including existing
+established/related and fasttrack accepts. Relative order within each chain is:
+
+| Family / chain | Order | Match | Action |
+| --- | --- | --- | --- |
+| IPv4 input | 1 | `in-interface=fo-wifi-test protocol=udp src-port=68 dst-port=67` | Accept DHCP |
+| IPv4 input | 2 | `in-interface=fo-wifi-test protocol=icmp dst-address=172.31.250.1` | Accept gateway ICMP |
+| IPv4 input | 3 | `in-interface=fo-wifi-test` | Drop |
+| IPv4 forward | 1 | `out-interface=fo-wifi-test` | Drop |
+| IPv4 forward | 2 | `in-interface=fo-wifi-test` | Drop |
+| IPv6 input | 1 | `in-interface=fo-wifi-test` | Drop |
+| IPv6 forward | 1 | `out-interface=fo-wifi-test` | Drop |
+| IPv6 forward | 2 | `in-interface=fo-wifi-test` | Drop |
+
+The renderer in [provision.py](../system_tests/wifi/provision.py) contains the
+reproducible installation commands. This router was configured incrementally
+during qualification; the final installed handler/GC sources were compared
+directly with the repository files. The installer refuses an existing scaffold;
+future upgrades require an explicit reviewed delta.
+
+### Temporary actions and final disposition
+
+- Saved a private baseline before configuration. The first SSH application
+  exposed RouterOS's per-line local-variable scope; dedicated scaffold objects
+  were inspected and script sources repaired using one-command execution.
+  Both script syntax and live broker operations were then verified.
+- A Scheduler-based cleanup attempt was rejected by Device Mode. No Scheduler
+  entry was installed. Device Mode was not changed, no physical confirmation
+  was attempted, and the router was not rebooted; final `attempt-count=0`.
+- Created the Netwatch probe disabled for inspection, then enabled it after
+  approval and updated the two dedicated scripts to use Netwatch lease state.
+  Live fixes covered JSON string preservation, NUL/missing-value checks,
+  explicit return values and RouterOS menu-property/local-variable shadowing.
+  The final scripts and effective privileges are listed above.
+- Temporarily allowed CI-user SSH from developer address `10.46.30.188/32` in
+  addition to the runner. Removed that developer source before qualification
+  from the runner; the final account allows only `10.46.30.241/32`.
+- Imported the dedicated public key through `fo-wifi-ci.pub` on the router and
+  removed that upload file. Stored the private key in repository secret
+  `FO_WIFI_SSH_KEY_B64`; removed the local qualification private-key copy.
+  CI removes its temporary key in an always step.
+- Tried a direct configuration write as `fo-wifi-ci` using bridge name
+  `fo-wifi-forbidden-probe`. Permission was denied and the bridge was not created.
+- Created/updated/removed owned virtual APs to check security modes, SSID/PSK
+  rotation, band changes, hidden/enabled flags, lease contention and ownership.
+  Deliberately abandoned a 30-second lease to verify Netwatch cleanup, and
+  created 24 enabled APs simultaneously to check capacity. All temporary APs,
+  their dynamic bridge ports, test DHCP leases and lease state were cleaned.
+  Timings and hardware-run evidence are in the qualification receipt below.
+- Kept the permanent scaffold for CI. The checked-in uninstaller has not been
+  executed on this router. Final export comparison confirmed that physical
+  radios, existing SSIDs, uplink, management VLAN, routes and services retained
+  their original configuration.
+
 ## Qualification receipt — 2026-10-24
 
 Implementation is on `ssecsd/nightly-wifi`; it has not been added to the live
