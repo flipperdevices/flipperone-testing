@@ -1,0 +1,17 @@
+{
+  "name": "flipperone-native-test-report",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Native Allure reporting for Flipper One Linux and MCU tests",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "generate": "node ./generate.mjs"
+  },
+  "dependencies": {
+    "@allurereport/core": "3.20.1",
+    "allure": "3.20.1"
+  }
+}

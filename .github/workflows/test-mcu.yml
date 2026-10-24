@@ -4,39 +4,47 @@ on:
   workflow_dispatch:
     inputs:
       mcu_state:
-        description: MCU mode (mcu keeps CPU power unchanged; standalone shuts Linux down)
+        description: Prepared MCU mode; standalone stops the CPU app and Linux
         type: choice
         options: [mcu, mcu-standalone]
         default: mcu
-        required: true
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
   mcu:
     runs-on: [fone-lab]
     timeout-minutes: 15
     container:
-      image: fo-test:preparation
+      image: fo-test:runtime
       env:
-        FO_DUTS: "1"
+        FO_DUTS: '1'
         FO_TAGS: real
-        # The control UARTs are required even when only the MCU is tested.
         FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
         FO_USB: probe
         FO_SUITE: mcu
         FO_STATE: ${{ inputs.mcu_state }}
     steps:
       - uses: actions/checkout@v7
-      - name: Request the selected MCU mode
-        run: |
-          mkdir -p test-results
-          fo state dut0 "$FO_STATE" --report test-results/ready.json
-          cp test-results/ready.json ready.json
-      - name: Verify the lease, baseline and MCU CLI
-        run: pytest tests/preparation/test_contract.py tests/preparation/test_mcu.py -v -s --lg-env "$(fo labgrid-env)" --junitxml=test-results/mcu.xml
-      - name: Save readiness and test results
+      - uses: ./.github/actions/setup-tests
+      - name: Run the MCU product smoke suite
+        env:
+          MCU_STATE: ${{ inputs.mcu_state }}
+        run: python3 -m reporting.run --suite "mcu-smoke-$MCU_STATE" --results test-results --no-html -- tests/mcu -v -s --mcu-state "$MCU_STATE" --system-output test-results --fo-checkpoint smoke --junitxml=test-results/mcu.xml
+      - name: Save results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-mcu
-          # fo-lab rejects environment values containing newlines, including INPUT_PATH.
+          name: test-mcu-${{ inputs.mcu_state }}
           path: test-results/
+      - name: Finish Allure report
+        if: always()
+        uses: ./.github/actions/allure-report
+        with:
+          suite: mcu-smoke-${{ inputs.mcu_state }}
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

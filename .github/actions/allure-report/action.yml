@@ -1,0 +1,166 @@
+name: Finish and publish Allure
+description: Generate the final report inside the existing local job without another DUT lease
+inputs:
+  suite:
+    required: true
+    description: Stable suite and history scope
+  results:
+    default: test-results
+    description: Evidence directory containing native allure-results and fo-run metadata
+  source_status:
+    required: true
+    description: Job status before report generation
+  github_token:
+    required: true
+    description: Read-only Actions token for earlier history artifacts
+  aws_access_key_id:
+    required: true
+    description: S3 publisher credential, exposed only in its publication step
+  aws_secret_access_key:
+    required: true
+    description: S3 publisher credential, exposed only in its publication step
+outputs:
+  report_url:
+    description: Public HTML URL after anonymous content verification
+    value: ${{ steps.publish.outputs.report_url }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Node for report generation
+      id: node
+      if: always()
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+    - name: Install the locked report runtime
+      id: install
+      if: always() && steps.node.outcome == 'success'
+      shell: bash
+      run: |
+        npm ci --prefix nightly/allure --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+        python3 -m venv --system-site-packages "$RUNNER_TEMP/fo-report-venv"
+        "$RUNNER_TEMP/fo-report-venv/bin/pip" install --disable-pip-version-check boto3==1.40.49
+    - name: Restore earlier history for this workflow and branch
+      id: history
+      if: always()
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        REPORT_SUITE: ${{ inputs.suite }}
+      run: python3 -m reporting.history restore --suite "$REPORT_SUITE" --output "$RUNNER_TEMP/allure-history"
+    - name: Generate the final Allure report
+      id: render
+      if: always()
+      shell: bash
+      env:
+        REPORT_SUITE: ${{ inputs.suite }}
+        RESULTS: ${{ inputs.results }}
+        SOURCE_STATUS: ${{ inputs.source_status }}
+      run: |
+        mkdir -p "$RESULTS"
+        python3 - <<'PY'
+        import os
+        from pathlib import Path
+        from nightly.publish_report import object_key, public_url
+        from nightly.report_config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
+        e = os.environ
+        url = public_url(DEFAULT_BUCKET, DEFAULT_REGION, None, object_key(
+            report_prefix(e['REPORT_SUITE']), e['GITHUB_RUN_ID'], e['GITHUB_RUN_ATTEMPT']))
+        Path(e['RUNNER_TEMP'], 'allure-report-url').write_text(url)
+        PY
+        set -- --results "$RESULTS" --output "$RUNNER_TEMP/allure-report" \
+          --suite "$REPORT_SUITE" --source-status "$SOURCE_STATUS" \
+          --run-id "$GITHUB_RUN_ID" \
+          --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+          --report-url "$(cat "$RUNNER_TEMP/allure-report-url")"
+        if [ -f "$RUNNER_TEMP/allure-history/history.jsonl" ]; then
+          set -- "$@" --history "$RUNNER_TEMP/allure-history/history.jsonl"
+        fi
+        python3 -m reporting.finish "$@"
+    - name: Preserve report pipeline outcomes
+      if: always()
+      shell: bash
+      env:
+        SOURCE_STATUS: ${{ inputs.source_status }}
+        INSTALL_OUTCOME: ${{ steps.install.outcome }}
+        RENDER_OUTCOME: ${{ steps.render.outcome }}
+        HISTORY_OUTCOME: ${{ steps.history.outcome }}
+      run: |
+        python3 - <<'PY'
+        import json, os, shutil
+        from pathlib import Path
+        e = os.environ
+        output = Path(e['RUNNER_TEMP'], 'allure-report')
+        output.mkdir(parents=True, exist_ok=True)
+        (output / 'pipeline.json').write_text(json.dumps({
+            'source_status': e['SOURCE_STATUS'], 'install': e['INSTALL_OUTCOME'],
+            'render': e['RENDER_OUTCOME'], 'history': e['HISTORY_OUTCOME']}, indent=2) + '\n')
+        selection = Path(e['RUNNER_TEMP'], 'allure-history/selection.json')
+        if selection.is_file():
+            shutil.copyfile(selection, output / 'history-selection.json')
+        PY
+    - name: Bind history to this workflow and branch
+      id: seal
+      if: always() && steps.render.outcome == 'success' && steps.history.outcome == 'success'
+      shell: bash
+      run: |
+        python3 -m reporting.history seal \
+          --history "$RUNNER_TEMP/allure-report/history/history.jsonl" \
+          --context "$RUNNER_TEMP/allure-history/selection.json"
+    - name: Publish the Allure HTML
+      id: publish
+      if: always() && steps.render.outcome == 'success' && steps.install.outcome == 'success'
+      shell: bash
+      env:
+        AWS_ACCESS_KEY_ID: ${{ inputs.aws_access_key_id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.aws_secret_access_key }}
+        AWS_EC2_METADATA_DISABLED: 'true'
+        REPORT_SUITE: ${{ inputs.suite }}
+      run: |
+        status=0
+        "$RUNNER_TEMP/fo-report-venv/bin/python" nightly/publish_report.py \
+          --input "$RUNNER_TEMP/allure-report/report/index.html" \
+          --output "$RUNNER_TEMP/allure-report/publication.json" \
+          --suite "$REPORT_SUITE" || status=$?
+        cp "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/allure-report/publication-summary.md"
+        exit "$status"
+    - name: Save reports and sanitized evidence
+      id: artifact
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: allure-${{ inputs.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/allure-report/
+        retention-days: 30
+        if-no-files-found: error
+    - name: Save history for subsequent runs
+      if: always() && steps.seal.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: allure-history-${{ inputs.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/allure-report/history/
+        retention-days: 90
+        if-no-files-found: error
+    - name: Link the final report artifact
+      if: always()
+      shell: bash
+      env:
+        REPORT_SUITE: ${{ inputs.suite }}
+        SOURCE_STATUS: ${{ inputs.source_status }}
+        RENDER_OUTCOME: ${{ steps.render.outcome }}
+        PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        HISTORY_OUTCOME: ${{ steps.history.outcome }}
+        ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+      run: |
+        python3 - <<'PY'
+        import os
+        from pathlib import Path
+        e = os.environ
+        text = (f"## Allure — {e['REPORT_SUITE']}\n\n"
+                f"Tests: **{e['SOURCE_STATUS']}** · Report: **{e['RENDER_OUTCOME']}** · S3: **{e['PUBLISH_OUTCOME']}** · History: **{e['HISTORY_OUTCOME']}**\n\n")
+        if e.get('ARTIFACT_URL'):
+            text += f"[Download report and sanitized evidence]({e['ARTIFACT_URL']})\n"
+        with Path(e['GITHUB_STEP_SUMMARY']).open('a') as stream:
+            stream.write(text)
+        PY

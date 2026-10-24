@@ -1,0 +1,160 @@
+name: nightly-linux
+
+on:
+  workflow_call:
+    inputs:
+      build_number:
+        description: Optional successful update-bundle build number; empty selects latest dev
+        type: string
+        default: ''
+    secrets:
+      QA_AWS_ACCESS_KEY_ID:
+        required: true
+      QA_AWS_SECRET_ACCESS_KEY:
+        required: true
+    outputs:
+      report_url:
+        description: Verified HTML report in the BSB S3 bucket
+        value: ${{ jobs.linux-nightly.outputs.report_url }}
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: Optional successful update-bundle build number; empty selects latest dev
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: fo-linux-nightly
+  cancel-in-progress: false
+
+jobs:
+  linux-nightly:
+    runs-on: [fone-lab]
+    # Preparation, qualification and the final report share one real lease.
+    # Qualification has its own 45-minute window and a dispatch deadline.
+    timeout-minutes: 100
+    outputs:
+      report_url: ${{ steps.allure.outputs.report_url }}
+    container:
+      image: fo-test:builder
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_USB: probe,dut
+        FO_SUITE: nightly-linux
+        FO_STATE: linux
+    steps:
+      - uses: actions/checkout@v7
+      - name: Record job start for early failure reports
+        id: start
+        run: |
+          python3 - <<'PYTHON'
+          from datetime import datetime, timezone
+          from pathlib import Path
+          output = Path('test-results')
+          output.mkdir(exist_ok=True)
+          (output / 'workflow-started').write_text(datetime.now(timezone.utc).isoformat())
+          PYTHON
+      - uses: ./.github/actions/setup-tests
+        id: setup
+      - name: Select the successful dev build once, without downloading firmware
+        id: selection
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -- --with-mcu --output "$RUNNER_TEMP/nightly-selection"
+          if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
+          timeout 180 python3 nightly/resolve.py "$@"
+      - name: Build the selected kernel selftests and verified workload bundle
+        id: tools
+        timeout-minutes: 26
+        run: |
+          kernel=$(python3 -c 'import json,os,pathlib; print(json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"nightly-selection/provenance.json").read_text())["kernel"]["revision"])')
+          python3 nightly/build_tools.py --in-job --kernel-revision "$kernel" \
+            --output "$RUNNER_TEMP/nightly-tools" --timeout 1500
+      - name: Set the qualification window within the dispatch deadline
+        id: origin
+        env:
+          API_TOKEN: ${{ github.token }}
+        run: python3 nightly/workflow_start.py
+      - name: Download and verify only the previously selected firmware
+        id: download
+        run: |
+          timeout 900 python3 nightly/resolve.py \
+            --with-mcu --from-selection "$RUNNER_TEMP/nightly-selection" \
+            --download --output "$RUNNER_TEMP/nightly-candidate"
+      - name: Install and qualify Linux and MCU in one lease
+        id: qualify
+        run: |
+          python3 nightly/run.py --no-html \
+            --candidate-dir "$RUNNER_TEMP/nightly-candidate" \
+            --tools-dir "$RUNNER_TEMP/nightly-tools" \
+            --started-at "$(cat "$RUNNER_TEMP/nightly-started")" \
+            --timeout-seconds "$(cat "$RUNNER_TEMP/nightly-timeout")"
+      - name: Preserve selection metadata on early failure
+        if: always()
+        run: |
+          mkdir -p test-results
+          for name in candidate.json provenance.json; do
+            for directory in nightly-selection nightly-candidate; do
+              if [ -f "$RUNNER_TEMP/$directory/$name" ]; then
+                cp "$RUNNER_TEMP/$directory/$name" test-results/
+              fi
+            done
+          done
+      - name: Record workflow status
+        if: always()
+        env:
+          START_OUTCOME: ${{ steps.start.outcome }}
+          SETUP_OUTCOME: ${{ steps.setup.outcome }}
+          SELECTION_OUTCOME: ${{ steps.selection.outcome }}
+          TOOLS_OUTCOME: ${{ steps.tools.outcome }}
+          ORIGIN_OUTCOME: ${{ steps.origin.outcome }}
+          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          QUALIFY_OUTCOME: ${{ steps.qualify.outcome }}
+          WORKFLOW_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p test-results
+          python3 - <<'PYTHON'
+          import json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          e = os.environ
+          started = Path('test-results/workflow-started')
+          Path('test-results/workflow-status.json').write_text(json.dumps({
+              'status': e['WORKFLOW_STATUS'],
+              'run_id': e['GITHUB_RUN_ID'], 'run_attempt': e['GITHUB_RUN_ATTEMPT'],
+              'url': f"{e['GITHUB_SERVER_URL']}/{e['GITHUB_REPOSITORY']}/actions/runs/{e['GITHUB_RUN_ID']}",
+              'commit': e['GITHUB_SHA'],
+              'started_at': started.read_text() if started.is_file() else None,
+              'finished_at': datetime.now(timezone.utc).isoformat(),
+              'steps': {k: e[k.upper() + '_OUTCOME'] for k in
+                        ('start', 'setup', 'selection', 'tools', 'origin', 'download', 'qualify')},
+          }, indent=2) + '\n')
+          PYTHON
+      - name: Save results and diagnostics
+        id: artifact
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-linux-${{ github.run_id }}
+          path: test-results/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Finish Allure report
+        id: allure
+        if: always()
+        timeout-minutes: 12
+        uses: ./.github/actions/allure-report
+        with:
+          suite: nightly-linux
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

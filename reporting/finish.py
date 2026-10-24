@@ -1,0 +1,321 @@
+"""Render native pytest Allure results after success, failure or interruption."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from datetime import datetime
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlsplit
+import uuid
+
+from .sanitize import Sanitizer, parse_json, read_file, safe_attachment_path
+
+MAX_FILES = 4096
+MAX_BYTES = 96 * 1024 * 1024
+IDENTITY = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
+CONTEXT_BYTES = 64 * 1024
+OUTCOMES = {'success', 'passed', 'failure', 'failed', 'cancelled', 'skipped', 'timed_out', 'not-run'}
+
+
+def read_json(path):
+    def invalid(_):
+        raise ValueError('Non-finite JSON is not a report input')
+    return json.loads(safe_attachment_path(path).read_text(), parse_constant=invalid)
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
+
+
+def https_url(value):
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    if parsed.scheme != 'https' or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError('Report links must be HTTPS without credentials or query strings')
+    return value
+
+
+def native_directories(root):
+    """Only native result folders are inputs; source artifacts may contain logs."""
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError('Results must be a regular directory')
+    found = []
+    if root.name == 'allure-results':
+        return [root]
+    visited = 0
+    for current, dirs, _ in os.walk(root, followlinks=False):
+        visited += 1
+        if visited > 512:
+            raise ValueError('Too many result directories')
+        for name in list(dirs):
+            child = Path(current) / name
+            if child.is_symlink():
+                raise ValueError('Result directory links are not supported')
+            if name == 'allure-results':
+                found.append(child)
+                dirs.remove(name)
+            elif name in ('node_modules', '.git', 'allure-report'):
+                dirs.remove(name)
+    return sorted(found)
+
+
+def infrastructure_result(suite, reason, started, stopped, run_url):
+    identity = 'flipperone.infrastructure.' + suite
+    record = {'uuid': str(uuid.uuid4()), 'name': 'Test execution completed',
+              'fullName': identity, 'historyId': hashlib.sha256(identity.encode()).hexdigest(),
+              'testCaseId': hashlib.sha256(identity.encode()).hexdigest(),
+              'status': 'broken', 'stage': 'finished', 'start': started, 'stop': stopped,
+              'statusDetails': {'message': reason},
+              'description': 'Execution evidence is incomplete. This is an infrastructure outcome, not an extra passing test.',
+              'labels': [{'name': 'parentSuite', 'value': 'Flipper One'},
+                         {'name': 'suite', 'value': suite}, {'name': 'subSuite', 'value': 'Infrastructure'}]}
+    if run_url:
+        record['links'] = [{'name': 'Workflow run', 'url': run_url, 'type': 'link'}]
+    return record
+
+
+def failure_context(results, sanitizer):
+    """Only bounded, locally authored status metadata may explain early failures."""
+    context, errors = {}, []
+    for name in ('workflow-status.json', 'run-origin.json'):
+        path = results / name
+        if not path.exists() and not path.is_symlink():
+            continue
+        try:
+            value = parse_json(read_file(path, root=results, limit=CONTEXT_BYTES))
+            if not isinstance(value, dict):
+                raise ValueError('Status must be an object')
+            sanitizer.discover(value)
+            context[name] = sanitizer.clean_json(value)
+        except (OSError, ValueError):
+            errors.append(f'{name} could not be read as bounded safe status metadata.')
+    workflow = context.get('workflow-status.json', {})
+    outcomes = []
+    if isinstance(workflow.get('status'), str) and workflow['status'] in OUTCOMES:
+        outcomes.append('source=' + workflow['status'])
+    steps = workflow.get('steps', {})
+    if isinstance(steps, dict):
+        outcomes.extend(f'{name}={value}' for name, value in sorted(steps.items())
+                        if re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', name) and isinstance(value, str) and value in OUTCOMES)
+    upstream = workflow.get('upstream_preparation', workflow.get('preparation'))
+    if isinstance(upstream, dict):
+        upstream = upstream.get('result', upstream.get('status'))
+    if isinstance(upstream, str) and upstream in OUTCOMES:
+        outcomes.append('upstream preparation=' + upstream)
+    if outcomes:
+        errors.append('Workflow outcomes: ' + '; '.join(outcomes) + '.')
+    return context, errors
+
+
+def context_boundaries(context, now):
+    def timestamp(value):
+        try:
+            if isinstance(value, str):
+                parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                if parsed.tzinfo is None or parsed.utcoffset() is None:
+                    return None
+                value = parsed.timestamp() * 1000
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                value = value * 1000 if value < 100_000_000_000 else value
+            else:
+                return None
+            return int(value) if math.isfinite(value) and 0 < value <= now + 60_000 else None
+        except (ValueError, OverflowError, OSError):
+            return None
+    origin, workflow = context.get('run-origin.json', {}), context.get('workflow-status.json', {})
+    upstream = workflow.get('upstream_preparation', {})
+    upstream = upstream if isinstance(upstream, dict) else {}
+    starts = [timestamp(v) for v in (origin.get('created_at'), origin.get('qualification_started_at'),
+                                    workflow.get('started_at'), upstream.get('started_at'))]
+    stops = [timestamp(v) for v in (workflow.get('finished_at'), upstream.get('finished_at'))]
+    starts, stops = [v for v in starts if v is not None], [v for v in stops if v is not None]
+    started = min(starts) if starts else now
+    stopped = max(stops) if stops and max(stops) >= started else now
+    return started, max(started, stopped), bool(starts)
+
+
+def finish(results, output, *, suite, source_status='success', run_id='local',
+           run_url=None, history=None, report_url=None, source_jobs=None):
+    if not IDENTITY.fullmatch(suite):
+        raise ValueError('Invalid suite identity')
+    run_id = str(run_id)
+    if not IDENTITY.fullmatch(run_id):
+        raise ValueError('Invalid run identity')
+    run_url, report_url = https_url(run_url), https_url(report_url)
+    original_results, original_output = Path(results), Path(output)
+    if original_results.is_symlink() or original_output.is_symlink():
+        raise ValueError('Input and output roots cannot be links')
+    results, output = original_results.resolve(), original_output.resolve()
+    if output == results or output in results.parents:
+        raise ValueError('Output must not replace its input tree')
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise ValueError('Output must be absent or empty')
+    sources = native_directories(results)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix='.allure-finish-', dir=output.parent)).resolve()
+    native = temporary / 'allure-results'
+    native.mkdir()
+    sanitizer = Sanitizer.from_environment()
+    metadata, records, metrics, profiles, copied, total = [], [], [], set(), 0, 0
+    reasons = []
+    now = int(time.time() * 1000)
+    try:
+        for index, source in enumerate(sources):
+            staging = temporary / f'input-{index}'
+            staging.mkdir()
+            for path in sorted(source.iterdir()):
+                if path.is_dir() or path.is_symlink():
+                    raise ValueError('Native Allure inputs must be flat regular files')
+                path = safe_attachment_path(path)
+                copied += 1
+                total += path.stat().st_size
+                if copied > MAX_FILES or total > MAX_BYTES:
+                    raise ValueError('Native Allure input exceeds limits')
+                shutil.copyfile(path, staging / path.name)
+            sanitizer.sanitize_results(staging)
+            info = read_json(staging / 'fo-run.json') if (staging / 'fo-run.json').exists() else None
+            if info:
+                metadata.append(info)
+                profile = info.get('workload_profile', 'default')
+                if not isinstance(profile, str) or not IDENTITY.fullmatch(profile):
+                    raise ValueError('Invalid workload profile')
+                profiles.add(profile)
+            session_records = [read_json(path) for path in sorted(staging.glob('*-result.json'))]
+            emitted = info.get('result_ids') if info else None
+            observed = [row.get('uuid') for row in session_records]
+            if (not isinstance(emitted, list) or not all(isinstance(value, str) for value in emitted)
+                    or len(set(emitted)) != len(emitted)
+                    or info.get('result_count') != len(emitted)
+                    or sorted(emitted) != sorted(value for value in observed if isinstance(value, str))
+                    or len(observed) != len(emitted)):
+                reasons.append('A pytest session has missing or inconsistent native result inventory.')
+            for path in sorted(staging.iterdir()):
+                if path.name.startswith('fo-'):
+                    continue
+                if path.name.endswith('-result.json'):
+                    records.append(read_json(path))
+                if path.name.endswith('-perf.json') or path.name == 'performance.json':
+                    values = read_json(path)
+                    if not isinstance(values, list):
+                        raise ValueError('Performance samples must be a list')
+                    metrics.extend(values)
+                    # Metrics are merged into one file, avoiding name collisions.
+                    continue
+                target = native / path.name
+                if target.exists():
+                    raise ValueError('Duplicate native filename across pytest sessions')
+                shutil.copyfile(path, target)
+            shutil.rmtree(staging)
+        if not profiles:
+            profiles.add('default')
+        stamps = [value for info in metadata for value in
+                  (info.get('started_at'), info.get('finished_at'))
+                  if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)]
+        started, stopped = (int(min(stamps)), int(max(stamps))) if stamps else (now, now)
+        if not records:
+            reasons.append('No native pytest test results were collected.')
+        if len(metadata) != len(sources):
+            reasons.append('At least one pytest session did not produce its completion metadata.')
+        for info in metadata:
+            code = info.get('pytest_exit_code')
+            if code not in (0, 1):
+                reasons.append(f"Pytest session {info.get('suite', suite)} stopped with exit code {code}.")
+            elif code == 1 and not any(r.get('status') in ('failed', 'broken') for r in records):
+                reasons.append('Pytest failed without a corresponding failed/broken result.')
+        if source_status not in ('success', 'passed') and not any(r.get('status') in ('failed', 'broken') for r in records):
+            reasons.append('The source job did not succeed; inspect its preparation and execution steps.')
+        context = {}
+        timing_source = 'pytest-session' if stamps else 'report-generation-fallback'
+        if reasons:
+            context, context_reasons = failure_context(results, sanitizer)
+            reasons.extend(context_reasons)
+            if not stamps:
+                started, stopped, has_origin = context_boundaries(context, now)
+                if has_origin:
+                    timing_source = 'workflow-status-metadata'
+            record = infrastructure_result(suite, '\n'.join(reasons), started, stopped, run_url)
+            if context:
+                source = str(uuid.uuid4()) + '-attachment.json'
+                write_json(native / source, context)
+                record['attachments'] = [{'name': 'Workflow execution context', 'source': source,
+                                          'type': 'application/json'}]
+            write_json(native / (record['uuid'] + '-result.json'), record)
+            records.append(record)
+        # Native metric scopes must be declared by the producing pytest session.
+        for metric in metrics:
+            if not isinstance(metric, dict) or not any(str(metric.get('key', '')).startswith(profile + '.') for profile in profiles):
+                raise ValueError('A metric does not belong to a recorded workload profile')
+        write_json(native / 'native-metrics-perf.json', metrics)
+        audit = {'schema': 1, 'source': 'native-pytest', 'suite': suite,
+                 'profile_id': next(iter(profiles)) if len(profiles) == 1 else 'multiple',
+                 'profile_ids': sorted(profiles), 'report_name': f'Flipper One · {suite} · run {run_id}',
+                 'run': {'id': run_id, 'url': run_url, 'started_at': started, 'finished_at': stopped,
+                         'timing_source': timing_source},
+                 'source_status': source_status, 'source_jobs': source_jobs,
+                 'expected_results': len(records),
+                 'sessions': metadata, 'counts': dict(Counter(r.get('status', 'unknown') for r in records)),
+                 'infrastructure_findings': reasons, 'metrics': metrics,
+                 'test_results_source': 'Native allure-pytest results; no JUnit reconstruction or phase duplication.'}
+        audit = sanitizer.clean_json(audit)
+        write_json(native / 'export-audit.json', audit)
+        if suite == 'nightly-linux':
+            from .evidence import package
+            audit['evidence'] = package(results, native, temporary / 'evidence', sanitizer,
+                                        session_sources=sources)
+            write_json(native / 'export-audit.json', audit)
+        write_json(temporary / 'audit.json', audit)
+        history_output = temporary / 'history/history.jsonl'
+        history_output.parent.mkdir()
+        if history is not None and Path(history).exists():
+            shutil.copyfile(safe_attachment_path(Path(history), limit=16 * 1024 * 1024), history_output)
+        else:
+            history_output.write_text('')
+        generator = Path(__file__).resolve().parents[1] / 'nightly/allure/generate.mjs'
+        command = ['node', str(generator), '--results', str(native), '--output', str(temporary / 'report'),
+                   '--history', str(history_output)]
+        if report_url:
+            command.extend(['--report-url', report_url])
+        if audit.get('evidence'):
+            command.extend(['--evidence', str(temporary / 'evidence')])
+        subprocess.run(command, check=True)
+        if output.exists():
+            output.rmdir()
+        temporary.rename(output)
+        return {'html': output / 'report/index.html', 'audit': audit}
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--results', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--suite', required=True)
+    parser.add_argument('--source-status', default='success')
+    parser.add_argument('--run-id', default=os.getenv('GITHUB_RUN_ID', 'local'))
+    parser.add_argument('--run-url')
+    parser.add_argument('--history', type=Path)
+    parser.add_argument('--report-url')
+    parser.add_argument('--source-jobs', help='JSON source job outcomes, for audit only')
+    args = parser.parse_args(argv)
+    kwargs = vars(args)
+    if args.source_jobs:
+        kwargs['source_jobs'] = json.loads(args.source_jobs)
+    result = finish(**kwargs)
+    print('Allure report: ' + str(result['html']))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

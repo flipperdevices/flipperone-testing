@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Resolve a coherent nightly bundle using metadata only; optionally download it.
+
+The kernel release comes from the matching published linux-image package name,
+never from a guessed version or from executing a downloaded artifact.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+
+
+BUILDBOT = "https://linux-images.flipp.dev/api/v2"
+ARTIFACTS = "https://dl-linux-images.flipp.dev/"
+MAX_ARTIFACT_BYTES = 8 * 1024**3
+MAX_METADATA_BYTES = 16 * 1024**2
+MAX_AGE_HOURS = 48
+PIN_POLICY = {
+    "boot-menu": "dev", "btrfs-tools": "dev", "buildscripts": "dev",
+    "flipctl": "dev", "installer": "dev", "installer-initramfs": "dev",
+    "linux-bsp": "release-6.1", "linux-mainline": "flipper-devel",
+    "mcu-firmware": "dev", "recovery": "dev", "rkbin": "master",
+    "tee": "master", "tests": "dev", "tfa": "master", "u-boot": "rk3576",
+}
+SHA256 = re.compile(r"[0-9a-f]{64}")
+REVISION = re.compile(r"[0-9a-f]{40}")
+
+
+class ResolveError(ValueError):
+    """Metadata is missing, incoherent, stale, or unsuitable for the nightly."""
+
+
+def require(condition, message):
+    if not condition:
+        raise ResolveError(message)
+
+
+def one(values, description):
+    values = list(values)
+    require(len(values) == 1, f"Expected exactly one {description}; found {len(values)}")
+    return values[0]
+
+
+def request(url):
+    require(urlparse(url).scheme == "https", "Only HTTPS downloads are allowed")
+    return urlopen(Request(url, headers={"User-Agent": "flipperone-system-tests/1", "Accept": "application/json, text/plain, */*"}), timeout=60)
+
+
+class Client:
+    def __init__(self):
+        self.evidence = {}
+
+    def text(self, url):
+        for attempt in range(3):
+            try:
+                with request(url) as response:
+                    raw = response.read(MAX_METADATA_BYTES + 1)
+                break
+            except HTTPError as exc:
+                if exc.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                    raise
+            except (URLError, TimeoutError, ConnectionError):
+                if attempt == 2:
+                    raise
+            time.sleep(attempt + 1)
+        require(len(raw) <= MAX_METADATA_BYTES, f"Metadata exceeds limit: {url}")
+        self.evidence[url] = hashlib.sha256(raw).hexdigest()
+        return raw.decode("utf-8")
+
+    def json(self, url):
+        return json.loads(self.text(url))
+
+
+def properties(client, buildid):
+    raw = one(client.json(f"{BUILDBOT}/builds/{buildid}/properties")["properties"], "property set")
+    return {key: value[0] for key, value in raw.items()}
+
+
+def successful_build(client, builderid, number):
+    build = one(client.json(f"{BUILDBOT}/builders/{builderid}/builds/{number}")["builds"], "build")
+    require(build["builderid"] == builderid and build["number"] == number, "Build identity mismatch")
+    require(build.get("complete") is True and build.get("results") == 0, f"Build {builderid}/{number} is not successful")
+    return build
+
+
+def choose_build(client, number=None):
+    if number is not None:
+        build = successful_build(client, 14, number)
+        return build, properties(client, build["buildid"])
+    builds = client.json(f"{BUILDBOT}/builders/14/builds?limit=100&order=-number")["builds"]
+    for build in sorted(builds, key=lambda value: value["number"], reverse=True):
+        if build.get("complete") is True and build.get("results") == 0:
+            props = properties(client, build["buildid"])
+            if props.get("bundle_channel") == "nightly":
+                return build, props
+    raise ResolveError("No successful nightly bundle among the latest 100 builds")
+
+
+def source_map(stamps):
+    result = {}
+    for source in stamps:
+        name = source["codebase"]
+        require(name not in result, f"Duplicate source: {name}")
+        require(REVISION.fullmatch(source.get("revision", "")), f"Unpinned source: {name}")
+        result[name] = source
+    return result
+
+
+def matching_sources(stamps, expected, required):
+    sources = source_map(stamps)
+    require(set(required) <= sources.keys(), "Missing upstream source revisions")
+    for name, source in sources.items():
+        require(name in expected and source["revision"] == expected[name]["revision"], f"Source revision mismatch: {name}")
+    # Cached artifacts may have been built from another branch containing the
+    # same commit. Revisions, not that historical branch label, establish identity.
+    return sources
+
+
+def file_map(files):
+    result = {}
+    for entry in files:
+        path = entry["path"]
+        require(path not in result and not PurePosixPath(path).is_absolute() and ".." not in PurePosixPath(path).parts,
+                f"Invalid or duplicate artifact path: {path}")
+        require(type(entry.get("size")) is int and entry["size"] > 0, f"Invalid artifact size: {path}")
+        require(SHA256.fullmatch(entry.get("sha256", "")), f"Invalid artifact checksum: {path}")
+        result[path] = entry
+    return result
+
+
+def validate_policy(props, manifest):
+    require(props.get("bundle_channel") == props.get("bundle_channel_id") == "nightly", "Not a nightly channel")
+    definition = props["bundle_def"]
+    require(definition.get("schema") == 1, "Unsupported bundle definition schema")
+    pins = definition["pins"]
+    require(set(pins) == set(PIN_POLICY), "Nightly pin set changed; review the branch policy")
+    for name, branch in PIN_POLICY.items():
+        require(pins[name] == {"ref": branch}, f"Unexpected pin policy: {name}")
+    require(manifest.get("schema") == 1, "Unsupported bundle manifest schema")
+    sources = source_map(manifest["sourcestamps"])
+    expected_branches = {**PIN_POLICY, "update-bundles": "nightly"}
+    require(set(sources) == set(expected_branches), "Bundle source set does not match nightly policy")
+    for name, branch in expected_branches.items():
+        require(sources[name].get("branch") == branch, f"Unexpected source branch: {name}")
+        require(props["got_revision"].get(name) == sources[name]["revision"], f"Buildbot revision mismatch: {name}")
+    return sources
+
+
+def kernel_release(files, revision):
+    images = []
+    for entry in files:
+        match = re.fullmatch(r"linux-image-([A-Za-z0-9.+~\-]+)_[^/]+_arm64\.deb", entry["path"])
+        if match and not match.group(1).endswith("-dbg"):
+            images.append((match.group(1), entry))
+    release, package = one(images, "AArch64 kernel image package")
+    # The release is read verbatim from the Debian package name. This additional
+    # assertion catches an artifact index pointing at a different source revision.
+    suffix = re.search(r"-g([0-9a-f]{7,40})$", release)
+    require(suffix is not None and revision.startswith(suffix.group(1)), "Kernel package release does not match source revision")
+    return release, package
+
+
+def resolve(client, build_number=None, *, now=None, max_age_hours=MAX_AGE_HOURS, with_mcu=False):
+    build, props = choose_build(client, build_number)
+    require(build["builderid"] == 14, "Unexpected bundle builder")
+    now = time.time() if now is None else now
+    age = now - build["complete_at"]
+    require(-300 <= age <= max_age_hours * 3600, f"Latest selected bundle is stale ({age / 3600:.1f} hours)")
+    base = props["bundle_public_url"]
+    require(re.fullmatch(r"https://update\.flipper\.net\.flipp\.dev/bundles/nightly/[A-Za-z0-9._-]+/", base), "Unexpected bundle publication URL")
+    manifest_url = base + "manifest.json"
+    manifest = client.json(manifest_url)
+    sources = validate_policy(props, manifest)
+    bundle = manifest["bundle"]
+    require(bundle["channel"] == "nightly" and bundle["build"]["number"] == build["number"]
+            and bundle["build"]["builder"] == "update-bundle", "Bundle build identity mismatch")
+    require(bundle["version"] == props["bundle_version"], "Bundle version mismatch")
+    require(bundle["definition"]["branch"] == "nightly" and bundle["definition"]["revision"] == sources["update-bundles"]["revision"], "Bundle definition mismatch")
+    fields = props["bundle_archive_file"].strip().split("\t")
+    require(len(fields) == 4, "Malformed archive metadata")
+    filename, size, _, digest = fields
+    size = int(size)
+    require(re.fullmatch(r"[A-Za-z0-9._-]+\.tar\.zst", filename) and filename == bundle["archive"], "Archive name mismatch")
+    require(0 < size <= MAX_ARTIFACT_BYTES and SHA256.fullmatch(digest), "Invalid archive size or SHA-256")
+    checksums_url = base + "SHA256SUMS"
+    checksums = [line.split() for line in client.text(checksums_url).splitlines() if line.strip()]
+    require(one((row for row in checksums if len(row) == 2 and row[1].lstrip("*") == filename), "archive checksum")[0] == digest,
+            "Published archive checksum differs from Buildbot")
+    files = file_map(manifest["files"])
+    for item in manifest["items"]:
+        matching_sources(item["sourcestamps"], sources, [])
+    profile_item = one((item for item in manifest["items"] if item["name"] == "profile-packs"), "profile-packs item")
+    require(profile_item["builder"] == "rootfs", "Unexpected profile builder")
+    key = profile_item["artifact_key"]
+    require(re.fullmatch(r"rootfs/[A-Za-z0-9=_-]+", key), "Unexpected rootfs artifact key")
+    rootfs_url = ARTIFACTS + key + "/manifest.json"
+    rootfs = client.json(rootfs_url)
+    matching_sources(rootfs["sourcestamps"], sources, ["linux-mainline", "buildscripts", "tests", "linux-bsp", "btrfs-tools", "flipctl"])
+    require(rootfs["build"]["builder"] == "rootfs", "Unexpected rootfs manifest builder")
+    rootfs_number = rootfs["build"]["number"]
+    successful_build(client, 11, rootfs_number)
+    rootfs_files = file_map(rootfs["files"])
+    for profile, suffix in (("Minimal", "stock_pack"), ("Desktop", "stock_inc_pack")):
+        name = f"{profile}_{rootfs_number}_{suffix}.zst"
+        actual = files.get("profile-packs/" + name)
+        expected = rootfs_files.get(name)
+        require(actual is not None and expected is not None
+                and all(actual[field] == expected[field] for field in ("sha256", "size")), f"Missing or incoherent {profile} profile pack")
+    revision = sources["linux-mainline"]["revision"]
+    scripts = sources["buildscripts"]["revision"]
+    kernel_url = ARTIFACTS + f"linux-mainline/linux={revision}__scripts={scripts}/manifest.json"
+    kernel = client.json(kernel_url)
+    matching_sources(kernel["sourcestamps"], sources, ["linux-mainline", "buildscripts"])
+    require(kernel["build"]["builder"] == "linux-mainline", "Unexpected kernel manifest builder")
+    successful_build(client, 8, kernel["build"]["number"])
+    kernel_files = file_map(kernel["files"])
+    release, package = kernel_release(kernel_files.values(), revision)
+    candidate = {"schema": 1, "hardware": "flipper-one", "linux": {
+        "format": "bundle-tar-zst", "sha256": digest, "data_policy": "reset",
+        "expect": {"BUILD_ID": str(rootfs_number), "kernel": release, "profile": "Desktop"},
+    }}
+    provenance = {
+        "schema": 1, "resolved_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+        "max_age_hours": max_age_hours, "build": build, "bundle": bundle,
+        "archive": {"url": base + filename, "sha256": digest, "size_bytes": size, "filename": "bundle.tar.zst", "verified_local": False},
+        "manifest_url": manifest_url, "checksums_url": checksums_url,
+        "sourcestamps": manifest["sourcestamps"], "pins": props["bundle_def"]["pins"],
+        "rootfs": {"build_id": str(rootfs_number), "profile": "Desktop", "manifest_url": rootfs_url, "build": rootfs["build"], "sourcestamps": rootfs["sourcestamps"]},
+        "kernel": {"release": release, "revision": revision, "buildscripts_revision": scripts,
+                   "manifest_url": kernel_url, "build": kernel["build"], "package": package, "sourcestamps": kernel["sourcestamps"]},
+        "metadata_sha256": dict(client.evidence),
+    }
+    if with_mcu:
+        from nightly.mcu import resolve_metadata, validate_metadata
+        provenance['mcu'] = resolve_metadata(client, manifest, sources)
+        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'])
+        provenance['metadata_sha256'] = dict(client.evidence)
+    return candidate, provenance
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(4 * 1024**2), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download_archive(archive, output, *, open_url=request):
+    """Keep/reuse only a complete verified archive; partial downloads restart."""
+    size, digest = archive["size_bytes"], archive["sha256"]
+    require(type(size) is int and 0 < size <= MAX_ARTIFACT_BYTES and SHA256.fullmatch(digest), "Invalid archive download constraints")
+    target = Path(output) / "bundle.tar.zst"
+    require(not target.is_symlink(), "Refusing symlink bundle cache")
+    if target.is_file() and target.stat().st_size == size and file_sha256(target) == digest:
+        return target
+    temporary = None
+    try:
+        with open_url(archive["url"]) as response, tempfile.NamedTemporaryFile(dir=output, prefix=".bundle-", suffix=".part", delete=False) as stream:
+            temporary = Path(stream.name)
+            length = response.headers.get("Content-Length")
+            require(length is None or int(length) == size, "Download Content-Length mismatch")
+            actual = hashlib.sha256()
+            total = 0
+            while chunk := response.read(4 * 1024**2):
+                total += len(chunk)
+                require(total <= size, "Archive download exceeds its declared size")
+                actual.update(chunk)
+                stream.write(chunk)
+            require(total == size and actual.hexdigest() == digest, "Archive download size/SHA-256 mismatch")
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return target
+
+
+def write_json(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".resolve-", delete=False) as stream:
+        temporary = Path(stream.name)
+        json.dump(data, stream, indent=2, sort_keys=True)
+        stream.write("\n")
+    temporary.replace(path)
+
+
+def load_selection(directory, *, now=None, max_age_hours=MAX_AGE_HOURS):
+    """Consume this run's prepared selection without querying for a newer build."""
+    documents = []
+    for name in ("candidate.json", "provenance.json"):
+        path = Path(directory) / name
+        require(not path.is_symlink() and path.is_file()
+                and path.stat().st_size <= MAX_METADATA_BYTES, f"Invalid prepared {name}")
+        documents.append(json.loads(path.read_text()))
+    candidate, provenance = documents
+    require(provenance.get("schema") == 1, "Unsupported prepared selection schema")
+    build, bundle, archive = (provenance[key] for key in ("build", "bundle", "archive"))
+    require(build["builderid"] == 14 and build["complete"] is True and build["results"] == 0,
+            "Prepared build is not a successful update bundle")
+    require(type(build["number"]) is int and bundle["channel"] == "nightly"
+            and bundle["build"]["builder"] == "update-bundle"
+            and bundle["build"]["number"] == build["number"],
+            "Prepared bundle identity mismatch")
+    now = time.time() if now is None else now
+    age = now - build["complete_at"]
+    require(-300 <= age <= max_age_hours * 3600, "Prepared bundle is stale")
+    require(provenance["pins"] == {key: {"ref": value} for key, value in PIN_POLICY.items()},
+            "Prepared pin policy mismatch")
+    sources = source_map(provenance["sourcestamps"])
+    require({key: source["branch"] for key, source in sources.items()}
+            == {**PIN_POLICY, "update-bundles": "nightly"}, "Prepared source branch mismatch")
+    kernel, rootfs = provenance["kernel"], provenance["rootfs"]
+    matching_sources(kernel["sourcestamps"], sources, ["linux-mainline", "buildscripts"])
+    matching_sources(rootfs["sourcestamps"], sources,
+                     ["linux-mainline", "buildscripts", "tests", "linux-bsp", "btrfs-tools", "flipctl"])
+    require(bundle["definition"]["branch"] == "nightly"
+            and bundle["definition"]["revision"] == sources["update-bundles"]["revision"],
+            "Prepared bundle definition mismatch")
+    require(kernel["revision"] == sources["linux-mainline"]["revision"]
+            and kernel["buildscripts_revision"] == sources["buildscripts"]["revision"],
+            "Prepared kernel revision mismatch")
+    release, _ = kernel_release([kernel["package"]], kernel["revision"])
+    require(release == kernel["release"] and rootfs["profile"] == "Desktop"
+            and rootfs["build_id"] == str(rootfs["build"]["number"]),
+            "Prepared kernel/rootfs identity mismatch")
+    require(re.fullmatch(r"https://update\.flipper\.net\.flipp\.dev/bundles/nightly/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.tar\.zst",
+                         archive["url"])
+            and archive["url"].rsplit("/", 1)[1] == bundle["archive"]
+            and archive["filename"] == "bundle.tar.zst", "Invalid prepared archive URL/name")
+    require(type(archive["size_bytes"]) is int and 0 < archive["size_bytes"] <= MAX_ARTIFACT_BYTES
+            and SHA256.fullmatch(archive["sha256"]), "Invalid prepared archive size/SHA-256")
+    expected = {"schema": 1, "hardware": "flipper-one", "linux": {
+        "format": "bundle-tar-zst", "sha256": archive["sha256"], "data_policy": "reset",
+        "expect": {"BUILD_ID": rootfs["build_id"], "kernel": release, "profile": "Desktop"},
+    }}
+    if 'mcu' in provenance:
+        from nightly.mcu import candidate_spec, validate_metadata
+        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'])
+        if 'image' in provenance['mcu']:
+            expected['mcu'] = candidate_spec(provenance['mcu'])
+            provenance['mcu']['image']['verified_local'] = False
+    require(candidate == expected, "Prepared candidate does not match its provenance")
+    # A different job's download flag is never evidence of a local archive.
+    archive["verified_local"] = False
+    return candidate, provenance
+
+
+def main(argv=None):
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--build-number", type=int)
+    selection.add_argument("--from-selection", type=Path,
+                           help="Use candidate/provenance from the preparation job; never reselect latest")
+    parser.add_argument("--download", action="store_true")
+    parser.add_argument("--with-mcu", action="store_true", help="Select and install the coherent dev MCU image too")
+    parser.add_argument("--max-age-hours", type=float, default=MAX_AGE_HOURS, help="Maximum bundle age; default: 48 hours")
+    args = parser.parse_args(argv)
+    try:
+        require(0 < args.max_age_hours <= 168, "Maximum age must be between 0 and 168 hours")
+        if args.from_selection:
+            candidate, provenance = load_selection(args.from_selection, max_age_hours=args.max_age_hours)
+        else:
+            candidate, provenance = resolve(Client(), args.build_number, max_age_hours=args.max_age_hours,
+                                            with_mcu=args.with_mcu)
+        require(not args.with_mcu or 'mcu' in provenance, 'Prepared selection has no MCU firmware')
+        args.output.mkdir(parents=True, exist_ok=True)
+        write_json(args.output / "candidate.json", candidate)
+        write_json(args.output / "provenance.json", provenance)
+        if args.download:
+            download_archive(provenance["archive"], args.output)
+            provenance["archive"]["verified_local"] = True
+            if 'mcu' in provenance:
+                from nightly.mcu import download_image
+                candidate['mcu'] = download_image(provenance['mcu'], args.output, open_url=request)
+                write_json(args.output / 'candidate.json', candidate)
+            write_json(args.output / "provenance.json", provenance)
+        print(json.dumps({"candidate": str(args.output / "candidate.json"), "build_number": provenance["build"]["number"],
+                          "archive": provenance["archive"], "expect": candidate["linux"]["expect"]}, indent=2))
+        return 0
+    except (ResolveError, KeyError, TypeError, ValueError, OSError, HTTPError, URLError) as exc:
+        print(f"Nightly resolution failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
