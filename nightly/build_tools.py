@@ -154,6 +154,28 @@ def elf_info(path: Path) -> dict:
     return {"architecture": "aarch64", "static": not ({2, 3} & set(segment_types))}
 
 
+def fetch_source(repo: Path, commit: str, env: dict):
+    """Retry transient Git transport failures within one source-fetch budget."""
+    stop = time.monotonic() + 600
+    for attempt in range(3):
+        check_deadline()
+        remaining = stop - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("kernel source fetch exceeded its budget")
+        try:
+            run(["git", "-c", "http.lowSpeedLimit=1024", "-c", "http.lowSpeedTime=90",
+                 "-C", repo, "fetch", "--depth=1", REPOSITORY, commit],
+                timeout=remaining, env=env, watch=(repo, MAX_SOURCE_FETCH))
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            delay = 5 * (attempt + 1)
+            check_deadline()
+            if attempt == 2 or time.monotonic() + delay >= stop:
+                raise
+            print(f"kernel source fetch failed; retrying in {delay}s ({attempt + 2}/3)", flush=True)
+            time.sleep(delay)
+
+
 def source_archive(args, staging: Path) -> tuple[Path, int]:
     archive = staging / "kernel.tar"
     if args.kernel_archive:
@@ -168,9 +190,7 @@ def source_archive(args, staging: Path) -> tuple[Path, int]:
             env = {key: value for key, value in os.environ.items()
                    if not key.startswith("GIT_CONFIG_")}
             env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0")
-            run(["git", "-c", "http.lowSpeedLimit=1024", "-c", "http.lowSpeedTime=30",
-                 "-C", repo, "fetch", "--depth=1", REPOSITORY, args.kernel_revision],
-                timeout=600, env=env, watch=(repo, MAX_SOURCE_FETCH))
+            fetch_source(repo, args.kernel_revision, env)
         found = run(["git", "-C", repo, "rev-parse", args.kernel_revision + "^{commit}"],
                     capture=True).stdout.strip()
         if found != args.kernel_revision:

@@ -113,6 +113,43 @@ def prepared_full_fixture(root):
 
 
 class BuildToolsTests(unittest.TestCase):
+    def test_source_fetch_retries_transport_failure_for_the_same_commit(self):
+        commit = "a" * 40
+        with mock.patch.object(builder, "run", side_effect=[
+                subprocess.CalledProcessError(128, "git"), None]) as command, \
+             mock.patch.object(builder.time, "sleep"):
+            builder.fetch_source(Path("source.git"), commit, {})
+        self.assertEqual(command.call_count, 2)
+        for call in command.call_args_list:
+            self.assertEqual(call.args[0][-1], commit)
+
+    def test_source_fetch_limits_retries_and_keeps_the_original_budget(self):
+        for exhausted in (False, True):
+            clock = [0]
+            def fail(*_args, **_kwargs):
+                if exhausted:
+                    clock[0] += 590
+                raise subprocess.CalledProcessError(128, "git")
+            def sleep(seconds):
+                clock[0] += seconds
+            with self.subTest(exhausted=exhausted), \
+                 mock.patch.object(builder, "run", side_effect=fail) as command, \
+                 mock.patch.object(builder.time, "monotonic", side_effect=lambda: clock[0]), \
+                 mock.patch.object(builder.time, "sleep", side_effect=sleep):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    builder.fetch_source(Path("source.git"), "a" * 40, {})
+            self.assertEqual(command.call_count, 2 if exhausted else 3)
+            self.assertEqual(command.call_args_list[0].kwargs["timeout"], 600)
+            self.assertLess(command.call_args_list[1].kwargs["timeout"], 600)
+
+    def test_source_size_or_integrity_errors_are_not_retried(self):
+        with mock.patch.object(builder, "run", side_effect=ValueError("source byte limit")) as command, \
+             mock.patch.object(builder.time, "sleep") as sleep:
+            with self.assertRaisesRegex(ValueError, "source byte limit"):
+                builder.fetch_source(Path("source.git"), "a" * 40, {})
+        self.assertEqual(command.call_count, 1)
+        sleep.assert_not_called()
+
     def test_compact_cli_roundtrip_reconstructs_identical_full_bundle_without_compiler(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
