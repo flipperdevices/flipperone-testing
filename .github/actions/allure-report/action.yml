@@ -186,6 +186,28 @@ runs:
           --suite "$REPORT_SUITE" || status=$?
         cp "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/allure-report/publication-summary.md"
         exit "$status"
+    - name: Publish workload metrics as TestOps launch attachments
+      id: testops_metrics
+      if: always() && inputs.suite == 'nightly-linux' && steps.testops.outcome == 'success'
+      shell: bash
+      env:
+        ALLURE_TOKEN: ${{ inputs.testops_token }}
+      run: timeout 240 python3 -m reporting.testops_metrics --report "$RUNNER_TEMP/allure-report"
+    - name: Record TestOps metric publication outcome
+      if: always()
+      shell: bash
+      env:
+        TESTOPS_METRICS_OUTCOME: ${{ steps.testops_metrics.outcome }}
+      run: |
+        python3 - <<'PY'
+        import json, os
+        from pathlib import Path
+        path = Path(os.environ['RUNNER_TEMP'], 'allure-report/pipeline.json')
+        value = json.loads(path.read_text()) if path.exists() else {}
+        value['testops_metrics'] = os.environ['TESTOPS_METRICS_OUTCOME']
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value, indent=2) + '\n')
+        PY
     - name: Save reports and sanitized evidence
       id: artifact
       if: always()
@@ -211,6 +233,7 @@ runs:
         SOURCE_STATUS: ${{ inputs.source_status }}
         RENDER_OUTCOME: ${{ steps.render.outcome }}
         PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        TESTOPS_METRICS_OUTCOME: ${{ steps.testops_metrics.outcome }}
         HISTORY_OUTCOME: ${{ steps.history.outcome }}
         TESTOPS_OUTCOME: ${{ steps.testops.outcome }}
         ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
@@ -220,7 +243,7 @@ runs:
         from pathlib import Path
         e = os.environ
         text = (f"## Allure — {e['REPORT_SUITE']}\n\n"
-                f"Tests: **{e['SOURCE_STATUS']}** · Report: **{e['RENDER_OUTCOME']}** · S3: **{e['PUBLISH_OUTCOME']}** · TestOps: **{e['TESTOPS_OUTCOME']}** · History: **{e['HISTORY_OUTCOME']}**\n\n")
+                f"Tests: **{e['SOURCE_STATUS']}** · Report: **{e['RENDER_OUTCOME']}** · S3: **{e['PUBLISH_OUTCOME']}** · TestOps: **{e['TESTOPS_OUTCOME']}** · TestOps metrics: **{e['TESTOPS_METRICS_OUTCOME']}** · History: **{e['HISTORY_OUTCOME']}**\n\n")
         if e.get('ARTIFACT_URL'):
             text += f"[Download report and sanitized evidence]({e['ARTIFACT_URL']})\n"
         with Path(e['GITHUB_STEP_SUMMARY']).open('a') as stream:

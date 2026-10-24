@@ -113,6 +113,26 @@ repository and suite. GitHub's job summary links to the launch;
 rendering and S3 results. A failed upload fails publication while S3 and artifact
 steps still run. The HTML report and existing S3 history remain available.
 
+For nightly launches, the publication step also adds four files to TestOps
+**Global Attachments**: `nightly-metrics.html` (a table with units),
+`nightly-metrics.json`, `nightly-metrics.csv` and `nightly-temperature.svg`.
+Only recorded measurements are published; missing values are marked explicitly
+and observed zeros are retained. A graph is omitted when no temperature samples
+were collected. These are diagnostic attachments, not native TestOps numeric
+charts or additional test cases. The launch links to the verified Allure HTML
+for metric history and comparisons.
+
+`reporting.testops_metrics` uses the public launch-attachment API, reads every
+uploaded file back and checks its contents. Identical files are reused on retry;
+different-content overwrites are refused. The publication record is saved as
+`testops-metrics-publication.json`; `pipeline.json` records the independent
+`testops_metrics` outcome.
+
+To publish these attachments from an existing sanitized nightly artifact without
+running hardware again, dispatch `testops-metrics.yml` with the source GitHub
+run ID and attempt. This replay uploads only attachments and the HTML link to
+the original TestOps launch; it does not upload test results again.
+
 The report artifact is `allure-<suite>-<run_id>-<attempt>` with 30-day retention;
 its HTML is `report/index.html`. The immutable S3 key is
 `runner-logs/flipperone-system-tests/allure/<suite>/<run_id>/<attempt>/index.html` in
