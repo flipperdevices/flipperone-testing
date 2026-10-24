@@ -35,6 +35,18 @@ run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
 
 sys.path.insert(0, str(Path.cwd() / 'tests/unit'))
 from fake_device import inventory
+from fake_wifi import FakeBroker
+import system_tests.wifi
+from system_tests.wifi.client import WifiClient
+
+broker = FakeBroker(lambda event: (output / 'fake-calls.jsonl').open('a').write(json.dumps(event)+'\n'))
+if mode == 'wifi-cleanup-failed': broker.fail_release = True
+system_tests.wifi.SSHTransport.from_environment = lambda: broker
+def wifi_connect(self, router, *aps):
+    self.suite.event('wifi-connect')
+    if mode == 'wifi-failed': raise run.Failure('Synthetic association failure')
+    return {'status':'passed','connections':[{'bssid':ap.bssid} for ap in aps]}
+WifiClient.connect = wifi_connect
 
 class FakeSuite(run.Suite):
     def load_candidate(self):
@@ -118,7 +130,8 @@ class NativeNightly(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec('allure_pytest'), 'requires the pinned official allure-pytest adapter')
     def test_native_collection_failure_gates_and_cleanup(self):
         for mode in ('passed', 'install-failed', 'missing-device', 'console-fault', 'rebooted',
-                     'interrupted', 'maxfail', 'filtered', 'insufficient-budget', 'mcu-failed'):
+                     'interrupted', 'maxfail', 'filtered', 'insufficient-budget', 'mcu-failed',
+                     'wifi-failed', 'wifi-cleanup-failed'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory).resolve() / 'results'
                 proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, mode, str(output)],
@@ -135,8 +148,8 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if mode == 'passed' else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 93)
-                    self.assertEqual(len(native), 93)
+                    self.assertEqual(len(checks), 101)
+                    self.assertEqual(len(native), 101)
                     self.assertTrue(all(row['status'] == 'passed' for row in native))
                     self.assertTrue(all(row['fullName'].startswith('tests.nightly.test_linux.')
                                         or row['fullName'].startswith('tests.nightly.test_linux#') for row in native))
@@ -146,6 +159,9 @@ class NativeNightly(unittest.TestCase):
                     self.assertEqual(calls.count('selftests'), 4)
                     self.assertEqual(calls.count('network-forward'), 1)
                     self.assertEqual(calls.count('network-reverse'), 1)
+                    self.assertEqual(calls.count('wifi-acquire'), 8)
+                    self.assertEqual(calls.count('wifi-release'), 8)
+                    self.assertEqual(calls.count('wifi-connect'), 9)
                     self.assertEqual([row['name'] for row in summary['phases']], list(run.REQUIRED_PHASES))
                     containers = [run.read_json(path) for path in (output / 'allure-results').glob('*-container.json')]
                     self.assertIn('image/svg+xml', json.dumps(containers))
@@ -157,10 +173,13 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn({'stage': 'storage', 'args': ['--size-mib', '128', '--timeout', '60'], 'timeout': 90}, commands)
                 elif mode == 'install-failed':
                     self.assertEqual(calls, ['tools', 'install', 'collect'])
-                    self.assertEqual(sum(row['status'] == 'skipped' for row in native), 91)
+                    self.assertEqual(sum(row['status'] == 'skipped' for row in native), 99)
                 elif mode == 'mcu-failed':
                     self.assertIn('mcu-unit_tests', calls)
                     self.assertNotIn('cpu', calls)
+                elif mode in ('wifi-failed', 'wifi-cleanup-failed'):
+                    self.assertIn('wifi-release', calls)
+                    self.assertNotIn('selftests', calls)
                 elif mode == 'missing-device':
                     self.assertNotIn('cpu', calls)
                 elif mode == 'rebooted':

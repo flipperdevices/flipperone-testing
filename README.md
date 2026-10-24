@@ -5,8 +5,9 @@ Product tests for Flipper One Linux and MCU, with shared fixtures and native All
 | Suite | Path | Cases |
 | --- | --- | --- |
 | Linux smoke | `tests/linux` | 22 |
+| Wi-Fi connectivity | `tests/wifi` | 8 |
 | MCU smoke | `tests/mcu` | 6 per mode |
-| Linux + MCU integration | `tests/integration` | 93 |
+| Linux + MCU integration | `tests/integration` | 101 |
 
 Hardware preparation and restoration belong to [fo-lab](https://github.com/flipperdevices/flipperone-github-runner).
 Product suites require an existing lease. The combined nightly remains in
@@ -22,6 +23,7 @@ python3 -m pytest
 ```
 
 - [Suite boundaries and commands](docs/SUITES.md)
+- [Wi-Fi fixtures and MikroTik preparation](docs/WIFI.md)
 - [Runtime and tool preparation](nightly/TOOLS.md)
 - [Allure usage](nightly/ALLURE.md)
 - [Results and publication contract](nightly/REPORTING.md)

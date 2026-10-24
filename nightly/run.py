@@ -30,7 +30,7 @@ class Failure(RuntimeError):
 
 
 REQUIRED_PHASES = ('tools-preflight', 'install-candidate', 'mcu-runtime', 'smoke-and-tools', 'cpu-stress',
-                   'memory-integrity', 'ufs-file-integrity', 'ethernet-bidirectional',
+                   'memory-integrity', 'ufs-file-integrity', 'ethernet-bidirectional', 'wifi-connectivity',
                    'kernel-selftests', 'post-stress-health', 'planned-reboot', 'mcu-after-reboot')
 WORKLOAD_PROFILE = 'peak-smoke'
 CPU_ADMISSION_SECONDS = 15 * 60

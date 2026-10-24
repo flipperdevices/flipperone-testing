@@ -44,11 +44,11 @@ now lives in [flipperone-github-runner](https://github.com/flipperdevices/flippe
 `reporting.attach_json`, `attach_text`, and `attach(name, content, mime)`
 provide the shared sanitization boundary for selected evidence.
 
-The [nightly test module](../tests/integration/test_nightly.py) has **93 actual pytest
+The [nightly test module](../tests/integration/test_nightly.py) has **101 actual pytest
 cases**: 21 device assertions at each of three checkpoints, four independently
-reported kernel selftests, two Ethernet directions and 24 MCU, preparation, workload,
+reported kernel selftests, two Ethernet directions, eight Wi-Fi scenarios and 24 MCU, preparation, workload,
 identity and health checks. The session fixture shares one lease and one inventory
-per checkpoint. The twelve phases in `summary.json` enforce completion order and
+per checkpoint. The thirteen phases in `summary.json` enforce completion order and
 budgets; they do not inflate the native test count. A prerequisite failure blocks
 later checks with an explicit reason and fails qualification. Filtering out
 mandatory nightly cases, skipping one, or interrupting execution cannot pass.

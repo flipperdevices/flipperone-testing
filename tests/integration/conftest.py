@@ -13,7 +13,7 @@ from nightly.run import Failure, REQUIRED_PHASES, Suite, complete, write_json
 EXPECTED_COUNTS = {
     'tools-preflight': 1, 'install-candidate': 2, 'mcu-runtime': 6,
     'smoke-and-tools': 23, 'cpu-stress': 1, 'memory-integrity': 1, 'ufs-file-integrity': 1,
-    'ethernet-bidirectional': 2, 'kernel-selftests': 4,
+    'ethernet-bidirectional': 2, 'wifi-connectivity': 8, 'kernel-selftests': 4,
     'post-stress-health': 23, 'planned-reboot': 24, 'mcu-after-reboot': 5,
 }
 

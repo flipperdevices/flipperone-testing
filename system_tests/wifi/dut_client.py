@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Uploaded to a leased DUT; stdin contains credentials, stdout only safe results.
+
+Temporary NetworkManager profiles never replace the Ethernet route or DNS.
+A systemd timer restores Wi-Fi even if SSH/the test process is killed.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+
+
+def command(argv, timeout=15, *, check=True):
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                          env={**os.environ, 'LC_ALL': 'C'})
+    if check and proc.returncode:
+        # nmcli arguments/output can include a PSK. Do not propagate either.
+        raise RuntimeError(argv[0] + ' failed with exit ' + str(proc.returncode))
+    return proc.stdout.strip()
+
+
+def nm(*args, timeout=15, check=True):
+    return command(['nmcli', '--wait', str(min(25, timeout - 2)), *args], timeout, check=check)
+
+
+def cleanup(state_path):
+    state_path = Path(state_path)
+    if not state_path.exists():
+        return
+    state = json.loads(state_path.read_text())
+    errors = []
+    known = set(nm('-g', 'UUID', 'connection', 'show').splitlines())
+    for profile in state['profiles']:
+        try:
+            # Delete by our random UUID, never by a human connection name.
+            if profile in known:
+                nm('connection', 'delete', 'uuid', profile)
+            # Loading may fail before NM knows the UUID. Remove our exact file too.
+            Path('/run/NetworkManager/system-connections/fo-wifi-' + profile + '.nmconnection').unlink(missing_ok=True)
+        except Exception:
+            errors.append('temporary profile removal failed')
+    try:
+        if state['previous'] and state['previous'] != '--':
+            nm('connection', 'up', 'uuid', state['previous'], 'ifname', state['interface'], timeout=25)
+        else:
+            nm('device', 'disconnect', state['interface'], check=False)
+            if nm('-g', 'GENERAL.CON-UUID', 'device', 'show', state['interface']) not in ('', '--'):
+                raise RuntimeError('Wi-Fi remained connected after restoration')
+        if state['radio'] == 'disabled':
+            nm('radio', 'wifi', 'off')
+    except Exception:
+        errors.append('original Wi-Fi state restoration failed')
+    if errors:
+        raise RuntimeError('; '.join(errors))
+    state_path.unlink()
+
+
+def profile_text(ap, interface, profile):
+    # SSID as a byte array avoids keyfile syntax injection (including newlines).
+    ssid = ';'.join(str(byte) for byte in ap['ssid'].encode('utf-8')) + ';'
+    text = (f'[connection]\nid=fo-wifi-{profile}\nuuid={profile}\ntype=wifi\n'
+            f'interface-name={interface}\nautoconnect=false\n'
+            f'[wifi]\nmode=infrastructure\nssid={ssid}\nbssid={ap["bssid"]}\n'
+            f'band={"a" if ap["band"] == "5ghz" else "bg"}\nhidden={str(ap["hidden"]).lower()}\n'
+            '[ipv4]\nmethod=auto\nnever-default=true\nignore-auto-dns=true\n'
+            '[ipv6]\nmethod=disabled\n')
+    if ap['security'] != 'open':
+        mode = {'wpa2': 'wpa-psk', 'wpa3': 'sae', 'wpa2-wpa3': 'wpa-psk', 'owe': 'owe'}[ap['security']]
+        text += f'[wifi-security]\nkey-mgmt={mode}\n'
+        if ap['security'] != 'owe':
+            # GLib keyfile escaping; quote characters have no special meaning.
+            psk = ap['passphrase'].replace('\\', '\\\\').replace(' ', '\\s')
+            text += 'psk=' + psk + '\n'
+        if ap['security'] in ('wpa3', 'owe'):
+            text += 'pmf=3\n'
+        elif ap['security'] == 'wpa2':
+            text += 'proto=rsn;\n'
+    return text
+
+
+def run(request):
+    if os.geteuid() != 0:
+        raise RuntimeError('Wi-Fi check requires sudo')
+    devices = [line.split(':', 1)[0] for line in nm('-t', '-f', 'DEVICE,TYPE', 'device').splitlines()
+               if line.endswith(':wifi')]
+    if len(devices) != 1 or not re.fullmatch(r'[a-zA-Z0-9_-]+', devices[0]):
+        raise RuntimeError('Expected exactly one managed Wi-Fi interface')
+    interface = devices[0]
+    if nm('-g', 'GENERAL.NM-MANAGED', 'device', 'show', interface) != 'yes':
+        raise RuntimeError('Wi-Fi interface is not managed by NetworkManager')
+    gateway = str(ipaddress.ip_address(request['gateway']))
+    subnet = ipaddress.ip_network(request['subnet'])
+    aps = request['aps']
+    if not 1 <= len(aps) <= 8:
+        raise RuntimeError('Invalid Wi-Fi scenario length')
+    for ap in aps:
+        if not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', ap['bssid']):
+            raise RuntimeError('Invalid AP BSSID')
+    token = uuid.uuid4().hex
+    root = Path('/run/fo-wifi-' + token)
+    root.mkdir(mode=0o700)
+    state_path, watchdog = root / 'state.json', root / 'cleanup.py'
+    profiles = [str(uuid.uuid4()) for _ in aps]
+    state = {'interface': interface, 'radio': nm('radio', 'wifi'),
+             'previous': nm('-g', 'GENERAL.CON-UUID', 'device', 'show', interface),
+             'profiles': profiles}
+    state_path.write_text(json.dumps(state))
+    watchdog.write_bytes(Path(__file__).read_bytes())
+    unit = 'fo-wifi-cleanup-' + token
+    timer_armed = False
+    before_routes = command(['ip', '-j', '-4', 'route', 'show', 'default'])
+    results = []
+    try:
+        # Timer is armed before enabling Wi-Fi or loading credentials.
+        command(['systemd-run', '--quiet', '--unit=' + unit, '--on-active=300s',
+                 '--timer-property=AccuracySec=1s', sys.executable, str(watchdog),
+                 '--cleanup', str(state_path)])
+        timer_armed = True
+        nm('radio', 'wifi', 'on')
+        for ap, profile in zip(aps, profiles):
+            path = Path('/run/NetworkManager/system-connections/fo-wifi-' + profile + '.nmconnection')
+            # A systemd cleanup also deletes these profiles if the test disappears.
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                stream.write(profile_text(ap, interface, profile))
+            started = time.monotonic()
+            nm('connection', 'load', str(path))
+            nm('connection', 'up', 'uuid', profile, 'ifname', interface, timeout=30)
+            active = nm('-g', 'GENERAL.CON-UUID', 'device', 'show', interface)
+            if active != profile:
+                raise RuntimeError('Unexpected active Wi-Fi connection')
+            rows = nm('-t', '--escape', 'no', '-f', 'IN-USE,BSSID,CHAN',
+                      'device', 'wifi', 'list', 'ifname', interface, '--rescan', 'no').splitlines()
+            row = next((value for value in rows if value.startswith('*:')), '')
+            if row[2:19].lower() != ap['bssid'].lower():
+                raise RuntimeError('Associated to an unexpected BSSID')
+            channel = int(row[20:])
+            if (ap['band'] == '5ghz') != (channel > 14):
+                raise RuntimeError('Associated on an unexpected Wi-Fi band')
+            addresses = json.loads(command(['ip', '-j', '-4', 'address', 'show', 'dev', interface]))
+            assigned = [value['local'] for device in addresses for value in device.get('addr_info', [])
+                        if ipaddress.ip_address(value['local']) in subnet]
+            if not assigned:
+                raise RuntimeError('No DHCP address in the isolated Wi-Fi subnet')
+            # Binding the interface prevents a false pass through Ethernet.
+            command(['ping', '-I', interface, '-c', '3', '-W', '2', gateway], timeout=12)
+            if json.loads(command(['ip', '-j', '-4', 'route', 'show', 'default'])) != json.loads(before_routes):
+                raise RuntimeError('Wi-Fi changed the default route')
+            results.append({'ssid': ap['ssid'], 'security': ap['security'], 'band': ap['band'],
+                            'bssid': ap['bssid'], 'interface': interface, 'address': assigned[0],
+                            'channel': channel, 'seconds': round(time.monotonic() - started, 3),
+                            'gateway_ping': 'passed'})
+        return {'status': 'passed', 'connections': results}
+    finally:
+        # Stop the timer only after successful cleanup. If restoration fails it
+        # remains armed and gets an independent retry after this SSH exits.
+        cleanup(state_path)
+        if timer_armed:
+            command(['systemctl', 'stop', unit + '.timer'], check=False)
+        shutil.rmtree(root)
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--cleanup':
+        cleanup(sys.argv[2])
+        shutil.rmtree(Path(sys.argv[2]).parent, ignore_errors=True)
+        return 0
+    try:
+        result = run(json.load(sys.stdin))
+    except Exception as error:
+        # Only our fixed exceptions escape command(); do not dump traceback/args.
+        result = {'status': 'failed', 'error': type(error).__name__ + ': ' + str(error)}
+    print(json.dumps(result))
+    return 0 if result['status'] == 'passed' else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

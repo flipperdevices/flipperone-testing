@@ -30,7 +30,7 @@ for both components. fo-lab verifies cached fallback images before writes,
 performs SWD readback verification and checks runtime identities. Its cleanup
 restores the original MCU, NVM snapshot and Linux after the lease is released.
 
-The 93-case collection contains the existing Linux checks plus 11 new MCU cases:
+The collection retains these 11 MCU cases alongside Linux and Wi-Fi checks:
 
 | Check | Before Linux workloads | After planned Linux reboot |
 | --- | --- | --- |

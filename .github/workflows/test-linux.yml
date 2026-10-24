@@ -10,7 +10,7 @@ on:
       suite:
         description: Linux suite; nightly prepares pinned tools, qualifies Linux, then publishes Allure
         type: choice
-        options: [smoke, nightly, framework-check]
+        options: [smoke, wifi, nightly, framework-check]
         default: smoke
       build_number:
         description: Nightly only; selects once before tool preparation, empty uses latest successful dev
@@ -56,12 +56,56 @@ jobs:
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
+  wifi:
+    if: inputs.suite == 'wifi'
+    runs-on: [fone-lab]
+    timeout-minutes: 20
+    container:
+      image: fo-test:runtime
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,probe-cli
+        FO_USB: dut
+        FO_SUITE: linux
+        FO_STATE: linux
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
+      - uses: ./.github/actions/setup-wifi
+        with:
+          key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+      - name: Run the shared Wi-Fi connectivity scenarios
+        run: python3 -m reporting.run --suite wifi-connectivity --results test-results --no-html -- tests/wifi -v --system-output test-results
+      - name: Remove the Wi-Fi controller private key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fo-wifi/id_ed25519"
+      - name: Save Wi-Fi results and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-wifi-${{ github.run_id }}
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        timeout-minutes: 10
+        uses: ./.github/actions/allure-report
+        with:
+          suite: wifi-connectivity
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          testops_token: ${{ secrets.ALLURE_TOKEN }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+
   nightly:
     if: inputs.suite == 'nightly'
     uses: ./.github/workflows/nightly-linux.yml
     with:
       build_number: ${{ inputs.build_number }}
     secrets:
+      FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
       QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

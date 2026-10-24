@@ -1,0 +1,158 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+import tempfile
+from unittest import mock
+
+from fake_wifi import FakeBroker
+from system_tests.wifi import MikroTik, RouterError, SSHTransport
+from system_tests.wifi import dut_client
+from system_tests.wifi.mikrotik import ros_string
+from system_tests.wifi.provision import render, ssh_command
+
+
+class WifiControllerTests(unittest.TestCase):
+    def test_arbitrary_ssids_and_updates_are_owned_and_cleaned_after_failure(self):
+        broker, secrets = FakeBroker(), []
+        with self.assertRaisesRegex(AssertionError, 'test failed'):
+            with MikroTik(broker, register_secret=secrets.append) as router:
+                ap = router.create('"$;\\\nТест', passphrase='first password')
+                router.update(ap, ssid='new', hidden=True, enabled=False, passphrase='second password')
+                self.assertNotIn('second password', repr(ap))
+                self.assertEqual(router.status()['aps'], [ap.name])
+                raise AssertionError('test failed')
+        self.assertEqual(secrets, ['first password', 'second password'])
+        self.assertIsNone(broker.owner)
+        self.assertEqual(broker.aps, {})
+        self.assertEqual([q['operation'] for q in broker.calls],
+                         ['acquire', 'create', 'update', 'status', 'release'])
+
+    def test_lost_acquire_or_create_response_does_not_leak_resources(self):
+        for operation in ('acquire', 'create'):
+            with self.subTest(operation=operation):
+                broker = FakeBroker()
+                broker.lose_response = operation
+                with self.assertRaises(RouterError):
+                    with MikroTik(broker) as router:
+                        router.create('test', security='open')
+                self.assertIsNone(broker.owner)
+                self.assertFalse(broker.aps)
+
+    def test_second_fixture_cannot_steal_or_release_live_lease(self):
+        broker = FakeBroker()
+        with MikroTik(broker) as first:
+            ap = first.create('owned', security='open')
+            with self.assertRaises(RouterError):
+                with MikroTik(broker):
+                    self.fail('A second lease was accepted')
+            self.assertEqual(broker.owner, first.token)
+            self.assertIn(ap.name, broker.aps)
+
+    def test_rejects_foreign_aps_and_router_properties_before_transport(self):
+        broker = FakeBroker()
+        with MikroTik(broker) as router:
+            ap = router.create('owned', security='open')
+            before = len(broker.calls)
+            for changes in ({'master_interface': 'ether1'}, {'ssid': 'я' * 17}, {'hidden': 'yes'}):
+                with self.assertRaises(ValueError):
+                    router.update(ap, **changes)
+            with self.assertRaises(ValueError):
+                router.remove(replace(ap))
+            self.assertEqual(len(broker.calls), before)
+
+    def test_cleanup_failure_is_visible_and_can_be_retried_after_deadline(self):
+        broker = FakeBroker()
+        router = MikroTik(broker).__enter__()
+        broker.fail_release = True
+        with self.assertRaisesRegex(RouterError, 'cleanup failure'):
+            router.close()
+        self.assertTrue(router.acquired)
+        broker.fail_release = False
+        router.close()
+        self.assertFalse(router.acquired)
+
+    def test_every_byte_is_escaped_before_routeros_parsing(self):
+        value = '"$;\\\nТест'
+        encoded = ros_string(value)
+        self.assertNotIn('$', encoded)
+        self.assertNotIn(';', encoded)
+        self.assertNotIn('\n', encoded)
+        decoded = bytes(int(v, 16) for v in encoded[1:-1].split('\\')[1:]).decode()
+        self.assertEqual(decoded, value)
+
+    def test_ssh_requires_pinned_host_and_matching_envelope_not_exit_zero(self):
+        transport = SSHTransport('192.0.2.1', 'ci', '/tmp/key', '/tmp/known_hosts')
+        q = {'request': 'abc', 'passphrase': 'never reveal me'}
+        for output in (b'script error: bad argument', b'FO_WIFI {"request":"foreign","ok":true}'):
+            with mock.patch('subprocess.run', return_value=SimpleNamespace(returncode=0, stdout=output)) as run:
+                with self.assertRaises(RouterError) as error:
+                    transport(q)
+                self.assertNotIn('never reveal me', str(error.exception))
+                argv = run.call_args.args[0]
+                self.assertIn('StrictHostKeyChecking=yes', argv)
+                self.assertNotIn('never reveal me', argv[-1])
+        output = b'FO_WIFI {"request":"abc","ok":true,"result":{}}'
+        with mock.patch('subprocess.run', return_value=SimpleNamespace(returncode=0, stdout=output)):
+            self.assertTrue(transport(q)['ok'])
+
+    def test_missing_infrastructure_fails_instead_of_skipping_mandatory_check(self):
+        with mock.patch.dict('os.environ', {}, clear=True), self.assertRaises(RouterError):
+            SSHTransport.from_environment()
+
+    def test_provision_is_render_only_and_limits_sources_to_individual_hosts(self):
+        key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakePublicKey test'
+        with self.assertRaises(ValueError):
+            render(key, ['0.0.0.0/0'])
+        setup = render(key, ['10.46.30.241/32'])
+        self.assertIn('policy=ssh,read', setup)
+        self.assertIn('address=10.46.30.241/32', setup)
+        self.assertNotIn('/system reset', setup)
+        self.assertNotIn('/interface wifi set wifi', setup)
+        command = ssh_command(setup)
+        self.assertNotIn('\n', command)
+        self.assertLess(len(command.encode()), 65536)
+        self.assertIn('/tool netwatch add name=fo-wifi-watchdog host=127.0.0.1', command)
+        self.assertNotIn('/system device-mode update', command)
+
+    def test_dut_profile_escapes_ssid_and_preserves_control_route(self):
+        ap = {'ssid': 'a\n[wifi-security]', 'passphrase': 'a b\\c"d ef', 'security': 'wpa3',
+              'band': '5ghz', 'hidden': True, 'bssid': '02:00:00:00:00:01'}
+        text = dut_client.profile_text(ap, 'wlan0', 'uuid')
+        self.assertEqual(text.count('[wifi-security]'), 1)
+        self.assertIn('never-default=true', text)
+        self.assertIn('ignore-auto-dns=true', text)
+        self.assertIn('method=disabled', text)
+        self.assertIn('psk=a\\sb\\\\c"d\\sef', text)
+        self.assertIn('key-mgmt=sae', text)
+        self.assertIn('pmf=3', text)
+
+    def test_dut_cleanup_removes_only_owned_uuids_and_restores_previous_connection(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed), tempfile.TemporaryDirectory() as directory:
+                state = Path(directory) / 'state.json'
+                state.write_text(json.dumps({'profiles': ['test-uuid'], 'previous': 'user-uuid',
+                                             'interface': 'wlan0', 'radio': 'disabled'}))
+                def nm(*args, **kwargs):
+                    if args == ('-g', 'UUID', 'connection', 'show'):
+                        return 'test-uuid\nuser-uuid\nunrelated-uuid'
+                    if args == ('connection', 'delete', 'uuid', 'test-uuid') and failed:
+                        raise RuntimeError('deletion failed')
+                    return ''
+                with mock.patch.object(dut_client, 'nm', side_effect=nm) as called:
+                    if failed:
+                        with self.assertRaisesRegex(RuntimeError, 'profile removal failed'):
+                            dut_client.cleanup(state)
+                        self.assertTrue(state.exists(), 'watchdog must retain state for its retry')
+                    else:
+                        dut_client.cleanup(state)
+                        self.assertFalse(state.exists())
+                    called.assert_any_call('connection', 'up', 'uuid', 'user-uuid', 'ifname', 'wlan0', timeout=25)
+                    called.assert_any_call('radio', 'wifi', 'off')
+                    deletions = [call.args[-1] for call in called.call_args_list if call.args[:2] == ('connection', 'delete')]
+                    self.assertEqual(deletions, ['test-uuid'])
+
+
+if __name__ == '__main__':
+    unittest.main()

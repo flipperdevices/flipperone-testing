@@ -41,3 +41,17 @@ def devices(request, suite):
     if checkpoint not in suite._device_inventories:
         suite._device_inventories[checkpoint] = suite.device_inventory(checkpoint)
     return suite._device_inventories[checkpoint]
+
+
+@pytest.fixture
+def wifi_aps(reporting):
+    """Exclusive temporary AP controller; router TTL survives a killed job."""
+    from .wifi import MikroTik, SSHTransport
+    with MikroTik(SSHTransport.from_environment(), register_secret=reporting.register_secret) as router:
+        yield router
+
+
+@pytest.fixture
+def wifi_client(suite):
+    from .wifi.client import WifiClient
+    return WifiClient(suite)

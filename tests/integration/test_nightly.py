@@ -10,6 +10,7 @@ from nightly.run import CPU_ADMISSION_SECONDS, Failure
 
 from system_tests.checks.linux import LinuxDevices as DeviceChecks
 from system_tests.checks.mcu import McuRuntimeChecks
+from system_tests.checks.wifi import WifiConnectivityChecks
 
 
 @pytest.mark.nightly_phase('tools-preflight')
@@ -85,6 +86,11 @@ def test_ufs_file_write_and_crc32c_read(suite):
 @pytest.mark.parametrize('direction', ['forward', 'reverse'])
 def test_ethernet_transfer(suite, direction):
     suite.network_test(direction)
+
+
+@pytest.mark.nightly_phase('wifi-connectivity')
+class TestWifiConnectivity(WifiConnectivityChecks):
+    """Open/WPA2/WPA3, switching and reconfiguration share one safe AP fixture."""
 
 
 @pytest.mark.nightly_phase('kernel-selftests')
