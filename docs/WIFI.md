@@ -62,7 +62,7 @@ The permanent scaffold is separate from per-test state:
 | `fo-wifi-gc`, Netwatch `fo-wifi-watchdog` | Localhost probe runs cleanup every 15 seconds; bounded TTL and reboot detection, no Scheduler requirement |
 | `fo-wifi-<owner>-<nonce>` APs | One fixture; exact owner comment plus virtual-interface and parent checks |
 | DUT NetworkManager profiles | One scenario, root-only files under `/run`, UUID-owned, autoconnect off, no default route/DNS changes |
-| DUT cleanup timer | Armed before mutation; independent cleanup after 300 seconds if SSH/job disappears |
+| DUT cleanup timer | Armed before mutation; independent cleanup after 300 seconds if SSH/job disappears; restores connection, radio and device autoconnect flag |
 
 CI has no direct configuration-write privilege. RouterOS cannot scope its normal
 `write` permission to selected interfaces, so the trusted handler is the write
@@ -97,6 +97,8 @@ Read-only inspection on 2026-10-24 identified `10.46.20.17` as hAP ax³
 interfaces including the two physical master configurations, leaving at most
 30 additional virtual APs before other existing virtual interfaces consume slots.
 24 test APs fit only if distributed within each radio's available slots.
+Live qualification created and released **24 enabled test APs simultaneously**,
+12 on each radio. This checks allocation/cleanup, not concurrent-client capacity.
 Multiple APs on one radio share its channel; they are not independent radios.
 See MikroTik's [radio/interface definitions](https://help.mikrotik.com/docs/spaces/ROS/pages/224559120/WiFi).
 The broker reads actual radio capacity before creating/moving an AP.
@@ -186,7 +188,7 @@ Implementation is on `ssecsd/nightly-wifi`; it has not been added to the live
 default-branch nightly yet. Hardware preparation and the Netwatch alternative
 were explicitly approved in the task after automatic approval review.
 
-- Full offline suite: **252 passed, 147 subtests passed**. Changed workflows pass
+- Full offline suite: **255 passed, 147 subtests passed**. Changed workflows pass
   `actionlint`; integration collection has 101 cases. Native-controller checks
   include failed association and failed AP cleanup blocking later phases.
 - Read-only router inspection confirmed the hardware/radio capacity above.
@@ -199,9 +201,9 @@ were explicitly approved in the task after automatic approval review.
   developer source was removed. `FO_WIFI_SSH_KEY_B64` was stored in the repository.
 - The restricted key and pinned router host key were then verified from an
   ephemeral **`fo-test:runtime` container on `fone-test-runner`**, through Docker
-  bridge/NAT with the final runner-only source restriction. SSH succeeded and
-  the handler returned the expected nonce-matched refusal while the watchdog
-  is unavailable. The temporary private-key file/container were removed on exit.
+  bridge/NAT with the final runner-only source restriction. SSH and the
+  nonce-matched handler responses succeeded. The temporary private-key
+  file/container were removed on exit.
 - Comparing logical `/export terse` commands before/after, excluding only the
   test scaffold and export headers, confirmed the original configuration is
   unchanged. Private backup: `/private/tmp/fo-wifi-20261024/router-before.rsc`;
@@ -221,11 +223,41 @@ were explicitly approved in the task after automatic approval review.
 - A client deliberately exited without release after creating a 30-second AP
   lease. Read-only polling observed the AP present through 36.6 seconds and gone
   at 41.8 seconds; Netwatch also cleared the owner without controller cleanup.
-  The focused eight-case DUT connectivity run is the remaining qualification.
+- Final focused hardware qualification
+  [40129244127](https://github.com/flipperdevices/fo-system-testing/actions/runs/40129244127)
+  passed **all 8 cases / 11 associations**, covering both bands, open/WPA2/WPA3,
+  switching A → B → A and reconnecting after SSID/password rotation and hiding.
+  Each association verified the BSSID, band, test DHCP address, Wi-Fi-bound
+  gateway ping and unchanged Ethernet default route. All nine helper invocations
+  also reported successful restoration of the original connection, radio and
+  device autoconnect flag. An independent read through the same CI lease found
+  no active Wi-Fi connection, test profiles, keyfiles, cleanup state or timers;
+  the original enabled radio and `autoconnect=yes` were restored.
+- Live qualification caught a too-short activation budget, USB Wi-Fi
+  re-enumeration during teardown, and intermittent hidden-SSID activation after
+  reconfiguration. The helper now allows NetworkManager's normal activation
+  budget, waits for teardown to settle, explicitly scans for the requested SSID
+  and reports safe failure categories/device state. It still fails unsuccessful
+  associations or gateway traffic; activation failures are not retried.
+- A separate live capacity check created 24 enabled APs (12 per radio), observed
+  all 24 through the restricted controller, then released them. Read-only
+  inspection confirmed zero test APs, an empty lease and no test bridge ports.
+  Another private export comparison found no changes to the original router
+  configuration. Device Mode remains `home,scheduler=no,attempt-count=0`.
+- Final router inspection after hardware qualification found zero test APs,
+  bridge ports and DHCP leases, an empty owner, an enabled Netwatch and the
+  runner-only read-only CI account. Installed scripts match the checked-in
+  sources. A further private export comparison confirmed zero changes outside
+  the test scaffold.
 - DUT read-only preflight found NetworkManager 1.52.1, systemd 257, one managed
   Wi-Fi interface, radio enabled and no active Wi-Fi connection. Existing SSH
   management uses Ethernet. Stand readiness was available at inspection time.
 
-The eight DUT scenarios run through the focused workflow in a real fo-lab lease.
-Confirm both router cleanup and DUT/lab restoration afterward. A normal
-`/system reboot` cannot approve device-mode changes and is not part of this setup.
+The eight DUT scenarios ran through the focused workflow in a real fo-lab lease.
+Router and DUT cleanup and the lab's baseline restoration are verified. At
+20:29:16 UTC `fone01` returned to **FREE**, with no jobs or queued leases.
+Its final probe/UART/SSH/USB/baseline checks all passed: Linux build 1178 Desktop,
+kernel `7.3.0-rc2-g28eede17bed1`, MCU `93d73772`, target 2, clean commit.
+
+A normal `/system reboot` cannot approve device-mode changes and is not part of
+this setup.
