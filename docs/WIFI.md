@@ -351,3 +351,15 @@ kernel `7.3.0-rc2-g28eede17bed1`, MCU `93d73772`, target 2, clean commit.
 
 A normal `/system reboot` cannot approve device-mode changes and is not part of
 this setup.
+
+### Component/report refactor check — 2026-10-24
+
+The `ssecsd/test-steps` refactor changes the test-side component API and Allure
+steps. It made no administrative changes to MikroTik: no scripts, accounts,
+firewall rules, Device Mode or Netwatch settings were modified. Hardware run
+[40138663342, attempt 2](https://github.com/flipperdevices/fo-system-testing/actions/runs/40138663342/attempts/2)
+stopped at MCU power validation before any Wi-Fi case acquired an AP lease.
+Read-only inspection afterwards confirmed **zero test APs, bridge ports and
+DHCP leases, with an empty owner token**. This run does not requalify Wi-Fi with
+the new component API; see [COMPONENTS.md](COMPONENTS.md#qualification-record--2026-10-24)
+for the failure, native report/history checks and outstanding hardware coverage.
