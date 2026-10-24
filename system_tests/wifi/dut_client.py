@@ -222,7 +222,7 @@ def run(request):
             results.append({'ssid': ap['ssid'], 'security': ap['security'], 'band': ap['band'],
                             'bssid': ap['bssid'], 'interface': interface, 'address': assigned[0],
                             'channel': channel, 'seconds': round(time.monotonic() - started, 3),
-                            'gateway_ping': 'passed'})
+                            'gateway_ping': 'passed', 'default_route_unchanged': True})
         # This value reaches stdout only after the finally block restores state.
         return {'status': 'passed', 'connections': results,
                 'restoration': {'connection_uuid': state['previous'],

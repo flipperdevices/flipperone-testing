@@ -259,3 +259,38 @@ def test_must_not_run():
     metadata = json.loads((directory / 'fo-run.json').read_text())
     assert metadata['pytest_exit_code'] == 2
     assert metadata['counts'] == {'passed': 1, 'failed': 0, 'skipped': 0, 'errors': 1}
+
+
+def test_component_and_test_decorators_emit_nested_safe_native_steps(tmp_path):
+    proc, directory, records = run_pytest(tmp_path, '''
+from types import SimpleNamespace
+import pytest
+from reporting.steps import step
+from system_tests.component import Component
+
+class Device(Component):
+    @step('Read component state')
+    def read(self, passphrase):
+        self.reporting.register_secret(passphrase)
+        self.attach('Selected state', {'state': 'ready'})
+        return 'ready'
+
+@pytest.mark.parametrize('expected', ['ready', 'wrong'])
+@step('Verify the expected component state')
+def test_component(reporting, expected):
+    device = Device(SimpleNamespace(reporting=reporting))
+    assert device.read('fresh-private-passphrase') == expected
+''')
+    assert proc.returncode == 1
+    assert {row['status'] for row in records} == {'passed', 'failed'}
+    for row in records:
+        parent = row['steps'][0]
+        assert parent['name'] == 'Verify the expected component state'
+        assert parent['status'] == row['status']
+        child = parent['steps'][0]
+        assert child['name'] == 'Read component state'
+        assert child['status'] == 'passed'
+        assert child['attachments'][0]['name'] == 'Selected state'
+        assert 'fresh-private-passphrase' not in json.dumps(row)
+        assert not child.get('parameters'), 'Arguments must not be captured automatically'
+    assert all('fresh-private-passphrase' not in p.read_text() for p in directory.iterdir())

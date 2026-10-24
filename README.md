@@ -23,6 +23,7 @@ python3 -m pytest
 ```
 
 - [Suite boundaries and commands](docs/SUITES.md)
+- [Product components and report steps](docs/COMPONENTS.md)
 - [Wi-Fi fixtures and MikroTik preparation](docs/WIFI.md)
 - [Runtime and tool preparation](nightly/TOOLS.md)
 - [Allure usage](nightly/ALLURE.md)

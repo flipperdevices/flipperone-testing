@@ -1,6 +1,6 @@
 # Wi-Fi test access points
 
-`wifi_aps` is a function-scoped, exclusive MikroTik controller. `wifi_client`
+`wifi_aps` is a function-scoped, exclusive MikroTik controller. `dut.wifi`
 uses the prepared DUT's existing Ethernet SSH lease to connect through
 NetworkManager. Neither fixture selects firmware or obtains a second DUT lease.
 
@@ -24,16 +24,23 @@ python3 -m reporting.run --suite wifi-connectivity --results test-results \
 ## Fixture API
 
 ```python
-def test_network_change(wifi_aps, wifi_client):
+def test_network_change(wifi_aps, dut):
     ap = wifi_aps.create('My test SSID', band='2ghz', security='wpa2',
                          passphrase='temporary test password')
-    wifi_client.connect(wifi_aps, ap)
+    connection = dut.wifi.connect(ap)
+    assert connection.bssid == ap.bssid
     wifi_aps.update(ap, ssid='Another SSID', band='5ghz', hidden=True,
                     passphrase='another temporary password')
-    wifi_client.connect(wifi_aps, ap)
+    connection = dut.wifi.connect(ap)
+    assert connection.ssid == 'Another SSID'
     wifi_aps.update(ap, enabled=False)
     wifi_aps.remove(ap)
 ```
+
+`dut.wifi.connect(ap)` returns a `WifiConnection`; `dut.wifi.switch(a, b, a)`
+returns the observations for that sequence. AP ownership identifies the existing
+controller and lease. Operations, comparisons and fixture cleanup emit semantic
+Allure steps through the [shared component API](COMPONENTS.md).
 
 The controller accepts 1–32 UTF-8 SSID bytes, open/WPA2/WPA3/mixed WPA2+WPA3/OWE
 security, printable 8–63 character PSKs, hidden/enabled flags and the two radio

@@ -37,18 +37,32 @@ sys.path.insert(0, str(Path.cwd() / 'tests/unit'))
 from fake_device import inventory
 from fake_wifi import FakeBroker
 import system_tests.wifi
-from system_tests.wifi.client import WifiClient
+from system_tests.wifi.client import WifiClient, WifiConnection
+from system_tests.components.linux import LinuxIdentity
 
 broker = FakeBroker(lambda event: (output / 'fake-calls.jsonl').open('a').write(json.dumps(event)+'\n'))
 if mode == 'wifi-cleanup-failed': broker.fail_release = True
 system_tests.wifi.SSHTransport.from_environment = lambda: broker
-def wifi_connect(self, router, *aps):
-    self.suite.event('wifi-connect')
+def wifi_connect(self, *aps):
+    self.context.event('wifi-connect')
     if mode == 'wifi-failed': raise run.Failure('Synthetic association failure')
-    return {'status':'passed','connections':[{'bssid':ap.bssid} for ap in aps]}
-WifiClient.connect = wifi_connect
+    return tuple(WifiConnection(ap.ssid, ap.security, ap.band, ap.bssid, 'wlan0', '172.31.250.10', 36 if ap.band == '5ghz' else 1, 0.01, 'passed', True) for ap in aps)
+WifiClient._scenario = wifi_connect
 
 class FakeSuite(run.Suite):
+    def __init__(self, args):
+        super().__init__(args)
+        self.commands.run = self.command
+        self.dut.lab.install_candidate = self.install_candidate
+        self.dut.linux.identity = lambda label: self.identity(self.expected, label)
+        self.dut.linux.reboot = self.reboot
+        self.dut.mcu.identity = self.check_mcu_identity
+        self.dut.mcu._check = self.mcu_check
+        self.dut.hardware.snapshot = self.device_inventory
+        self.dut.workloads.validate_bundle = self.validate_tools
+        self.dut.workloads.install = self.upload_tools
+        self.dut.workloads._stage = self.remote_stage
+        self.dut.ethernet.transfer = self.network_test
     def load_candidate(self):
         super().load_candidate()
         self.reporting.attach_json('Synthetic execution context', {
@@ -67,7 +81,7 @@ class FakeSuite(run.Suite):
             'steps':[{'name':'flash-mcu','result':{'verified':True,'sha256':'e'*64}}]}})
     def identity(self, expected, label):
         self.event(label)
-        return {'boot_id':'unexpected' if mode == 'rebooted' and label == 'after-stress' else 'before'}
+        return LinuxIdentity('fake', 'fake', 'fake', 'aarch64', 'unexpected' if mode == 'rebooted' and label == 'after-stress' else 'before')
     def check_mcu_identity(self, **kwargs): self.event('mcu')
     def mcu_check(self, command, parser, *args, **kwargs):
         self.event('mcu-'+command)
@@ -93,11 +107,11 @@ class FakeSuite(run.Suite):
         self.event(name)
         with (self.output / 'fake-commands.jsonl').open('a') as stream:
             stream.write(json.dumps({'stage': name, 'args': args, 'timeout': kwargs.get('timeout')})+'\n')
-        with self.command_record(['fake-dut', name, *args], 'Synthetic '+name, kwargs.get('timeout',60)):
+        with self.commands.record(['fake-dut', name, *args], 'Synthetic '+name, kwargs.get('timeout',60)):
             if mode == 'interrupted' and name == 'cpu': raise KeyboardInterrupt()
         return SimpleNamespace(stdout=b'{}')
     def network_test(self, direction=None): self.event('network-'+str(direction))
-    def reboot(self, *args): self.event('reboot'); return {'boot_id':'after'}
+    def reboot(self, *args): self.event('reboot'); return LinuxIdentity('fake', 'fake', 'fake', 'aarch64', 'after')
     def command(self, argv, label, **kwargs): self.event(label); return SimpleNamespace(returncode=0,stdout=b'{}')
     def collect(self):
         self.event('collect')
@@ -166,7 +180,10 @@ class NativeNightly(unittest.TestCase):
                     containers = [run.read_json(path) for path in (output / 'allure-results').glob('*-container.json')]
                     self.assertIn('image/svg+xml', json.dumps(containers))
                     cpu = next(row for row in native if row['name'] == 'test_cpu_stress_verification')
-                    self.assertFalse(cpu.get('steps'), 'A single workload command must not become a redundant step')
+                    self.assertTrue(cpu.get('steps'))
+                    self.assertTrue(all(row.get('steps') for row in native), 'Every product case must expose semantic steps')
+                    self.assertEqual(cpu['steps'][0]['name'], 'Verify CPU computation under stress')
+                    self.assertEqual(cpu['steps'][0]['steps'][0]['name'], 'Run the CPU computation workload')
                     commands = [json.loads(row) for row in (output / 'fake-commands.jsonl').read_text().splitlines()]
                     self.assertIn({'stage': 'cpu', 'args': ['--seconds', '120'], 'timeout': 160}, commands)
                     self.assertIn({'stage': 'memory', 'args': ['--memory', '16M', '--iterations', '1', '--timeout', '60'], 'timeout': 90}, commands)

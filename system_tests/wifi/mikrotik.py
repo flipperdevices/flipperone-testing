@@ -12,6 +12,10 @@ from pathlib import Path
 import re
 import subprocess
 import uuid
+from types import SimpleNamespace
+
+from reporting.steps import step
+from system_tests.component import Component
 
 
 class RouterError(RuntimeError):
@@ -100,14 +104,15 @@ def validate_settings(ssid, band, security, passphrase, hidden, enabled):
         raise ValueError('hidden and enabled must be booleans')
 
 
-class MikroTik:
+class MikroTik(Component):
     """One exclusive, expiring router lease; mutations affect only its virtual APs.
 
     Channels/country/physical radio state are intentionally not exposed: all
     virtual APs share the channel of their physical radio. No snapshot restore
     can overwrite an administrator's concurrent changes to the rest of the router.
     """
-    def __init__(self, transport, *, ttl=300, register_secret=None):
+    def __init__(self, transport, *, ttl=300, register_secret=None, reporting=None):
+        super().__init__(SimpleNamespace(reporting=reporting))
         if type(ttl) is not int or not 30 <= ttl <= 900:
             raise ValueError('Wi-Fi lease TTL must be between 30 and 900 seconds')
         self.transport, self.ttl = transport, ttl
@@ -125,6 +130,7 @@ class MikroTik:
             raise RouterError('Wi-Fi broker rejected ' + operation + ': ' + str(response.get('error', 'invalid response')))
         return response.get('result', {})
 
+    @step('Acquire an exclusive temporary Wi-Fi AP lease')
     def __enter__(self):
         try:
             self.info = self._call('acquire', ttl=self.ttl)
@@ -146,6 +152,7 @@ class MikroTik:
         if not self.acquired:
             raise RouterError('Use MikroTik inside its fixture or context manager')
 
+    @step('Create a temporary Wi-Fi access point')
     def create(self, ssid, *, band='2ghz', security='wpa2', passphrase='', hidden=False, enabled=True):
         self._require_lease()
         validate_settings(ssid, band, security, passphrase, hidden, enabled)
@@ -157,13 +164,21 @@ class MikroTik:
         ap = AccessPoint(**{key: result[key] for key in ('name', 'bssid')}, ssid=ssid,
                          band=band, security=security, passphrase=passphrase, hidden=hidden, enabled=enabled)
         self.aps[ap.name] = ap
+        ap._controller = self
+        self.attach('Created access point', self._public_settings(ap))
         return ap
+
+    @staticmethod
+    def _public_settings(ap):
+        return {name: getattr(ap, name) for name in
+                ('name', 'ssid', 'bssid', 'band', 'security', 'hidden', 'enabled')}
 
     def _owned(self, ap):
         self._require_lease()
         if not isinstance(ap, AccessPoint) or self.aps.get(ap.name) is not ap:
             raise ValueError('Access point does not belong to this fixture')
 
+    @step('Reconfigure an owned Wi-Fi access point')
     def update(self, ap, **changes):
         self._owned(ap)
         allowed = {'ssid', 'band', 'security', 'passphrase', 'hidden', 'enabled'}
@@ -177,21 +192,26 @@ class MikroTik:
         for key, value in settings.items():
             setattr(ap, key, value)
         ap.bssid = result['bssid']
+        self.attach('Updated access point', self._public_settings(ap))
         return ap
 
+    @step('Remove an owned Wi-Fi access point')
     def remove(self, ap):
         self._owned(ap)
         self._call('remove', name=ap.name)
         del self.aps[ap.name]
 
+    @step('Read the temporary Wi-Fi AP lease state')
     def status(self):
         self._require_lease()
         return self._call('status')
 
+    @step('Renew the bounded Wi-Fi AP lease')
     def renew(self):
         self._require_lease()
         return self._call('renew', ttl=self.ttl)
 
+    @step('Restore the router by releasing owned test access points')
     def close(self):
         if self.acquired:
             # No suite deadline here: restoration gets its own bounded SSH call.

@@ -37,6 +37,10 @@ lease = {'duts': [{'name': 'dut0', 'network': {'address': '192.0.2.10',
 Path(os.environ['FO_LEASE']).write_text(json.dumps(lease))
 
 class FakePrepared(PreparedDut):
+    def __init__(self, args):
+        super().__init__(args)
+        self.commands.run = self.command
+        self.dut._shell.run = self.ssh
     def command(self, argv, label, **kwargs):
         with (output / 'calls.txt').open('a') as trace: trace.write(json.dumps(argv) + '\n')
         assert argv[:2] in (['fo','state'], ['fo','uart']), 'No upload, flash or host command is permitted'
@@ -89,6 +93,8 @@ def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode
         assert len((output / 'inventories.txt').read_text().splitlines()) == 1
         assert sum(row['fullName'].startswith('tests.preparation.test_linux_devices#') for row in records) == 21
     assert not any(row['status'] == 'skipped' for row in records)
+    if status == 'passed':
+        assert all(row.get('steps') for row in records)
     assert 'synthetic-smoke-password' not in (output / 'ready.json').read_text()
     assert all('synthetic-smoke-password' not in path.read_text() for path in native.iterdir())
     calls = [json.loads(line) for line in (output / 'calls.txt').read_text().splitlines()]
@@ -101,11 +107,12 @@ def test_preparation_failure_discards_partial_ready_evidence(tmp_path, monkeypat
     lease = tmp_path / 'lease.json'; lease.write_text('{"duts":[]}')
     monkeypatch.setenv('FO_LEASE', str(lease))
     dut = PreparedDut(SimpleNamespace(output=tmp_path/'results', started_at=None, timeout_seconds=30))
-    dut.reporting = SimpleNamespace(register_secret=lambda value: None)
+    from reporting.pytest_plugin import Reporting
+    dut.reporting = Reporting(Sanitizer(), enabled=False)
     def fail(*a, **k):
         (dut.output / 'ready.json').write_text('{"password":"partial')
         raise Failure('preparation failed')
-    monkeypatch.setattr(dut, 'command', fail)
+    monkeypatch.setattr(dut.commands, 'run', fail)
     with pytest.raises(Failure, match='preparation failed'):
         dut.prepare('linux', 'linux')
     assert not (dut.output / 'ready.json').exists()

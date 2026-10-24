@@ -22,12 +22,14 @@ restoration remain separate outcomes. The combined nightly runs daily at 03:00 U
 - `system_tests/fixtures.py`: preparation for explicit smoke components and an
   inventory cache keyed by controller and checkpoint, also used by integration.
 - `system_tests/prepared.py`: a state-only adapter using the existing bounded
-  command, SSH, diagnostics and Allure support in `nightly.run.Suite`.
+  runtime context and the shared `dut` components.
+- `system_tests/dut.py`, `components/`, `transport.py`: the common component and
+  transport APIs for every product suite; see [COMPONENTS.md](COMPONENTS.md).
 - `tests/integration/conftest.py`: integration's ordered phase controller,
   deadline, failure propagation, unconditional evidence collection and exact
   mandatory case counts. Selecting a subset cannot pass qualification.
 - `system_tests/wifi/`: temporary AP controller, router watchdog and DUT Wi-Fi
-  client, exposed by `wifi_aps` / `wifi_client`; see [WIFI.md](WIFI.md).
+  client, exposed by `wifi_aps` / `dut.wifi`; see [WIFI.md](WIFI.md).
 
 Smoke suites consume `fo state` readiness and then check the reported runtime.
 They do not re-test the lab's resource grants, cleanup or programmers. Expected

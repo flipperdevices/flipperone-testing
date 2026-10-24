@@ -57,8 +57,8 @@ def test_uptime_catches_a_reset_even_when_new_uptime_exceeds_the_baseline():
 def test_mcu_firmware_failed_status_is_a_test_assertion(tmp_path):
     suite = Suite(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=60))
     response = SimpleNamespace(stdout=UNITS.replace('PASSED', 'FAILED').encode())
-    with patch.object(suite, 'command', return_value=response), pytest.raises(AssertionError, match='explicitly pass'):
-        suite.mcu_check('unit_tests', mcu.unit_tests)
+    with patch.object(suite.commands, 'run', return_value=response), pytest.raises(AssertionError, match='explicitly pass'):
+        suite.dut.mcu.unit_tests()
 
 
 def test_identity_requires_exact_fields_and_original_hardware_uid():

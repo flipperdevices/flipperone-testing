@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from nightly import run
+from system_tests import transport
+import tarfile
 from reporting.nightly import collect_measurements
 
 
@@ -106,11 +108,11 @@ class RunContracts(unittest.TestCase):
                     stdout.write(b'incomplete gzip stream')
                     stderr.write(b'SSH connection lost\n')
                     if failure == 'timeout':
-                        raise run.subprocess.TimeoutExpired('ssh', 100)
+                        raise transport.subprocess.TimeoutExpired('ssh', 100)
                     return SimpleNamespace(returncode=255)
                 with patch.dict(run.os.environ, environment, clear=True), \
-                        patch.object(suite, 'ssh_argv', return_value=['ssh']), \
-                        patch.object(run.subprocess, 'run', side_effect=transfer):
+                        patch.object(suite.dut._shell, '_argv', return_value=['ssh']), \
+                        patch.object(transport.subprocess, 'run', side_effect=transfer):
                     suite.collect()
                 self.assertFalse(archive.exists())
                 self.assertFalse(partial.exists())
@@ -131,7 +133,7 @@ class RunContracts(unittest.TestCase):
             partial = suite.output / 'dut-evidence.tar.gz.partial'
             archive.write_bytes(b'stale archive')
             payload = io.BytesIO()
-            with run.tarfile.open(fileobj=payload, mode='w:gz'):
+            with tarfile.open(fileobj=payload, mode='w:gz'):
                 pass
             def transfer(*args, stdout, **kwargs):
                 self.assertFalse(archive.exists())
@@ -139,8 +141,8 @@ class RunContracts(unittest.TestCase):
                 stdout.write(payload.getvalue())
                 return SimpleNamespace(returncode=0)
             with patch.dict(run.os.environ, environment, clear=True), \
-                    patch.object(suite, 'ssh_argv', return_value=['ssh']), \
-                    patch.object(run.subprocess, 'run', side_effect=transfer):
+                    patch.object(suite.dut._shell, '_argv', return_value=['ssh']), \
+                    patch.object(transport.subprocess, 'run', side_effect=transfer):
                 suite.collect()
             self.assertEqual(archive.read_bytes(), payload.getvalue())
             self.assertFalse(partial.exists())
@@ -164,7 +166,7 @@ class RunContracts(unittest.TestCase):
             suite.network = {'address': '192.0.2.10'}
             suite.results = [{'name':'smoke-and-tools','status':'failed','seconds':0,'error':'device failed'}]
             with patch.dict(run.os.environ, environment, clear=True), \
-                    patch.object(run.subprocess, 'run') as transfer:
+                    patch.object(transport.subprocess, 'run') as transfer:
                 suite.collect()
             transfer.assert_not_called()
             self.assertFalse(run.complete(suite.results))
@@ -260,10 +262,10 @@ class RunContracts(unittest.TestCase):
                               for side in ('sum_sent', 'sum_received')}}
             server = SimpleNamespace(poll=lambda: None, wait=lambda **kwargs: 0,
                                      terminate=lambda: None)
-            with patch.object(run.subprocess, 'Popen', return_value=server) as popen, \
+            with patch.object(transport.subprocess, 'Popen', return_value=server) as popen, \
                     patch.object(run.time, 'sleep'), \
-                    patch.object(suite, 'command', return_value=SimpleNamespace(stdout=json.dumps(result))) as command:
-                suite.network_test()
+                    patch.object(suite.commands, 'run', return_value=SimpleNamespace(stdout=json.dumps(result))) as command:
+                suite.dut.ethernet.transfer()
             self.assertEqual(command.call_count, 2)
             for call in command.call_args_list:
                 argv = call.args[0]

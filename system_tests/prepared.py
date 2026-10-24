@@ -26,7 +26,7 @@ class PreparedDut(Suite):
         ready = self.output / 'ready.json'
         ready.unlink(missing_ok=True)
         try:
-            self.command(['fo', 'state', 'dut0', state, '--report', str(ready)], 'initial-state', timeout=240)
+            self.dut.lab.ready(state, ready)
             response = read_json(ready)
         finally:
             if ready.exists():
@@ -63,7 +63,7 @@ class PreparedDut(Suite):
                 raise Failure('Invalid prepared SSH username')
         else:
             self.desktop_parser = mcu.standalone_desktop if state == 'mcu-standalone' else mcu.smoke_desktop
-            self.mcu_uptime_before = self.mcu_check('uptime', mcu.uptime, checkpoint='smoke-start')
+            self.mcu_uptime_before = self.dut.mcu.uptime(checkpoint='smoke-start')
             self.mcu_uptime_clock = time.monotonic()
         self.reporting.attach_json('Prepared runtime identity', versions)
 

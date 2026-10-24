@@ -37,9 +37,11 @@ def test_boot_identity_is_unchanged(reporting):
 ```
 
 This example is runnable without hardware; a real fixture supplies the observed
-identity. A simple assertion needs no step wrapper. Use `with reporting.step(...)`
-when a test has distinct operations worth inspecting, such as **reset**, **wait for
-USB re-enumeration**, and **reopen the same leased CLI**. Runner USB acceptance
+identity. Product cases use `@step(...)` from `reporting.steps` for their intent
+and shared component methods for operations. Distinct operations are nested
+through the same `reporting.step(...)` facade; their selected evidence stays
+inside the corresponding step. See [components and steps](../docs/COMPONENTS.md).
+Runner USB acceptance
 now lives in [flipperone-github-runner](https://github.com/flipperdevices/flipperone-github-runner).
 `reporting.attach_json`, `attach_text`, and `attach(name, content, mime)`
 provide the shared sanitization boundary for selected evidence.

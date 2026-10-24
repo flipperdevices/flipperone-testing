@@ -1,37 +1,40 @@
 """Linux + MCU integration qualification, ordered inside one managed lease."""
+from reporting.steps import step
 import time
 
 import pytest
 
 from nightly.dut_runner import SELFTESTS
 from nightly import mcu
-from nightly.run import check_mcu_prepare, read_json
 from nightly.run import CPU_ADMISSION_SECONDS, Failure
 
-from system_tests.checks.linux import LinuxDevices as DeviceChecks
+from system_tests.checks.linux import LinuxDevices as DeviceChecks, assert_linux_identity
 from system_tests.checks.mcu import McuRuntimeChecks
 from system_tests.checks.wifi import WifiConnectivityChecks
 
 
 @pytest.mark.nightly_phase('tools-preflight')
-def test_tool_bundle_matches_selected_kernel(suite):
-    suite.validate_tools(suite.provenance['kernel']['revision'])
+@step('Verify workload tools match the selected kernel')
+def test_tool_bundle_matches_selected_kernel(suite, reporting, dut):
+    dut.workloads.validate_bundle(suite.provenance['kernel']['revision'])
 
 
 @pytest.mark.nightly_phase('install-candidate')
-def test_candidate_installation_is_verified(suite, reporting):
-    with reporting.step('Prepare, flash, and verify the selected Linux image'):
-        suite.install_candidate()
+@step('Prepare and verify the selected firmware candidate')
+def test_candidate_installation_is_verified(reporting, dut):
+    dut.lab.install_candidate()
 
 
 @pytest.mark.nightly_phase('install-candidate')
-def test_mcu_firmware_write_is_verified(suite):
-    check_mcu_prepare(suite.candidate, read_json(suite.output / 'prepared.json'))
+@step('Verify the MCU image was written and read back')
+def test_mcu_firmware_write_is_verified(reporting, dut):
+    dut.lab.verify_mcu_installation()
 
 
 @pytest.mark.nightly_phase('mcu-runtime')
-def test_mcu_identity_survives_installation(suite):
-    suite.check_mcu_identity()
+@step('Verify the installed MCU identity')
+def test_mcu_identity_survives_installation(reporting, dut):
+    dut.mcu.identity()
 
 
 @pytest.mark.nightly_phase('mcu-runtime')
@@ -39,18 +42,22 @@ def test_mcu_identity_survives_installation(suite):
 class TestMcuBefore(McuRuntimeChecks):
     checkpoint = 'before'
 
-    def test_mcu_uptime_baseline(self, suite):
-        suite.mcu_uptime_before = suite.mcu_check('uptime', mcu.uptime)
+    @step('Record the MCU uptime baseline')
+    def test_mcu_uptime_baseline(self, suite, reporting, dut):
+        suite.mcu_uptime_before = dut.mcu.uptime()
         suite.mcu_uptime_clock = time.monotonic()
 
-    def test_mcu_embedded_unit_tests(self, suite):
+    @step('Verify the MCU embedded tests pass')
+    def test_mcu_embedded_unit_tests(self, reporting, dut):
         # The firmware exposes one aggregate command, not individually invocable tests.
-        suite.mcu_check('unit_tests', mcu.unit_tests, timeout=60)
+        dut.mcu.unit_tests()
 
 
 @pytest.mark.nightly_phase('smoke-and-tools')
-def test_candidate_identity(suite):
-    suite.before = suite.identity(suite.expected, 'before')
+@step('Verify the selected Linux runtime identity')
+def test_candidate_identity(suite, reporting, dut):
+    suite.before = dut.linux.identity('before')
+    assert_linux_identity(suite.before, suite.expected, reporting)
 
 
 @pytest.mark.nightly_phase('smoke-and-tools')
@@ -60,32 +67,37 @@ class TestBeforeDevices(DeviceChecks):
 
 
 @pytest.mark.nightly_phase('smoke-and-tools')
-def test_workload_tools_and_baseline(suite):
-    suite.upload_tools(suite.provenance['kernel']['revision'])
-    suite.remote_stage('baseline', timeout=90)
+@step('Prepare workload tools and record the baseline')
+def test_workload_tools_and_baseline(suite, reporting, dut):
+    dut.workloads.install(suite.provenance['kernel']['revision'])
+    dut.workloads.baseline()
 
 
 @pytest.mark.nightly_phase('cpu-stress')
-def test_cpu_stress_verification(suite):
+@step('Verify CPU computation under stress')
+def test_cpu_stress_verification(suite, reporting, dut):
     if suite.remaining(CPU_ADMISSION_SECONDS) < CPU_ADMISSION_SECONDS:
         raise Failure('insufficient overall budget: mandatory workloads require a 15-minute reserve')
-    suite.remote_stage('cpu', '--seconds', '120', timeout=160)
+    dut.workloads.cpu(seconds=120)
 
 
 @pytest.mark.nightly_phase('memory-integrity')
-def test_ram_stress_and_complete_integrity_pass(suite):
-    suite.remote_stage('memory', '--memory', '16M', '--iterations', '1', '--timeout', '60', timeout=90)
+@step('Verify RAM stress and a complete integrity pass')
+def test_ram_stress_and_complete_integrity_pass(reporting, dut):
+    dut.workloads.memory(memory='16M', iterations=1, seconds=60)
 
 
 @pytest.mark.nightly_phase('ufs-file-integrity')
-def test_ufs_file_write_and_crc32c_read(suite):
-    suite.remote_stage('storage', '--size-mib', '128', '--timeout', '60', timeout=90)
+@step('Verify UFS file write and CRC32C readback')
+def test_ufs_file_write_and_crc32c_read(reporting, dut):
+    dut.workloads.storage(size_mib=128, seconds=60)
 
 
 @pytest.mark.nightly_phase('ethernet-bidirectional')
 @pytest.mark.parametrize('direction', ['forward', 'reverse'])
-def test_ethernet_transfer(suite, direction):
-    suite.network_test(direction)
+@step('Verify a complete Ethernet transfer')
+def test_ethernet_transfer(direction, reporting, dut):
+    dut.ethernet.transfer(direction)
 
 
 @pytest.mark.nightly_phase('wifi-connectivity')
@@ -95,20 +107,23 @@ class TestWifiConnectivity(WifiConnectivityChecks):
 
 @pytest.mark.nightly_phase('kernel-selftests')
 @pytest.mark.parametrize('binary', SELFTESTS, ids=lambda value: value.rsplit('/', 1)[-1])
-def test_kernel_selftest(suite, binary):
-    suite.remote_stage('selftests', '--selftest-dir', suite.remote + '/tools/selftests',
-                       '--test', binary, timeout=160)
+@step('Verify the selected kernel selftest')
+def test_kernel_selftest(binary, reporting, dut):
+    dut.workloads.selftest(binary)
 
 
 @pytest.mark.nightly_phase('post-stress-health')
-def test_post_stress_kernel_health(suite):
-    suite.remote_stage('final-check', timeout=90)
+@step('Verify Linux kernel health after stress')
+def test_post_stress_kernel_health(reporting, dut):
+    dut.workloads.health()
 
 
 @pytest.mark.nightly_phase('post-stress-health')
-def test_candidate_identity_and_boot_remain_unchanged(suite):
-    after = suite.identity(suite.expected, 'after-stress')
-    assert after['boot_id'] == suite.before['boot_id'], 'Unexpected reboot during workloads'
+@step('Verify Linux identity and boot continuity after stress')
+def test_candidate_identity_and_boot_remain_unchanged(suite, reporting, dut):
+    after = dut.linux.identity('after-stress')
+    assert_linux_identity(after, suite.expected, reporting)
+    assert after.boot_id == suite.before.boot_id, 'Unexpected reboot during workloads'
 
 
 @pytest.mark.nightly_phase('post-stress-health')
@@ -118,14 +133,15 @@ class TestAfterStressDevices(DeviceChecks):
 
 
 @pytest.mark.nightly_phase('planned-reboot')
-def test_planned_reboot_returns_candidate(suite, reporting):
-    with reporting.step('Request reboot and wait for the candidate identity to return'):
-        suite.after_reboot = suite.reboot(suite.expected, suite.before['boot_id'])
+@step('Verify the candidate returns after a planned reboot')
+def test_planned_reboot_returns_candidate(suite, reporting, dut):
+    suite.after_reboot = dut.linux.reboot(suite.expected, suite.before.boot_id)
 
 
 @pytest.mark.nightly_phase('planned-reboot')
-def test_kernel_health_after_planned_reboot(suite):
-    suite.remote_stage('final-check', '--expected-boot-id', suite.after_reboot['boot_id'], timeout=90)
+@step('Verify Linux kernel health after reboot')
+def test_kernel_health_after_planned_reboot(suite, reporting, dut):
+    dut.workloads.health(expected_boot_id=suite.after_reboot.boot_id)
 
 
 @pytest.mark.nightly_phase('planned-reboot')
@@ -135,8 +151,9 @@ class TestAfterRebootDevices(DeviceChecks):
 
 
 @pytest.mark.nightly_phase('planned-reboot')
-def test_dut_usb_returns_after_reboot(suite):
-    suite.command(['fo', 'wait', 'dut0', 'dut-usb', '--timeout', '30'], 'usb-after-reboot', timeout=35)
+@step('Verify the DUT USB device returns after reboot')
+def test_dut_usb_returns_after_reboot(reporting, dut):
+    dut.lab.wait_usb()
 
 
 @pytest.mark.nightly_phase('mcu-after-reboot')
@@ -144,10 +161,12 @@ def test_dut_usb_returns_after_reboot(suite):
 class TestMcuAfterReboot(McuRuntimeChecks):
     checkpoint = 'after-reboot'
 
-    def test_mcu_candidate_identity_after_linux_reboot(self, suite):
-        suite.check_mcu_identity(checkpoint=self.checkpoint)
+    @step('Verify MCU identity after Linux reboot')
+    def test_mcu_candidate_identity_after_linux_reboot(self, reporting, dut):
+        dut.mcu.identity(checkpoint=self.checkpoint)
 
-    def test_mcu_did_not_reset_during_linux_workloads(self, suite):
-        current = suite.mcu_check('uptime', mcu.uptime, checkpoint=self.checkpoint)
+    @step('Verify MCU uptime continuity through Linux workloads')
+    def test_mcu_did_not_reset_during_linux_workloads(self, suite, reporting, dut):
+        current = dut.mcu.uptime(checkpoint=self.checkpoint)
         mcu.continuous_uptime(suite.mcu_uptime_before, current,
                               time.monotonic() - suite.mcu_uptime_clock)

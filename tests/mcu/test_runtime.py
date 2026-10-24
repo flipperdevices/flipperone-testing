@@ -1,4 +1,5 @@
 """MCU smoke on a prepared lease, including explicit standalone mode."""
+from reporting.steps import step
 import time
 
 import pytest
@@ -12,12 +13,15 @@ pytestmark = pytest.mark.fo_component('mcu')
 class TestMcuRuntime(McuRuntimeChecks):
     checkpoint = 'smoke'
 
-    def test_prepared_mcu_identity(self, suite):
-        suite.check_mcu_identity(checkpoint=self.checkpoint)
+    @step('Verify the prepared MCU identity')
+    def test_prepared_mcu_identity(self, reporting, dut):
+        dut.mcu.identity(checkpoint=self.checkpoint)
 
-    def test_embedded_unit_tests(self, suite):
-        suite.mcu_check('unit_tests', mcu.unit_tests, checkpoint=self.checkpoint, timeout=60)
+    @step('Verify the MCU embedded unit tests')
+    def test_embedded_unit_tests(self, reporting, dut):
+        dut.mcu.unit_tests(checkpoint=self.checkpoint)
 
-    def test_uptime_continuity(self, suite):
-        after = suite.mcu_check('uptime', mcu.uptime, checkpoint=self.checkpoint)
+    @step('Verify MCU uptime continuity')
+    def test_uptime_continuity(self, suite, reporting, dut):
+        after = dut.mcu.uptime(checkpoint=self.checkpoint)
         mcu.continuous_uptime(suite.mcu_uptime_before, after, time.monotonic() - suite.mcu_uptime_clock)

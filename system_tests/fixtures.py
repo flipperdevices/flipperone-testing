@@ -32,14 +32,20 @@ def suite(request, reporting):
 
 
 @pytest.fixture
-def devices(request, suite):
+def dut(suite):
+    """Product components composed over the suite's one prepared lease."""
+    return suite.dut
+
+
+@pytest.fixture
+def devices(request, suite, dut):
     """One inventory per controller/checkpoint for Linux and integration alike."""
     marker = request.node.get_closest_marker('fo_checkpoint')
     checkpoint = marker.args[0] if marker else request.config.getoption('--fo-checkpoint')
     if not hasattr(suite, '_device_inventories'):
         suite._device_inventories = {}
     if checkpoint not in suite._device_inventories:
-        suite._device_inventories[checkpoint] = suite.device_inventory(checkpoint)
+        suite._device_inventories[checkpoint] = dut.hardware.snapshot(checkpoint)
     return suite._device_inventories[checkpoint]
 
 
@@ -47,11 +53,12 @@ def devices(request, suite):
 def wifi_aps(reporting):
     """Exclusive temporary AP controller; router TTL survives a killed job."""
     from .wifi import MikroTik, SSHTransport
-    with MikroTik(SSHTransport.from_environment(), register_secret=reporting.register_secret) as router:
+    with MikroTik(SSHTransport.from_environment(), register_secret=reporting.register_secret,
+                  reporting=reporting) as router:
         yield router
 
 
 @pytest.fixture
-def wifi_client(suite):
-    from .wifi.client import WifiClient
-    return WifiClient(suite)
+def wifi_client(dut):
+    """Convenience fixture for the shared Wi-Fi component."""
+    return dut.wifi
