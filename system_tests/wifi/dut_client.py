@@ -18,17 +18,51 @@ import time
 import uuid
 
 
+class WifiFailure(RuntimeError):
+    def __init__(self, message, diagnostics):
+        super().__init__(message)
+        self.diagnostics = diagnostics
+
+
 def command(argv, timeout=15, *, check=True):
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
                           env={**os.environ, 'LC_ALL': 'C'})
     if check and proc.returncode:
         # nmcli arguments/output can include a PSK. Do not propagate either.
-        raise RuntimeError(argv[0] + ' failed with exit ' + str(proc.returncode))
+        reason = ''
+        if argv[0] == 'nmcli':
+            output = (proc.stdout + proc.stderr).lower()
+            for phrase, category in (
+                ('already scanning', 'scan-busy'),
+                ('network could not be found', 'network-not-found'),
+                ('secrets were required', 'missing-secrets'),
+                ('ip configuration could not', 'ip-configuration'),
+                ('supplicant failed', 'supplicant-failed'),
+                ('device disconnected', 'device-disconnected'),
+            ):
+                if phrase in output:
+                    reason = ' (' + category + ')'
+                    break
+        raise RuntimeError(argv[0] + ' failed with exit ' + str(proc.returncode) + reason)
     return proc.stdout.strip()
 
 
 def nm(*args, timeout=15, check=True):
     return command(['nmcli', '--wait', str(min(90, timeout - 2)), *args], timeout, check=check)
+
+
+def directed_scan(interface, ssid):
+    # A reconfigured/hidden AP can reuse a BSSID with an old scan-cache entry.
+    # Ask for the actual SSID, including hidden ones, before activating its profile.
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            nm('device', 'wifi', 'rescan', 'ifname', interface, 'ssid', ssid)
+            return
+        except RuntimeError as error:
+            if '(scan-busy)' not in str(error) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
 
 
 def wait_disconnected(interface):
@@ -158,6 +192,8 @@ def run(request):
                 stream.write(profile_text(ap, interface, profile))
             started = time.monotonic()
             nm('connection', 'load', str(path))
+            stage = f'connection {index}: directed SSID scan'
+            directed_scan(interface, ap['ssid'])
             stage = f'connection {index}: activation and DHCP'
             nm('connection', 'up', 'uuid', profile, 'ifname', interface, timeout=95)
             stage = f'connection {index}: BSSID and band'
@@ -193,7 +229,13 @@ def run(request):
                                 'radio': state['radio'], 'autoconnect': state['autoconnect'],
                                 'temporary_profiles_removed': len(profiles)}}
     except Exception as error:
-        raise RuntimeError(stage + ': ' + str(error)) from None
+        diagnostics = {'stage': stage, 'completed_connections': results}
+        try:
+            diagnostics['device_state'] = nm('-g', 'GENERAL.STATE,GENERAL.REASON',
+                                              'device', 'show', interface)
+        except Exception:
+            diagnostics['device_state'] = 'unavailable'
+        raise WifiFailure(stage + ': ' + str(error), diagnostics) from None
     finally:
         # Stop the timer only after successful cleanup. If restoration fails it
         # remains armed and gets an independent retry after this SSH exits.
@@ -213,6 +255,8 @@ def main():
     except Exception as error:
         # Only our fixed exceptions escape command(); do not dump traceback/args.
         result = {'status': 'failed', 'error': type(error).__name__ + ': ' + str(error)}
+        if isinstance(error, WifiFailure):
+            result['diagnostics'] = error.diagnostics
     print(json.dumps(result))
     return 0 if result['status'] == 'passed' else 1
 

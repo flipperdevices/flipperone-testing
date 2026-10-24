@@ -173,6 +173,21 @@ class WifiControllerTests(unittest.TestCase):
                 dut_client.cleanup(state)
             self.assertFalse(state.exists())
 
+    def test_nmcli_error_classification_never_echoes_credentials(self):
+        output = SimpleNamespace(returncode=4, stdout='',
+                                 stderr='The Wi-Fi network could not be found; psk=private value')
+        with mock.patch('subprocess.run', return_value=output):
+            with self.assertRaisesRegex(RuntimeError, 'network-not-found') as error:
+                dut_client.nm('connection', 'up', 'uuid', 'test-uuid')
+        self.assertNotIn('private value', str(error.exception))
+
+    def test_directed_hidden_ssid_scan_waits_for_an_existing_scan(self):
+        with mock.patch.object(dut_client, 'nm', side_effect=[RuntimeError('nmcli failed (scan-busy)'), '']) as called, \
+                mock.patch.object(dut_client.time, 'sleep'):
+            dut_client.directed_scan('wlan0', 'new hidden SSID')
+        self.assertEqual(called.call_count, 2)
+        called.assert_called_with('device', 'wifi', 'rescan', 'ifname', 'wlan0', 'ssid', 'new hidden SSID')
+
 
 if __name__ == '__main__':
     unittest.main()
