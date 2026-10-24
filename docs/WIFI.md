@@ -266,9 +266,10 @@ future upgrades require an explicit reviewed delta.
 
 ## Qualification receipt — 2026-10-24
 
-Implementation is on `ssecsd/nightly-wifi`; it has not been added to the live
-default-branch nightly yet. Hardware preparation and the Netwatch alternative
-were explicitly approved in the task after automatic approval review.
+Implementation was developed and qualified on `ssecsd/nightly-wifi`. Hardware
+preparation and the Netwatch alternative were explicitly approved in the task
+after automatic approval review. The following receipt records that focused
+qualification; full nightly results are reported separately by the workflow.
 
 - Full offline suite: **255 passed, 147 subtests passed**. Changed workflows pass
   `actionlint`; integration collection has 101 cases. Native-controller checks
