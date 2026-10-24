@@ -1,4 +1,4 @@
-# Flipper One system tests
+# fo-system-testing
 
 Product tests for Flipper One Linux and MCU, with shared fixtures and native Allure reports.
 
@@ -10,7 +10,9 @@ Product tests for Flipper One Linux and MCU, with shared fixtures and native All
 
 Hardware preparation and restoration belong to [fo-lab](https://github.com/flipperdevices/flipperone-github-runner).
 Product suites require an existing lease. The combined nightly remains in
-[nightly-linux.yml](.github/workflows/nightly-linux.yml); scheduling is disabled.
+[nightly-linux.yml](.github/workflows/nightly-linux.yml) and runs every day at
+03:00 UTC from `main`, selecting the latest successful coherent nightly bundle.
+Manual and reusable workflow triggers remain available.
 
 Local checks, without hardware:
 
