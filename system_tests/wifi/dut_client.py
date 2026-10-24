@@ -70,6 +70,12 @@ def cleanup(state_path):
             wait_disconnected(state['interface'])
         if state['radio'] == 'disabled':
             nm('radio', 'wifi', 'off')
+        # Explicit activation/disconnect changes this device-level flag too.
+        # Older watchdog state files did not save it; never guess their value.
+        if 'autoconnect' in state:
+            nm('device', 'set', state['interface'], 'autoconnect', state['autoconnect'])
+            if nm('-g', 'GENERAL.AUTOCONNECT', 'device', 'show', state['interface']) != state['autoconnect']:
+                raise RuntimeError('Wi-Fi autoconnect was not restored')
     except Exception:
         errors.append('original Wi-Fi state restoration failed')
     if errors:
@@ -125,7 +131,10 @@ def run(request):
     profiles = [str(uuid.uuid4()) for _ in aps]
     state = {'interface': interface, 'radio': nm('radio', 'wifi'),
              'previous': nm('-g', 'GENERAL.CON-UUID', 'device', 'show', interface),
+             'autoconnect': nm('-g', 'GENERAL.AUTOCONNECT', 'device', 'show', interface),
              'profiles': profiles}
+    if state['autoconnect'] not in ('yes', 'no'):
+        raise RuntimeError('Could not save Wi-Fi autoconnect state')
     state_path.write_text(json.dumps(state))
     watchdog.write_bytes(Path(__file__).read_bytes())
     unit = 'fo-wifi-cleanup-' + token
@@ -178,7 +187,11 @@ def run(request):
                             'bssid': ap['bssid'], 'interface': interface, 'address': assigned[0],
                             'channel': channel, 'seconds': round(time.monotonic() - started, 3),
                             'gateway_ping': 'passed'})
-        return {'status': 'passed', 'connections': results}
+        # This value reaches stdout only after the finally block restores state.
+        return {'status': 'passed', 'connections': results,
+                'restoration': {'connection_uuid': state['previous'],
+                                'radio': state['radio'], 'autoconnect': state['autoconnect'],
+                                'temporary_profiles_removed': len(profiles)}}
     except Exception as error:
         raise RuntimeError(stage + ': ' + str(error)) from None
     finally:

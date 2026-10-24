@@ -133,12 +133,14 @@ class WifiControllerTests(unittest.TestCase):
             with self.subTest(failed=failed), tempfile.TemporaryDirectory() as directory:
                 state = Path(directory) / 'state.json'
                 state.write_text(json.dumps({'profiles': ['test-uuid'], 'previous': 'user-uuid',
-                                             'interface': 'wlan0', 'radio': 'disabled'}))
+                                             'interface': 'wlan0', 'radio': 'disabled', 'autoconnect': 'no'}))
                 def nm(*args, **kwargs):
                     if args == ('-g', 'UUID', 'connection', 'show'):
                         return 'test-uuid\nuser-uuid\nunrelated-uuid'
                     if args == ('connection', 'delete', 'uuid', 'test-uuid') and failed:
                         raise RuntimeError('deletion failed')
+                    if args == ('-g', 'GENERAL.AUTOCONNECT', 'device', 'show', 'wlan0'):
+                        return 'no'
                     return ''
                 with mock.patch.object(dut_client, 'nm', side_effect=nm) as called:
                     if failed:
@@ -150,6 +152,7 @@ class WifiControllerTests(unittest.TestCase):
                         self.assertFalse(state.exists())
                     called.assert_any_call('connection', 'up', 'uuid', 'user-uuid', 'ifname', 'wlan0', timeout=95)
                     called.assert_any_call('radio', 'wifi', 'off')
+                    called.assert_any_call('device', 'set', 'wlan0', 'autoconnect', 'no')
                     deletions = [call.args[-1] for call in called.call_args_list if call.args[:2] == ('connection', 'delete')]
                     self.assertEqual(deletions, ['test-uuid'])
 
