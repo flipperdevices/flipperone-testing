@@ -28,7 +28,22 @@ def command(argv, timeout=15, *, check=True):
 
 
 def nm(*args, timeout=15, check=True):
-    return command(['nmcli', '--wait', str(min(25, timeout - 2)), *args], timeout, check=check)
+    return command(['nmcli', '--wait', str(min(90, timeout - 2)), *args], timeout, check=check)
+
+
+def wait_disconnected(interface):
+    # USB Wi-Fi can briefly disappear while NetworkManager tears a profile down.
+    # A delete/disconnect reply alone does not prove that teardown has settled.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            if nm('-g', 'GENERAL.CON-UUID', 'device', 'show', interface) in ('', '--'):
+                return
+        except RuntimeError:
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Wi-Fi did not settle after restoration')
+        time.sleep(0.25)
 
 
 def cleanup(state_path):
@@ -49,11 +64,10 @@ def cleanup(state_path):
             errors.append('temporary profile removal failed')
     try:
         if state['previous'] and state['previous'] != '--':
-            nm('connection', 'up', 'uuid', state['previous'], 'ifname', state['interface'], timeout=25)
+            nm('connection', 'up', 'uuid', state['previous'], 'ifname', state['interface'], timeout=95)
         else:
             nm('device', 'disconnect', state['interface'], check=False)
-            if nm('-g', 'GENERAL.CON-UUID', 'device', 'show', state['interface']) not in ('', '--'):
-                raise RuntimeError('Wi-Fi remained connected after restoration')
+            wait_disconnected(state['interface'])
         if state['radio'] == 'disabled':
             nm('radio', 'wifi', 'off')
     except Exception:
@@ -118,6 +132,7 @@ def run(request):
     timer_armed = False
     before_routes = command(['ip', '-j', '-4', 'route', 'show', 'default'])
     results = []
+    stage = 'arming cleanup'
     try:
         # Timer is armed before enabling Wi-Fi or loading credentials.
         command(['systemd-run', '--quiet', '--unit=' + unit, '--on-active=300s',
@@ -125,7 +140,8 @@ def run(request):
                  '--cleanup', str(state_path)])
         timer_armed = True
         nm('radio', 'wifi', 'on')
-        for ap, profile in zip(aps, profiles):
+        for index, (ap, profile) in enumerate(zip(aps, profiles), 1):
+            stage = f'connection {index}: loading profile'
             path = Path('/run/NetworkManager/system-connections/fo-wifi-' + profile + '.nmconnection')
             # A systemd cleanup also deletes these profiles if the test disappears.
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -133,7 +149,9 @@ def run(request):
                 stream.write(profile_text(ap, interface, profile))
             started = time.monotonic()
             nm('connection', 'load', str(path))
-            nm('connection', 'up', 'uuid', profile, 'ifname', interface, timeout=30)
+            stage = f'connection {index}: activation and DHCP'
+            nm('connection', 'up', 'uuid', profile, 'ifname', interface, timeout=95)
+            stage = f'connection {index}: BSSID and band'
             active = nm('-g', 'GENERAL.CON-UUID', 'device', 'show', interface)
             if active != profile:
                 raise RuntimeError('Unexpected active Wi-Fi connection')
@@ -151,7 +169,9 @@ def run(request):
             if not assigned:
                 raise RuntimeError('No DHCP address in the isolated Wi-Fi subnet')
             # Binding the interface prevents a false pass through Ethernet.
+            stage = f'connection {index}: gateway ICMP'
             command(['ping', '-I', interface, '-c', '3', '-W', '2', gateway], timeout=12)
+            stage = f'connection {index}: default route'
             if json.loads(command(['ip', '-j', '-4', 'route', 'show', 'default'])) != json.loads(before_routes):
                 raise RuntimeError('Wi-Fi changed the default route')
             results.append({'ssid': ap['ssid'], 'security': ap['security'], 'band': ap['band'],
@@ -159,6 +179,8 @@ def run(request):
                             'channel': channel, 'seconds': round(time.monotonic() - started, 3),
                             'gateway_ping': 'passed'})
         return {'status': 'passed', 'connections': results}
+    except Exception as error:
+        raise RuntimeError(stage + ': ' + str(error)) from None
     finally:
         # Stop the timer only after successful cleanup. If restoration fails it
         # remains armed and gets an independent retry after this SSH exits.

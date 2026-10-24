@@ -32,7 +32,7 @@ class WifiClient:
         request = {'gateway': router.info['gateway'], 'subnet': router.info['subnet'],
                    'aps': [asdict(ap) for ap in aps]}
         response = suite.ssh(shlex.join(['sudo', '-n', 'python3', suite.remote + '/wifi_client.py']),
-                             label, input=json.dumps(request).encode(), timeout=min(240, 40 * len(aps) + 30), check=False)
+                             label, input=json.dumps(request).encode(), timeout=min(240, 100 * len(aps) + 45), check=False)
         try:
             result = json.loads(response.stdout.decode().strip().splitlines()[-1])
         except (ValueError, IndexError):

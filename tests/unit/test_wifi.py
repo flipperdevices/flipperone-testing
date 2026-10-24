@@ -148,10 +148,27 @@ class WifiControllerTests(unittest.TestCase):
                     else:
                         dut_client.cleanup(state)
                         self.assertFalse(state.exists())
-                    called.assert_any_call('connection', 'up', 'uuid', 'user-uuid', 'ifname', 'wlan0', timeout=25)
+                    called.assert_any_call('connection', 'up', 'uuid', 'user-uuid', 'ifname', 'wlan0', timeout=95)
                     called.assert_any_call('radio', 'wifi', 'off')
                     deletions = [call.args[-1] for call in called.call_args_list if call.args[:2] == ('connection', 'delete')]
                     self.assertEqual(deletions, ['test-uuid'])
+
+    def test_cleanup_waits_for_usb_wifi_to_reappear_and_disconnect(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / 'state.json'
+            state.write_text(json.dumps({'profiles': [], 'previous': '',
+                                         'interface': 'wlan0', 'radio': 'enabled'}))
+            replies = iter([RuntimeError('device absent'), 'old-uuid', ''])
+            def nm(*args, **kwargs):
+                if args[:2] == ('-g', 'GENERAL.CON-UUID'):
+                    value = next(replies)
+                    if isinstance(value, Exception):
+                        raise value
+                    return value
+                return ''
+            with mock.patch.object(dut_client, 'nm', side_effect=nm), mock.patch.object(dut_client.time, 'sleep'):
+                dut_client.cleanup(state)
+            self.assertFalse(state.exists())
 
 
 if __name__ == '__main__':
