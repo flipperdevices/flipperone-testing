@@ -89,11 +89,20 @@ runs:
       if: always() && steps.render.outcome == 'success'
       shell: bash
       run: |
-        curl --fail --silent --show-error --location --retry 2 --max-time 120 \
-          https://github.com/allure-framework/allurectl/releases/download/2.23.1/allurectl_linux_amd64 \
-          --output "$RUNNER_TEMP/allurectl"
-        echo "93ba4a60949675fa5074e7dd18556a79f2dd373b78d9192b9adec2cec2495ee3  $RUNNER_TEMP/allurectl" | sha256sum --check
-        chmod 700 "$RUNNER_TEMP/allurectl"
+        timeout 180 python3 - <<'PY'
+        import hashlib, os
+        from pathlib import Path
+        from urllib.request import urlopen
+        url = 'https://github.com/allure-framework/allurectl/releases/download/2.23.1/allurectl_linux_amd64'
+        expected = '93ba4a60949675fa5074e7dd18556a79f2dd373b78d9192b9adec2cec2495ee3'
+        target = Path(os.environ['RUNNER_TEMP'], 'allurectl')
+        with urlopen(url, timeout=60) as response:
+            content = response.read(64 * 1024 * 1024 + 1)
+        if hashlib.sha256(content).hexdigest() != expected:
+            raise SystemExit('TestOps uploader checksum mismatch')
+        target.write_bytes(content)
+        target.chmod(0o700)
+        PY
     - name: Upload sanitized results to TestOps
       id: testops
       if: always() && steps.render.outcome == 'success' && steps.testops_setup.outcome == 'success'
