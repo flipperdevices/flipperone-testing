@@ -52,6 +52,7 @@ jobs:
           suite: linux-smoke
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
+          testops_token: ${{ secrets.ALLURE_TOKEN }}
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
@@ -61,6 +62,7 @@ jobs:
     with:
       build_number: ${{ inputs.build_number }}
     secrets:
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
       QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
@@ -68,5 +70,6 @@ jobs:
     if: inputs.suite == 'framework-check'
     uses: ./.github/workflows/framework-check.yml
     secrets:
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
       QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

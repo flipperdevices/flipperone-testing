@@ -93,7 +93,25 @@ CI runs the wrapper with `--no-html`. Its final
 merges/sanitizes native sessions, renders the report, publishes HTML, then preserves
 report and history artifacts. There is no additional DUT lease or GitHub-hosted
 report job. Hard runner loss or job timeout can still prevent final steps.
-Scheduling remains disabled.
+The combined nightly runs daily at 03:00 UTC.
+
+### Allure TestOps
+
+The shared publication action also uploads the finalized, sanitized native
+`$RUNNER_TEMP/allure-report/allure-results` to
+[TestOps project 397](https://flipper.testops.cloud/project/397/).
+Nightly, Linux/MCU smoke and framework checks use the same publication path,
+including failed runs whose final report can be generated. Upload uses the
+official `allurectl` 2.23.1 Linux amd64 binary, verified against its release SHA-256.
+The `ALLURE_TOKEN` repository secret is passed explicitly through reusable
+workflows and exposed only to the upload step.
+
+Each launch is named by suite, GitHub run ID and attempt and tagged with the
+repository and suite. GitHub's job summary links to the launch;
+`testops.json` in the report artifact records the project and launch URL.
+`pipeline.json` records TestOps setup/upload outcomes separately from test,
+rendering and S3 results. A failed upload fails publication while S3 and artifact
+steps still run. The HTML report and existing S3 history remain available.
 
 The report artifact is `allure-<suite>-<run_id>-<attempt>` with 30-day retention;
 its HTML is `report/index.html`. The immutable S3 key is

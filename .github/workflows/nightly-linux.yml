@@ -10,6 +10,8 @@ on:
         type: string
         default: ''
     secrets:
+      ALLURE_TOKEN:
+        required: true
       QA_AWS_ACCESS_KEY_ID:
         required: true
       QA_AWS_SECRET_ACCESS_KEY:
@@ -158,5 +160,6 @@ jobs:
           suite: nightly-linux
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
+          testops_token: ${{ secrets.ALLURE_TOKEN }}
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
