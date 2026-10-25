@@ -51,18 +51,39 @@ def nm(*args, timeout=15, check=True):
     return command(['nmcli', '--wait', str(min(90, timeout - 2)), *args], timeout, check=check)
 
 
-def directed_scan(interface, ssid):
-    # A reconfigured/hidden AP can reuse a BSSID with an old scan-cache entry.
-    # Ask for the actual SSID, including hidden ones, before activating its profile.
-    deadline = time.monotonic() + 20
-    while True:
-        try:
-            nm('device', 'wifi', 'rescan', 'ifname', interface, 'ssid', ssid)
-            return
-        except RuntimeError as error:
-            if '(scan-busy)' not in str(error) or time.monotonic() >= deadline:
-                raise
-            time.sleep(0.5)
+def directed_scan(interface, ap):
+    # RequestScan only queues a scan. A new/reconfigured AP can reuse a BSSID
+    # whose old SSID is still cached; wait for the exact target before activation.
+    started = time.monotonic()
+    deadline = started + 20
+    scan = {'status': 'not-visible', 'ssid': ap['ssid'], 'bssid': ap['bssid'],
+            'band': ap['band'], 'requested': False, 'polls': 0}
+    while time.monotonic() < deadline:
+        if not scan['requested']:
+            try:
+                nm('device', 'wifi', 'rescan', 'ifname', interface, 'ssid', ap['ssid'])
+                scan['requested'] = True
+            except RuntimeError as error:
+                if '(scan-busy)' not in str(error):
+                    raise
+        if scan['requested']:
+            # Hex SSIDs remain unambiguous with colons, backslashes and newlines.
+            rows = nm('-t', '--escape', 'no', '-f', 'SSID-HEX,BSSID,CHAN',
+                      'device', 'wifi', 'list', 'ifname', interface, '--rescan', 'no')
+            scan['polls'] += 1
+            for row in rows.splitlines():
+                ssid, _, rest = row.partition(':')
+                bssid, _, channel = rest.rpartition(':')
+                if (ssid.lower() == ap['ssid'].encode('utf-8').hex()
+                        and bssid.lower() == ap['bssid'].lower() and channel.isdigit()
+                        and int(channel) > 0
+                        and (int(channel) > 14) == (ap['band'] == '5ghz')):
+                    return {**scan, 'status': 'visible',
+                            'seconds': round(time.monotonic() - started, 3)}
+        time.sleep(0.5)
+    scan['seconds'] = round(time.monotonic() - started, 3)
+    raise WifiFailure('Requested Wi-Fi SSID/BSSID/band did not appear within 20 seconds',
+                      {'scan': scan})
 
 
 def wait_disconnected(interface):
@@ -175,6 +196,7 @@ def run(request):
     timer_armed = False
     before_routes = command(['ip', '-j', '-4', 'route', 'show', 'default'])
     results = []
+    scans = []
     stage = 'arming cleanup'
     try:
         # Timer is armed before enabling Wi-Fi or loading credentials.
@@ -193,7 +215,7 @@ def run(request):
             started = time.monotonic()
             nm('connection', 'load', str(path))
             stage = f'connection {index}: directed SSID scan'
-            directed_scan(interface, ap['ssid'])
+            scans.append(directed_scan(interface, ap))
             stage = f'connection {index}: activation and DHCP'
             nm('connection', 'up', 'uuid', profile, 'ifname', interface, timeout=95)
             stage = f'connection {index}: BSSID and band'
@@ -224,12 +246,14 @@ def run(request):
                             'channel': channel, 'seconds': round(time.monotonic() - started, 3),
                             'gateway_ping': 'passed'})
         # This value reaches stdout only after the finally block restores state.
-        return {'status': 'passed', 'connections': results,
+        return {'status': 'passed', 'connections': results, 'scans': scans,
                 'restoration': {'connection_uuid': state['previous'],
                                 'radio': state['radio'], 'autoconnect': state['autoconnect'],
                                 'temporary_profiles_removed': len(profiles)}}
     except Exception as error:
-        diagnostics = {'stage': stage, 'completed_connections': results}
+        diagnostics = {'stage': stage, 'completed_connections': results, 'scans': scans}
+        if isinstance(error, WifiFailure):
+            diagnostics.update(error.diagnostics)
         try:
             diagnostics['device_state'] = nm('-g', 'GENERAL.STATE,GENERAL.REASON',
                                               'device', 'show', interface)
