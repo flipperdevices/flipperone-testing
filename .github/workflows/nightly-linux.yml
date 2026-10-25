@@ -70,6 +70,7 @@ jobs:
         id: setup
       - uses: ./.github/actions/setup-wifi
         id: wifi
+        continue-on-error: true
         with:
           key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       - name: Select the successful dev build once, without downloading firmware
@@ -82,6 +83,7 @@ jobs:
           timeout 180 python3 nightly/resolve.py "$@"
       - name: Build the selected kernel selftests and verified workload bundle
         id: tools
+        continue-on-error: true
         timeout-minutes: 26
         run: |
           kernel=$(python3 -c 'import json,os,pathlib; print(json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"nightly-selection/provenance.json").read_text())["kernel"]["revision"])')
@@ -100,6 +102,9 @@ jobs:
             --download --output "$RUNNER_TEMP/nightly-candidate"
       - name: Install and qualify Linux and MCU in one lease
         id: qualify
+        env:
+          FO_NIGHTLY_WIFI_OUTCOME: ${{ steps.wifi.outcome }}
+          FO_NIGHTLY_TOOLS_OUTCOME: ${{ steps.tools.outcome }}
         run: |
           python3 nightly/run.py --no-html \
             --candidate-dir "$RUNNER_TEMP/nightly-candidate" \

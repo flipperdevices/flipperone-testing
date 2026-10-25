@@ -43,8 +43,10 @@ The collection retains these 11 MCU cases alongside Linux and Wi-Fi checks:
 | Embedded tests | `unit_tests`, bounded to 60 seconds | — |
 
 The existing pre-install MCU baseline is retained as the hardware-UID reference.
-The two MCU runtime groups are mandatory completion phases; failures stop later
-qualification and remain visible in Allure. Missing output, a timeout, incomplete
+The two MCU runtime groups are mandatory completion phases; failures remain
+visible in Allure and fail qualification while independent checks continue.
+Only the final MCU uptime comparison depends on the initial uptime sample.
+Missing output, a timeout, incomplete
 unit-test groups or `FAILED` cannot pass.
 The first MCU group runs immediately after installation, before Linux device
 smoke checks. Linux inventory uses read-only privileged access and records RGB

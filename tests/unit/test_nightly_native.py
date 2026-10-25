@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import pytest
 from nightly import run
+from system_tests.errors import ConnectionLost, LoadMonitoringFailed
 import reporting.nightly
 
 mode, output = sys.argv[1], Path(sys.argv[2])
@@ -29,6 +30,8 @@ os.environ.pop('FO_LOG_DIR', None)
 os.environ['FO_SUITE'] = 'synthetic-nightly-framework'
 os.environ['FO_REPORT_SUITE'] = 'synthetic-nightly-framework'
 os.environ['GITHUB_RUN_ID'] = 'synthetic-local-preview'
+os.environ['FO_NIGHTLY_WIFI_OUTCOME'] = 'failure' if mode == 'wifi-setup-failed' else 'success'
+os.environ['FO_NIGHTLY_TOOLS_OUTCOME'] = 'failure' if mode == 'tools-build-failed' else 'success'
 candidate = output / 'candidate'
 run.write_json(candidate / 'candidate.json', {'linux': {'expect': {'BUILD_ID': 'fake', 'kernel': 'fake', 'profile': 'fake'}}, 'mcu': {'sha256': 'e'*64, 'expect': {'rp2350_firmware_commit':'fake'}}})
 run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
@@ -71,7 +74,9 @@ class FakeSuite(run.Suite):
     def event(self, name):
         with (self.output / 'fake-calls.jsonl').open('a') as stream:
             stream.write(json.dumps(name)+'\n')
-    def validate_tools(self, revision): self.event('tools')
+    def validate_tools(self, revision):
+        self.event('tools')
+        if mode == 'tools-failed': raise run.Failure('Synthetic tool validation failure')
     def install_candidate(self):
         self.event('install')
         if mode in ('install-failed', 'maxfail'): raise run.Failure('Fake verified installation failed')
@@ -81,7 +86,8 @@ class FakeSuite(run.Suite):
             'steps':[{'name':'flash-mcu','result':{'verified':True,'sha256':'e'*64}}]}})
     def identity(self, expected, label):
         self.event(label)
-        return LinuxIdentity('fake', 'fake', 'fake', 'aarch64', 'unexpected' if mode == 'rebooted' and label == 'after-stress' else 'before')
+        boot = 'unexpected' if mode == 'rebooted' and label in ('after-stress', 'before-reboot') else 'before'
+        return LinuxIdentity('fake', 'fake', 'fake', 'aarch64', boot)
     def check_mcu_identity(self, **kwargs): self.event('mcu')
     def mcu_check(self, command, parser, *args, **kwargs):
         self.event('mcu-'+command)
@@ -94,11 +100,16 @@ class FakeSuite(run.Suite):
         }
         text = outputs[command]
         if mode == 'mcu-failed' and command == 'unit_tests': text = text.replace('PASSED','FAILED')
+        if kwargs.get('checkpoint', 'before') == 'before':
+            if mode == 'mcu-power-failed' and command == 'power info': text = text.replace('8000 mV', '0 mV')
+            if mode == 'uptime-failed' and command == 'uptime': text = 'no uptime response'
+            if mode == 'one-skipped' and command == 'power info': pytest.skip('Synthetic optional skip')
         return parser(text, *args)
     def device_inventory(self, checkpoint):
         self.event(checkpoint+'-devices')
         value = inventory()
         if mode == 'missing-device': value['wifi'] = []
+        if mode == 'led-failed' and checkpoint == 'before': value['leds'][0]['colors'] = ['red', 'green']
         return value
     def upload_tools(self, revision): self.event('upload-tools')
     def remaining(self, cap):
@@ -109,9 +120,19 @@ class FakeSuite(run.Suite):
             stream.write(json.dumps({'stage': name, 'args': args, 'timeout': kwargs.get('timeout')})+'\n')
         with self.commands.record(['fake-dut', name, *args], 'Synthetic '+name, kwargs.get('timeout',60)):
             if mode == 'interrupted' and name == 'cpu': raise KeyboardInterrupt()
+            if mode == 'baseline-failed' and name == 'baseline': raise run.Failure('Synthetic baseline failure')
+            if mode == 'cpu-failed' and name == 'cpu': raise run.Failure('Synthetic CPU computation failure')
+            if mode == 'load-monitor-failed' and name == 'cpu': raise LoadMonitoringFailed('Synthetic thermal limit')
+            if mode == 'ssh-lost-after-reboot' and name == 'final-check' and '--expected-boot-id' in args:
+                raise ConnectionLost('Synthetic lost DUT SSH')
+            if mode == 'expired-after-cpu' and name == 'cpu': self.deadline = 0
         return SimpleNamespace(stdout=b'{}')
     def network_test(self, direction=None): self.event('network-'+str(direction))
-    def reboot(self, *args): self.event('reboot'); return LinuxIdentity('fake', 'fake', 'fake', 'aarch64', 'after')
+    def reboot(self, expected, old_boot):
+        self.event('reboot')
+        assert old_boot == ('unexpected' if mode == 'rebooted' else 'before')
+        if mode == 'reboot-failed': raise run.Failure('Synthetic reboot did not return')
+        return LinuxIdentity('fake', 'fake', 'fake', 'aarch64', 'after')
     def command(self, argv, label, **kwargs): self.event(label); return SimpleNamespace(returncode=0,stdout=b'{}')
     def collect(self):
         self.event('collect')
@@ -119,6 +140,8 @@ class FakeSuite(run.Suite):
         if mode == 'console-fault':
             self.results.append({'name':'console-faults','status':'failed','seconds':0,'error':'Fake kernel panic'})
         self.save_summary()
+    def save_summary(self):
+        super().save_summary()
         path = self.output / 'summary.json'
         run.write_json(path, {**run.read_json(path), 'synthetic': True,
                              'scope': 'Framework validation only; no physical DUT or real workloads'})
@@ -135,7 +158,14 @@ options = ['tests/integration/test_nightly.py', '-q', '-p', 'no:cacheprovider',
     '--alluredir', str(output/'allure-results'), '--allure-no-capture', '--fo-workload-profile', 'fake-cpu120']
 if mode == 'maxfail': options += ['--maxfail=1']
 if mode == 'filtered': options += ['-k', 'test_tool_bundle_matches_selected_kernel']
-code = pytest.main(options)
+if mode == 'filtered-case': options += ['-k', 'not (TestBeforeDevices and test_rgb_led_initialized and link)']
+class Faults:
+    def pytest_runtest_teardown(self, item):
+        if mode == 'provider-teardown-failed' and item.originalname == 'test_mcu_uptime_baseline':
+            raise run.Failure('Synthetic provider cleanup failure')
+        if mode == 'last-teardown-failed' and item.originalname == 'test_mcu_did_not_reset_during_linux_workloads':
+            raise run.Failure('Synthetic final cleanup failure')
+code = pytest.main(options, plugins=[Faults()])
 raise SystemExit(int(code))
 '''
 
@@ -145,7 +175,12 @@ class NativeNightly(unittest.TestCase):
     def test_native_collection_failure_gates_and_cleanup(self):
         for mode in ('passed', 'install-failed', 'missing-device', 'console-fault', 'rebooted',
                      'interrupted', 'maxfail', 'filtered', 'insufficient-budget', 'mcu-failed',
-                     'wifi-failed', 'wifi-cleanup-failed'):
+                     'wifi-failed', 'wifi-cleanup-failed', 'mcu-power-failed', 'led-failed',
+                     'uptime-failed', 'baseline-failed', 'reboot-failed', 'one-skipped',
+                     'filtered-case', 'provider-teardown-failed', 'tools-failed',
+                     'wifi-setup-failed', 'tools-build-failed', 'cpu-failed',
+                     'load-monitor-failed', 'ssh-lost-after-reboot', 'last-teardown-failed',
+                     'expired-after-cpu'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory).resolve() / 'results'
                 proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, mode, str(output)],
@@ -193,14 +228,18 @@ class NativeNightly(unittest.TestCase):
                     self.assertEqual(sum(row['status'] == 'skipped' for row in native), 99)
                 elif mode == 'mcu-failed':
                     self.assertIn('mcu-unit_tests', calls)
-                    self.assertNotIn('cpu', calls)
+                    self.assertIn('cpu', calls)
+                    self.assertEqual(sum(row['status'] == 'skipped' for row in checks), 0)
                 elif mode in ('wifi-failed', 'wifi-cleanup-failed'):
                     self.assertIn('wifi-release', calls)
-                    self.assertNotIn('selftests', calls)
+                    self.assertEqual(calls.count('selftests'), 4)
+                    self.assertIn('reboot', calls)
                 elif mode == 'missing-device':
-                    self.assertNotIn('cpu', calls)
+                    self.assertIn('cpu', calls)
+                    self.assertIn('reboot', calls)
                 elif mode == 'rebooted':
-                    self.assertNotIn('reboot', calls)
+                    self.assertIn('before-reboot', calls)
+                    self.assertIn('reboot', calls)
                 elif mode == 'interrupted':
                     cpu = next(row for row in summary['phases'] if row['name'] == 'cpu-stress')
                     self.assertEqual(cpu['status'], 'failed')
@@ -219,9 +258,67 @@ class NativeNightly(unittest.TestCase):
                 elif mode == 'insufficient-budget':
                     self.assertIn('baseline', calls)
                     self.assertNotIn('cpu', calls)
-                    self.assertNotIn('memory', calls)
+                    self.assertIn('memory', calls)
+                    self.assertIn('reboot', calls)
                     cpu = next(row for row in summary['phases'] if row['name'] == 'cpu-stress')
                     self.assertEqual(cpu['status'], 'failed')
+                elif mode in ('mcu-power-failed', 'led-failed', 'cpu-failed', 'one-skipped'):
+                    self.assertIn('memory', calls)
+                    self.assertEqual(calls.count('selftests'), 4)
+                    self.assertIn('reboot', calls)
+                    self.assertLessEqual(sum(row['status'] == 'skipped' for row in checks), 1)
+                elif mode in ('uptime-failed', 'provider-teardown-failed'):
+                    skipped = [row for row in checks if row['status'] == 'skipped']
+                    self.assertEqual(len(skipped), 1)
+                    self.assertIn('test_mcu_did_not_reset', skipped[0]['nodeid'])
+                    self.assertIn('mcu-uptime', skipped[0]['blocked_by'])
+                    self.assertIn('reboot', calls)
+                elif mode in ('baseline-failed', 'tools-failed', 'tools-build-failed'):
+                    self.assertNotIn('cpu', calls)
+                    self.assertNotIn('selftests', calls)
+                    self.assertIn('wifi-connect', calls)
+                    self.assertIn('after-reboot-devices', calls)
+                    self.assertEqual(calls.count('mcu-power info'), 2)
+                elif mode == 'reboot-failed':
+                    self.assertNotIn('after-reboot-devices', calls)
+                    self.assertEqual(sum(row['status'] == 'skipped' for row in checks), 28)
+                    self.assertTrue(all('linux-rebooted' in row.get('blocked_by', {})
+                        for row in checks if row['status'] == 'skipped'))
+                elif mode == 'filtered-case':
+                    self.assertEqual(len(checks), 100)
+                    self.assertIn('cpu', calls)
+                    self.assertIn('reboot', calls)
+                    self.assertFalse(any(row['status'] == 'skipped' for row in checks))
+                elif mode == 'wifi-setup-failed':
+                    self.assertNotIn('wifi-acquire', calls)
+                    self.assertEqual(calls.count('selftests'), 4)
+                    skipped = [row for row in checks if row['status'] == 'skipped']
+                    self.assertEqual(len(skipped), 8)
+                    self.assertTrue(all('wifi-control' in row['blocked_by'] for row in skipped))
+                elif mode == 'load-monitor-failed':
+                    self.assertNotIn('memory', calls)
+                    self.assertNotIn('selftests', calls)
+                    self.assertIn('wifi-connect', calls)
+                    self.assertIn('final-check', calls)
+                    self.assertIn('reboot', calls)
+                    skipped = [row for row in checks if row['status'] == 'skipped']
+                    self.assertEqual(len(skipped), 8)
+                    self.assertTrue(all('workloads-safe' in row['blocked_by'] for row in skipped))
+                elif mode == 'ssh-lost-after-reboot':
+                    self.assertNotIn('after-reboot-devices', calls)
+                    self.assertEqual(calls.count('mcu-power info'), 2)
+                    self.assertIn('usb-after-reboot', calls)
+                    skipped = [row for row in checks if row['status'] == 'skipped']
+                    self.assertEqual(len(skipped), 21)
+                    self.assertTrue(all('linux-online' in row['blocked_by'] for row in skipped))
+                elif mode == 'last-teardown-failed':
+                    self.assertEqual(checks[-1]['status'], 'failed')
+                    phase = next(row for row in summary['phases'] if row['name'] == 'mcu-after-reboot')
+                    self.assertEqual(phase['status'], 'failed')
+                elif mode == 'expired-after-cpu':
+                    self.assertNotIn('memory', calls)
+                    self.assertNotIn('reboot', calls)
+                    self.assertTrue(any('run' in row.get('blocked_by', {}) for row in checks))
 
     def test_mcu_history_ids_are_stable_across_python_processes(self):
         histories = []

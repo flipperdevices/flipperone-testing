@@ -35,6 +35,39 @@ retain phase completion/compatibility records; phases and an overall passing
 verdict are not added as duplicate native tests. Filtering, missing results,
 mandatory skips, failed prerequisites and interrupted runs cannot pass.
 
+Completion counts are evaluated when a phase closes and at the final gate; a
+failed or omitted case does not stop later independent cases. Tests declare
+`nightly_requires(*names)` and `nightly_provides(*names)`. A provider becomes
+available only after its call **and teardown** pass. Missing, failed or skipped
+providers block their dependents with an explicit reason, recorded alongside
+the prerequisite states in `native-checks.json`.
+
+| Prerequisite | Checks that depend on it |
+| --- | --- |
+| Verified installation, MCU write/readback and runtime identity | Qualification of the selected candidate |
+| Initial Linux identity | Initial/after-load device checks, Wi-Fi and workload preparation |
+| Verified tool bundle and successful workload baseline | CPU, RAM, UFS, Ethernet, kernel selftests and kernel-health checks |
+| Initial MCU uptime | Final MCU uptime-continuity comparison only |
+| Verified planned reboot | Linux/MCU checks at the after-reboot checkpoint and DUT USB return |
+| Wi-Fi controller setup | The eight Wi-Fi scenarios only |
+
+An ordinary assertion, command failure or local skip leaves unrelated checks
+runnable, including other Ethernet directions, Wi-Fi scenarios and kernel
+selftests. SSH transport failure (exit 255) makes Linux access unavailable;
+MCU CLI and probe USB checks remain independent. A boot/thermal monitoring
+failure stops further workloads while read-only health/device checks, Wi-Fi
+and planned reboot remain runnable. Cancellation and the overall qualification
+deadline stop remaining checks; evidence collection retains its own grace period.
+The planned reboot samples the current boot ID before requesting a restart, so
+an earlier unexpected reboot cannot satisfy that test.
+
+The workflow continues after Wi-Fi identity setup or workload-tool build errors
+and passes their outcomes to qualification. Wi-Fi setup failure skips its eight
+dependent checks; a failed tool build is reported by the bundle-preflight case
+and blocks only tool-dependent cases. Both paths still fail the final gate.
+Selection, firmware download/verification and the shared test environment must
+succeed before qualification can start.
+
 The shared plugin records UTC execution boundaries, exit status and the emitted
 result UUID manifest in `fo-run.json`. [reporting.finish](../reporting/finish.py)
 validates the native sessions against that metadata before rendering. Missing

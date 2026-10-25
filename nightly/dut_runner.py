@@ -223,7 +223,11 @@ class Monitor:
                 return
 
     def __enter__(self):
-        self.sample()
+        try:
+            self.sample()
+        except (OSError, ValueError, StageFailure) as exc:
+            self.error = str(exc)
+            raise
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
         return self

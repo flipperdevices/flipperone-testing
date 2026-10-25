@@ -51,8 +51,9 @@ cases**: 21 device assertions at each of three checkpoints, four independently
 reported kernel selftests, two Ethernet directions, eight Wi-Fi scenarios and 24 MCU, preparation, workload,
 identity and health checks. The session fixture shares one lease and one inventory
 per checkpoint. The thirteen phases in `summary.json` enforce completion order and
-budgets; they do not inflate the native test count. A prerequisite failure blocks
-later checks with an explicit reason and fails qualification. Filtering out
+budgets; they do not inflate the native test count. Explicit prerequisites block
+only dependent checks; unrelated checks continue after failures or local skips.
+All incomplete mandatory coverage still fails qualification. Filtering out
 mandatory nightly cases, skipping one, or interrupting execution cannot pass.
 
 ## Identity, measurements and history

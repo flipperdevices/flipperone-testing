@@ -7,7 +7,7 @@ import time
 from reporting.steps import step
 from system_tests.component import Component
 from system_tests.artifacts import read_json, write_json
-from system_tests.errors import Failure
+from system_tests.errors import Failure, LoadMonitoringFailed
 import os
 import tarfile
 import shutil
@@ -49,13 +49,17 @@ class Workloads(Component):
         ctx = self.context
         argv = ['sudo', '-n', 'env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                 'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results', name, *extra]
-        response = ctx.dut._shell.run(argv, 'dut-' + name, timeout)
+        response = ctx.dut._shell.run(argv, 'dut-' + name, timeout, check=False)
+        value = json.loads(response.stdout.decode().strip().splitlines()[-1])
         if ctx.reporting is not None:
             # Only this locally authored runner's structured result is attached.
             # fo prepare/state and UART responses are deliberately excluded.
-            value = json.loads(response.stdout.decode().strip().splitlines()[-1])
             ctx.reporting.attach_json('DUT workload result', value)
-        return json.loads(response.stdout.decode().strip().splitlines()[-1])
+        if value.get('telemetry', {}).get('error'):
+            raise LoadMonitoringFailed('Workload monitoring failed: ' + value['telemetry']['error'])
+        if response.returncode or value.get('status') != 'pass':
+            raise Failure('Workload ' + name + ' failed: ' + value.get('error', 'DUT runner failed'))
+        return value
 
     @step('Record the workload baseline')
     def baseline(self):

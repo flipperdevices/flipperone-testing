@@ -15,7 +15,7 @@ from nightly.run import Suite
 from reporting.pytest_plugin import Reporting
 from reporting.sanitize import Sanitizer
 from system_tests.components.linux import LinuxIdentity
-from system_tests.errors import Failure
+from system_tests.errors import ConnectionLost, Failure, LoadMonitoringFailed
 from system_tests.wifi import MikroTik
 
 
@@ -49,6 +49,37 @@ def test_linux_component_returns_identity_facts_without_choosing_test_expectatio
     assert isinstance(observed, LinuxIdentity)
     assert observed.build_id == 'build-42'
     assert observed.as_dict() == value
+
+
+@pytest.mark.parametrize('check', [True, False])
+def test_ssh_connection_loss_is_distinct_from_a_remote_check_failure(tmp_path, check):
+    suite = controller(tmp_path)
+    suite.network = {'address': '192.0.2.10', 'username': 'user'}
+    with patch('system_tests.transport.subprocess.run', return_value=SimpleNamespace(returncode=255, stdout=b'connection lost')):
+        with pytest.raises(ConnectionLost):
+            suite.dut._shell.run(['true'], 'disconnected', check=check)
+    with patch('system_tests.transport.subprocess.run', return_value=SimpleNamespace(returncode=1, stdout=b'check failed')):
+        with pytest.raises(Failure) as caught:
+            suite.dut._shell.run(['false'], 'failed')
+    assert not isinstance(caught.value, ConnectionLost)
+
+
+@pytest.mark.parametrize('status,returncode,monitor_error,error_type', [
+    ('pass', 0, None, None), ('error', 1, None, Failure),
+    ('error', 0, None, Failure), ('error', 1, 'DUT boot_id changed', LoadMonitoringFailed),
+])
+def test_workload_guard_failure_is_distinct_from_a_product_failure(tmp_path, status, returncode, monitor_error, error_type):
+    suite = controller(tmp_path)
+    value = {'status': status, 'error': 'computation failed', 'telemetry': {'error': monitor_error}}
+    response = SimpleNamespace(returncode=returncode, stdout=json.dumps(value).encode())
+    with patch.object(suite.dut._shell, 'run', return_value=response) as invoked:
+        if error_type:
+            with pytest.raises(error_type) as caught:
+                suite.dut.workloads.cpu()
+            assert isinstance(caught.value, LoadMonitoringFailed) == bool(monitor_error)
+        else:
+            assert suite.dut.workloads.cpu() == value
+    assert invoked.call_args.kwargs['check'] is False
 
 
 def test_reboot_polling_keeps_expected_connection_failures_inside_one_wait_step(tmp_path):

@@ -7,7 +7,12 @@ import subprocess
 import time
 
 from nightly.evidence import scrub_text
-from .errors import Failure
+from .errors import ConnectionLost, Failure
+
+
+def check_connection(argv, returncode):
+    if returncode == 255 and argv[0] in ('ssh', 'sshpass'):
+        raise ConnectionLost('DUT SSH connection failed (exit 255); see sanitized command evidence')
 
 
 def redact(value):
@@ -57,6 +62,7 @@ class Commands:
                 log.write(safe_output(proc.stdout, ctx.secrets))
             if ctx.reporting is not None:
                 ctx.reporting.attach_json('Command outcome', {'returncode': proc.returncode})
+            check_connection(argv, proc.returncode)
             if check and proc.returncode:
                 tail = ('See sanitized controller evidence' if label in {'initial-state', 'prepare', 'mcu-identity'}
                         else safe_output(proc.stdout, ctx.secrets).decode(errors='replace')[-1200:])
@@ -68,6 +74,7 @@ class Commands:
         with self.record(argv, label, timeout), (ctx.output / f'{label}.log').open('wb') as log:
             proc = subprocess.run(argv, stdin=stdin, stdout=stdout or log, stderr=log,
                                   env=ctx.env, timeout=ctx.remaining(timeout))
+            check_connection(argv, proc.returncode)
             if proc.returncode:
                 raise Failure(label + ': transfer failed')
 
@@ -86,6 +93,7 @@ class Commands:
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait(timeout=5)
+                check_connection(argv, process.poll())
 
 
 class Ssh:

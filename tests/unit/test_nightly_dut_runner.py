@@ -279,6 +279,7 @@ class DutRunnerTests(unittest.TestCase):
         self.assertEqual(code, 1)
         workload.assert_not_called()
         result = json.loads((self.root / "memory.json").read_text())
+        self.assertIn("boot_id changed", result["telemetry"]["error"])
         self.assertEqual(result["status"], "error")
         self.assertIn("boot_id changed", result["error"])
 
