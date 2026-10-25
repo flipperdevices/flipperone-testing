@@ -12,6 +12,14 @@ the Wi-Fi interface**. The Ethernet default route must remain unchanged.
 Missing router credentials, skipped Wi-Fi checks, connection failures and failed
 fixture cleanup fail qualification. The suite now has 101 cases in 13 phases.
 
+Before each activation, the DUT requests a directed scan and waits up to 20
+seconds for the exact UTF-8 SSID bytes, BSSID and band in NetworkManager's AP
+list. Accepting a scan request does not mean the scan has finished; see the
+[NetworkManager scan contract](https://networkmanager.dev/docs/libnm/latest/NMDeviceWifi.html#nm-device-wifi-request-scan-async).
+This also rejects cached entries for a previous SSID on a reused BSSID. Results
+record the target's visibility, wait time and poll count without dumping nearby
+networks or credentials. Activation failures are still not retried.
+
 The same checks can run independently in `tests/wifi`, using state-only Linux
 readiness and a normal fo-lab lease. Dispatch `test-linux.yml` with `suite=wifi`,
 or, inside an existing lease with the four `FO_WIFI_*` variables configured:

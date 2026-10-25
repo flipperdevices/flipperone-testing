@@ -182,11 +182,55 @@ class WifiControllerTests(unittest.TestCase):
         self.assertNotIn('private value', str(error.exception))
 
     def test_directed_hidden_ssid_scan_waits_for_an_existing_scan(self):
-        with mock.patch.object(dut_client, 'nm', side_effect=[RuntimeError('nmcli failed (scan-busy)'), '']) as called, \
+        ap = {'ssid': 'new hidden SSID', 'bssid': '02:00:00:00:00:01', 'band': '5ghz'}
+        row = ap['ssid'].encode().hex() + ':' + ap['bssid'] + ':36'
+        with mock.patch.object(dut_client, 'nm', side_effect=[RuntimeError('nmcli failed (scan-busy)'), '', row]) as called, \
                 mock.patch.object(dut_client.time, 'sleep'):
-            dut_client.directed_scan('wlan0', 'new hidden SSID')
-        self.assertEqual(called.call_count, 2)
-        called.assert_called_with('device', 'wifi', 'rescan', 'ifname', 'wlan0', 'ssid', 'new hidden SSID')
+            result = dut_client.directed_scan('wlan0', ap)
+        self.assertEqual(result['status'], 'visible')
+        self.assertEqual(called.call_count, 3)
+        self.assertEqual(called.call_args_list[:2], [mock.call(
+            'device', 'wifi', 'rescan', 'ifname', 'wlan0', 'ssid', ap['ssid'])] * 2)
+
+    def test_directed_scan_waits_for_exact_ssid_bssid_and_band(self):
+        ap = {'ssid': 'new:SSID\\\nТест', 'bssid': '02:00:00:00:00:01', 'band': '5ghz'}
+        ssid = ap['ssid'].encode().hex().upper()
+        matching = ssid + ':' + ap['bssid'] + ':36'
+        rows = ['', '6f6c64:' + ap['bssid'] + ':36',
+                ssid + ':02:00:00:00:00:02:36',
+                ssid + ':' + ap['bssid'] + ':1', matching]
+        with mock.patch.object(dut_client, 'nm', side_effect=['', *rows]) as called, \
+                mock.patch.object(dut_client.time, 'sleep'):
+            result = dut_client.directed_scan('wlan0', ap)
+        self.assertEqual(result['status'], 'visible')
+        self.assertEqual(result['polls'], len(rows))
+        self.assertEqual(called.call_count, 1 + len(rows))
+        called.assert_called_with('-t', '--escape', 'no', '-f', 'SSID-HEX,BSSID,CHAN',
+                                  'device', 'wifi', 'list', 'ifname', 'wlan0', '--rescan', 'no')
+
+    def test_absent_ap_times_out_with_safe_scan_evidence(self):
+        ap = {'ssid': 'expected', 'bssid': '02:00:00:00:00:01', 'band': '2ghz',
+              'passphrase': 'never report this password'}
+        clock = [0.0]
+        def sleep(seconds):
+            clock[0] += seconds
+        with mock.patch.object(dut_client, 'nm', return_value='private-neighbor:02:00:00:00:00:02:1'), \
+                mock.patch.object(dut_client.time, 'monotonic', side_effect=lambda: clock[0]), \
+                mock.patch.object(dut_client.time, 'sleep', side_effect=sleep):
+            with self.assertRaises(dut_client.WifiFailure) as failure:
+                dut_client.directed_scan('wlan0', ap)
+        self.assertLessEqual(clock[0], 20)
+        self.assertEqual(failure.exception.diagnostics['scan']['status'], 'not-visible')
+        evidence = str(failure.exception) + json.dumps(failure.exception.diagnostics)
+        self.assertNotIn('never report this password', evidence)
+        self.assertNotIn('private-neighbor', evidence)
+
+    def test_directed_scan_does_not_retry_unrelated_errors(self):
+        ap = {'ssid': 'expected', 'bssid': '02:00:00:00:00:01', 'band': '2ghz'}
+        with mock.patch.object(dut_client, 'nm', side_effect=RuntimeError('nmcli failed with exit 8')) as called:
+            with self.assertRaisesRegex(RuntimeError, 'exit 8'):
+                dut_client.directed_scan('wlan0', ap)
+        self.assertEqual(called.call_count, 1)
 
 
 if __name__ == '__main__':
