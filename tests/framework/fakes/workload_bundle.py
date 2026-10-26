@@ -8,7 +8,7 @@ import struct
 from types import SimpleNamespace
 
 
-SOURCE = Path(__file__).resolve().parents[3] / "src/fo_testing/infrastructure/builds/workloads.py"
+SOURCE = Path(__file__).resolve().parents[3] / "src/fone_testing/infrastructure/builds/workloads.py"
 SPEC = importlib.util.spec_from_file_location("nightly_build_tools", SOURCE)
 builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)

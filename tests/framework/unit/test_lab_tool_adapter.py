@@ -3,13 +3,13 @@ from types import SimpleNamespace
 
 import pytest
 
-import fo_testing.infrastructure.lab.tools as lab_tools
+import fone_testing.infrastructure.lab.tools as lab_tools
 
 
 def test_tool_path_is_one_argument_even_with_spaces(tmp_path, monkeypatch):
     tool = tmp_path / 'offline tools.pyz'
     tool.write_bytes(b'archive')
-    monkeypatch.setenv('FO_LAB_TOOLS', str(tool))
+    monkeypatch.setenv('FONE_LAB_TOOLS', str(tool))
     calls = []
     def run(argv, **kwargs):
         calls.append((argv, kwargs))
@@ -37,6 +37,6 @@ def test_converter_timeout_and_missing_archive_fail_closed(tmp_path, monkeypatch
     monkeypatch.setattr(lab_tools.subprocess, 'run', timeout)
     with pytest.raises(ValueError, match='could not complete'):
         lab_tools.mcu_image('--describe')
-    monkeypatch.setenv('FO_LAB_TOOLS', str(tmp_path / 'missing.pyz'))
+    monkeypatch.setenv('FONE_LAB_TOOLS', str(tmp_path / 'missing.pyz'))
     with pytest.raises(ValueError, match='unavailable'):
         lab_tools.tool_sha256()

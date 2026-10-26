@@ -89,6 +89,6 @@ hashes. Product tests verify runtime behavior under the
 ## MCU converter
 
 fo-lab supplies `/opt/fo-lab-tools.pyz`, containing the offline MCU converter.
-`FO_LAB_TOOLS` can select a separately packaged archive for local checks.
+`FONE_LAB_TOOLS` can select a separately packaged archive for local checks.
 Candidate selection records its SHA-256 and conversion policy; conversion
 requires the same archive. See [MCU.md](MCU.md).

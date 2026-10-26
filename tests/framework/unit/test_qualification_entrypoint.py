@@ -1,14 +1,14 @@
 from pathlib import Path
 import unittest
 from unittest import mock
-from fo_testing.execution.nightly import main as nightly_main
+from fone_testing.execution.nightly import main as nightly_main
 ROOT = Path(__file__).resolve().parents[3]
 
 
 class NativeNightly(unittest.TestCase):
     def test_cli_uses_native_wrapper_and_html_is_default(self):
         for ci in (False, True):
-            with self.subTest(ci=ci), mock.patch('fo_testing.reporting.allure.run.main', return_value=7) as main:
+            with self.subTest(ci=ci), mock.patch('fone_testing.reporting.allure.run.main', return_value=7) as main:
                 argv = ['--candidate-dir', '/tmp/candidate', '--output', '/tmp/results']
                 if ci:
                     argv += ['--no-html']
@@ -16,5 +16,7 @@ class NativeNightly(unittest.TestCase):
                 passed = main.call_args.args[0]
                 self.assertEqual('--no-html' in passed, ci)
                 self.assertIn('--full-profile', passed)
-                self.assertIn(str(ROOT / 'tests/product/system/qualification/test_candidate.py'), passed)
+                self.assertIn('--fone-profile', passed)
+                self.assertIn('qualification', passed)
+                self.assertIn(str(ROOT / 'pyproject.toml'), passed)
                 self.assertIn('cpu120-c56f23067d78', passed)

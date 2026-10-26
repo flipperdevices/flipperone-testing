@@ -61,7 +61,7 @@ class BuildToolsTests(unittest.TestCase):
             self.assertIn("runtime-provenance.json", sums)
             self.assertIn("toolchain-provenance.json", sums)
             self.assertIsNone(builder.DEADLINE)
-            self.assertEqual(list(output.parent.glob("fo-nightly-build-*")), [])
+            self.assertEqual(list(output.parent.glob("fone-nightly-build-*")), [])
 
     def test_failed_build_never_publishes_partial_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -75,7 +75,7 @@ class BuildToolsTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "compile failed"):
                     builder.build_in_job(args, output)
             self.assertEqual(list(output.iterdir()), [])
-            self.assertEqual(list(output.parent.glob("fo-nightly-build-*")), [])
+            self.assertEqual(list(output.parent.glob("fone-nightly-build-*")), [])
             self.assertIsNone(builder.DEADLINE)
 
     def test_command_timeout_kills_descendants_and_enforces_output_bounds(self):
@@ -136,7 +136,7 @@ except InterruptedError:
                 time.sleep(1.1)
                 self.assertFalse(survived.exists(), "compiler descendant survived cancellation")
                 self.assertEqual(list(output.iterdir()), [])
-                self.assertEqual(list(root.glob("fo-nightly-build-*")), [])
+                self.assertEqual(list(root.glob("fone-nightly-build-*")), [])
             finally:
                 if process.poll() is None:
                     process.kill()

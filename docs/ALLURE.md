@@ -11,8 +11,8 @@ Install the Python package and locked report dependencies. Node must satisfy
 
 ```sh
 python3 -m pip install -r requirements-test.txt
-npm ci --prefix src/fo_testing/reporting/allure/assets --ignore-scripts
-python3 -m fo_testing.reporting.allure.run --suite local-framework \
+npm ci --prefix src/fone_testing/reporting/allure/assets --ignore-scripts
+python3 -m fone_testing.reporting.allure.run --suite local-framework \
   --results test-results/local-framework -- tests/framework -q
 ```
 
@@ -21,7 +21,7 @@ Use a fresh results directory for each execution. The wrapper writes:
 | Path under the results directory | Contents |
 | --- | --- |
 | `allure-results/` | Native pytest results, fixtures and attachments |
-| `allure-results/fo-run.json` | Execution boundaries, pytest exit status and result UUIDs |
+| `allure-results/fone-run.json` | Execution boundaries, pytest exit status and result UUIDs |
 | `allure-report/report/index.html` | Standalone report |
 
 The framework command uses no hardware. Product execution requires an existing
@@ -32,9 +32,9 @@ exit status.
 ## Test authoring
 
 Use `@allure.title` for case names, native Epic/Feature/Story decorators for
-requirement associations, and `fo_metadata` for Engineering View. Use the
+requirement associations, and `fone_metadata` for Engineering View. Use the
 `reporting` fixture to attach selected JSON, text, CSV or inactive SVG evidence.
-Shared operations and assertion helpers use `fo_testing.runtime.steps.step` or
+Shared operations and assertion helpers use `fone_testing.runtime.steps.step` or
 `reporting.step` inside the case. See [TAXONOMY.md](TAXONOMY.md) and
 [COMPONENTS.md](COMPONENTS.md#report-steps).
 
@@ -157,8 +157,8 @@ The publisher uploads the standalone HTML to bucket
 runner-logs/flipperone-system-tests/allure/<suite>/<run_id>/<attempt>/index.html
 ```
 
-[config.py](../src/fo_testing/reporting/allure/config.py) defines the defaults.
-`FO_REPORT_S3_PREFIX` overrides the root prefix; suite, run ID and attempt are
+[config.py](../src/fone_testing/reporting/allure/config.py) defines the defaults.
+`FONE_REPORT_S3_PREFIX` overrides the root prefix; suite, run ID and attempt are
 appended. The publisher's explicit `--prefix` overrides the complete prefix.
 Different-content overwrites fail. `report_url` is emitted after anonymous HTTPS
 retrieval matches the uploaded bytes. `publication.json` and

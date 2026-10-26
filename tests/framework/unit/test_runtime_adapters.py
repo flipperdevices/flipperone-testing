@@ -11,12 +11,12 @@ from unittest.mock import patch
 import pytest
 
 from tests.framework.fakes.wifi import FakeBroker
-from fo_testing.runtime.context import RunContext as Suite
-from fo_testing.pytest_plugin.reporting import Reporting
-from fo_testing.reporting.evidence.sanitize import Sanitizer
-from fo_testing.platforms.linux.client import LinuxIdentity
-from fo_testing.runtime.errors import ConnectionLost, Failure, LoadMonitoringFailed
-from fo_testing.infrastructure.equipment.mikrotik import MikroTik
+from fone_testing.runtime.context import RunContext as Suite
+from fone_testing.pytest_plugin.reporting import Reporting
+from fone_testing.reporting.evidence.sanitize import Sanitizer
+from fone_testing.platforms.linux.client import LinuxIdentity
+from fone_testing.runtime.errors import ConnectionLost, Failure, LoadMonitoringFailed
+from fone_testing.infrastructure.equipment.mikrotik import MikroTik
 
 
 def controller(path):
@@ -29,7 +29,7 @@ def test_ssh_transport_quotes_arguments_and_keeps_password_out_of_evidence(tmp_p
     suite = controller(tmp_path)
     suite.network = {'address': '192.0.2.10', 'username': 'user', 'password': 'private-login-value'}
     value = 'spaces; $(must not execute) "quotes"'
-    with patch('fo_testing.infrastructure.transports.commands.subprocess.run', return_value=SimpleNamespace(
+    with patch('fone_testing.infrastructure.transports.commands.subprocess.run', return_value=SimpleNamespace(
             returncode=0, stdout=b'private-login-value')) as invoked:
         suite.shell.run(['printf', '%s', value], 'quoting', timeout=25)
     argv = invoked.call_args.args[0]
@@ -55,10 +55,10 @@ def test_linux_component_returns_identity_facts_without_choosing_test_expectatio
 def test_ssh_connection_loss_is_distinct_from_a_remote_check_failure(tmp_path, check):
     suite = controller(tmp_path)
     suite.network = {'address': '192.0.2.10', 'username': 'user'}
-    with patch('fo_testing.infrastructure.transports.commands.subprocess.run', return_value=SimpleNamespace(returncode=255, stdout=b'connection lost')):
+    with patch('fone_testing.infrastructure.transports.commands.subprocess.run', return_value=SimpleNamespace(returncode=255, stdout=b'connection lost')):
         with pytest.raises(ConnectionLost):
             suite.shell.run(['true'], 'disconnected', check=check)
-    with patch('fo_testing.infrastructure.transports.commands.subprocess.run', return_value=SimpleNamespace(returncode=1, stdout=b'check failed')):
+    with patch('fone_testing.infrastructure.transports.commands.subprocess.run', return_value=SimpleNamespace(returncode=1, stdout=b'check failed')):
         with pytest.raises(Failure) as caught:
             suite.shell.run(['false'], 'failed')
     assert not isinstance(caught.value, ConnectionLost)
@@ -94,7 +94,7 @@ def test_reboot_polling_keeps_expected_connection_failures_inside_one_wait_step(
     identity = LinuxIdentity('42', 'kernel', 'Desktop', 'aarch64', 'new-boot')
     with patch.object(suite.shell, 'run'), \
             patch.object(suite.dut.linux, '_identity', side_effect=[Failure('rebooting'), identity]), \
-            patch('fo_testing.domains.boot.operations.time.sleep'):
+            patch('fone_testing.domains.boot.operations.time.sleep'):
         result = suite.dut.boot.reboot({'BUILD_ID': '42', 'kernel': 'kernel', 'profile': 'Desktop'}, 'old-boot')
     assert result == identity
     assert names == ['Restart Linux and wait for the selected image']

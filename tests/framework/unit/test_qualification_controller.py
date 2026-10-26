@@ -7,14 +7,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import fo_testing.execution.qualification as run
-from fo_testing.domains.firmware.contracts import check_prepare
-from fo_testing.domains.networking.ethernet.contracts import check_iperf
-from fo_testing.infrastructure.lab.contracts import network_from_lease
-from fo_testing.reporting.evidence.sanitize import sanitize_artifact
-from fo_testing.infrastructure.transports import commands as transport
+import fone_testing.execution.qualification as run
+from fone_testing.domains.firmware.contracts import check_prepare
+from fone_testing.domains.networking.ethernet.contracts import check_iperf
+from fone_testing.infrastructure.lab.contracts import network_from_lease
+from fone_testing.reporting.evidence.sanitize import sanitize_artifact
+from fone_testing.infrastructure.transports import commands as transport
 import tarfile
-from fo_testing.reporting.allure.workload_metrics import collect_measurements
+from fone_testing.reporting.allure.workload_metrics import collect_measurements
 
 
 class RunContracts(unittest.TestCase):

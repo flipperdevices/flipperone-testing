@@ -13,9 +13,9 @@ import json, os, sys
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-import fo_testing.domains.firmware.mcu as mcu
-import fo_testing.pytest_plugin.fixtures.runtime as fixtures
-from fo_testing.runtime.prepared import PreparedDut
+import fone_testing.domains.firmware.mcu as mcu
+import fone_testing.pytest_plugin.fixtures.runtime as fixtures
+from fone_testing.runtime.prepared import PreparedDut
 from tests.framework.fakes.device import inventory
 
 mode, output = sys.argv[1], Path(sys.argv[2])
@@ -23,7 +23,7 @@ output.mkdir()
 os.environ['FO_LEASE'] = str(output / 'lease.json')
 component = 'linux' if mode in ('linux', 'missing-linux', 'prepare-fail') else 'mcu'
 state = 'mcu-standalone' if mode in ('mcu-standalone', 'bad-desktop') else component
-os.environ['FO_REPORT_SUITE'] = component + '-smoke-' + state
+os.environ['FONE_REPORT_SUITE'] = component + '-smoke-' + state
 versions = {'linux': {'BUILD_ID': 'fake-linux', 'kernel': 'fake-kernel', 'profile': 'Desktop'},
  'mcu': {'rp2350_firmware_commit': 'abcdef12', 'rp2350_firmware_commit_dirty': 'false',
          'rp2350_firmware_target': '2', 'rp2350_hardware_uid': '1234567890abcdef'}}

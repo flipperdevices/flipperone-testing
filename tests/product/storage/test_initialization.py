@@ -3,17 +3,23 @@ import allure
 import pytest
 
 
-pytestmark = [pytest.mark.fo_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
+pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
 
 
+@allure.epic('Platform')
+@allure.feature('UFS initialization')
+@pytest.mark.fone_metadata(
+    component='Storage',
+    suite='Hardware',
+    level='Integration',
+    intent='Technical',
+    primary_system='CPU Linux',
+    systems=('CPU Linux', 'Storage'),
+    interfaces=('Linux Service',),
+    release_lanes=('Smoke', 'RC', 'Regression', 'Nightly'),
+    criticality='Core',
+)
 class TestStorageInitialization:
-    @allure.epic('Platform')
-    @allure.feature('UFS initialization')
-    @pytest.mark.fo_metadata(
-        component='Storage', suite='Hardware', level='Integration',
-        intent="Technical", primary_system='CPU Linux', systems=('CPU Linux', 'Storage'),
-        interfaces=('Linux Service',), release_lanes=('Smoke', 'RC', 'Regression', 'Nightly'), criticality='Core',
-    )
     @allure.title('Verify the UFS controller and logical units')
     def test_ufs_initialized(self, devices, reporting):
         disks = devices['ufs']

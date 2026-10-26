@@ -6,7 +6,7 @@ import unittest
 
 
 SPEC = importlib.util.spec_from_file_location(
-    "nightly_evidence", Path(__file__).parents[3] / "src/fo_testing/reporting/evidence/probe.py")
+    "nightly_evidence", Path(__file__).parents[3] / "src/fone_testing/reporting/evidence/probe.py")
 evidence = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(evidence)
 

@@ -5,9 +5,9 @@ from pathlib import Path
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-from fo_testing.reporting.allure.inputs import EvidenceError, SELFTESTS
-from fo_testing.reporting.allure.workload_metrics import collect_measurements
-from fo_testing.execution.profiles import REQUIRED_PHASES
+from fone_testing.reporting.allure.inputs import EvidenceError, SELFTESTS
+from fone_testing.reporting.allure.workload_metrics import collect_measurements
+from fone_testing.execution.profiles import REQUIRED_PHASES
 
 
 class NativeMeasurements(unittest.TestCase):

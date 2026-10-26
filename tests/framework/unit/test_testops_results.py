@@ -2,7 +2,7 @@
 import json
 import pytest
 
-from fo_testing.reporting.testops.results import export_results
+from fone_testing.reporting.testops.results import export_results
 
 
 def result(root, name, scope):

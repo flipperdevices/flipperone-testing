@@ -1,11 +1,11 @@
 """Source-layout and deployment boundaries must remain valid after moves."""
 import ast
 
-from fo_testing.runtime.paths import AGENTS_ROOT, ALLURE_ASSETS, PACKAGE_ROOT, PROJECT_ROOT
+from fone_testing.runtime.paths import AGENTS_ROOT, ALLURE_ASSETS, PACKAGE_ROOT, PROJECT_ROOT
 
 
 def test_operational_packages_do_not_import_execution_profiles_or_pytest_adapters():
-    forbidden = ('fo_testing.execution', 'fo_testing.pytest_plugin', 'pytest')
+    forbidden = ('fone_testing.execution', 'fone_testing.pytest_plugin', 'pytest')
     for group in ('domains', 'platforms', 'infrastructure'):
         for path in (PACKAGE_ROOT / group).rglob('*.py'):
             for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
@@ -20,7 +20,7 @@ def test_delivered_agents_are_independent_of_the_host_package():
         for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
             names = ([node.module] if isinstance(node, ast.ImportFrom) and node.module
                      else [alias.name for alias in node.names] if isinstance(node, ast.Import) else [])
-            assert not any(name == 'fo_testing' or name.startswith('fo_testing.') for name in names), path
+            assert not any(name == 'fone_testing' or name.startswith('fone_testing.') for name in names), path
 
 
 def test_packaged_resource_locations_resolve_to_the_required_runtime_files():

@@ -4,10 +4,20 @@ Product capabilities determine code ownership. Linux and MCU clients provide
 platform access; transports, lab access and external equipment provide
 infrastructure. TestOps labels classify results independently of source paths.
 
+## Naming
+
+Use `fone_testing`, `fone_*`, `--fone-*`, `FONE_*` and `fone-*` for project-owned
+packages, pytest markers, options, environment variables and report files.
+
+Keep the actual names of external contracts: the `fo` CLI, fo-lab lease variables
+and paths, `fo-test:*` images, the workload runtime manifest kind, installed
+MikroTik resources and broker protocol, the existing GitHub repository and its
+`FO_WIFI_SSH_KEY_B64` secret. These names must match the services that provide them.
+
 ## Source layout
 
 ```text
-src/fo_testing/
+src/fone_testing/
   runtime/          run context, DUT composition, errors, artifacts and steps
   domains/          capability-specific operations, observations and parsers
     boot/
@@ -32,7 +42,9 @@ tests/
   product/          test bodies, product assertions, parameters and Allure metadata
     <domain>/       capability tests and domain-specific assertion helpers
     linux_assertions.py   shared inventory assertions
-    system/         MCU smoke and cross-domain qualification
+    system/         MCU runtime and USB checks
+  profiles/         explicit selections, phase order and checkpoints
+  support/          preparation checks used by execution profiles
 tools/              thin command-line entry points for source checkouts
 docs/               architecture and operating rules
 ```
@@ -54,6 +66,8 @@ in `workload-tools/` or an explicit output directory; `tools/` contains source c
 | `reporting` | Serialization, sanitization, rendering and export of results |
 | `pytest_plugin` | Fixture assembly, collection rules and reporting hooks |
 | `tests/product` | Product scenarios, expected results, parameters and case metadata |
+| `tests/profiles` | Test selectors, ordered phases, checkpoints and prerequisites |
+| `tests/support` | Preparation checks excluded from product TestOps coverage |
 
 `RunContext` contains the resources of one existing lease. `Dut` assembles domain
 and platform adapters over that context. `PreparedDut` prepares smoke state;
@@ -102,12 +116,19 @@ Framework unit tests isolate parsers, adapters and policy. Framework integration
 tests exercise local pytest, CLI and process behavior with fake devices. Both run
 without hardware and use shared doubles from `tests/framework/fakes`.
 
-Product tests live under their capability in `tests/product`. Cross-domain
-qualification lives under `tests/product/system/qualification`. Its
-`device_checks.py` composes the test classes from domain `test_*.py` modules at
-named checkpoints. Import collected classes under aliases without the `Test`
-prefix so pytest does not collect them again in the importing module. Module
-markers select smoke or baseline only in their declaring module.
+Product tests live under their capability in `tests/product`. The qualification
+descriptor in `tests/profiles/qualification.py` selects these original tests,
+their phase, checkpoint and prerequisites. The pytest adapter applies native
+indirect parametrization and preserves the selected order. A test can execute at
+several checkpoints without copying its body or inheriting another test class.
+
+Keep shared Allure decorators and `fone_metadata` on the domain class. A method
+declares its title, parameters and fields that differ from the class defaults.
+Module markers select smoke or baseline in their declaring module.
+
+Preparation checks live in `tests/support` and use `fone_support`. The profile
+selects them explicitly; default framework and product collection do not include
+them.
 
 Keep complete test bodies in domain `test_*.py` files. Shared product assertion
 helpers live beside their tests; `src` supplies the operations and observations
@@ -124,7 +145,7 @@ their temporary APs and DUT connection state, including cleanup watchdogs.
 ## Reporting boundaries
 
 Use native Allure decorators for case names and requirement associations, and
-`fo_metadata` for Engineering View fields. The generic step facade in
+`fone_metadata` for Engineering View fields. The generic step facade in
 `runtime/steps.py` reports operations inside a case. Its reporting adapter handles
 sanitization without capturing operation arguments automatically.
 

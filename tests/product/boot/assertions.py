@@ -1,5 +1,5 @@
 """Boot continuity expectations across product test checkpoints."""
-from fo_testing.platforms.mcu.parsers import require
+from fone_testing.platforms.mcu.parsers import require
 
 
 def continuous_uptime(before, after, elapsed):

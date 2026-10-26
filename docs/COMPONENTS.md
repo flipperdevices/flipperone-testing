@@ -26,30 +26,32 @@ ownership is defined in [ARCHITECTURE.md](ARCHITECTURE.md).
 | --- | --- |
 | `suite` | Session controller: local baseline, prepared smoke state or qualification |
 | `dut` | Domain and platform adapters from that controller |
+| `checkpoint` | Observation stage from the selected profile or `--fone-checkpoint` |
 | `devices` | One cached Linux inventory per controller/checkpoint |
 | `reporting` | Steps, selected attachments and secret registration |
 | `wifi_aps` | Function-scoped exclusive AP controller and cleanup |
 | `wifi_client` | Alias for `dut.wifi` |
 
 Smoke preparation validates that one platform is selected, then prepares that
-state once per session. The qualification conftest supplies its controller and
-phase fixtures. Both expose the shared DUT API. `wifi_aps` owns temporary router
+state once per session. With `--fone-profile qualification`, `suite` uses the
+qualification controller; its guard enforces the selected phase and prerequisites.
+Both expose the shared DUT API. `wifi_aps` owns temporary router
 resources; DUT connection cleanup belongs to the Wi-Fi client. fo-lab owns final
 device baseline restoration for managed runs. Direct baseline access reads the
 current runtime without installing or restoring an image.
 
 ## Report steps
 
-Use `@allure.title` for a test name and `fo_metadata` for its classification.
+Use `@allure.title` for a test name and `fone_metadata` for its classification.
 Use steps for distinct operations inside the test, including shared assertion
-helpers. The decorator lives in `fo_testing.runtime.steps`; it finds the reporting
+helpers. The decorator lives in `fone_testing.runtime.steps`; it finds the reporting
 facade in an explicit `reporting` argument or in `self.reporting`.
 
 For example, the Linux identity test calls a shared helper from
 `tests/product/firmware/assertions.py`:
 
 ```python
-from fo_testing.runtime.steps import step
+from fone_testing.runtime.steps import step
 
 
 @step('Compare Linux build, kernel and profile with the expected runtime')

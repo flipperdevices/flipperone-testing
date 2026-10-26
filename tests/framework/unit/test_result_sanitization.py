@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from fo_testing.reporting.evidence.sanitize import Sanitizer, SanitizationError, safe_attachment_path, sanitize_results
+from fone_testing.reporting.evidence.sanitize import Sanitizer, SanitizationError, safe_attachment_path, sanitize_results
 
 
 REPO = Path(__file__).resolve().parents[3]
@@ -53,13 +53,13 @@ def test_boundary_rejects_links_unknown_files_unbounded_and_active_svg(tmp_path)
 
 
 def test_native_metadata_metrics_and_attachment_references_are_validated(tmp_path):
-    (tmp_path / 'fo-run.json').write_text('{"schema":1}')
-    (tmp_path / 'fo-metrics.json').write_text('{"cpu_seconds":120}')
+    (tmp_path / 'fone-run.json').write_text('{"schema":1}')
+    (tmp_path / 'fone-metrics.json').write_text('{"cpu_seconds":120}')
     (tmp_path / 'sample-perf.json').write_text('[{"id":"x","key":"x","value":1,"start":1,"stop":2}]')
     (tmp_path / 'sample-result.json').write_text(json.dumps({'fullName': 'case', 'attachments': [
         {'name': 'Temperature', 'source': 'chart-attachment.svg', 'type': 'image/svg+xml'}]}))
     (tmp_path / 'chart-attachment.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"><text>42°C</text></svg>')
-    assert sanitize_results(tmp_path, Sanitizer())['sanitizer_source'] == 'fo-native-v1'
+    assert sanitize_results(tmp_path, Sanitizer())['sanitizer_source'] == 'fone-native-v1'
     (tmp_path / 'sample-perf.json').write_text('[{"id":"x","key":"x","value":"fast","start":1,"stop":2}]')
     with pytest.raises(SanitizationError, match='finite'):
         sanitize_results(tmp_path, Sanitizer())

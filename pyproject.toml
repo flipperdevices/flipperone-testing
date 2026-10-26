@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fo-system-testing"
+name = "fone-system-testing"
 version = "0.1.0"
 description = "Flipper One product-domain system testing"
 requires-python = ">=3.11"
@@ -13,8 +13,8 @@ dependencies = ["allure-pytest==2.16.2"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-"fo_testing.infrastructure.equipment.mikrotik" = ["routeros/*"]
-"fo_testing.reporting.allure" = ["assets/*.mjs", "assets/*.json", "assets/.gitignore"]
+"fone_testing.infrastructure.equipment.mikrotik" = ["routeros/*"]
+"fone_testing.reporting.allure" = ["assets/*.mjs", "assets/*.json", "assets/.gitignore"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/framework"]

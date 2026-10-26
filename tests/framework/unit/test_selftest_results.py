@@ -4,8 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
-import fo_testing.agents.linux.workloads as dut_runner
-import fo_testing.execution.qualification as run
+import fone_testing.agents.linux.workloads as dut_runner
+import fone_testing.execution.qualification as run
 ROOT = Path(__file__).resolve().parents[3]
 
 

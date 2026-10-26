@@ -1,7 +1,7 @@
 # Product test metadata
 
 Engineering View groups cases by `Component → Suite → Test Level`. Declare these
-fields with `pytest.mark.fo_metadata`. The marker describes a test; it does not
+fields with `pytest.mark.fone_metadata`. The marker describes a test; it does not
 create a case or a suite. A Suite is a stable category such as Hardware or
 Connectivity. Smoke and Nightly are execution profiles.
 
@@ -13,7 +13,7 @@ defaults on their class:
 ```python
 @allure.epic('Networking')
 @allure.feature('Wi-Fi connectivity')
-@pytest.mark.fo_metadata(
+@pytest.mark.fone_metadata(
     component='Wi-Fi', suite='Connectivity', level='Integration',
     intent='Technical', primary_system='Network', systems=('CPU Linux', 'Network'),
     interfaces=('CLI', 'Network'), release_lanes=('Nightly', 'Regression'),
@@ -39,7 +39,7 @@ The adapter adds `Execution=Automated`.
 | `allure.story` | Association with an existing requirement |
 | `allure.title` | Case name, with parameter placeholders where needed |
 | `allure.description`, link decorators | Case description and references |
-| `fo_metadata` | Engineering classification |
+| `fone_metadata` | Engineering classification |
 | `reporting.step`, operation-level `@step` | Operations performed inside a case |
 
 Epic, Feature and Story use native decorators. Add Story only when the check
@@ -54,16 +54,17 @@ appear as steps within the executing case. See [COMPONENTS.md](COMPONENTS.md).
 
 The adapter validates declarations during collection, before DUT preparation.
 
-- `fo_metadata` accepts named fields only.
+- `fone_metadata` accepts named fields only.
 - Values are nonempty strings without surrounding whitespace.
 - `systems`, `interfaces` and `release_lanes` are nonempty lists or tuples with
   no duplicate values.
 - `primary_system` must also appear in `systems`.
 - Module and class markers provide defaults. A nearer declaration replaces each
   named field; multi-value fields are replaced as a whole.
-- Put metadata on methods when a class combines checks from several domains.
-  This preserves ownership under multiple inheritance. A class-level declaration
-  is suitable when all its checks share the same classification.
+- Put shared Epic, Feature, Story and `fone_metadata` on the domain class.
+  Methods declare titles, parameters and classification fields that differ.
+- Execution profiles select the original domain tests. Classification belongs to
+  the tested behavior and does not change with the profile or checkpoint.
 
 | Field | Accepted values |
 | --- | --- |
@@ -109,17 +110,19 @@ change the test level.
 
 ## Preparation, framework tests and run context
 
-Mark qualification preparation items with `fo_support` instead of product
+Mark qualification preparation items with `fone_support` instead of product
 metadata. They remain mandatory completion checks. Framework self-tests use
-neither product metadata nor `fo_support`.
+neither product metadata nor `fone_support`.
 
 The adapter emits `test_scope=product`, `support` or `framework`. The HTML report
 retains all outcomes; the TestOps exporter selects product results and their
 referenced fixtures and attachments. The framework-check workflow disables
 TestOps upload.
 
-`fo_platform('linux')` or `fo_platform('mcu')` selects smoke preparation independently
+`fone_platform('linux')` or `fone_platform('mcu')` selects smoke preparation independently
 of Component. `run_profile` records the execution profile. The Allure parameter
 named `suite` scopes test history; the label named `suite` groups Engineering View.
-Versions, DUT identity, lab equipment, checkpoints and measurements are run
-context and evidence. See [REPORTING.md](REPORTING.md#identity-and-history).
+The same domain test keeps its Allure `fullName` and `testCaseId` in smoke and
+qualification. Checkpoint and report suite distinguish its execution history.
+Versions, DUT identity, lab equipment and measurements are run context and
+evidence. See [REPORTING.md](REPORTING.md#identity-and-history).

@@ -1,5 +1,5 @@
 """Linux runtime identity checks."""
-from fo_testing.runtime.steps import step
+from fone_testing.runtime.steps import step
 
 
 @step('Compare Linux build, kernel and profile with the expected runtime')

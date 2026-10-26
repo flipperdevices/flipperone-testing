@@ -9,7 +9,7 @@ inputs:
     description: Stable suite and history scope
   results:
     default: test-results
-    description: Evidence directory containing native allure-results and fo-run metadata
+    description: Evidence directory containing native allure-results and fone-run metadata
   source_status:
     required: true
     description: Job status before report generation
@@ -56,9 +56,9 @@ runs:
       if: always() && steps.node.outcome == 'success'
       shell: bash
       run: |
-        npm ci --prefix src/fo_testing/reporting/allure/assets --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
-        python3 -m venv --system-site-packages "$RUNNER_TEMP/fo-report-venv"
-        "$RUNNER_TEMP/fo-report-venv/bin/pip" install --disable-pip-version-check boto3==1.40.49
+        npm ci --prefix src/fone_testing/reporting/allure/assets --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+        python3 -m venv --system-site-packages "$RUNNER_TEMP/fone-report-venv"
+        "$RUNNER_TEMP/fone-report-venv/bin/pip" install --disable-pip-version-check boto3==1.40.49
     - name: Restore earlier history for this workflow and branch
       id: history
       if: always()
@@ -67,7 +67,7 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github_token }}
         REPORT_SUITE: ${{ inputs.suite }}
-      run: python3 -m fo_testing.reporting.allure.history restore --suite "$REPORT_SUITE" --output "$RUNNER_TEMP/allure-history"
+      run: python3 -m fone_testing.reporting.allure.history restore --suite "$REPORT_SUITE" --output "$RUNNER_TEMP/allure-history"
     - name: Generate the final Allure report
       id: render
       if: always()
@@ -81,8 +81,8 @@ runs:
         python3 - <<'PY'
         import os
         from pathlib import Path
-        from fo_testing.reporting.allure.publication import object_key, public_url
-        from fo_testing.reporting.allure.config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
+        from fone_testing.reporting.allure.publication import object_key, public_url
+        from fone_testing.reporting.allure.config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
         e = os.environ
         url = public_url(DEFAULT_BUCKET, DEFAULT_REGION, None, object_key(
             report_prefix(e['REPORT_SUITE']), e['GITHUB_RUN_ID'], e['GITHUB_RUN_ATTEMPT']))
@@ -96,13 +96,13 @@ runs:
         if [ -f "$RUNNER_TEMP/allure-history/history.jsonl" ]; then
           set -- "$@" --history "$RUNNER_TEMP/allure-history/history.jsonl"
         fi
-        python3 -m fo_testing.reporting.allure.finish "$@"
+        python3 -m fone_testing.reporting.allure.finish "$@"
     - name: Select product results for TestOps
       id: testops_export
       if: always() && inputs.upload_testops == 'true' && steps.render.outcome == 'success'
       shell: bash
       run: |
-        python3 -m fo_testing.reporting.testops.results \
+        python3 -m fone_testing.reporting.testops.results \
           --input "$RUNNER_TEMP/allure-report/allure-results" \
           --output "$RUNNER_TEMP/allure-report/testops-results"
     - name: Resolve the GitHub workflow and TestOps run context
@@ -113,7 +113,7 @@ runs:
         GH_TOKEN: ${{ inputs.github_token }}
         ALLURE_JOB_RUN_ID: ${{ inputs.testops_job_run_id }}
         ALLURE_USERNAME: ${{ inputs.testops_username }}
-      run: timeout 60 python3 -m fo_testing.reporting.testops.context
+      run: timeout 60 python3 -m fone_testing.reporting.testops.context
     - name: Install the pinned TestOps uploader
       id: testops_setup
       if: always() && steps.testops_context.outcome == 'success'
@@ -145,7 +145,7 @@ runs:
         ALLURE_USERNAME: ${{ steps.testops_context.outputs.username }}
         ALLURE_TOKEN: ${{ inputs.testops_token }}
         ALLURE_LAUNCH_NAME: '${{ inputs.suite }} · ${{ github.run_id }} · attempt ${{ github.run_attempt }}'
-        ALLURE_LAUNCH_TAGS: 'fo-system-testing,${{ inputs.suite }}'
+        ALLURE_LAUNCH_TAGS: 'fone-system-testing,${{ inputs.suite }}'
       run: |
         test -n "$ALLURE_TOKEN" || { echo 'ALLURE_TOKEN is required'; exit 1; }
         timeout 300 "$RUNNER_TEMP/allurectl" --http-timeout 30s upload --timeout 4m "$RUNNER_TEMP/allure-report/testops-results"
@@ -153,7 +153,7 @@ runs:
         python3 - <<'PY'
         import json, os
         from pathlib import Path
-        from fo_testing.reporting.testops.context import upload_receipt
+        from fone_testing.reporting.testops.context import upload_receipt
         e = os.environ
         receipt = upload_receipt(Path(e['RUNNER_TEMP'], 'testops-env').read_text(),
             endpoint=e['ALLURE_ENDPOINT'], project_id=e['ALLURE_PROJECT_ID'],
@@ -200,7 +200,7 @@ runs:
       if: always() && steps.render.outcome == 'success' && steps.history.outcome == 'success'
       shell: bash
       run: |
-        python3 -m fo_testing.reporting.allure.history seal \
+        python3 -m fone_testing.reporting.allure.history seal \
           --history "$RUNNER_TEMP/allure-report/history/history.jsonl" \
           --context "$RUNNER_TEMP/allure-history/selection.json"
     - name: Publish the Allure HTML
@@ -214,7 +214,7 @@ runs:
         REPORT_SUITE: ${{ inputs.suite }}
       run: |
         status=0
-        "$RUNNER_TEMP/fo-report-venv/bin/python" tools/publish_report.py \
+        "$RUNNER_TEMP/fone-report-venv/bin/python" tools/publish_report.py \
           --input "$RUNNER_TEMP/allure-report/report/index.html" \
           --output "$RUNNER_TEMP/allure-report/publication.json" \
           --suite "$REPORT_SUITE" || status=$?
@@ -226,7 +226,7 @@ runs:
       shell: bash
       env:
         ALLURE_TOKEN: ${{ inputs.testops_token }}
-      run: timeout 240 python3 -m fo_testing.reporting.testops.metrics --report "$RUNNER_TEMP/allure-report"
+      run: timeout 240 python3 -m fone_testing.reporting.testops.metrics --report "$RUNNER_TEMP/allure-report"
     - name: Record TestOps metric publication outcome
       if: always()
       shell: bash

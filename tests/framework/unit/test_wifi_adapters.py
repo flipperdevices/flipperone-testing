@@ -7,10 +7,10 @@ import tempfile
 from unittest import mock
 
 from tests.framework.fakes.wifi import FakeBroker
-from fo_testing.infrastructure.equipment.mikrotik import MikroTik, RouterError, SSHTransport
-from fo_testing.agents.linux import wifi as dut_client
-from fo_testing.infrastructure.equipment.mikrotik.client import ros_string
-from fo_testing.infrastructure.equipment.mikrotik.provision import render, ssh_command
+from fone_testing.infrastructure.equipment.mikrotik import MikroTik, RouterError, SSHTransport
+from fone_testing.agents.linux import wifi as dut_client
+from fone_testing.infrastructure.equipment.mikrotik.client import ros_string
+from fone_testing.infrastructure.equipment.mikrotik.provision import render, ssh_command
 
 
 class WifiControllerTests(unittest.TestCase):

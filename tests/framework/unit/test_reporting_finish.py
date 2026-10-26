@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from fo_testing.reporting.allure.finish import CONTEXT_BYTES, context_boundaries, finish
+from fone_testing.reporting.allure.finish import CONTEXT_BYTES, context_boundaries, finish
 
 
 def native(root, *, status='passed', exit_code=0):
@@ -15,7 +15,7 @@ def native(root, *, status='passed', exit_code=0):
         'uuid': 'one', 'name': 'One atomic check', 'fullName': 'test_native.one',
         'historyId': 'one', 'testCaseId': 'one', 'status': status,
         'start': 1000, 'stop': 2000, 'labels': [], 'parameters': [], 'attachments': []}))
-    (directory / 'fo-run.json').write_text(json.dumps({
+    (directory / 'fone-run.json').write_text(json.dumps({
         'schema': 1, 'suite': 'unit', 'run_id': 'local', 'started_at': 1000,
         'finished_at': 2000, 'workload_profile': 'default', 'pytest_exit_code': exit_code,
         'result_count': 1, 'result_ids': ['one']}))
@@ -35,7 +35,7 @@ def test_success_is_one_native_test_without_aggregate_phase_records(tmp_path):
     native(source)
     # Old reporting inputs must not generate extra tests in a native run.
     (source / 'summary.json').write_text('{"status":"passed","phases":[]}')
-    with patch('fo_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
         result = finish(source, tmp_path / 'output', suite='unit')
     assert result['audit']['counts'] == {'passed': 1}
     assert result['html'].is_file()
@@ -46,7 +46,7 @@ def test_success_is_one_native_test_without_aggregate_phase_records(tmp_path):
 def test_execution_failure_cannot_leave_all_green_report(tmp_path, exit_code, source_status):
     source = tmp_path / 'source'
     native(source, exit_code=exit_code)
-    with patch('fo_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
         result = finish(source, tmp_path / 'output', suite='unit', source_status=source_status)
     assert result['audit']['counts'] == {'passed': 1, 'broken': 1}
     assert result['audit']['infrastructure_findings']
@@ -55,7 +55,7 @@ def test_execution_failure_cannot_leave_all_green_report(tmp_path, exit_code, so
 def test_failed_native_case_is_not_counted_twice(tmp_path):
     source = tmp_path / 'source'
     native(source, status='failed', exit_code=1)
-    with patch('fo_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
         result = finish(source, tmp_path / 'output', suite='unit', source_status='failure')
     assert result['audit']['counts'] == {'failed': 1}
 
@@ -66,7 +66,7 @@ def test_nightly_packages_evidence_after_failure_without_extra_test_results(tmp_
     native(source, status='failed', exit_code=1)
     (source / 'mcu-after-reboot-power-info.log').write_text('BAT.level: 165%')
     (source / 'workflow-status.json').write_text('{"status":"failure"}')
-    with patch('fo_testing.reporting.allure.finish.subprocess.run', side_effect=renderer) as render:
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer) as render:
         result = finish(source, tmp_path / 'output', suite='nightly-linux', source_status='failure')
     assert result['audit']['counts'] == {'failed': 1}
     assert '--evidence' in render.call_args.args[0]
@@ -78,7 +78,7 @@ def test_nightly_packages_evidence_after_failure_without_extra_test_results(tmp_
 def test_empty_early_failure_still_has_explicit_broken_report(tmp_path):
     source = tmp_path / 'source'
     source.mkdir()
-    with patch('fo_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
         result = finish(source, tmp_path / 'output', suite='unit', source_status='failure')
     assert result['audit']['counts'] == {'broken': 1}
 
@@ -96,7 +96,7 @@ def test_early_failure_preserves_preparation_outcomes_and_source_boundaries(tmp_
                                  'finished_at': '2026-10-15T10:05:00Z'},
         'password': secret, 'detail': 'Sensitive literal: ' + secret}))
     (source / 'unrelated.log').write_text('NEVER_ATTACH_RAW_LOG')
-    with patch('fo_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
         result = finish(source, tmp_path / 'output', suite='unit', source_status='failure')
     audit = result['audit']
     assert audit['counts'] == {'broken': 1}
@@ -126,7 +126,7 @@ def test_invalid_early_failure_metadata_still_produces_a_broken_report(tmp_path,
         target.symlink_to(outside)
     else:
         target.write_text('{' if bad_context == 'malformed' else 'x' * (CONTEXT_BYTES + 1))
-    with patch('fo_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
         result = finish(source, tmp_path / 'output', suite='unit', source_status='failure')
     assert result['audit']['counts'] == {'broken': 1}
     assert any('bounded safe status metadata' in reason for reason in result['audit']['infrastructure_findings'])
@@ -163,10 +163,10 @@ def test_duplicate_sessions_do_not_silently_replace_test_results(tmp_path):
 def test_lost_native_result_cannot_leave_a_green_report(tmp_path):
     source = tmp_path / 'source'
     directory = native(source)
-    metadata = json.loads((directory / 'fo-run.json').read_text())
+    metadata = json.loads((directory / 'fone-run.json').read_text())
     metadata.update(result_count=2, result_ids=['one', 'lost'])
-    (directory / 'fo-run.json').write_text(json.dumps(metadata))
-    with patch('fo_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+    (directory / 'fone-run.json').write_text(json.dumps(metadata))
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
         result = finish(source, tmp_path / 'output', suite='unit')
     assert result['audit']['counts'] == {'passed': 1, 'broken': 1}
     assert 'inventory' in result['audit']['infrastructure_findings'][0]

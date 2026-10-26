@@ -1,7 +1,7 @@
 """Queue/preparation time must not permit an unbounded hardware qualification."""
 import pytest
 
-from fo_testing.execution.workflow_start import qualification_budget
+from fone_testing.execution.workflow_start import qualification_budget
 
 
 def test_preparation_does_not_consume_the_45_minute_qualification_window():

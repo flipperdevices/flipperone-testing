@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 
-SPEC = importlib.util.spec_from_file_location("nightly_resolve", Path(__file__).parents[3] / "src/fo_testing/domains/firmware" / "candidates.py")
+SPEC = importlib.util.spec_from_file_location("nightly_resolve", Path(__file__).parents[3] / "src/fone_testing/domains/firmware" / "candidates.py")
 resolver = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(resolver)
 NOW = 1_800_000_000
@@ -242,7 +242,7 @@ def test_download_prepared_selection_does_not_query_latest(fixture, tmp_path, mo
 
 
 def mcu_fixture(fixture):
-    from fo_testing.domains.firmware.mcu import INDEX
+    from fone_testing.domains.firmware.mcu import INDEX
     source = next(s for s in fixture['manifest']['sourcestamps'] if s['codebase']=='mcu-firmware')
     revision = source['revision']
     key = 'mcu-firmware/mcu='+revision
@@ -259,7 +259,7 @@ def mcu_fixture(fixture):
 
 @pytest.mark.parametrize('table_revision', [None, 'b73307de'])
 def test_coherent_dev_mcu_is_selected_without_downloading_or_changing_linux(fixture, tmp_path, monkeypatch, table_revision):
-    import fo_testing.domains.firmware.mcu as mcu
+    import fone_testing.domains.firmware.mcu as mcu
     monkeypatch.setattr(mcu, 'converter', lambda: {'sha256': 'e'*64, 'policy': {
         'schema': 1, 'layout': 'qualified-f1-f2-ab', 'flash_end': '0x10f02000',
         'partition_table_sha256': 'f'*64}})
@@ -287,7 +287,7 @@ def test_coherent_dev_mcu_is_selected_without_downloading_or_changing_linux(fixt
     'flipper-one-mcu-partition-table-dev-23102026-b73307de.uf2?other=1',
 ])
 def test_mcu_partition_table_must_be_an_official_dev_index_entry(fixture, table_link):
-    from fo_testing.domains.firmware.mcu import INDEX
+    from fone_testing.domains.firmware.mcu import INDEX
     mcu_fixture(fixture)
     fixture['documents'][INDEX] = f'<a href="{table_link}">table</a>'
     with pytest.raises(ValueError, match='published dev partition table'):

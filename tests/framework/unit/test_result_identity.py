@@ -1,6 +1,6 @@
 """Historical result identities remain compatible with existing exports."""
 import pytest
-from fo_testing.reporting.evidence.sanitize import Sanitizer
+from fone_testing.reporting.evidence.sanitize import Sanitizer
 
 
 @pytest.mark.parametrize('current,stable', [

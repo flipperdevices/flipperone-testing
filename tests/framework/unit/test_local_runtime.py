@@ -6,14 +6,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from fo_testing.infrastructure.transports import local_ssh
-from fo_testing.platforms.linux.client import LinuxIdentity
-from fo_testing.pytest_plugin.fixtures import runtime as fixtures
-from fo_testing.pytest_plugin.reporting import Reporting
-from fo_testing.reporting.evidence.sanitize import Sanitizer
-from fo_testing.runtime.context import RunContext
-from fo_testing.runtime.errors import Failure
-from fo_testing.runtime.local import LocalDut
+from fone_testing.infrastructure.transports import local_ssh
+from fone_testing.platforms.linux.client import LinuxIdentity
+from fone_testing.pytest_plugin.fixtures import runtime as fixtures
+from fone_testing.pytest_plugin.reporting import Reporting
+from fone_testing.reporting.evidence.sanitize import Sanitizer
+from fone_testing.runtime.context import RunContext
+from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.local import LocalDut
 
 
 def controller(tmp_path, kind=RunContext):
@@ -25,7 +25,7 @@ def controller(tmp_path, kind=RunContext):
 def test_direct_mode_records_current_identity_without_preparing_or_installing_firmware(tmp_path, monkeypatch):
     value = controller(tmp_path, LocalDut)
     observed = LinuxIdentity('current-build', 'current-kernel', 'Desktop', 'aarch64', 'current-boot')
-    monkeypatch.delenv('FO_DUT_PASSWORD', raising=False)
+    monkeypatch.delenv('FONE_DUT_PASSWORD', raising=False)
     monkeypatch.setattr(local_ssh.LocalSsh, 'prepare', Mock())
     monkeypatch.setattr(value.dut.linux, 'identity', Mock(return_value=observed))
     prepare = Mock(side_effect=AssertionError('Local baseline must not prepare or install firmware'))

@@ -6,15 +6,15 @@ import struct
 
 import pytest
 
-import fo_testing.domains.firmware.mcu as mcu
-from fo_testing.domains.power import parsers as mcu_power
-from fo_testing.domains.compute import parsers as mcu_compute
-from fo_testing.domains.boot import parsers as mcu_boot
+import fone_testing.domains.firmware.mcu as mcu
+from fone_testing.domains.power import parsers as mcu_power
+from fone_testing.domains.compute import parsers as mcu_compute
+from fone_testing.domains.boot import parsers as mcu_boot
 from tests.product.boot.assertions import continuous_uptime
-from fo_testing.domains.firmware import parsers as mcu_firmware
-from fo_testing.runtime.errors import Failure
-from fo_testing.execution.qualification import Suite
-from fo_testing.domains.firmware.contracts import check_mcu_prepare
+from fone_testing.domains.firmware import parsers as mcu_firmware
+from fone_testing.runtime.errors import Failure
+from fone_testing.execution.qualification import Suite
+from fone_testing.domains.firmware.contracts import check_mcu_prepare
 from types import SimpleNamespace
 from unittest.mock import patch
 

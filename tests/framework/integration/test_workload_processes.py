@@ -19,7 +19,7 @@ class DutRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(runner.StageFailure, "exited 4"):
             runner.run_command([sys.executable, "-c", "raise SystemExit(4)"], 3, self.root / "skip.log")
         with self.assertRaises(runner.StageFailure) as caught:
-            runner.run_command(["fo-nightly-does-not-exist"], 3, self.root / "missing.log")
+            runner.run_command(["fone-nightly-does-not-exist"], 3, self.root / "missing.log")
         self.assertEqual(caught.exception.status, "missing_dependency")
 
     def test_timeout_kills_a_process_which_ignores_term(self):

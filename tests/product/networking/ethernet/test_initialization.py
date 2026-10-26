@@ -4,17 +4,23 @@ import pytest
 from tests.product.linux_assertions import require
 
 
-pytestmark = [pytest.mark.fo_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
+pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
 
 
+@allure.epic('Networking')
+@allure.feature('Ethernet initialization')
+@pytest.mark.fone_metadata(
+    component='Ethernet',
+    suite='Hardware',
+    level='Integration',
+    intent='Technical',
+    primary_system='CPU Linux',
+    systems=('CPU Linux', 'Network', 'Ethernet'),
+    interfaces=('Linux Service',),
+    release_lanes=('Smoke', 'RC', 'Regression', 'Nightly'),
+    criticality='High',
+)
 class TestEthernetInitialization:
-    @allure.epic('Networking')
-    @allure.feature('Ethernet initialization')
-    @pytest.mark.fo_metadata(
-        component='Ethernet', suite='Hardware', level='Integration',
-        intent="Technical", primary_system='CPU Linux', systems=('CPU Linux', 'Network', 'Ethernet'),
-        interfaces=('Linux Service',), release_lanes=('Smoke', 'RC', 'Regression', 'Nightly'), criticality='High',
-    )
     @pytest.mark.parametrize('alias', ['ethernet0', 'ethernet1'])
     @allure.title('Ethernet initialization: {alias}')
     def test_ethernet_initialized(self, devices, alias, reporting):

@@ -7,8 +7,8 @@ import zipfile
 
 import pytest
 
-from fo_testing.reporting.evidence.archive import package, transcripts
-from fo_testing.reporting.evidence.sanitize import Sanitizer, SanitizationError
+from fone_testing.reporting.evidence.archive import package, transcripts
+from fone_testing.reporting.evidence.sanitize import Sanitizer, SanitizationError
 
 
 def test_bundle_embeds_all_dut_logs_history_metadata_and_native_evidence(tmp_path):

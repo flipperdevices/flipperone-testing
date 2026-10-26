@@ -32,7 +32,7 @@ jobs:
       - name: Publish and verify TestOps metric attachments
         env:
           ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
-        run: python3 -m fo_testing.reporting.testops.metrics --report saved-report
+        run: python3 -m fone_testing.reporting.testops.metrics --report saved-report
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -1,9 +1,10 @@
-# fo-system-testing
+# fone-system-testing
 
 Flipper One product tests and their execution framework. Tests are grouped by
 product domain in `tests/product`; their bodies, assertions and case metadata
-live there. `src/fo_testing` provides Linux/MCU adapters, lab access, execution
-and reporting.
+live there. `src/fone_testing` provides Linux/MCU adapters, lab access, execution
+and reporting. `tests/profiles` selects domain tests, phases and checkpoints;
+`tests/support` contains preparation checks.
 
 ## Setup
 
@@ -32,7 +33,7 @@ owns device preparation and restoration; tests use the leased resources.
 | --- | --- |
 | [Architecture](docs/ARCHITECTURE.md) | Source layout, dependencies and helper ownership |
 | [Execution profiles](docs/SUITES.md) | Test selection, commands and workload budgets |
-| [Product metadata](docs/TAXONOMY.md) | Allure decorators, `fo_metadata` and TestOps mapping |
+| [Product metadata](docs/TAXONOMY.md) | Allure decorators, `fone_metadata` and TestOps mapping |
 | [Components and steps](docs/COMPONENTS.md) | DUT API, fixtures and report steps |
 | [Wi-Fi](docs/WIFI.md) | Temporary APs, router setup and cleanup |
 | [Tool preparation](docs/TOOLS.md) | Builder environment and verified workload bundles |

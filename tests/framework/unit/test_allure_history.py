@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import zipfile
 from urllib.request import Request
 
-from fo_testing.reporting.allure.history import SafeRedirect, read_archive, restore, seal, validate_history
+from fone_testing.reporting.allure.history import SafeRedirect, read_archive, restore, seal, validate_history
 
 
 class HistoryTests(unittest.TestCase):

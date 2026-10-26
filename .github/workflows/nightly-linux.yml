@@ -54,7 +54,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: fo-linux-nightly
+  group: fone-linux-nightly
   cancel-in-progress: false
 
 jobs:
@@ -123,8 +123,8 @@ jobs:
       - name: Install and qualify Linux and MCU in one lease
         id: qualify
         env:
-          FO_NIGHTLY_WIFI_OUTCOME: ${{ steps.wifi.outcome }}
-          FO_NIGHTLY_TOOLS_OUTCOME: ${{ steps.tools.outcome }}
+          FONE_NIGHTLY_WIFI_OUTCOME: ${{ steps.wifi.outcome }}
+          FONE_NIGHTLY_TOOLS_OUTCOME: ${{ steps.tools.outcome }}
         run: |
           python3 tools/run_nightly.py --no-html \
             --candidate-dir "$RUNNER_TEMP/nightly-candidate" \
@@ -144,7 +144,7 @@ jobs:
           done
       - name: Remove the Wi-Fi controller private key
         if: always()
-        run: rm -f "$RUNNER_TEMP/fo-wifi/id_ed25519"
+        run: rm -f "$RUNNER_TEMP/fone-wifi/id_ed25519"
       - name: Record workflow status
         if: always()
         env:

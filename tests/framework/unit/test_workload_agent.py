@@ -373,7 +373,7 @@ class DutRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(runner.StageFailure, "fake fio failure"):
                 runner.workload(args, None)
         self.assertEqual(len(seen), 1)
-        self.assertTrue(seen[0].parent.name.startswith("fo-nightly-fio-"))
+        self.assertTrue(seen[0].parent.name.startswith("fone-nightly-fio-"))
         self.assertFalse(seen[0].parent.exists())
 
     def test_failed_baseline_attempt_preserves_successful_baseline(self):

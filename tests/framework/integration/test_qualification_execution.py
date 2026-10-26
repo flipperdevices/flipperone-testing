@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-import fo_testing.execution.qualification as run
+import fone_testing.execution.qualification as run
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -16,33 +16,33 @@ import json, os, sys
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-import fo_testing.execution.qualification as run
-from fo_testing.execution.nightly import main as nightly_main
-from fo_testing.runtime.errors import ConnectionLost, LoadMonitoringFailed
-import fo_testing.reporting.allure.workload_metrics
+import fone_testing.execution.qualification as run
+from fone_testing.execution.nightly import main as nightly_main
+from fone_testing.runtime.errors import ConnectionLost, LoadMonitoringFailed
+import fone_testing.reporting.allure.workload_metrics
 
 mode, output = sys.argv[1], Path(sys.argv[2])
 output.mkdir(parents=True)
 os.environ.pop('FO_LEASE', None)
 os.environ.pop('FO_LOG_DIR', None)
 os.environ['FO_SUITE'] = 'synthetic-nightly-framework'
-os.environ['FO_REPORT_SUITE'] = 'synthetic-nightly-framework'
+os.environ['FONE_REPORT_SUITE'] = 'synthetic-nightly-framework'
 os.environ['GITHUB_RUN_ID'] = 'synthetic-local-preview'
-os.environ['FO_NIGHTLY_WIFI_OUTCOME'] = 'failure' if mode == 'wifi-setup-failed' else 'success'
-os.environ['FO_NIGHTLY_TOOLS_OUTCOME'] = 'failure' if mode == 'tools-build-failed' else 'success'
+os.environ['FONE_NIGHTLY_WIFI_OUTCOME'] = 'failure' if mode == 'wifi-setup-failed' else 'success'
+os.environ['FONE_NIGHTLY_TOOLS_OUTCOME'] = 'failure' if mode == 'tools-build-failed' else 'success'
 candidate = output / 'candidate'
 run.write_json(candidate / 'candidate.json', {'linux': {'expect': {'BUILD_ID': 'fake', 'kernel': 'fake', 'profile': 'fake'}}, 'mcu': {'sha256': 'e'*64, 'expect': {'rp2350_firmware_commit':'fake'}}})
 run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
 
 from tests.framework.fakes.device import inventory
 from tests.framework.fakes.wifi import FakeBroker
-import fo_testing.infrastructure.equipment.mikrotik
-from fo_testing.domains.networking.wifi.client import WifiClient, WifiConnection
-from fo_testing.platforms.linux.client import LinuxIdentity
+import fone_testing.infrastructure.equipment.mikrotik
+from fone_testing.domains.networking.wifi.client import WifiClient, WifiConnection
+from fone_testing.platforms.linux.client import LinuxIdentity
 
 broker = FakeBroker(lambda event: (output / 'fake-calls.jsonl').open('a').write(json.dumps(event)+'\n'))
 if mode == 'wifi-cleanup-failed': broker.fail_release = True
-fo_testing.infrastructure.equipment.mikrotik.SSHTransport.from_environment = lambda: broker
+fone_testing.infrastructure.equipment.mikrotik.SSHTransport.from_environment = lambda: broker
 def wifi_connect(self, *aps):
     self.context.event('wifi-connect')
     if mode == 'wifi-failed': raise run.Failure('Synthetic association failure')
@@ -97,7 +97,7 @@ class FakeSuite(run.Suite):
         }
         text = outputs[command]
         if mode == 'mcu-failed' and command == 'unit_tests': text = text.replace('PASSED','FAILED')
-        if kwargs.get('checkpoint', 'before') == 'before':
+        if kwargs.get('checkpoint', 'before') in ('before', 'mcu-before'):
             if mode == 'mcu-power-failed' and command == 'power info': text = text.replace('8000 mV', '0 mV')
             if mode == 'uptime-failed' and command == 'uptime': text = 'no uptime response'
             if mode == 'one-skipped' and command == 'power info': pytest.skip('Synthetic optional skip')
@@ -143,25 +143,26 @@ class FakeSuite(run.Suite):
         run.write_json(path, {**run.read_json(path), 'synthetic': True,
                              'scope': 'Framework validation only; no physical DUT or real workloads'})
 
-import fo_testing.pytest_plugin.qualification as qualification_adapter
+pytest.register_assert_rewrite('fone_testing.pytest_plugin.qualification')
+import fone_testing.pytest_plugin.qualification as qualification_adapter
 qualification_adapter.Suite = FakeSuite
 def measure(results, native_dir):
     (Path(results) / 'fake-measurements-called').write_text('yes')
     return {'metrics': [], 'diagnostics': {}, 'missing': ['fake measurements intentionally absent'],
             'attachments': [('Thermal graph', '<svg xmlns="http://www.w3.org/2000/svg"><text>Fake chart</text></svg>',
                              'image/svg+xml')]}
-fo_testing.reporting.allure.workload_metrics.collect_measurements = measure
-options = ['tests/product/system/qualification/test_candidate.py', '-q', '-p', 'no:cacheprovider',
+fone_testing.reporting.allure.workload_metrics.collect_measurements = measure
+options = ['-c', 'pyproject.toml', '.', '--fone-profile', 'qualification', '-q', '-p', 'no:cacheprovider',
     '--nightly-candidate-dir', str(candidate), '--nightly-output', str(output),
-    '--alluredir', str(output/'allure-results'), '--allure-no-capture', '--fo-workload-profile', 'fake-cpu120']
+    '--alluredir', str(output/'allure-results'), '--allure-no-capture', '--fone-workload-profile', 'fake-cpu120']
 if mode == 'maxfail': options += ['--maxfail=1']
 if mode == 'filtered': options += ['-k', 'test_tool_bundle_matches_selected_kernel']
-if mode == 'filtered-case': options += ['-k', 'not (TestBeforeDevices and test_rgb_led_initialized and link)']
+if mode == 'filtered-case': options += ['-k', 'not (TestControlsInitialization and test_rgb_led_initialized and link and before)']
 class Faults:
     def pytest_runtest_teardown(self, item):
         if mode == 'provider-teardown-failed' and item.originalname == 'test_mcu_uptime_baseline':
             raise run.Failure('Synthetic provider cleanup failure')
-        if mode == 'last-teardown-failed' and item.originalname == 'test_mcu_did_not_reset_during_linux_workloads':
+        if mode == 'last-teardown-failed' and item.originalname == 'test_uptime_continuity':
             raise run.Failure('Synthetic final cleanup failure')
 code = pytest.main(options, plugins=[Faults()])
 raise SystemExit(int(code))
@@ -198,11 +199,24 @@ class NativeNightly(unittest.TestCase):
                     self.assertEqual(len(checks), 101)
                     self.assertEqual(len(native), 101)
                     self.assertTrue(all(row['status'] == 'passed' for row in native))
-                    self.assertTrue(all(row['fullName'].startswith('tests.product.system.qualification.test_candidate.')
-                                        or row['fullName'].startswith('tests.product.system.qualification.test_candidate#') for row in native))
+                    self.assertTrue(all(row['fullName'].startswith(('tests.product.', 'tests.support.')) for row in native))
+                    self.assertFalse(any('_fone_profile_case' in json.dumps(row.get('parameters', [])) for row in native))
+                    identities = {}
+                    for row in native:
+                        identities.setdefault(row['fullName'], set()).add(row['testCaseId'])
+                    self.assertTrue(all(len(values) == 1 for values in identities.values()))
+                    audio = [row for row in native if row['fullName'].endswith('#test_analog_audio_initialized')]
+                    self.assertEqual(len(audio), 3)
+                    self.assertEqual(len({row['historyId'] for row in audio}), 3)
+                    self.assertEqual(audio[0]['fullName'],
+                                     'tests.product.audio.test_initialization.TestAudioInitialization#test_analog_audio_initialized')
                     for checkpoint in ('before', 'after-stress', 'after-reboot'):
                         self.assertEqual(calls.count(checkpoint + '-devices'), 1)
-                    self.assertEqual(sum(row['checkpoint'] in ('before','after-stress','after-reboot') for row in checks), 63)
+                    hardware = [row for row in native if {'name': 'suite', 'value': 'Hardware'} in row['labels']]
+                    self.assertEqual(len(hardware), 63)
+                    for checkpoint in ('before', 'after-stress', 'after-reboot'):
+                        self.assertEqual(sum({'name': 'checkpoint', 'value': repr(checkpoint)} in row['parameters']
+                                             for row in hardware), 21)
                     self.assertEqual(calls.count('selftests'), 4)
                     self.assertEqual(calls.count('network-forward'), 1)
                     self.assertEqual(calls.count('network-reverse'), 1)
@@ -261,7 +275,7 @@ class NativeNightly(unittest.TestCase):
                 elif mode == 'maxfail':
                     self.assertEqual(calls, ['tools', 'install', 'collect'])
                     self.assertEqual(len(native), 2)
-                    self.assertTrue((output / 'allure-results/fo-run.json').is_file())
+                    self.assertTrue((output / 'allure-results/fone-run.json').is_file())
                 elif mode == 'filtered':
                     self.assertEqual(calls, ['tools', 'collect'])
                     self.assertFalse(run.complete(summary['phases']))
@@ -280,7 +294,7 @@ class NativeNightly(unittest.TestCase):
                 elif mode in ('uptime-failed', 'provider-teardown-failed'):
                     skipped = [row for row in checks if row['status'] == 'skipped']
                     self.assertEqual(len(skipped), 1)
-                    self.assertIn('test_mcu_did_not_reset', skipped[0]['nodeid'])
+                    self.assertIn('test_uptime_continuity', skipped[0]['nodeid'])
                     self.assertIn('mcu-uptime', skipped[0]['blocked_by'])
                     self.assertIn('reboot', calls)
                 elif mode in ('baseline-failed', 'tools-failed', 'tools-build-failed'):
@@ -339,7 +353,7 @@ class NativeNightly(unittest.TestCase):
                                       cwd=ROOT, capture_output=True, text=True, timeout=45)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 records = [run.read_json(p) for p in (output/'allure-results').glob('*-result.json')]
-                histories.append({(r['fullName'], r['name']): r['historyId'] for r in records
-                                  if 'test_mcu_runtime' in r['fullName']})
+                histories.append({(r['fullName'], r['name'], next(p['value'] for p in r['parameters'] if p['name'] == 'checkpoint')): r['historyId'] for r in records
+                                  if r['fullName'].endswith('#test_mcu_runtime')})
                 self.assertEqual(len(histories[-1]), 6)
         self.assertEqual(histories[0], histories[1])

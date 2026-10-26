@@ -12,7 +12,7 @@ tests. Skips require a reason. A mandatory qualification item that fails, skips
 or has no result prevents qualification from passing.
 
 The wrapper requires a fresh native results directory and records UTC execution
-boundaries, exit status and result UUIDs in `fo-run.json`. The finalizer validates
+boundaries, exit status and result UUIDs in `fone-run.json`. The finalizer validates
 native sessions against this metadata before rendering. Missing sessions/results
 and abnormal termination are infrastructure findings. An interrupted current
 item is broken. Preparation failure before the first test produces a broken
@@ -25,8 +25,8 @@ attachments and the overall verdict do not create additional passing cases.
 
 ## Qualification completion
 
-[test_candidate.py](../tests/product/system/qualification/test_candidate.py)
-defines the qualification collection:
+[qualification.py](../tests/profiles/qualification.py) selects original domain
+tests and support checks in the required order:
 
 | Items | Coverage |
 | --- | --- |
@@ -36,7 +36,7 @@ defines the qualification collection:
 | 8 | Wi-Fi security/band combinations, switching and AP reconfiguration |
 | 24 | Installation, identities, MCU runtime/embedded tests, preparation, workloads, health, reboot and USB return |
 
-[qualification_state.py](../src/fo_testing/execution/qualification_state.py)
+[qualification_state.py](../src/fone_testing/execution/qualification_state.py)
 declares expected counts for thirteen ordered phases. The pytest adapter records
 each execution in `native-checks.json` and collects bounded evidence in teardown.
 `summary.json` and `nightly.xml` retain phase completion records.
@@ -44,8 +44,9 @@ Completion is checked when each phase closes and at the final gate. Filtering,
 missing items, mandatory skips, failed prerequisites and interruption fail the
 gate.
 
-Tests declare `nightly_requires(*names)` and `nightly_provides(*names)`. A provider
-becomes available after both its call and teardown pass. Missing, failed or
+Profile selections declare `requires` and `provides`; the adapter attaches
+`nightly_requires(*names)` and `nightly_provides(*names)` to the selected items.
+A provider becomes available after both its call and teardown pass. Missing, failed or
 skipped providers block dependent checks with a recorded reason. Independent
 checks remain runnable after a local failure.
 
@@ -71,7 +72,7 @@ blocks tool-dependent checks. Both fail completion. Selection, firmware
 download/verification and the test environment must succeed before qualification
 starts.
 
-The three `fo_support` preparation items remain mandatory but are excluded from
+The three `fone_support` preparation items remain mandatory but are excluded from
 product TestOps coverage. The exporter selects `test_scope=product` results and
 their referenced evidence. Full HTML retains every scope. See
 [TAXONOMY.md](TAXONOMY.md#preparation-framework-tests-and-run-context).
@@ -82,11 +83,17 @@ History uses the full test name and stable non-excluded parameters: report suite
 checkpoint and workload profile. Parameterized cases also retain their pytest
 case ID so equal display representations do not merge distinct variants.
 
-- Wrapper `--suite` sets `FO_REPORT_SUITE`, the report/history scope.
+Profiles execute the original domain methods, preserving their `fullName` and
+`testCaseId`. Repeated checkpoints share a case identity and have separate
+history IDs. The internal `_fone_profile_case` selection index is removed from
+native result parameters before history calculation and export; reordering
+profile selections does not change a case's history.
+
+- Wrapper `--suite` sets `FONE_REPORT_SUITE`, the report/history scope.
 - Functional `FO_SUITE` selects the Linux/MCU lease contract.
-- `fo_checkpoint(name)` or a `checkpoint` parameter distinguishes observations at
+- `fone_checkpoint(name)` or a `checkpoint` parameter distinguishes observations at
   different stages.
-- `--fo-workload-profile` identifies workload settings; the nightly launcher
+- `--fone-workload-profile` identifies workload settings; the nightly launcher
   derives it from the configured parameters.
 - Run/build IDs, source versions and secrets are excluded from history comparison.
 
@@ -109,12 +116,12 @@ recorded separately. Local rendering accepts `--history`.
 
 ## Measurements
 
-The [workload agent](../src/fo_testing/agents/linux/workloads.py) saves stage
+The [workload agent](../src/fone_testing/agents/linux/workloads.py) saves stage
 JSON/logs, fio/iperf JSON and five-second temperature/frequency CSV. Integrity
 mismatches, incomplete required work, unexpected reboot and critical kernel
 signatures fail checks. The selftest parser rejects TAP failures and all-skipped
 output; full general KTAP nesting/plan validation is outside its implementation.
-The [probe reader](../src/fo_testing/reporting/evidence/probe.py) checks
+The [probe reader](../src/fone_testing/reporting/evidence/probe.py) checks
 lease-matched console sessions and sanitized critical fault events, including
 installation faults. Workload budgets are defined in
 [SUITES.md](SUITES.md#workload-profile).

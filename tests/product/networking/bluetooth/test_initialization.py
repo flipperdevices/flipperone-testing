@@ -4,17 +4,23 @@ import pytest
 from tests.product.linux_assertions import require
 
 
-pytestmark = [pytest.mark.fo_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
+pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
 
 
+@allure.epic('Networking')
+@allure.feature('Bluetooth initialization')
+@pytest.mark.fone_metadata(
+    component='Bluetooth',
+    suite='Hardware',
+    level='Integration',
+    intent='Technical',
+    primary_system='CPU Linux',
+    systems=('CPU Linux', 'Network'),
+    interfaces=('Linux Service',),
+    release_lanes=('Smoke', 'RC', 'Regression', 'Nightly'),
+    criticality='High',
+)
 class TestBluetoothInitialization:
-    @allure.epic('Networking')
-    @allure.feature('Bluetooth initialization')
-    @pytest.mark.fo_metadata(
-        component='Bluetooth', suite='Hardware', level='Integration',
-        intent="Technical", primary_system='CPU Linux', systems=('CPU Linux', 'Network'),
-        interfaces=('Linux Service',), release_lanes=('Smoke', 'RC', 'Regression', 'Nightly'), criticality='High',
-    )
     @allure.title('Verify the Bluetooth HCI driver')
     def test_bluetooth_initialized(self, devices, reporting):
         require(devices['bluetooth'], 'On-board Bluetooth HCI', driver='btusb', usb_id='0e8d:7961', reporting=reporting)

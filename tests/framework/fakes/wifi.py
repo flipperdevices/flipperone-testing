@@ -1,5 +1,5 @@
 """Stateful transport for client/fixture tests; no RouterOS or network access."""
-from fo_testing.infrastructure.equipment.mikrotik import RouterError
+from fone_testing.infrastructure.equipment.mikrotik import RouterError
 
 
 class FakeBroker:
@@ -30,7 +30,7 @@ class FakeBroker:
             self.owner = None
             self.aps.clear()
         elif op == 'create':
-            name = 'fo-wifi-' + q['request'][:8]
+            name = 'fone-wifi-' + q['request'][:8]
             self.aps[name] = q.copy()
             result = {'name': name, 'bssid': '02:00:00:00:00:' + f'{len(self.aps):02x}'}
         elif op == 'update':

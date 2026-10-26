@@ -12,9 +12,11 @@ defined separately in [TAXONOMY.md](TAXONOMY.md).
 | Device baseline | 28 | Current Linux runtime, connected Wi-Fi and USB to the test host | Local execution |
 | Linux + MCU qualification | 101 | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
 
-Full product collection contains 143 execution variants: 140 product checks and
-three qualification preparation items. Parameterized variants and repeated
-checkpoints are execution items, not a count of unique TestOps cases.
+Unprofiled `tests/product` collection contains 58 execution variants, including
+parameterized checks. Qualification selects original tests and repeats inventory
+checks at three checkpoints, producing 101 mandatory items: 98 product results
+and three preparation results. These are execution counts; repeated checkpoints
+do not create separate TestOps case identities.
 
 ## Framework tests
 
@@ -45,7 +47,7 @@ associated and USB connected to the same computer that runs pytest.
 
 Pass `--dut-host` to use direct SSH instead of a fo-lab lease. `--dut-user`
 defaults to `user`; `--dut-port` defaults to 22. `--dut-identity` selects an
-OpenSSH key. For password authentication, put the password in `FO_DUT_PASSWORD`.
+OpenSSH key. For password authentication, put the password in `FONE_DUT_PASSWORD`.
 Linux requires `sshpass`; Windows requires OpenSSH and PuTTY `plink` on PATH.
 Windows password authentication pins the observed SSH host key before login and
 uses a temporary password file outside evidence, removed during fixture teardown.
@@ -54,18 +56,18 @@ Windows PowerShell, after installing the project and the report runtime from
 [ALLURE.md](ALLURE.md):
 
 ```powershell
-$env:FO_DUT_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'DUT password' -AsSecureString)).Password
+$env:FONE_DUT_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'DUT password' -AsSecureString)).Password
 try {
-    python -m fo_testing.reporting.allure.run --suite device-baseline --results test-results/device-baseline --full-profile -- tests/product -m device_baseline --dut-host 192.168.88.226 --dut-user user --system-output test-results/device-baseline -v
+    python -m fone_testing.reporting.allure.run --suite device-baseline --results test-results/device-baseline --full-profile -- tests/product -m device_baseline --dut-host 192.168.88.226 --dut-user user --system-output test-results/device-baseline -v
 } finally {
-    Remove-Item Env:FO_DUT_PASSWORD
+    Remove-Item Env:FONE_DUT_PASSWORD
 }
 ```
 
 With configured SSH key authentication:
 
 ```sh
-python3 -m fo_testing.reporting.allure.run --suite device-baseline \
+python3 -m fone_testing.reporting.allure.run --suite device-baseline \
   --results test-results/device-baseline --full-profile -- tests/product \
   -m device_baseline --dut-host 192.168.88.226 --dut-user user \
   --system-output test-results/device-baseline -v
@@ -91,19 +93,19 @@ modules and shares one inventory per checkpoint. MCU mode leaves CPU power
 unchanged; standalone mode requires no running CPU application.
 
 ```sh
-python3 -m fo_testing.reporting.allure.run --suite linux-smoke \
+python3 -m fone_testing.reporting.allure.run --suite linux-smoke \
   --results test-results/linux -- tests/product -m linux_smoke \
   --system-output test-results/linux -v
 
-python3 -m fo_testing.reporting.allure.run --suite mcu-smoke-mcu \
+python3 -m fone_testing.reporting.allure.run --suite mcu-smoke-mcu \
   --results test-results/mcu -- tests/product/system/test_mcu_runtime.py \
   --mcu-state mcu --system-output test-results/mcu -v
 
-python3 -m fo_testing.reporting.allure.run --suite mcu-smoke-mcu-standalone \
+python3 -m fone_testing.reporting.allure.run --suite mcu-smoke-mcu-standalone \
   --results test-results/standalone -- tests/product/system/test_mcu_runtime.py \
   --mcu-state mcu-standalone --system-output test-results/standalone -v
 
-python3 -m fo_testing.reporting.allure.run --suite wifi-connectivity \
+python3 -m fone_testing.reporting.allure.run --suite wifi-connectivity \
   --results test-results/wifi -- tests/product/networking/wifi/test_connectivity.py \
   --system-output test-results/wifi -v
 ```
@@ -113,6 +115,11 @@ These commands render HTML; install the report runtime as described in
 in [WIFI.md](WIFI.md).
 
 ## Candidate qualification
+
+The descriptor in [qualification.py](../tests/profiles/qualification.py) declares
+test selectors, thirteen ordered phases, checkpoints and prerequisites. The
+product test bodies and metadata remain in their domains. Support checks verify
+the tool bundle, establish the workload baseline and record initial MCU uptime.
 
 The qualification uses one lease for candidate installation, Linux/MCU checks,
 workloads, Wi-Fi and planned reboot. It requires all mandatory items to complete
@@ -137,6 +144,19 @@ python3 tools/resolve_candidate.py --with-mcu --output selection
 python3 tools/build_workloads.py --help
 python3 tools/run_nightly.py --help
 ```
+
+The launcher invokes pytest with the checkout root as its collection anchor:
+
+```sh
+python3 -m pytest -c pyproject.toml . --fone-profile qualification \
+  --nightly-candidate-dir candidate --nightly-tools-dir workload-tools \
+  --nightly-output test-results/qualification
+```
+
+Use `tools/run_nightly.py` for a managed run with report finalization. The profile
+owns test paths; do not combine `--fone-profile` with individual test paths.
+Filtering remains visible to the completion gate and cannot produce a passing
+partial qualification.
 
 Use saved selection metadata for download so preparation and installation refer
 to the same candidate. See [TOOLS.md](TOOLS.md) and [MCU.md](MCU.md).

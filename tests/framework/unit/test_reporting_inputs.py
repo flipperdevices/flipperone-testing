@@ -5,7 +5,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
-from fo_testing.reporting.allure import inputs
+from fone_testing.reporting.allure import inputs
 
 
 class DiagnosticInputs(unittest.TestCase):

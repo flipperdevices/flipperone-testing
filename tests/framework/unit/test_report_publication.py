@@ -7,8 +7,8 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-import fo_testing.reporting.allure.publication as publish
-from fo_testing.reporting.allure.config import report_prefix
+import fone_testing.reporting.allure.publication as publish
+from fone_testing.reporting.allure.config import report_prefix
 
 
 class S3Error(Exception):
@@ -119,12 +119,12 @@ class PublishReport(unittest.TestCase):
     def test_configured_prefix_matches_report_link_and_upload(self):
         with tempfile.TemporaryDirectory() as directory:
             client = FakeS3()
-            with patch.dict(publish.os.environ, {'FO_REPORT_S3_PREFIX': 'reports/custom'}, clear=True):
+            with patch.dict(publish.os.environ, {'FONE_REPORT_S3_PREFIX': 'reports/custom'}, clear=True):
                 prefix = report_prefix('mcu-smoke')
                 expected_url = publish.public_url(publish.DEFAULT_BUCKET, publish.DEFAULT_REGION,
                                                 None, publish.object_key(prefix, '123', '2'))
             code, _, state = self.invoke(directory, client=client, extra=('--suite', 'mcu-smoke'),
-                                        extra_env={'FO_REPORT_S3_PREFIX': 'reports/custom'})
+                                        extra_env={'FONE_REPORT_S3_PREFIX': 'reports/custom'})
             self.assertEqual(code, 0)
             self.assertEqual(state['report_url'], expected_url)
             self.assertEqual(client.writes[0]['Key'], 'reports/custom/mcu-smoke/123/2/index.html')

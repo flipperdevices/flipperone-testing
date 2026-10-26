@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from fo_testing.reporting.evidence.sanitize import Sanitizer
+from fone_testing.reporting.evidence.sanitize import Sanitizer
 
 
 REPO = Path(__file__).resolve().parents[3]
@@ -20,14 +20,14 @@ def run_pytest(tmp_path, source, *, run_id='10', checkpoint='before', suite='syn
         pytest.skip('Install requirements-test.txt to run the native adapter integration tests')
     directory = tmp_path / ('run-' + run_id + '-' + checkpoint)
     directory.mkdir()
-    (directory / 'conftest.py').write_text('pytest_plugins = ["fo_testing.pytest_plugin.reporting"]\n')
+    (directory / 'conftest.py').write_text('pytest_plugins = ["fone_testing.pytest_plugin.reporting"]\n')
     (directory / 'test_sample.py').write_text(source)
     lease = directory / 'lease.json'
     lease.write_text(json.dumps({'duts': [{'network': {'password': 'synthetic-private-value'}}]}))
-    pytest_args = ['-q', str(directory / 'test_sample.py'), '--fo-checkpoint', checkpoint,
-                   '--fo-workload-profile', 'cpu120']
+    pytest_args = ['-q', str(directory / 'test_sample.py'), '--fone-checkpoint', checkpoint,
+                   '--fone-workload-profile', 'cpu120']
     if wrapper:
-        command = [sys.executable, '-m', 'fo_testing.reporting.allure.run', '--suite', suite, '--no-html',
+        command = [sys.executable, '-m', 'fone_testing.reporting.allure.run', '--suite', suite, '--no-html',
                    '--results', str(directory / 'results')]
         if full_profile:
             command += ['--full-profile']
@@ -38,7 +38,7 @@ def run_pytest(tmp_path, source, *, run_id='10', checkpoint='before', suite='syn
         results = directory / 'results'
     env = {**os.environ, 'PYTHONPATH': str(REPO), 'FO_LEASE': str(lease),
            'GITHUB_RUN_ID': run_id, 'FO_SUITE': 'linux' if wrapper else suite,
-           'FO_REPORT_SUITE': suite, 'FO_TEST_STDOUT': 'RAW_UART_MUST_NOT_BE_CAPTURED'}
+           'FONE_REPORT_SUITE': suite, 'FONE_TEST_STDOUT': 'RAW_UART_MUST_NOT_BE_CAPTURED'}
     if testplan is not None:
         plan = directory / 'testplan.json'
         plan.write_text(json.dumps(testplan), encoding='utf-8')
@@ -58,7 +58,7 @@ def test_setup_failure(broken):
     assert False
 def test_assertion_failure(reporting):
     value = json.load(open(os.environ['FO_LEASE']))['duts'][0]['network']['password']
-    print(os.environ['FO_TEST_STDOUT'] + value)
+    print(os.environ['FONE_TEST_STDOUT'] + value)
     reporting.attach_json('Selected state', {'password': value, 'state': 'linux'})
     with reporting.step('Check selected state'):
         assert value == 'unexpected', value
@@ -70,7 +70,7 @@ def test_assertion_failure(reporting):
     assert 'RAW_UART_MUST_NOT_BE_CAPTURED' not in body
     assert not any(attachment['name'] in ('stdout', 'stderr', 'log')
                    for record in records for attachment in record.get('attachments', []))
-    metadata = json.loads((directory / 'fo-run.json').read_text())
+    metadata = json.loads((directory / 'fone-run.json').read_text())
     assert metadata['pytest_exit_code'] == 1
     assert metadata['counts'] == {'passed': 0, 'failed': 1, 'skipped': 0, 'errors': 1}
     assert metadata['sanitization']['status'] == 'passed'
@@ -128,10 +128,10 @@ def test_wrapper_preserves_functional_suite_and_records_separate_report_identity
 import os
 def test_linux_contract():
     assert os.environ['FO_SUITE'] == 'linux'
-    assert os.environ['FO_REPORT_SUITE'] == 'linux-smoke'
+    assert os.environ['FONE_REPORT_SUITE'] == 'linux-smoke'
 ''', suite='linux-smoke', wrapper=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads((directory / 'fo-run.json').read_text())['suite'] == 'linux-smoke'
+    assert json.loads((directory / 'fone-run.json').read_text())['suite'] == 'linux-smoke'
     assert next(p['value'] for p in records[0]['parameters'] if p['name'] == 'suite') == "'linux-smoke'"
     labels = {(label['name'], label['value']) for label in records[0]['labels']}
     assert ('run_profile', 'linux-smoke') in labels
@@ -166,7 +166,7 @@ def test_failure(reporting):
     assert False, 'Intentional fixture failure'
 ''')
     assert result.returncode == 1, result.stdout + result.stderr
-    info = json.loads((directory / 'fo-run.json').read_text())
+    info = json.loads((directory / 'fone-run.json').read_text())
     assert info['sanitization']['attachments'] == 1
     assert Sanitizer().sanitize_results(directory)['attachments'] == 1
     assert records[0]['status'] == 'failed'
@@ -178,7 +178,7 @@ import pytest
 @pytest.mark.parametrize('checkpoint', ['before', 'after-stress'])
 def test_checkpoint(checkpoint):
     assert checkpoint
-@pytest.mark.fo_checkpoint('after-reboot')
+@pytest.mark.fone_checkpoint('after-reboot')
 def test_marker():
     assert True
 ''')
@@ -201,7 +201,7 @@ def test_unsupported_binary():
     allure.attach('unapproved', name='arbitrary document', attachment_type='text/html', extension='html')
 ''', run_id='20')
     assert result.returncode == 3, result.stdout + result.stderr
-    metadata = json.loads((directory / 'fo-run.json').read_text())
+    metadata = json.loads((directory / 'fone-run.json').read_text())
     assert metadata['pytest_exit_code'] == 3
     assert metadata['sanitization']['status'] == 'failed'
 
@@ -232,7 +232,7 @@ def test_must_not_run():
     interrupted = next(r for r in records if r['name'] == 'test_interrupted')
     assert 'KeyboardInterrupt' in interrupted['statusDetails']['message']
     assert interrupted['fullName'].endswith('#test_interrupted')
-    metadata = json.loads((directory / 'fo-run.json').read_text())
+    metadata = json.loads((directory / 'fone-run.json').read_text())
     assert metadata['pytest_exit_code'] == 2
     assert metadata['counts'] == {'passed': 1, 'failed': 0, 'skipped': 0, 'errors': 1}
 
@@ -242,8 +242,8 @@ def test_title_names_the_case_and_component_steps_remain_inside_it(tmp_path):
 from types import SimpleNamespace
 import allure
 import pytest
-from fo_testing.runtime.steps import step
-from fo_testing.runtime.component import Component
+from fone_testing.runtime.steps import step
+from fone_testing.runtime.component import Component
 
 class Device(Component):
     @step('Read component state')
@@ -275,7 +275,7 @@ def test_component(reporting, expected):
 def test_case_metadata_survives_inheritance_parameters_and_fixture_failure(tmp_path):
     result, _, records = run_pytest(tmp_path, '''
 import pytest
-pytestmark = pytest.mark.fo_metadata(component='Wi-Fi', suite='Connectivity', level='Integration')
+pytestmark = pytest.mark.fone_metadata(component='Wi-Fi', suite='Connectivity', level='Integration')
 
 @pytest.fixture
 def unavailable():
@@ -286,11 +286,11 @@ class SharedChecks:
     def test_connection(self, band):
         assert band
 
-    @pytest.mark.fo_metadata(suite='Recovery')
+    @pytest.mark.fone_metadata(suite='Recovery')
     def test_recovery(self, unavailable):
         pass
 
-@pytest.mark.fo_metadata(primary_system='Network', systems=('CPU Linux', 'Network'),
+@pytest.mark.fone_metadata(primary_system='Network', systems=('CPU Linux', 'Network'),
                      release_lanes=('Nightly', 'Regression'))
 class TestStandalone(SharedChecks):
     pass
@@ -314,10 +314,10 @@ class TestQualification(TestStandalone):
 
 
 @pytest.mark.parametrize('declaration,error', [
-    ("component='Wi-Fi', suite='Connectivity'", 'fo_metadata requires: level'),
+    ("component='Wi-Fi', suite='Connectivity'", 'fone_metadata requires: level'),
     ("component='Wi-Fi', suite='Connectivity', level='Unit'", 'Unknown level: Unit'),
-    ("'Wi-Fi'", 'fo_metadata accepts named fields only'),
-    ("component='Wi-Fi', suite='Connectivity', level='Integration', lane='Nightly'", 'Unknown fo_metadata fields: lane'),
+    ("'Wi-Fi'", 'fone_metadata accepts named fields only'),
+    ("component='Wi-Fi', suite='Connectivity', level='Integration', lane='Nightly'", 'Unknown fone_metadata fields: lane'),
     ("component='Wi-Fi', suite='Connectivity', level='Integration', release_lanes='Nightly'", 'release_lanes must be'),
     ("component='Wi-Fi', suite='Connectivity', level='Integration', primary_system='Network', systems=('CPU Linux',)",
      'primary_system must also appear in systems'),
@@ -328,7 +328,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def must_not_run():
     raise AssertionError('Fixture must not execute during invalid collection')
-@pytest.mark.fo_metadata({declaration})
+@pytest.mark.fone_metadata({declaration})
 def test_invalid():
     pass
 ''')

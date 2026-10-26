@@ -1,6 +1,6 @@
 """Load the standalone agent and provide deterministic command output."""
 import importlib.util
-from fo_testing.runtime.paths import AGENTS_ROOT
+from fone_testing.runtime.paths import AGENTS_ROOT
 
 spec = importlib.util.spec_from_file_location("test_workload_agent", AGENTS_ROOT / "workloads.py")
 runner = importlib.util.module_from_spec(spec)

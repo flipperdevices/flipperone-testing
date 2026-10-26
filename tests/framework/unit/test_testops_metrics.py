@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from fo_testing.reporting.testops.metrics import bundle, publish
+from fone_testing.reporting.testops.metrics import bundle, publish
 
 
 class FakeClient:

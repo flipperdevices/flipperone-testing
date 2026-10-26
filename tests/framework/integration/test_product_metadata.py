@@ -1,46 +1,57 @@
-"""Inspect real collection: mixin reuse must preserve each product domain."""
+"""Domain metadata and explicit profiles survive native pytest collection."""
 import json
 from pathlib import Path
 import subprocess
 import sys
+
 import pytest
+
+from fone_testing.execution.qualification_state import EXPECTED_COUNTS
 
 ROOT = Path(__file__).resolve().parents[3]
 COLLECT = r'''
 import inspect, json, sys
 from pathlib import Path
 import pytest
-from fo_testing.pytest_plugin.taxonomy import case_metadata
+from allure_pytest.utils import allure_full_name
+from fone_testing.pytest_plugin.taxonomy import case_metadata
 class Inventory:
     def pytest_collection_finish(self, session):
-        rows = [{'nodeid': item.nodeid, 'metadata': case_metadata(item),
-                 'support': bool(item.get_closest_marker('fo_support')),
+        rows = [{'nodeid': item.nodeid, 'fullName': allure_full_name(item), 'metadata': case_metadata(item),
+                 'support': bool(item.get_closest_marker('fone_support')),
                  'baseline': bool(item.get_closest_marker('device_baseline')),
                  'linux_smoke': bool(item.get_closest_marker('linux_smoke')),
+                 'phase': item.get_closest_marker('nightly_phase').args[0] if item.get_closest_marker('nightly_phase') else None,
                  'title': getattr(item.obj, '__allure_display_name__', None),
                  'source': Path(inspect.getsourcefile(item.obj)).relative_to(Path.cwd()).as_posix()}
                 for item in session.items]
         Path(sys.argv[1]).write_text(json.dumps(rows), encoding='utf-8')
-raise SystemExit(pytest.main(['-q', '-p', 'no:cacheprovider', '--collect-only', 'tests/product'], plugins=[Inventory()]))
+options = ['-c', 'pyproject.toml', '-q', '-p', 'no:cacheprovider', '--collect-only']
+options += ['.', '--fone-profile', 'qualification'] if sys.argv[2] == 'qualification' else ['tests/product']
+raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-def test_all_product_variants_have_titles_and_keep_domain_metadata_in_qualification(tmp_path):
+@pytest.mark.parametrize('profile,count', [('product', 58), ('qualification', 101)])
+def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
     destination = tmp_path / 'collection.json'
-    proc = subprocess.run([sys.executable, '-c', COLLECT, str(destination)], cwd=ROOT,
+    proc = subprocess.run([sys.executable, '-c', COLLECT, str(destination), profile], cwd=ROOT,
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     rows = json.loads(destination.read_text())
-    assert len(rows) == 143
-    assert sum(row['support'] for row in rows) == 3
-    assert sum(row['baseline'] for row in rows) == 28
-    assert sum(row['linux_smoke'] for row in rows) == 22
-    assert sum('system/qualification/' in row['nodeid'].replace('\\', '/') for row in rows) == 101
-    baseline_paths = {row['nodeid'].replace('\\', '/').split('/')[2] for row in rows if row['baseline']}
-    assert baseline_paths == {'audio', 'boot', 'compute', 'controls', 'display', 'firmware',
-                              'networking', 'power', 'storage', 'system'}
+    assert len(rows) == count
     assert all(row['title'] for row in rows)
-    assert all(row['source'].startswith('tests/product/') for row in rows)
+    if profile == 'product':
+        assert not any(row['support'] for row in rows)
+        assert sum(row['baseline'] for row in rows) == 28
+        assert sum(row['linux_smoke'] for row in rows) == 22
+        paths = {row['nodeid'].split('/')[2] for row in rows if row['baseline']}
+        assert paths == {'audio', 'boot', 'compute', 'controls', 'display', 'firmware',
+                         'networking', 'power', 'storage', 'system'}
+    else:
+        assert sum(row['support'] for row in rows) == 3
+        assert {phase: sum(row['phase'] == phase for row in rows) for phase in EXPECTED_COUNTS} == EXPECTED_COUNTS
+        assert all('qualification' not in row['fullName'] for row in rows)
     expected = {
         'test_analog_audio_initialized': ('Audio', 'Hardware'),
         'test_ufs_initialized': ('Storage', 'Hardware'),
@@ -50,6 +61,7 @@ def test_all_product_variants_have_titles_and_keep_domain_metadata_in_qualificat
         'test_input_device_initialized': ('Device Controls', 'Hardware'),
     }
     for row in rows:
+        assert row['source'].startswith('tests/support/' if row['support'] else 'tests/product/')
         if row['support']:
             assert row['metadata'] is None
             continue
@@ -66,3 +78,29 @@ def test_direct_connection_policy_runs_after_marker_selection(selection, expecte
                            'tests/product', '-m', selection, '--dut-host', '192.0.2.1', '-q'],
                           cwd=ROOT, capture_output=True, text=True, timeout=30)
     assert proc.returncode == expected, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize('arguments', [
+    ['.', '--dut-host', '192.0.2.1'],
+    ['tests/product/audio/test_initialization.py'],
+])
+def test_profile_rejects_direct_access_and_partial_path_selection(arguments):
+    proc = subprocess.run([sys.executable, '-m', 'pytest', '-c', 'pyproject.toml',
+                           '--fone-profile', 'qualification', '--collect-only', *arguments],
+                          cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 4, proc.stdout + proc.stderr
+
+
+def test_missing_profile_selector_fails_during_collection():
+    source = r'''
+import pytest
+import tests.profiles.qualification as profile
+from fone_testing.execution.profiles import Selection
+profile.QUALIFICATION += (Selection('mcu-after-reboot',
+    ('tests/product/audio/test_initialization.py::TestAudioInitialization::test_missing',)),)
+raise SystemExit(pytest.main(['-c', 'pyproject.toml', '.', '--fone-profile', 'qualification', '--collect-only', '-q']))
+'''
+    proc = subprocess.run([sys.executable, '-c', source], cwd=ROOT,
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 4, proc.stdout + proc.stderr
+    assert 'Profile selectors matched no tests' in proc.stdout + proc.stderr

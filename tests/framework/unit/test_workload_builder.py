@@ -106,7 +106,7 @@ class BuildToolsTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "injected"):
                     builder.assemble_prepared(compact, runtime, assembled)
             self.assertEqual(list(assembled.iterdir()), [])
-            self.assertEqual(list(root.glob("fo-nightly-assemble-*")), [])
+            self.assertEqual(list(root.glob("fone-nightly-assemble-*")), [])
 
     def test_verified_bundle_detects_corruption_unlisted_files_links_and_lost_modes(self):
         for kind in ("corrupt", "unlisted", "link", "mode", "members", "bytes"):

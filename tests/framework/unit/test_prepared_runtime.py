@@ -1,8 +1,8 @@
 """Preparation error handling with a fake command transport."""
 import pytest
-from fo_testing.runtime.errors import Failure
-from fo_testing.runtime.prepared import PreparedDut
-from fo_testing.reporting.evidence.sanitize import Sanitizer
+from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.prepared import PreparedDut
+from fone_testing.reporting.evidence.sanitize import Sanitizer
 
 
 def test_preparation_failure_discards_partial_ready_evidence(tmp_path, monkeypatch):
@@ -10,7 +10,7 @@ def test_preparation_failure_discards_partial_ready_evidence(tmp_path, monkeypat
     lease = tmp_path / 'lease.json'; lease.write_text('{"duts":[]}')
     monkeypatch.setenv('FO_LEASE', str(lease))
     dut = PreparedDut(SimpleNamespace(output=tmp_path/'results', started_at=None, timeout_seconds=30))
-    from fo_testing.pytest_plugin.reporting import Reporting
+    from fone_testing.pytest_plugin.reporting import Reporting
     dut.reporting = Reporting(Sanitizer(), enabled=False)
     def fail(*a, **k):
         (dut.output / 'ready.json').write_text('{"password":"partial')

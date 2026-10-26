@@ -67,7 +67,7 @@ handler checks available radio capacity before creating or moving an AP.
 
 ## Permanent router resources
 
-[provision.py](../src/fo_testing/infrastructure/equipment/mikrotik/provision.py)
+[provision.py](../src/fone_testing/infrastructure/equipment/mikrotik/provision.py)
 defines the dedicated infrastructure. It requires enabled physical `wifi1` and
 `wifi2` interfaces and refuses conflicting resource names or the test subnet.
 The infrastructure ownership comment is `fo-system-testing/wifi-infrastructure`;
@@ -112,7 +112,7 @@ Render the setup into a private directory:
 ```sh
 wifi_setup=$(mktemp -d)
 ssh-keygen -t ed25519 -N '' -f "$wifi_setup/fo-wifi-ci"
-python3 -m fo_testing.infrastructure.equipment.mikrotik.provision \
+python3 -m fone_testing.infrastructure.equipment.mikrotik.provision \
   --public-key "$wifi_setup/fo-wifi-ci.pub" \
   --source 10.46.30.241/32 --output "$wifi_setup/setup.rsc"
 ```
@@ -124,8 +124,8 @@ outside Git and report artifacts.
 
 Before application, save a private `/export terse` baseline through a trusted
 administrator connection. Review the generated block and the checked-in
-[control.rsc](../src/fo_testing/infrastructure/equipment/mikrotik/routeros/control.rsc)
-and [watchdog.rsc](../src/fo_testing/infrastructure/equipment/mikrotik/routeros/watchdog.rsc).
+[control.rsc](../src/fone_testing/infrastructure/equipment/mikrotik/routeros/control.rsc)
+and [watchdog.rsc](../src/fone_testing/infrastructure/equipment/mikrotik/routeros/watchdog.rsc).
 The renderer works locally; application is a separate administrator operation.
 
 For SSH application, use `provision.ssh_command(rendered_source)` as one remote
@@ -158,20 +158,20 @@ association, DHCP, effective privileges and watchdog execution.
 Store the dedicated private key as the single-line base64 repository secret
 `FO_WIFI_SSH_KEY_B64`. Base64 transports the bytes; the secret store controls
 access. The [setup-wifi action](../.github/actions/setup-wifi/action.yml) writes a
-mode-0600 key under `$RUNNER_TEMP/fo-wifi`, configures the host/user and pins the
+mode-0600 key under `$RUNNER_TEMP/fone-wifi`, configures the host/user and pins the
 checked-in host key. Workflow cleanup removes the private key in an always step.
 
 For an existing leased job, set:
 
 ```sh
-export FO_WIFI_HOST=10.46.20.17 FO_WIFI_USER=fo-wifi-ci
-export FO_WIFI_IDENTITY=/private/path/id_ed25519
-export FO_WIFI_KNOWN_HOSTS="$PWD/src/fo_testing/infrastructure/equipment/mikrotik/routeros/known_hosts"
+export FONE_WIFI_HOST=10.46.20.17 FONE_WIFI_USER=fo-wifi-ci
+export FONE_WIFI_IDENTITY=/private/path/id_ed25519
+export FONE_WIFI_KNOWN_HOSTS="$PWD/src/fone_testing/infrastructure/equipment/mikrotik/routeros/known_hosts"
 ```
 
 The transport requires `StrictHostKeyChecking=yes`. A host-key change requires
 administrator verification and an explicit
-[known_hosts](../src/fo_testing/infrastructure/equipment/mikrotik/routeros/known_hosts)
+[known_hosts](../src/fone_testing/infrastructure/equipment/mikrotik/routeros/known_hosts)
 update. Keep administrator credentials separate from the CI identity. Remove
 temporary developer source addresses after verification.
 
@@ -194,5 +194,5 @@ under `/run`, autoconnect off and no default-route or DNS changes. An independen
 connection, radio and device autoconnect flag.
 
 Permanent infrastructure removal is administrator-only.
-[uninstall.rsc](../src/fo_testing/infrastructure/equipment/mikrotik/routeros/uninstall.rsc)
+[uninstall.rsc](../src/fone_testing/infrastructure/equipment/mikrotik/routeros/uninstall.rsc)
 refuses an active lease or ownership drift and removes the dedicated resources.
