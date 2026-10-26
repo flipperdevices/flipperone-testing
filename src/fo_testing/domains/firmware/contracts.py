@@ -1,0 +1,32 @@
+"""Selected candidate installation verification."""
+from fo_testing.runtime.errors import Failure
+from fo_testing.domains.boot.contracts import require_identity
+
+
+def check_prepare(candidate, response):
+    if response.get('ok') is not True:
+        raise Failure('managed installation failed')
+    report = response.get('report', {})
+    if report.get('ok') is not True or report.get('state') != 'linux':
+        raise Failure('installation did not verify Linux readiness')
+    if report.get('manifest') != candidate:
+        raise Failure('installation report does not match selected candidate')
+    require_identity(candidate['linux']['expect'], report.get('versions', {}).get('linux', {}))
+    writes = [s for s in report.get('steps', []) if s.get('name') == 'flash-linux']
+    if len(writes) != 1 or writes[0].get('result', {}).get('verified') is not True:
+        raise Failure('missing verified Linux write')
+    if writes[0]['result'].get('sha256') != candidate['linux']['sha256']:
+        raise Failure('written archive digest does not match candidate')
+
+
+def check_mcu_prepare(candidate, response):
+    report = response.get('report', {})
+    writes = [step for step in report.get('steps', []) if step.get('name') == 'flash-mcu']
+    if (response.get('ok') is not True or report.get('ok') is not True
+            or report.get('manifest') != candidate or len(writes) != 1
+            or writes[0].get('result', {}).get('verified') is not True
+            or writes[0]['result'].get('sha256') != candidate['mcu']['sha256']):
+        raise Failure('MCU write/readback verification is missing or mismatched')
+    observed = report.get('versions', {}).get('mcu', {})
+    if any(observed.get(k) != v for k, v in candidate['mcu']['expect'].items()):
+        raise Failure('Installed MCU does not match the selected dev identity')

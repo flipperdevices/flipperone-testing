@@ -7,8 +7,18 @@ permissions:
 on:
   workflow_dispatch:
     inputs:
+      ALLURE_JOB_RUN_ID:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
       suite:
-        description: Linux suite; nightly prepares pinned tools, qualifies Linux, then publishes Allure
+        description: Execution profile
         type: choice
         options: [smoke, wifi, nightly, framework-check]
         default: smoke
@@ -36,7 +46,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-tests
       - name: Run the Linux product smoke suite
-        run: python3 -m reporting.run --suite linux-smoke --results test-results --no-html -- tests/linux -v -s --system-output test-results --junitxml=test-results/linux.xml
+        run: python3 -m fo_testing.reporting.allure.run --suite linux-smoke --results test-results --no-html --full-profile -- tests/product -m linux_smoke -v -s --system-output test-results --junitxml=test-results/linux.xml
       - name: Save readiness and test results
         if: always()
         uses: actions/upload-artifact@v7
@@ -53,6 +63,8 @@ jobs:
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}
+          testops_job_run_id: ${{ inputs.ALLURE_JOB_RUN_ID }}
+          testops_username: ${{ inputs.ALLURE_USERNAME }}
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
@@ -76,7 +88,7 @@ jobs:
         with:
           key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       - name: Run the shared Wi-Fi connectivity scenarios
-        run: python3 -m reporting.run --suite wifi-connectivity --results test-results --no-html -- tests/wifi -v --system-output test-results
+        run: python3 -m fo_testing.reporting.allure.run --suite wifi-connectivity --results test-results --no-html --full-profile -- tests/product/networking/wifi/test_connectivity.py -v --system-output test-results
       - name: Remove the Wi-Fi controller private key
         if: always()
         run: rm -f "$RUNNER_TEMP/fo-wifi/id_ed25519"
@@ -96,6 +108,8 @@ jobs:
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}
+          testops_job_run_id: ${{ inputs.ALLURE_JOB_RUN_ID }}
+          testops_username: ${{ inputs.ALLURE_USERNAME }}
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
@@ -104,6 +118,8 @@ jobs:
     uses: ./.github/workflows/nightly-linux.yml
     with:
       build_number: ${{ inputs.build_number }}
+      ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
+      ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
     secrets:
       FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}

@@ -3,6 +3,16 @@ name: test-mcu
 on:
   workflow_dispatch:
     inputs:
+      ALLURE_JOB_RUN_ID:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
       mcu_state:
         description: Prepared MCU mode; standalone stops the CPU app and Linux
         type: choice
@@ -32,7 +42,7 @@ jobs:
       - name: Run the MCU product smoke suite
         env:
           MCU_STATE: ${{ inputs.mcu_state }}
-        run: python3 -m reporting.run --suite "mcu-smoke-$MCU_STATE" --results test-results --no-html -- tests/mcu -v -s --mcu-state "$MCU_STATE" --system-output test-results --fo-checkpoint smoke --junitxml=test-results/mcu.xml
+        run: python3 -m fo_testing.reporting.allure.run --suite "mcu-smoke-$MCU_STATE" --results test-results --no-html --full-profile -- tests/product/system/test_mcu_runtime.py -v -s --mcu-state "$MCU_STATE" --system-output test-results --fo-checkpoint smoke --junitxml=test-results/mcu.xml
       - name: Save results
         if: always()
         uses: actions/upload-artifact@v7
@@ -47,5 +57,7 @@ jobs:
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}
+          testops_job_run_id: ${{ inputs.ALLURE_JOB_RUN_ID }}
+          testops_username: ${{ inputs.ALLURE_USERNAME }}
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

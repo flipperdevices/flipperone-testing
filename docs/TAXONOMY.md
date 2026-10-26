@@ -1,0 +1,125 @@
+# Product test metadata
+
+Engineering View groups cases by `Component → Suite → Test Level`. Declare these
+fields with `pytest.mark.fo_metadata`. The marker describes a test; it does not
+create a case or a suite. A Suite is a stable category such as Hardware or
+Connectivity. Smoke and Nightly are execution profiles.
+
+## Declaration
+
+The Wi-Fi tests in `tests/product/networking/wifi/test_connectivity.py` declare
+defaults on their class:
+
+```python
+@allure.epic('Networking')
+@allure.feature('Wi-Fi connectivity')
+@pytest.mark.fo_metadata(
+    component='Wi-Fi', suite='Connectivity', level='Integration',
+    intent='Technical', primary_system='Network', systems=('CPU Linux', 'Network'),
+    interfaces=('CLI', 'Network'), release_lanes=('Nightly', 'Regression'),
+    criticality='High',
+)
+class TestWifiConnectivity:
+    @allure.title('Wi-Fi connection: {security}, {band}')
+    @pytest.mark.parametrize('band', ['2ghz', '5ghz'])
+    @pytest.mark.parametrize('security', ['open', 'wpa2', 'wpa3'])
+    def test_wifi_connection(self, wifi_aps, dut, band, security, reporting):
+        ...
+```
+
+Every product check requires `component`, `suite`, `level` and a native
+`allure.title`. Declare the optional fields when they describe the check.
+The adapter adds `Execution=Automated`.
+
+## Allure decorators and steps
+
+| Declaration | Purpose |
+| --- | --- |
+| `allure.epic`, `allure.feature` | Product or technical area and its capability |
+| `allure.story` | Association with an existing requirement |
+| `allure.title` | Case name, with parameter placeholders where needed |
+| `allure.description`, link decorators | Case description and references |
+| `fo_metadata` | Engineering classification |
+| `reporting.step`, operation-level `@step` | Operations performed inside a case |
+
+Epic, Feature and Story use native decorators. Add Story only when the check
+verifies the corresponding requirement. Use the `Platform` Epic for CPU, RAM,
+storage, kernel and MCU checks without a product requirement association.
+
+Name `test_*` functions with `allure.title`; do not wrap the entire test in
+`@step`. Shared operations and assertion helpers may use `@step`: their calls
+appear as steps within the executing case. See [COMPONENTS.md](COMPONENTS.md).
+
+## Validation and inheritance
+
+The adapter validates declarations during collection, before DUT preparation.
+
+- `fo_metadata` accepts named fields only.
+- Values are nonempty strings without surrounding whitespace.
+- `systems`, `interfaces` and `release_lanes` are nonempty lists or tuples with
+  no duplicate values.
+- `primary_system` must also appear in `systems`.
+- Module and class markers provide defaults. A nearer declaration replaces each
+  named field; multi-value fields are replaced as a whole.
+- Put metadata on methods when a class combines checks from several domains.
+  This preserves ownership under multiple inheritance. A class-level declaration
+  is suitable when all its checks share the same classification.
+
+| Field | Accepted values |
+| --- | --- |
+| `level` | `Component`, `Integration`, `E2E` |
+| `intent` | `Business`, `Technical`, `Hybrid` |
+| `release_lanes` | `Smoke`, `RC`, `Regression`, `Nightly`, `Soak` |
+| `criticality` | `Core`, `High`, `Medium`, `Low` |
+
+Component, Suite, system and interface names are readable strings. Use the
+project's TestOps values; confirm the label mappings when configuring an upload.
+Numerical TestOps case IDs are not required in code. Matching labels group
+results; they do not merge cases or bind automation to an existing manual case.
+
+## TestOps field mappings
+
+| Marker field | Allure label | TestOps field |
+| --- | --- | --- |
+| `component` | `component` | Component |
+| `suite` | `suite` | Suite |
+| `level` | `test_level` | Test Level |
+| `intent` | `test_intent` | Test Intent |
+| `primary_system` | `primary_system` | Primary System |
+| `systems` | `systems_involved` | Systems Involved |
+| `interfaces` | `interface` | Interface |
+| `release_lanes` | `release_lane` | Release Lane |
+| `criticality` | `release_criticality` | Release Criticality |
+| automatic | `execution` | Execution |
+| native decorators | `epic`, `feature`, `story` | Epic, Feature, Story |
+
+Choose Test Level by the behavior verified: a component contract, interaction
+between components, or a complete user scenario. The execution profile does not
+change the test level.
+
+| Checks | Component | Suite | Test Level |
+| --- | --- | --- | --- |
+| Device/driver initialization | Owning hardware domain | Hardware | Integration |
+| Wi-Fi association, switching and reconnect | Wi-Fi | Connectivity | Integration |
+| CPU calculation | CPU | Stability | Component |
+| RAM/UFS data integrity | RAM, Storage | Integrity | Component |
+| Kernel and embedded firmware selftests | Kernel, MCU | Selftests | Component |
+| MCU runtime diagnostics | MCU | Runtime | Component |
+| Reboot and continuity across systems | Boot, Kernel, MCU, USB | Recovery, Stability | Integration |
+
+## Preparation, framework tests and run context
+
+Mark qualification preparation items with `fo_support` instead of product
+metadata. They remain mandatory completion checks. Framework self-tests use
+neither product metadata nor `fo_support`.
+
+The adapter emits `test_scope=product`, `support` or `framework`. The HTML report
+retains all outcomes; the TestOps exporter selects product results and their
+referenced fixtures and attachments. The framework-check workflow disables
+TestOps upload.
+
+`fo_platform('linux')` or `fo_platform('mcu')` selects smoke preparation independently
+of Component. `run_profile` records the execution profile. The Allure parameter
+named `suite` scopes test history; the label named `suite` groups Engineering View.
+Versions, DUT identity, lab equipment, checkpoints and measurements are run
+context and evidence. See [REPORTING.md](REPORTING.md#identity-and-history).

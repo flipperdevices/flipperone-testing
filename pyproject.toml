@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fo-system-testing"
+version = "0.1.0"
+description = "Flipper One product-domain system testing"
+requires-python = ">=3.11"
+dependencies = ["allure-pytest==2.16.2"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"fo_testing.infrastructure.equipment.mikrotik" = ["routeros/*"]
+"fo_testing.reporting.allure" = ["assets/*.mjs", "assets/*.json", "assets/.gitignore"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/framework"]
+pythonpath = ["src"]
+markers = ["linux_smoke: Linux platform smoke across product domains"]

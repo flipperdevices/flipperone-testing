@@ -29,8 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-tests
-      - name: Unit and synthetic native-report tests
-        run: python3 -m reporting.run --suite framework-unit --results test-results/unit --no-html -- tests/unit -q
+      - name: Framework unit and integration tests
+        run: python3 -m fo_testing.reporting.allure.run --suite framework-check --results test-results/framework --no-html -- tests/framework -q
       - name: Save native evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -43,6 +43,7 @@ jobs:
         uses: ./.github/actions/allure-report
         with:
           suite: framework-check
+          upload_testops: 'false'
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}

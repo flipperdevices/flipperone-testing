@@ -3,6 +3,16 @@ name: test-integration
 on:
   workflow_dispatch:
     inputs:
+      ALLURE_JOB_RUN_ID:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
       build_number:
         description: Successful bundle build number; empty selects the latest coherent nightly
         type: string
@@ -17,6 +27,8 @@ jobs:
     uses: ./.github/workflows/nightly-linux.yml
     with:
       build_number: ${{ inputs.build_number }}
+      ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
+      ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
     secrets:
       FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}

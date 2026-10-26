@@ -1,0 +1,10 @@
+"""Linux runtime identity checks."""
+from fo_testing.runtime.steps import step
+
+
+@step('Compare Linux build, kernel and profile with the expected runtime')
+def assert_linux_identity(identity, expected, reporting):
+    observed = identity.as_dict()
+    reporting.attach_json('Linux identity comparison', {'expected': expected, 'observed': observed})
+    for name in ('BUILD_ID', 'kernel', 'profile'):
+        assert observed[name] == expected[name], f'{name}: expected {expected[name]!r}, observed {observed[name]!r}'

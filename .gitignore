@@ -5,3 +5,7 @@ __pycache__/
 ready.json
 test-results/
 fo-lab-tools.pyz
+*.egg-info/
+/build/
+/dist/
+/workload-tools/

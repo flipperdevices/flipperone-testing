@@ -27,5 +27,5 @@ runs:
         with open(os.environ['GITHUB_ENV'], 'a') as output:
             output.write('FO_WIFI_HOST=10.46.20.17\nFO_WIFI_USER=fo-wifi-ci\n')
             output.write(f'FO_WIFI_IDENTITY={key}\n')
-            output.write('FO_WIFI_KNOWN_HOSTS=' + os.environ['GITHUB_WORKSPACE'] + '/system_tests/wifi/routeros/known_hosts\n')
+            output.write('FO_WIFI_KNOWN_HOSTS=' + os.environ['GITHUB_WORKSPACE'] + '/src/fo_testing/infrastructure/equipment/mikrotik/routeros/known_hosts\n')
         PYTHON
