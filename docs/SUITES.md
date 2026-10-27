@@ -10,12 +10,12 @@ defined separately in [TAXONOMY.md](TAXONOMY.md).
 | Wi-Fi | 8 | State-only `linux`, temporary AP controller | `test-linux.yml`, `suite=wifi` |
 | MCU smoke | 6 per mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
 | Device baseline | 28 | Current Linux runtime, connected Wi-Fi and USB to the test host | Local execution |
-| Linux + MCU qualification | 101 | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
+| Linux + MCU qualification | 109 | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
 
 Unprofiled `tests/product` collection contains 58 execution variants, including
 parameterized checks. Qualification selects original tests and repeats inventory
-checks at three checkpoints, producing 101 mandatory items: 98 product results
-and three preparation results. These are execution counts; repeated checkpoints
+checks at three checkpoints, producing 109 mandatory items: 104 product results
+and five preparation results. These are execution counts; repeated checkpoints
 do not create separate TestOps case identities.
 
 ## Framework tests
@@ -117,9 +117,18 @@ in [WIFI.md](WIFI.md).
 ## Candidate qualification
 
 The descriptor in [qualification.py](../tests/profiles/qualification.py) declares
-test selectors, thirteen ordered phases, checkpoints and prerequisites. The
+test selectors, fourteen ordered phases, checkpoints and prerequisites. The
 product test bodies and metadata remain in their domains. Support checks verify
-the tool bundle, establish the workload baseline and record initial MCU uptime.
+the tool bundle, establish the workload baseline, record initial MCU uptime and
+switch the DUT into and out of standalone MCU mode.
+
+After candidate installation, the `mcu-standalone` phase requests
+`fo state dut0 mcu-standalone` to stop Linux and the CPU app. It executes the six
+MCU smoke checks: identity, heap, power, desktop, embedded unit tests and uptime
+continuity. The desktop check requires that no app is running. A separate
+mandatory support check starts Linux again and refreshes the lease's SSH data,
+even if a standalone check fails. Linux-dependent checks require that restart to
+succeed. The existing `mcu-before` and `mcu-after-reboot` groups run with Linux up.
 
 The qualification uses one lease for candidate installation, Linux/MCU checks,
 workloads, Wi-Fi and planned reboot. It requires all mandatory items to complete

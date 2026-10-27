@@ -37,6 +37,17 @@ baseline as the hardware-UID reference.
 
 ## Runtime checks
 
+After installation, qualification explicitly enters `mcu-standalone`, stopping
+Linux and the CPU app. It repeats the six MCU smoke checks at checkpoint
+`mcu-standalone`: firmware/hardware identity, heap, power, desktop, embedded unit
+tests and uptime continuity within this standalone interval. The desktop must
+report `no app is running`.
+
+A separate mandatory transition returns to `linux`, validates readiness and
+refreshes SSH connection data before the runtime groups below. It still runs
+after standalone test failures; an unsuccessful Linux return blocks dependent
+checks. The pre-workload uptime baseline is recorded afresh after this transition.
+
 | Check | Before Linux workloads | After planned Linux reboot |
 | --- | --- | --- |
 | MCU write/readback | Desired SHA-256 and selected runtime identity | — |
@@ -47,8 +58,8 @@ baseline as the hardware-UID reference.
 | Uptime | Record uptime and observer clock | Uptime advances with elapsed time; five seconds of sampling skew allowed |
 | Embedded tests | `unit_tests`, bounded to 60 seconds | — |
 
-The first runtime group runs after installation and before Linux device checks.
-Both runtime groups are mandatory. Independent checks continue after a local
+The first Linux-running runtime group runs after standalone testing and before Linux device checks.
+All three runtime groups are mandatory. Independent checks continue after a local
 failure; only the final uptime comparison depends on the initial uptime sample.
 Missing output, timeout, incomplete embedded test groups or `FAILED` fail the
 corresponding check. `charger.enabled` must be exactly `0` or `1`.

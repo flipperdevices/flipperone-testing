@@ -78,14 +78,18 @@ class FakeSuite(run.Suite):
         self.event('install')
         if mode in ('install-failed', 'maxfail'): raise run.Failure('Fake verified installation failed')
         self.network = {'address':'192.0.2.1','username':'fake'}
+        self.runtime_state = 'linux'
         run.write_json(self.output / 'prepared.json', {'ok':True,'report':{
             'ok':True,'manifest':self.candidate,'versions':{'mcu':self.candidate['mcu']['expect']},
             'steps':[{'name':'flash-mcu','result':{'verified':True,'sha256':'e'*64}}]}})
     def identity(self, expected, label):
+        assert self.runtime_state == 'linux', 'Linux identity queried while CPU is off'
         self.event(label)
         boot = 'unexpected' if mode == 'rebooted' and label in ('after-stress', 'before-reboot') else 'before'
         return LinuxIdentity('fake', 'fake', 'fake', 'aarch64', boot)
-    def check_mcu_identity(self, **kwargs): self.event('mcu')
+    def check_mcu_identity(self, **kwargs):
+        assert self.runtime_state == ('mcu-standalone' if kwargs.get('checkpoint') == 'mcu-standalone' else 'linux')
+        self.event('mcu')
     def mcu_check(self, command, parser, *args, **kwargs):
         self.event('mcu-'+command)
         outputs = {
@@ -96,6 +100,12 @@ class FakeSuite(run.Suite):
             'unit_tests': 'test_test_basic()\n..cb_basic()\n.nvm_basic()\n.clay_basic()\nConsumed: 50 ms\nStatus: PASSED\n',
         }
         text = outputs[command]
+        standalone = kwargs.get('checkpoint') == 'mcu-standalone'
+        assert self.runtime_state == ('mcu-standalone' if standalone else 'linux')
+        if standalone and command == 'desktop get_run_app' and mode != 'standalone-desktop-failed':
+            text = 'no app is running\n'
+        if standalone and mode == 'standalone-power-failed' and command == 'power info':
+            text = text.replace('8000 mV', '0 mV')
         if mode == 'mcu-failed' and command == 'unit_tests': text = text.replace('PASSED','FAILED')
         if kwargs.get('checkpoint', 'before') in ('before', 'mcu-before'):
             if mode == 'mcu-power-failed' and command == 'power info': text = text.replace('8000 mV', '0 mV')
@@ -112,6 +122,7 @@ class FakeSuite(run.Suite):
     def remaining(self, cap):
         return min(cap, 800) if mode == 'insufficient-budget' else super().remaining(cap)
     def remote_stage(self, name, *args, **kwargs):
+        assert self.runtime_state == 'linux', 'Linux workload started while CPU is off'
         self.event(name)
         with (self.output / 'fake-commands.jsonl').open('a') as stream:
             stream.write(json.dumps({'stage': name, 'args': args, 'timeout': kwargs.get('timeout')})+'\n')
@@ -130,7 +141,27 @@ class FakeSuite(run.Suite):
         assert old_boot == ('unexpected' if mode == 'rebooted' else 'before')
         if mode == 'reboot-failed': raise run.Failure('Synthetic reboot did not return')
         return LinuxIdentity('fake', 'fake', 'fake', 'aarch64', 'after')
-    def command(self, argv, label, **kwargs): self.event(label); return SimpleNamespace(returncode=0,stdout=b'{}')
+    def command(self, argv, label, **kwargs):
+        if argv[:2] == ['fo', 'state']:
+            state = argv[3]
+            self.event('state-' + state)
+            self.runtime_state = state
+            if mode == 'standalone-prepare-failed' and state == 'mcu-standalone':
+                raise run.Failure('Synthetic standalone transition failure')
+            if mode == 'linux-return-failed' and state == 'linux':
+                raise run.Failure('Synthetic Linux return failure')
+            response = {'ok': True, 'report': {'ok': True, 'state': state}}
+            if mode == 'standalone-wrong-state' and state == 'mcu-standalone':
+                response['report']['state'] = 'mcu'
+            run.write_json(Path(argv[argv.index('--report') + 1]), response)
+            lease = {'duts': [{'name': 'dut0', 'state': state,
+                'uarts': dict.fromkeys(['cpu-console', 'mcu-cli', 'mcu-log', 'probe-cli'], {}),
+                'usb': {'dut': {}}, 'network': {'address': '192.0.2.2', 'username': 'fake'}}]}
+            os.environ['FO_LEASE'] = str(self.output / 'lease.json')
+            run.write_json(Path(os.environ['FO_LEASE']), lease)
+        else:
+            self.event(label)
+        return SimpleNamespace(returncode=0,stdout=b'{}')
     def collect(self):
         self.event('collect')
         self.finalized = True
@@ -179,7 +210,8 @@ class NativeNightly(unittest.TestCase):
                      'filtered-case', 'provider-teardown-failed', 'tools-failed',
                      'wifi-setup-failed', 'tools-build-failed', 'cpu-failed',
                      'load-monitor-failed', 'ssh-lost-after-reboot', 'last-teardown-failed',
-                     'expired-after-cpu'):
+                     'expired-after-cpu', 'standalone-prepare-failed', 'standalone-wrong-state',
+                     'standalone-desktop-failed', 'standalone-power-failed', 'linux-return-failed'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory).resolve() / 'results'
                 proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, mode, str(output)],
@@ -196,8 +228,8 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if mode == 'passed' else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 101)
-                    self.assertEqual(len(native), 101)
+                    self.assertEqual(len(checks), 109)
+                    self.assertEqual(len(native), 109)
                     self.assertTrue(all(row['status'] == 'passed' for row in native))
                     self.assertTrue(all(row['fullName'].startswith(('tests.product.', 'tests.support.')) for row in native))
                     self.assertFalse(any('_fone_profile_case' in json.dumps(row.get('parameters', [])) for row in native))
@@ -242,14 +274,21 @@ class NativeNightly(unittest.TestCase):
                         if labels['test_scope'] == 'product':
                             self.assertTrue(all(labels.get(field) for field in ('component', 'suite', 'test_level')))
                     self.assertEqual(sum(any(label == {'name': 'test_scope', 'value': 'support'}
-                                             for label in row['labels']) for row in native), 3)
+                                             for label in row['labels']) for row in native), 5)
+                    standalone = [row for row in checks if row['checkpoint'] == 'mcu-standalone']
+                    self.assertEqual(len(standalone), 7)
+                    stop, start = calls.index('state-mcu-standalone'), calls.index('state-linux')
+                    self.assertLess(stop, start)
+                    self.assertLess(start, calls.index('cpu'))
+                    self.assertIn('mcu-unit_tests', calls[stop:start])
+                    self.assertEqual(calls[stop:start].count('mcu-uptime'), 2)
                     commands = [json.loads(row) for row in (output / 'fake-commands.jsonl').read_text().splitlines()]
                     self.assertIn({'stage': 'cpu', 'args': ['--seconds', '120'], 'timeout': 160}, commands)
                     self.assertIn({'stage': 'memory', 'args': ['--memory', '16M', '--iterations', '1', '--timeout', '60'], 'timeout': 90}, commands)
                     self.assertIn({'stage': 'storage', 'args': ['--size-mib', '128', '--timeout', '60'], 'timeout': 90}, commands)
                 elif mode == 'install-failed':
                     self.assertEqual(calls, ['tools', 'install', 'collect'])
-                    self.assertEqual(sum(row['status'] == 'skipped' for row in native), 99)
+                    self.assertEqual(sum(row['status'] == 'skipped' for row in native), 107)
                 elif mode == 'mcu-failed':
                     self.assertIn('mcu-unit_tests', calls)
                     self.assertIn('cpu', calls)
@@ -302,14 +341,14 @@ class NativeNightly(unittest.TestCase):
                     self.assertNotIn('selftests', calls)
                     self.assertIn('wifi-connect', calls)
                     self.assertIn('after-reboot-devices', calls)
-                    self.assertEqual(calls.count('mcu-power info'), 2)
+                    self.assertEqual(calls.count('mcu-power info'), 3)
                 elif mode == 'reboot-failed':
                     self.assertNotIn('after-reboot-devices', calls)
                     self.assertEqual(sum(row['status'] == 'skipped' for row in checks), 28)
                     self.assertTrue(all('linux-rebooted' in row.get('blocked_by', {})
                         for row in checks if row['status'] == 'skipped'))
                 elif mode == 'filtered-case':
-                    self.assertEqual(len(checks), 100)
+                    self.assertEqual(len(checks), 108)
                     self.assertIn('cpu', calls)
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
@@ -330,7 +369,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertTrue(all('workloads-safe' in row['blocked_by'] for row in skipped))
                 elif mode == 'ssh-lost-after-reboot':
                     self.assertNotIn('after-reboot-devices', calls)
-                    self.assertEqual(calls.count('mcu-power info'), 2)
+                    self.assertEqual(calls.count('mcu-power info'), 3)
                     self.assertIn('usb-after-reboot', calls)
                     skipped = [row for row in checks if row['status'] == 'skipped']
                     self.assertEqual(len(skipped), 21)
@@ -343,6 +382,23 @@ class NativeNightly(unittest.TestCase):
                     self.assertNotIn('memory', calls)
                     self.assertNotIn('reboot', calls)
                     self.assertTrue(any('run' in row.get('blocked_by', {}) for row in checks))
+                elif mode in ('standalone-prepare-failed', 'standalone-wrong-state'):
+                    self.assertIn('state-linux', calls)
+                    self.assertIn('cpu', calls)
+                    skipped = [row for row in checks if row['status'] == 'skipped']
+                    self.assertEqual(len(skipped), 6)
+                    self.assertTrue(all('mcu-standalone-ready' in row['blocked_by'] for row in skipped))
+                elif mode in ('standalone-desktop-failed', 'standalone-power-failed'):
+                    self.assertIn('state-linux', calls)
+                    self.assertIn('cpu', calls)
+                    self.assertFalse(any(row['status'] == 'skipped' for row in checks))
+                    failed = [row for row in checks if row['status'] == 'failed']
+                    self.assertEqual(len(failed), 1)
+                    self.assertEqual(failed[0]['checkpoint'], 'mcu-standalone')
+                elif mode == 'linux-return-failed':
+                    self.assertNotIn('cpu', calls)
+                    self.assertNotIn('before-devices', calls)
+                    self.assertTrue(any('linux-online' in row.get('blocked_by', {}) for row in checks))
 
     def test_mcu_history_ids_are_stable_across_python_processes(self):
         histories = []
@@ -355,5 +411,5 @@ class NativeNightly(unittest.TestCase):
                 records = [run.read_json(p) for p in (output/'allure-results').glob('*-result.json')]
                 histories.append({(r['fullName'], r['name'], next(p['value'] for p in r['parameters'] if p['name'] == 'checkpoint')): r['historyId'] for r in records
                                   if r['fullName'].endswith('#test_mcu_runtime')})
-                self.assertEqual(len(histories[-1]), 6)
+                self.assertEqual(len(histories[-1]), 9)
         self.assertEqual(histories[0], histories[1])

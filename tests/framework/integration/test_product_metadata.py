@@ -32,7 +32,7 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 58), ('qualification', 101)])
+@pytest.mark.parametrize('profile,count', [('product', 58), ('qualification', 109)])
 def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
     destination = tmp_path / 'collection.json'
     proc = subprocess.run([sys.executable, '-c', COLLECT, str(destination), profile], cwd=ROOT,
@@ -49,7 +49,7 @@ def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
         assert paths == {'audio', 'boot', 'compute', 'controls', 'display', 'firmware',
                          'networking', 'power', 'storage', 'system'}
     else:
-        assert sum(row['support'] for row in rows) == 3
+        assert sum(row['support'] for row in rows) == 5
         assert {phase: sum(row['phase'] == phase for row in rows) for phase in EXPECTED_COUNTS} == EXPECTED_COUNTS
         assert all('qualification' not in row['fullName'] for row in rows)
     expected = {
