@@ -146,12 +146,15 @@ def context_boundaries(context, now):
 
 
 def finish(results, output, *, suite, source_status='success', run_id='local',
-           run_url=None, history=None, report_url=None, source_jobs=None):
+           run_url=None, history=None, report_url=None, source_jobs=None, run_attempt='1'):
     if not IDENTITY.fullmatch(suite):
         raise ValueError('Invalid suite identity')
     run_id = str(run_id)
     if not IDENTITY.fullmatch(run_id):
         raise ValueError('Invalid run identity')
+    run_attempt = str(run_attempt)
+    if not re.fullmatch(r'[1-9][0-9]*', run_attempt):
+        raise ValueError('Invalid run attempt')
     run_url, report_url = https_url(run_url), https_url(report_url)
     original_results, original_output = Path(results), Path(output)
     if original_results.is_symlink() or original_output.is_symlink():
@@ -260,7 +263,8 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
         audit = {'schema': 1, 'source': 'native-pytest', 'suite': suite,
                  'profile_id': next(iter(profiles)) if len(profiles) == 1 else 'multiple',
                  'profile_ids': sorted(profiles), 'report_name': f'Flipper One · {suite} · run {run_id}',
-                 'run': {'id': run_id, 'url': run_url, 'started_at': started, 'finished_at': stopped,
+                 'run': {'id': run_id, 'attempt': run_attempt, 'url': run_url,
+                         'started_at': started, 'finished_at': stopped,
                          'timing_source': timing_source},
                  'source_status': source_status, 'source_jobs': source_jobs,
                  'expected_results': len(records),
@@ -305,6 +309,7 @@ def main(argv=None):
     parser.add_argument('--suite', required=True)
     parser.add_argument('--source-status', default='success')
     parser.add_argument('--run-id', default=os.getenv('GITHUB_RUN_ID', 'local'))
+    parser.add_argument('--run-attempt', default=os.getenv('GITHUB_RUN_ATTEMPT', '1'))
     parser.add_argument('--run-url')
     parser.add_argument('--history', type=Path)
     parser.add_argument('--report-url')

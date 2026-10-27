@@ -48,6 +48,13 @@ def bundle(report, report_url=None):
     """Consume the finalized sanitized export; retain zeros and explicit missing data."""
     report = Path(report)
     audit = read_json(report / 'audit.json', report)
+    run = audit['run']
+    scope = ''
+    if 'attempt' in run:
+        if (not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', str(run['id']))
+                or not re.fullmatch(r'[1-9][0-9]*', str(run['attempt']))):
+            raise ValueError('Invalid source run or attempt')
+        scope = '-' + str(run['id']) + '-attempt-' + str(run['attempt'])
     if audit.get('suite') != 'nightly-linux':
         raise ValueError('Only nightly workload metrics can be published')
     profiles = audit.get('profile_ids', [audit.get('profile_id')])
@@ -88,7 +95,8 @@ def bundle(report, report_url=None):
             '<style>body{font:16px system-ui;max-width:960px;margin:32px auto;padding:0 16px}'
             'table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:8px;text-align:left}'
             'th{background:#eee}</style><h1>Nightly workload metrics</h1><p>Profile: ' + html.escape(profile) + '</p>'
-            '<p>Run: ' + html.escape(str(audit['run']['id'])) + '</p>' + link +
+            '<p>Run: ' + html.escape(str(run['id']))
+            + (' · attempt ' + str(run['attempt']) if scope else '') + '</p>' + link +
             '<table><thead><tr><th>Metric</th><th>Value</th><th>Unit</th></tr></thead><tbody>' + table + '</tbody></table>'
             '<p>Missing means no measurement was recorded. These diagnostics do not change test verdicts.</p></html>')
     files = {'nightly-metrics.html': ('text/html', page.encode()),
@@ -120,6 +128,10 @@ def bundle(report, report_url=None):
             raise ValueError('Attachment source must be a flat filename')
         svg = read_file(native / source, root=native, limit=4 * 1024 * 1024).decode()
         files['nightly-temperature.svg'] = ('image/svg+xml', sanitizer.clean_svg(svg).encode())
+    # A rerun may share its TestOps launch with earlier attempts. Preserve their
+    # metrics while retaining byte-for-byte replay checks within each attempt.
+    # Saved reports predating attempt metadata keep their original filenames.
+    files = {Path(name).stem + scope + Path(name).suffix: value for name, value in files.items()}
     return document, files
 
 
@@ -199,7 +211,7 @@ def publish(report, client, *, report_url=None):
     result = {'schema': 1, 'status': 'verified', 'launch_url': target['launch_url'],
               'metric_count': sum(row['state'] == 'measured' for row in document['metrics']),
               'missing_metrics': [row['metric'] for row in document['metrics'] if row['state'] == 'missing'],
-              'temperature_graph': 'nightly-temperature.svg' in files,
+              'temperature_graph': any(mime == 'image/svg+xml' for mime, content in files.values()),
               'report_url': report_url, 'attachments': verified}
     (report / 'testops-metrics-publication.json').write_text(json.dumps(result, indent=2) + '\n')
     return result

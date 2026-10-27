@@ -142,6 +142,10 @@ are launch attachments. The launch links to the verified HTML report for metric
 history. The metrics publisher reads uploads back and checks their bytes, reuses
 identical files, and refuses different-content overwrites. It records the result
 in `testops-metrics-publication.json` and `pipeline.json`.
+New reports suffix these attachment names with `-<run_id>-attempt-<attempt>`
+before the extension. Reruns can share a launch without overwriting previous
+measurements. Replay uses the attempt saved in `audit.json`, independent of the
+publishing workflow's attempt. Older saved reports retain their original names.
 
 To publish measurements from an existing sanitized artifact, dispatch
 [testops-metrics.yml](../.github/workflows/testops-metrics.yml) with the source

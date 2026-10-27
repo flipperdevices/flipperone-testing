@@ -82,6 +82,30 @@ class TestOpsMetrics(unittest.TestCase):
             publish(self.root, client, report_url='https://example.test/report.html')
         self.assertEqual(client.uploads, 4)
 
+    def test_rerun_metrics_coexist_in_one_launch_and_replay_source_attempt(self):
+        client = FakeClient()
+        self.audit['run']['attempt'] = '1'
+        self.save_audit()
+        first = publish(self.root, client, report_url='https://example.test/123/1/index.html')
+        original = dict(client.files)
+        self.audit['run']['attempt'] = '2'
+        self.audit['metrics'][0]['value'] = 70
+        self.save_audit()
+        url = 'https://example.test/123/2/index.html'
+        second = publish(self.root, client, report_url=url)
+        replay = publish(self.root, client, report_url=url)
+        self.assertEqual(second, replay)
+        self.assertEqual(client.uploads, 8)
+        self.assertTrue(all(client.files[key] == value for key, value in original.items()))
+        self.assertTrue(all('123-attempt-1' in item['name'] for item in first['attachments']))
+        self.assertTrue(all('123-attempt-2' in item['name'] for item in second['attachments']))
+        self.assertTrue(second['temperature_graph'])
+        self.assertEqual(len(client.links), 3)
+        client.files[5] = (client.files[5][0], b'changed content')
+        with self.assertRaisesRegex(ValueError, 'mismatch'):
+            publish(self.root, client, report_url=url)
+        self.assertEqual(client.uploads, 8)
+
     def test_wrong_project_and_nonfinite_or_duplicate_measurements_fail(self):
         client = FakeClient()
         client.project = 999

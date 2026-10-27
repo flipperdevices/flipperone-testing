@@ -71,7 +71,8 @@ def main(argv=None):
         try:
             result = finish(results, results / 'allure-report', suite=args.suite,
                             source_status='success' if code == 0 else 'failure',
-                            run_id=os.getenv('GITHUB_RUN_ID', 'local'), history=args.history)
+                            run_id=os.getenv('GITHUB_RUN_ID', 'local'),
+                            run_attempt=os.getenv('GITHUB_RUN_ATTEMPT', '1'), history=args.history)
             print('Allure report: ' + str(result['html']), flush=True)
         except Exception as error:
             print(f'Allure report failed: {type(error).__name__}', file=sys.stderr)

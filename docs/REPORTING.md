@@ -72,6 +72,11 @@ blocks tool-dependent checks. Both fail completion. Selection, firmware
 download/verification and the test environment must succeed before qualification
 starts.
 
+GitHub reruns use the creation time of the requested `GITHUB_RUN_ATTEMPT`
+from the workflow-attempt API. Each attempt has a fresh budget; queueing and
+preparation within that attempt still consume the 80-minute global window.
+The attempt number and origin are retained in `run-origin.json`.
+
 The three `fone_support` preparation items remain mandatory but are excluded from
 product TestOps coverage. The exporter selects `test_scope=product` results and
 their referenced evidence. Full HTML retains every scope. See

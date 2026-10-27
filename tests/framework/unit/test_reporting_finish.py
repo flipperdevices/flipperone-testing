@@ -42,6 +42,27 @@ def test_success_is_one_native_test_without_aggregate_phase_records(tmp_path):
     assert len(list((tmp_path / 'output/allure-results').glob('*-result.json'))) == 1
 
 
+def test_final_report_retains_source_attempt_for_metric_replay(tmp_path):
+    source = tmp_path / 'source'
+    native(source)
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+        finish(source, tmp_path / 'output', suite='unit', run_id='123', run_attempt='2')
+    audit = json.loads((tmp_path / 'output/audit.json').read_text())
+    assert audit['run']['id'] == '123'
+    assert audit['run']['attempt'] == '2'
+
+
+def test_finish_cli_uses_github_attempt_for_the_saved_report(tmp_path, monkeypatch):
+    from fone_testing.reporting.allure import finish as finalizer
+    monkeypatch.setenv('GITHUB_RUN_ID', '123')
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
+    source = tmp_path / 'source'
+    native(source)
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+        finalizer.main(['--results', str(source), '--output', str(tmp_path / 'output'), '--suite', 'unit'])
+    assert json.loads((tmp_path / 'output/audit.json').read_text())['run']['attempt'] == '2'
+
+
 @pytest.mark.parametrize('exit_code,source_status', [(2, 'success'), (0, 'failure')])
 def test_execution_failure_cannot_leave_all_green_report(tmp_path, exit_code, source_status):
     source = tmp_path / 'source'
