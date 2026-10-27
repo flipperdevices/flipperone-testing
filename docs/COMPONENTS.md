@@ -1,141 +1,78 @@
-# Product components and report steps
+# DUT API, fixtures and report steps
 
-All Linux, MCU, Wi-Fi and integration cases use the same three layers:
+Tests use one DUT API over a fo-lab lease or an explicit local SSH connection. Domain operations
+share the run context's transport and return structured observations. Code
+ownership is defined in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-| Layer | Responsibility | Entry point |
-| --- | --- | --- |
-| Tests / shared checks | Scenario, expected values and assertions | `tests/{linux,mcu,wifi,integration}`, `system_tests/checks` |
-| Product components | Named operations, parsing, structured observations and selected evidence | `dut` fixture and `system_tests/components`, `dut.wifi`, `wifi_aps` |
-| Transports | Command execution, SSH framing, file transfers, process cleanup, bounded timeouts and sanitized diagnostics | `system_tests/transport.py`; the restricted MikroTik RPC transport |
+## DUT API
 
-`dut` composes components over the **existing** suite's prepared lease. It does
-not acquire another device. `Suite` owns candidate metadata, ordered phases,
-the overall deadline and unconditional evidence collection. Managed installation
-and readiness still call fo-lab; MCU CLI access uses the leased `fo uart` proxy.
-
-## Component API
-
-| Component | Operations |
+| API | Responsibility |
 | --- | --- |
-| `dut.lab` | `ready`, `install_candidate`, `verify_mcu_installation`, `wait_usb` |
-| `dut.linux` | `identity`, `reboot`; identity returns `LinuxIdentity` |
-| `dut.hardware` | `snapshot(checkpoint)`; shared fixture caches it once per checkpoint |
-| `dut.mcu` | `identity`, `heap`, `power`, `desktop`, `uptime`, `unit_tests` |
-| `dut.workloads` | `validate_bundle`, `install`, `baseline`, `cpu`, `memory`, `storage`, `selftest`, `health` |
-| `dut.ethernet` | `transfer(direction)` |
-| `dut.wifi` | `connect(ap)`, `switch(*aps)`; returns `WifiConnection` observations |
-| `wifi_aps` | Owned temporary AP creation, changes, removal and lease cleanup; see [WIFI.md](WIFI.md) |
+| `dut.lab.ready`, `dut.lab.wait_usb` | Managed readiness and leased resource access |
+| `dut.firmware` | Candidate installation/readback, MCU identity and embedded tests |
+| `dut.linux.identity` | Linux runtime identity |
+| `dut.hardware.snapshot` | Linux device inventory at a checkpoint |
+| `dut.boot` | Planned Linux reboot, MCU desktop and uptime observations |
+| `dut.power.status` | MCU battery and charger diagnostics |
+| `dut.compute` | CPU/RAM workloads, kernel selftests and MCU heap observations |
+| `dut.storage.integrity` | UFS file write and CRC32C readback |
+| `dut.workloads` | Linux workload protocol, installation, baseline and health |
+| `dut.ethernet.transfer` | Ethernet transfer in the requested direction |
+| `dut.wifi.connect`, `dut.wifi.switch` | Wi-Fi connectivity observations |
+
+## Fixtures
+
+| Fixture | Provides |
+| --- | --- |
+| `suite` | Session controller: local baseline, prepared smoke state or qualification |
+| `dut` | Domain and platform adapters from that controller |
+| `checkpoint` | Observation stage from the selected profile or `--fone-checkpoint` |
+| `devices` | One cached Linux inventory per controller/checkpoint |
+| `reporting` | Steps, selected attachments and secret registration |
+| `wifi_aps` | Function-scoped exclusive AP controller and cleanup |
+| `wifi_client` | Alias for `dut.wifi` |
+
+Smoke preparation validates that one platform is selected, then prepares that
+state once per session. With `--fone-profile qualification`, `suite` uses the
+qualification controller; its guard enforces the selected phase and prerequisites.
+Both expose the shared DUT API. `wifi_aps` owns temporary router
+resources; DUT connection cleanup belongs to the Wi-Fi client. fo-lab owns final
+device baseline restoration for managed runs. Direct baseline access reads the
+current runtime without installing or restoring an image.
+
+## Report steps
+
+Use `@allure.title` for a test name and `fone_metadata` for its classification.
+Use steps for distinct operations inside the test, including shared assertion
+helpers. The decorator lives in `fone_testing.runtime.steps`; it finds the reporting
+facade in an explicit `reporting` argument or in `self.reporting`.
+
+For example, the Linux identity test calls a shared helper from
+`tests/product/firmware/assertions.py`:
 
 ```python
-from reporting.steps import step
-from system_tests.checks.wifi import assert_wifi_connection
+from fone_testing.runtime.steps import step
 
 
-@step('Verify connectivity to the requested Wi-Fi network')
-def test_connection(dut, wifi_aps, reporting):
-    ap = wifi_aps.create('Example', band='2ghz', security='open')
-    connection = dut.wifi.connect(ap)
-    assert_wifi_connection(connection, ap, wifi_aps.info['subnet'], reporting)
+@step('Compare Linux build, kernel and profile with the expected runtime')
+def assert_linux_identity(identity, expected, reporting):
+    observed = identity.as_dict()
+    reporting.attach_json('Linux identity comparison', {
+        'expected': expected, 'observed': observed,
+    })
+    for name in ('BUILD_ID', 'kernel', 'profile'):
+        assert observed[name] == expected[name]
 ```
 
-Tests call component methods and consume observations, rather than constructing
-SSH commands or interpreting CLI text. Shared parsers enforce complete/valid
-responses and embedded workload verification. Selected firmware identities,
-driver/node expectations, Wi-Fi identity/addressing and continuity expectations
-are expressed by the cases and shared assertion helpers.
+The helper's call appears as a step under the current test, with the comparison
+attached to it. A test can also group operations with
+`with reporting.step('...'):`. Do not decorate an entire `test_*` method as one
+outer step; the case already owns its name, timing and outcome.
 
-## Semantic report steps
+Arguments are not captured automatically. Register credentials before execution
+and attach only the observations needed to diagnose the check. `attach_json`,
+`attach_text` and `attach(name, content, mime)` use the shared sanitizer.
 
-`@step('Human-readable operation')` wraps the existing `reporting.step` facade.
-Component methods obtain it from their execution context. Test functions and
-shared assertion helpers explicitly request the `reporting` fixture. The
-decorator preserves function metadata/signatures, pytest parametrization and
-the original Allure full names/history identities.
-
-Each case has an intent step, with component operations and checks nested
-under it. For example:
-
-```text
-Verify reconnection after Wi-Fi SSID and password rotation
-  Create a temporary Wi-Fi access point
-  Connect to the requested Wi-Fi network and measure connectivity
-    Renew the bounded Wi-Fi AP lease
-    Verify reported restoration of the DUT Wi-Fi settings
-  Verify Wi-Fi identity, addressing, gateway traffic and management route
-  Reconfigure an owned Wi-Fi access point
-  Connect to the requested Wi-Fi network and measure connectivity
-  Verify Wi-Fi identity, addressing, gateway traffic and management route
-Fixture teardown
-  Restore the router by releasing owned test access points
-```
-
-Every step has the native Allure status and timing. Expected/observed device
-facts, parsed MCU readings, workload results, Ethernet measurements and Wi-Fi
-restoration are attached at the operation that produced or checked them.
-Technical command metadata is a diagnostic attachment inside the semantic step.
-Expected connection failures during reboot polling stay inside the wait
-operation; they do not become failed child steps in an otherwise successful case.
-
-The decorator never captures arguments automatically. Register credentials
-before execution and attach explicit safe fields through `reporting.attach_json`
-or component `attach`. AP handles exclude their controller from dataclass
-serialization and their password from representations. Wi-Fi credentials travel
-over stdin; report comparisons contain public AP settings and observations.
-
-## Adding or changing an operation
-
-Implement the command and response parser in the appropriate component, using
-the shared transport. Give the public operation a semantic step and return
-structured observations. Put the expected behavior in a test/shared assertion
-helper, attach the relevant expected/observed values, and keep cleanup bounded
-and visible. The `wifi_aps` fixture retains its independent router watchdog.
-
-Default pytest remains hardware-free. Native contract tests execute all 101
-integration cases, all smoke modes and failure/cleanup paths with synthetic
-backends. They check step nesting, statuses, evidence redaction and history
-identities. Component tests cover actual command quoting, typed observations,
-the workload upload and entry-point execution. Hardware qualification must also
-check the generated native steps and the published Allure report.
-
-## Qualification record — 2026-10-24
-
-Implementation: `08693ab6d8a4f6bc640b076faab388bab458fd32` on
-`ssecsd/test-steps`.
-
-- Offline suite: **262 passed, 147 subtests passed**. Synthetic native runs
-  exercise all 101 integration cases and the Linux/MCU/Wi-Fi smoke modes,
-  including failure, interruption, cleanup and skipped-phase paths. Every
-  successful product case has semantic steps. Collection remains 101 integration,
-  22 Linux, 6 MCU and 8 Wi-Fi cases; the MCU suite runs in each requested mode.
-- Hardware workflow
-  [40138663342](https://github.com/flipperdevices/fo-system-testing/actions/runs/40138663342)
-  attempt 1 stopped before product tests after three GitHub kernel-source fetch
-  timeouts. Attempt 2 fetched and built the tools, installed and verified the
-  selected Linux/MCU candidate, then stopped at the existing MCU power assertion:
-  **5 passed, 1 failed, 95 skipped**.
-- The failing MCU command reported `BAT.voltage: -0 mV`; the same value is
-  present in the independent MCU UART capture. The selected MCU image is
-  `b73307d`, SHA-256
-  `6905bab159049c051a5eed90baabe2d66f4e4f6007d4299c9bd995d07f078fe5`,
-  identical to the preceding successful main nightly
-  [40130661671](https://github.com/flipperdevices/fo-system-testing/actions/runs/40130661671),
-  which observed 8579 mV. Command framing and the power parser are unchanged.
-  The failure is preserved; no retry or relaxed voltage assertion was added.
-- Comparing native results with that main run confirmed all **101 history
-  identities and case keys unchanged**, including the cases skipped by the
-  phase guard. All six executed cases have an intent step and a nested component
-  step; both levels correctly fail for the power assertion.
-- The published [Allure HTML report](https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/flipperone-system-tests/allure/nightly-linux/40138663342/2/index.html#888c3168722c204c01bc7dc77980e46b)
-  was inspected in a browser: semantic steps, native timing/status and the MCU
-  response attachment are visible. Rerunning the same workflow also exposed an
-  existing TestOps metric-attachment conflict (`Attachment content mismatch`);
-  native results and the HTML report were still published.
-- This is **not a successful full hardware qualification of the refactor**:
-  the remaining Linux, workload, Ethernet, Wi-Fi and reboot cases did not execute
-  after the power failure. Their hardware qualification remains outstanding.
-  The earlier successful main run qualifies the preceding implementation only.
-- At **22:56:47 UTC**, `fone01` returned to **FREE** with no jobs or queued
-  leases. Fresh probe/UART/SSH/USB/baseline checks passed: Linux build 1178
-  Desktop, kernel `7.3.0-rc2-g28eede17bed1`, MCU `93d73772`, target 2, clean
-  commit. Read-only router inspection found zero test APs, bridge ports and
-  DHCP leases, and an empty lease owner. No router configuration was changed.
+Pytest owns case timing and status. Measurements, controller phases and the final
+qualification verdict are recorded as evidence and completion state. Keep cleanup
+errors visible; a case provides a prerequisite only after its teardown succeeds.

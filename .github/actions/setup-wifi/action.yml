@@ -18,14 +18,14 @@ runs:
         value = os.environ.get('FO_WIFI_SSH_KEY_B64', '')
         if not value:
             raise SystemExit('FO_WIFI_SSH_KEY_B64 must be configured; Wi-Fi qualification is mandatory')
-        directory = Path(os.environ['RUNNER_TEMP']) / 'fo-wifi'
+        directory = Path(os.environ['RUNNER_TEMP']) / 'fone-wifi'
         directory.mkdir(mode=0o700, exist_ok=True)
         key = directory / 'id_ed25519'
         key.touch(mode=0o600)
         key.chmod(0o600)
         key.write_bytes(base64.b64decode(value, validate=True))
         with open(os.environ['GITHUB_ENV'], 'a') as output:
-            output.write('FO_WIFI_HOST=10.46.20.17\nFO_WIFI_USER=fo-wifi-ci\n')
-            output.write(f'FO_WIFI_IDENTITY={key}\n')
-            output.write('FO_WIFI_KNOWN_HOSTS=' + os.environ['GITHUB_WORKSPACE'] + '/system_tests/wifi/routeros/known_hosts\n')
+            output.write('FONE_WIFI_HOST=10.46.20.17\nFONE_WIFI_USER=fo-wifi-ci\n')
+            output.write(f'FONE_WIFI_IDENTITY={key}\n')
+            output.write('FONE_WIFI_KNOWN_HOSTS=' + os.environ['GITHUB_WORKSPACE'] + '/src/fone_testing/infrastructure/equipment/mikrotik/routeros/known_hosts\n')
         PYTHON

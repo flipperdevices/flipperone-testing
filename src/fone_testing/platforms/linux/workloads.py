@@ -1,0 +1,70 @@
+"""Shared Linux workload installation, dispatch and diagnostic protocol."""
+from pathlib import Path
+from fone_testing.runtime.paths import AGENTS_ROOT
+import json
+import shlex
+
+from fone_testing.runtime.steps import step
+from fone_testing.runtime.component import Component
+from fone_testing.runtime.artifacts import read_json
+from fone_testing.runtime.errors import Failure, LoadMonitoringFailed
+import os
+import tarfile
+import shutil
+
+class Workloads(Component):
+    @step('Verify the workload bundle and kernel revision')
+    def validate_bundle(self, revision):
+        ctx = self.context
+        tools_dir = Path(ctx.args.tools_dir).resolve()
+        tools_manifest = read_json(tools_dir / 'manifest.json')
+        if tools_manifest.get('kernel_revision') != revision:
+            raise Failure('prepared selftests do not match selected kernel revision; rebuild nightly tools')
+        shutil.copyfile(tools_dir / 'manifest.json', ctx.output / 'tools-manifest.json')
+        # The build creates this checksum list for the complete staged runtime.
+        ctx.commands.run(['sha256sum', '-c', 'SHA256SUMS'], 'tools-checksums', cwd=tools_dir, timeout=120)
+        return tools_dir
+
+    @step('Install verified workload tools on Linux')
+    def install(self, revision):
+        ctx = self.context
+        tools_dir = self.validate_bundle(revision)
+        archive = Path(os.getenv('RUNNER_TEMP', '/tmp')) / ('nightly-tools-' + ctx.run_id + '.tar.gz')
+        try:
+            with tarfile.open(archive, 'w:gz') as tar:
+                tar.add(tools_dir, arcname='tools')
+                tar.add(AGENTS_ROOT / 'workloads.py', arcname='dut_runner.py')
+            ctx.remote_created = True
+            ctx.shell.extract(archive, ctx.remote, 'upload-tools', timeout=240)
+            ctx.shell.run(['sudo', '-n', 'true'], 'sudo-preflight')
+            ctx.shell.script('cd ' + shlex.quote(ctx.remote + '/tools')
+                     + ' && sha256sum -c --quiet SHA256SUMS'
+                     + ' && bin/stress-ng --version && bin/fio --version && bin/iperf3 --version',
+                     'dut-tools-preflight', timeout=120)
+        finally:
+            archive.unlink(missing_ok=True)
+
+    def _stage(self, name, *extra, timeout=650):
+        ctx = self.context
+        argv = ['sudo', '-n', 'env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+                'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results', name, *extra]
+        response = ctx.shell.run(argv, 'dut-' + name, timeout, check=False)
+        value = json.loads(response.stdout.decode().strip().splitlines()[-1])
+        if ctx.reporting is not None:
+            # Only this locally authored runner's structured result is attached.
+            # fo prepare/state and UART responses are deliberately excluded.
+            ctx.reporting.attach_json('DUT workload result', value)
+        if value.get('telemetry', {}).get('error'):
+            raise LoadMonitoringFailed('Workload monitoring failed: ' + value['telemetry']['error'])
+        if response.returncode or value.get('status') != 'pass':
+            raise Failure('Workload ' + name + ' failed: ' + value.get('error', 'DUT runner failed'))
+        return value
+
+    @step('Record the workload baseline')
+    def baseline(self):
+        return self._stage('baseline', timeout=90)
+
+    @step('Check Linux kernel health after workloads or reboot')
+    def health(self, *, expected_boot_id=None):
+        args = ('--expected-boot-id', expected_boot_id) if expected_boot_id else ()
+        return self._stage('final-check', *args, timeout=90)

@@ -5,6 +5,16 @@ on:
     - cron: '0 3 * * *' # Daily at 03:00 UTC.
   workflow_call:
     inputs:
+      ALLURE_JOB_RUN_ID:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
       build_number:
         description: Optional successful update-bundle build number; empty selects latest dev
         type: string
@@ -24,6 +34,16 @@ on:
         value: ${{ jobs.linux-nightly.outputs.report_url }}
   workflow_dispatch:
     inputs:
+      ALLURE_JOB_RUN_ID:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
       build_number:
         description: Optional successful update-bundle build number; empty selects latest dev
         type: string
@@ -34,7 +54,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: fo-linux-nightly
+  group: fone-linux-nightly
   cancel-in-progress: false
 
 jobs:
@@ -80,33 +100,33 @@ jobs:
         run: |
           set -- --with-mcu --output "$RUNNER_TEMP/nightly-selection"
           if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
-          timeout 180 python3 nightly/resolve.py "$@"
+          timeout 180 python3 tools/resolve_candidate.py "$@"
       - name: Build the selected kernel selftests and verified workload bundle
         id: tools
         continue-on-error: true
         timeout-minutes: 26
         run: |
           kernel=$(python3 -c 'import json,os,pathlib; print(json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"nightly-selection/provenance.json").read_text())["kernel"]["revision"])')
-          python3 nightly/build_tools.py --in-job --kernel-revision "$kernel" \
+          python3 tools/build_workloads.py --in-job --kernel-revision "$kernel" \
             --output "$RUNNER_TEMP/nightly-tools" --timeout 1500
       - name: Set the qualification window within the dispatch deadline
         id: origin
         env:
           API_TOKEN: ${{ github.token }}
-        run: python3 nightly/workflow_start.py
+        run: python3 tools/workflow_start.py
       - name: Download and verify only the previously selected firmware
         id: download
         run: |
-          timeout 900 python3 nightly/resolve.py \
+          timeout 900 python3 tools/resolve_candidate.py \
             --with-mcu --from-selection "$RUNNER_TEMP/nightly-selection" \
             --download --output "$RUNNER_TEMP/nightly-candidate"
       - name: Install and qualify Linux and MCU in one lease
         id: qualify
         env:
-          FO_NIGHTLY_WIFI_OUTCOME: ${{ steps.wifi.outcome }}
-          FO_NIGHTLY_TOOLS_OUTCOME: ${{ steps.tools.outcome }}
+          FONE_NIGHTLY_WIFI_OUTCOME: ${{ steps.wifi.outcome }}
+          FONE_NIGHTLY_TOOLS_OUTCOME: ${{ steps.tools.outcome }}
         run: |
-          python3 nightly/run.py --no-html \
+          python3 tools/run_nightly.py --no-html \
             --candidate-dir "$RUNNER_TEMP/nightly-candidate" \
             --tools-dir "$RUNNER_TEMP/nightly-tools" \
             --started-at "$(cat "$RUNNER_TEMP/nightly-started")" \
@@ -124,7 +144,7 @@ jobs:
           done
       - name: Remove the Wi-Fi controller private key
         if: always()
-        run: rm -f "$RUNNER_TEMP/fo-wifi/id_ed25519"
+        run: rm -f "$RUNNER_TEMP/fone-wifi/id_ed25519"
       - name: Record workflow status
         if: always()
         env:
@@ -176,5 +196,7 @@ jobs:
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}
+          testops_job_run_id: ${{ inputs.ALLURE_JOB_RUN_ID }}
+          testops_username: ${{ inputs.ALLURE_USERNAME }}
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

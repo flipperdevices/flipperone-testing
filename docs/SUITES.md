@@ -1,94 +1,180 @@
-# Product suite boundaries
+# Execution profiles
 
-All suites use the official `allure-pytest` adapter and the same `reporting.run`
-and final Allure action. Tests, evidence collection, publication and lab baseline
-restoration remain separate outcomes. The combined nightly runs daily at 03:00 UTC.
+Product tests live under `tests/product`, grouped by capability. Profiles select
+which checks execute and how the DUT is prepared. Engineering classification is
+defined separately in [TAXONOMY.md](TAXONOMY.md).
 
-| Suite | Cases | Preparation | Hardware workflow |
-| --- | --- | --- | --- |
-| Linux | 22 | State-only `linux` | `test-linux.yml` |
-| Wi-Fi | 8 | State-only `linux`, restricted AP controller | `test-linux.yml`, `suite=wifi` |
-| MCU | 6 per mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
-| Integration | 101 | Select and install a coherent Linux + MCU bundle | `test-integration.yml` → `nightly-linux.yml` |
+| Profile | Collected items | Preparation | Workflow |
+| --- | ---: | --- | --- |
+| Linux smoke | 22 | State-only `linux` | `test-linux.yml`, `suite=smoke` |
+| Wi-Fi | 8 | State-only `linux`, temporary AP controller | `test-linux.yml`, `suite=wifi` |
+| MCU smoke | 6 per mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
+| Device baseline | 28 | Current Linux runtime, connected Wi-Fi and USB to the test host | Local execution |
+| Linux + MCU qualification | 101 | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
 
-## Shared code
+Unprofiled `tests/product` collection contains 58 execution variants, including
+parameterized checks. Qualification selects original tests and repeats inventory
+checks at three checkpoints, producing 101 mandatory items: 98 product results
+and three preparation results. These are execution counts; repeated checkpoints
+do not create separate TestOps case identities.
 
-- `system_tests/checks/linux.py`: the same 21 device assertions at Linux smoke and
-  all three integration checkpoints. `linux_inventory.py` is uploaded to the DUT.
-- `system_tests/checks/mcu.py`: shared heap, power and desktop checks. Existing
-  strict CLI parsers and embedded-suite checks remain in `nightly/mcu.py`.
-- `system_tests/checks/wifi.py`: the same eight connectivity scenarios in the
-  focused Wi-Fi suite and the mandatory nightly Wi-Fi phase.
-- `system_tests/fixtures.py`: preparation for explicit smoke components and an
-  inventory cache keyed by controller and checkpoint, also used by integration.
-- `system_tests/prepared.py`: a state-only adapter using the existing bounded
-  runtime context and the shared `dut` components.
-- `system_tests/dut.py`, `components/`, `transport.py`: the common component and
-  transport APIs for every product suite; see [COMPONENTS.md](COMPONENTS.md).
-- `tests/integration/conftest.py`: integration's ordered phase controller,
-  deadline, failure propagation, unconditional evidence collection and exact
-  mandatory case counts. Selecting a subset cannot pass qualification.
-- `system_tests/wifi/`: temporary AP controller, router watchdog and DUT Wi-Fi
-  client, exposed by `wifi_aps` / `dut.wifi`; see [WIFI.md](WIFI.md).
-
-Smoke suites consume `fo state` readiness and then check the reported runtime.
-They do not re-test the lab's resource grants, cleanup or programmers. Expected
-versions and MCU UID come from the preparation snapshot. There are no stand
-firmware hashes, build numbers or hardware UIDs hardcoded into product tests.
-Smoke does not select a candidate or install a component with a pinned
-counterpart. That is still the responsibility of the integration bundle workflow.
-
-Linux smoke checks BUILD_ID/kernel/profile over SSH and all existing device
-initialization assertions. MCU smoke checks clean target-2 identity and UID,
-heap accounting, finite power readings, desktop state, the atomic embedded
-`unit_tests` command and uptime continuity. `mcu` leaves CPU power unchanged, so
-its desktop may have a CPU app or no app; `mcu-standalone` requires no running app.
-Readiness of the requested mode remains fo-lab's contract. These checks do not
-claim physical I/O validation.
-
-## Explicit local entry points
-
-Default local testing is safe for a development checkout:
+## Framework tests
 
 ```sh
 python3 -m pytest
-python3 -m pytest --collect-only tests/linux tests/mcu tests/wifi tests/integration
+python3 -m pytest tests/framework/unit
+python3 -m pytest tests/framework/integration
+python3 -m pytest --collect-only tests/product
 ```
 
-Actual product execution requires an existing fo-lab lease and the appropriate
-UART/USB/network resources. Run one smoke component per job, with a fresh output
-directory; its fixtures call `fo state` exactly once:
+Default pytest execution selects `tests/framework`. Unit tests isolate parsers,
+adapters and policies; integration tests exercise local pytest, CLI and process
+behavior with fake devices. Shared doubles live in `tests/framework/fakes`.
+Neither level uses hardware. Product collection alone does not prepare a DUT.
+
+## Local device baseline
+
+`device_baseline` selects checks from every product area: audio, boot, compute,
+controls, display, firmware, networking, power, storage and system. It reuses the
+22 Linux initialization/identity checks and adds six checks for CPU topology,
+RAM accounting, battery readings, an existing Wi-Fi link, Linux service-manager
+state and host/DUT USB identity.
+
+Direct execution reads the current image without selecting firmware, rebooting,
+running stress workloads or changing NetworkManager profiles. It needs Python 3,
+`ip`, `systemctl`, `udevadm` and noninteractive `sudo` on the DUT. Keep Wi-Fi
+associated and USB connected to the same computer that runs pytest.
+
+Pass `--dut-host` to use direct SSH instead of a fo-lab lease. `--dut-user`
+defaults to `user`; `--dut-port` defaults to 22. `--dut-identity` selects an
+OpenSSH key. For password authentication, put the password in `FONE_DUT_PASSWORD`.
+Linux requires `sshpass`; Windows requires OpenSSH and PuTTY `plink` on PATH.
+Windows password authentication pins the observed SSH host key before login and
+uses a temporary password file outside evidence, removed during fixture teardown.
+
+Windows PowerShell, after installing the project and the report runtime from
+[ALLURE.md](ALLURE.md):
+
+```powershell
+$env:FONE_DUT_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'DUT password' -AsSecureString)).Password
+try {
+    python -m fone_testing.reporting.allure.run --suite device-baseline --results test-results/device-baseline --full-profile -- tests/product -m device_baseline --dut-host 192.168.88.226 --dut-user user --system-output test-results/device-baseline -v
+} finally {
+    Remove-Item Env:FONE_DUT_PASSWORD
+}
+```
+
+With configured SSH key authentication:
 
 ```sh
-python3 -m reporting.run --suite linux-smoke --results test-results/linux \
-  -- tests/linux --system-output test-results/linux -v
-
-python3 -m reporting.run --suite mcu-smoke-mcu --results test-results/mcu \
-  -- tests/mcu --system-output test-results/mcu --mcu-state mcu -v
-
-python3 -m reporting.run --suite mcu-smoke-mcu-standalone --results test-results/standalone \
-  -- tests/mcu --system-output test-results/standalone --mcu-state mcu-standalone -v
+python3 -m fone_testing.reporting.allure.run --suite device-baseline \
+  --results test-results/device-baseline --full-profile -- tests/product \
+  -m device_baseline --dut-host 192.168.88.226 --dut-user user \
+  --system-output test-results/device-baseline -v
 ```
 
-The workflows use the shared fo-lab `fo-test:runtime` image, which supplies the SSH client/sshpass used by
-the shared controller. CI adds `--no-html` and runs the final Allure action with
-`if: always()` in the same hardware job. Native outcomes and sanitized diagnostics
-are preserved when checks fail. Raw readiness credentials are not uploaded.
+Use a fresh results directory for each run. Direct mode accepts only baseline
+checks. The initial observed build/kernel/profile is recorded as that run's
+baseline; the identity check verifies continuity against it, without claiming
+installation or validation of an externally selected firmware candidate.
 
-## Integration compatibility
+The checks verify software-visible readiness: ALSA/DRM/evdev nodes, bound
+drivers, reported resource state and USB enumeration. CPU/RAM checks do not run
+computation or memory-integrity workloads. USB verification matches the gadget's
+serial number to the host device; it does not transfer data through each USB
+function. MCU CLI and physical audio/button/display behavior require their own
+execution paths and fixtures.
 
-`nightly/run.py` now selects `tests/integration/test_nightly.py`. Its original
-CLI flags, selected bundle, original 93 assertions, workloads, deadlines,
-single lease, console-fault gates, completion checks and `nightly-linux` reporting
-identity are retained. The workflow file and its concurrency group are unchanged.
-Both direct `nightly-linux.yml` dispatch and `test-linux.yml` with `suite=nightly`
-remain available; `test-integration.yml` is an additional named entry point.
-Eight mandatory Wi-Fi checks add a `wifi-connectivity` phase after Ethernet;
-the exact completion counts include all 101 checks. Their restricted router
-identity must be provisioned before running the updated nightly.
+## Smoke execution
 
-The reporting sanitizer maps moved integration and Linux device test names to
-their previous canonical names before calculating history IDs. Existing callers
-keep their history scope. The new integration workflow has its own GitHub workflow
-history scope, as any new caller does. The two MCU smoke modes are deliberately
-reported separately.
+Run inside an existing fo-lab lease, with one smoke platform per invocation and a
+fresh results directory. Linux smoke prepares state once across its domain
+modules and shares one inventory per checkpoint. MCU mode leaves CPU power
+unchanged; standalone mode requires no running CPU application.
+
+```sh
+python3 -m fone_testing.reporting.allure.run --suite linux-smoke \
+  --results test-results/linux -- tests/product -m linux_smoke \
+  --system-output test-results/linux -v
+
+python3 -m fone_testing.reporting.allure.run --suite mcu-smoke-mcu \
+  --results test-results/mcu -- tests/product/system/test_mcu_runtime.py \
+  --mcu-state mcu --system-output test-results/mcu -v
+
+python3 -m fone_testing.reporting.allure.run --suite mcu-smoke-mcu-standalone \
+  --results test-results/standalone -- tests/product/system/test_mcu_runtime.py \
+  --mcu-state mcu-standalone --system-output test-results/standalone -v
+
+python3 -m fone_testing.reporting.allure.run --suite wifi-connectivity \
+  --results test-results/wifi -- tests/product/networking/wifi/test_connectivity.py \
+  --system-output test-results/wifi -v
+```
+
+These commands render HTML; install the report runtime as described in
+[ALLURE.md](ALLURE.md). Wi-Fi also needs the restricted router identity described
+in [WIFI.md](WIFI.md).
+
+## Candidate qualification
+
+The descriptor in [qualification.py](../tests/profiles/qualification.py) declares
+test selectors, thirteen ordered phases, checkpoints and prerequisites. The
+product test bodies and metadata remain in their domains. Support checks verify
+the tool bundle, establish the workload baseline and record initial MCU uptime.
+
+The qualification uses one lease for candidate installation, Linux/MCU checks,
+workloads, Wi-Fi and planned reboot. It requires all mandatory items to complete
+successfully. Filtering, skipping, interruption and failed prerequisites fail
+the completion gate. Rules are defined in [REPORTING.md](REPORTING.md).
+
+The workflow [nightly-linux.yml](../.github/workflows/nightly-linux.yml) declares a
+daily 03:00 UTC schedule, manual dispatch and a reusable entry point.
+[test-integration.yml](../.github/workflows/test-integration.yml) calls it manually.
+Selection accepts an optional successful build number; an empty value selects
+the latest successful dev bundle containing both Linux and MCU.
+
+TestOps can dispatch the product workflows with the same profile inputs and
+receive results in its originating launch. These runs execute complete profiles;
+see [TestOps setup and execution scope](ALLURE.md#start-a-profile-from-testops).
+
+The source-checkout tools expose candidate selection, workload preparation and
+qualification as separate commands:
+
+```sh
+python3 tools/resolve_candidate.py --with-mcu --output selection
+python3 tools/build_workloads.py --help
+python3 tools/run_nightly.py --help
+```
+
+The launcher invokes pytest with the checkout root as its collection anchor:
+
+```sh
+python3 -m pytest -c pyproject.toml . --fone-profile qualification \
+  --nightly-candidate-dir candidate --nightly-tools-dir workload-tools \
+  --nightly-output test-results/qualification
+```
+
+Use `tools/run_nightly.py` for a managed run with report finalization. The profile
+owns test paths; do not combine `--fone-profile` with individual test paths.
+Filtering remains visible to the completion gate and cannot produce a passing
+partial qualification.
+
+Use saved selection metadata for download so preparation and installation refer
+to the same candidate. See [TOOLS.md](TOOLS.md) and [MCU.md](MCU.md).
+
+## Workload profile
+
+`execution/profiles.py` defines `peak-smoke` and its workload parameters.
+
+| Workload | Budget and acceptance |
+| --- | --- |
+| CPU | 120 seconds, all cores, `stress-ng --cpu-method all --verify` |
+| RAM | 60 seconds total: 45 seconds of verified VM load, two workers sharing 512 MiB, then a complete `memtester 16M 1` pass |
+| UFS | One private 128 MiB file; complete write and CRC32C readback within 60 seconds |
+| Ethernet | 60 seconds per direction; completed intervals and positive traffic |
+| Kernel selftests | pidfd, membarrier single/multi and rseq as separate invocations |
+
+CPU admission requires at least 15 minutes of overall qualification time remaining.
+Partial integrity passes and mandatory selftest skips fail qualification. Workload
+success checks completion and correctness; throughput and temperature are
+diagnostic measurements. The profile's coverage is limited to these workloads;
+full-memory and endurance testing require separate profiles.

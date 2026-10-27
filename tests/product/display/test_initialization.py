@@ -1,0 +1,28 @@
+"""Linux initialization tests for display."""
+import allure
+import pytest
+from tests.product.linux_assertions import require
+
+
+pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
+
+
+@allure.epic('FlipCTL')
+@allure.feature('Built-in display initialization')
+@pytest.mark.fone_metadata(
+    component='Display',
+    suite='Hardware',
+    level='Integration',
+    intent='Technical',
+    primary_system='CPU Linux',
+    systems=('CPU Linux', 'Flipper One Device'),
+    interfaces=('Linux Service',),
+    release_lanes=('Smoke', 'RC', 'Regression', 'Nightly'),
+    criticality='High',
+)
+class TestDisplayInitialization:
+    @allure.title('Verify the display driver and connected panel mode')
+    def test_display_initialized(self, devices, reporting):
+        card = require(devices['drm'], 'Built-in SPI display', driver='flipper_one_display', reporting=reporting)
+        assert card['devnode'], f'DRM device node missing: {card}'
+        assert any(c['status'] == 'connected' and '256x144' in c['modes'] for c in card['connectors']), card
