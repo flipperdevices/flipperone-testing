@@ -1,18 +1,15 @@
-# Project architecture
+# Project Architecture
 
 Product capabilities determine code ownership. Linux and MCU clients provide
 platform access; transports, lab access and external equipment provide
 infrastructure. TestOps labels classify results independently of source paths.
 
-## Naming
+## External contracts
 
-Use `fone_testing`, `fone_*`, `--fone-*`, `FONE_*` and `fone-*` for project-owned
-packages, pytest markers, options, environment variables and report files.
-
-Keep the actual names of external contracts: the `fo` CLI, fo-lab lease variables
-and paths, `fo-test:*` images, the workload runtime manifest kind, installed
-MikroTik resources and broker protocol, the existing GitHub repository and its
-`FO_WIFI_SSH_KEY_B64` secret. These names must match the services that provide them.
+Names used by external services must match their contracts: the `fo` CLI,
+fo-lab lease variables and paths, `fo-test:*` images, the workload runtime
+manifest kind, installed MikroTik resources and broker protocol, and the
+`FO_WIFI_SSH_KEY_B64` secret.
 
 ## Source layout
 
@@ -45,8 +42,8 @@ tests/
     system/         MCU runtime and USB checks
   profiles/         explicit selections, phase order and checkpoints
   support/          preparation checks used by execution profiles
-tools/              thin command-line entry points for source checkouts
-docs/               architecture and operating rules
+tools/              command-line entry points, focused checks and diagnostic utilities
+docs/               strategy, product scope, workflows and framework documentation
 ```
 
 Create a directory when it has an implementation. Keep generated workload bundles
@@ -68,9 +65,11 @@ in `workload-tools/` or an explicit output directory; `tools/` contains source c
 | `tests/product` | Product scenarios, expected results, parameters and case metadata |
 | `tests/profiles` | Test selectors, ordered phases, checkpoints and prerequisites |
 | `tests/support` | Preparation checks excluded from product TestOps coverage |
+| `tools` | Framework CLI entry points and standalone testing utilities |
 
-`RunContext` contains the resources of one existing lease. `Dut` assembles domain
-and platform adapters over that context. `PreparedDut` prepares smoke state;
+`RunContext` contains the resources of one run, using an existing lease or
+an explicit local connection. `Dut` assembles domain and platform adapters
+over that context. `PreparedDut` prepares smoke state;
 the qualification controller manages candidate installation and ordered phases.
 Both use the shared DUT API.
 
@@ -86,8 +85,7 @@ modules do not import pytest or the test tree. Payload structure, units and
 internal consistency are validated by the parsers that read the protocol.
 
 Agents run on the DUT without the host package installed. Keep them self-contained
-and limited to the Python standard library. Command-line files in `tools/` delegate
-to package modules so execution policy has one implementation.
+and limited to the Python standard library.
 
 ## Helper ownership
 
@@ -109,6 +107,24 @@ it hides ownership and makes unrelated code depend on one module.
 | SSH execution | `infrastructure/transports/commands.py` |
 | Artifact JSON I/O | `runtime/artifacts.py` |
 | Evidence sanitization | `reporting/evidence/` |
+
+## Command-line tools
+
+Keep framework entry points in `tools/` as thin wrappers around package modules,
+so execution policy has one implementation.
+
+Standalone checks, diagnostic scripts and measurement utilities may keep their
+own implementation in `tools/` and run with their own dependencies and output.
+Group them by capability, such as `tools/power/`, when needed.
+Create a directory when adding its first tool.
+
+For each utility, document its purpose, whether it runs on the host or DUT,
+dependencies, invocation, output and any device state it changes.
+Keep generated data outside the source tree or in an ignored output directory.
+
+Reuse domain or adapter operations when they fit. Extract shared implementation
+when independent consumers need it. Checks adopted for regular product acceptance
+belong in `tests/product` with case metadata and an execution profile.
 
 ## Tests and fixtures
 
@@ -135,12 +151,14 @@ helpers live beside their tests; `src` supplies the operations and observations
 they use. This keeps expected behavior visible in the test suite and prevents
 the framework package from depending on tests.
 
-Preparation happens once per session; device inventory is cached per checkpoint
-to keep observations consistent within it.
+Controllers are session-scoped. The selected profile defines preparation and
+state transitions; device inventory is cached per checkpoint to keep observations
+consistent within it.
 
-Run one smoke platform per invocation. Managed profiles consume an existing lease; fo-lab
-performs device preparation and final baseline restoration. Wi-Fi fixtures own
-their temporary APs and DUT connection state, including cleanup watchdogs.
+Run one smoke platform per invocation. Managed profiles consume an existing
+lease; fo-lab performs device preparation and final baseline restoration.
+Wi-Fi fixtures own their temporary APs and DUT connection state, including
+cleanup watchdogs.
 
 ## Reporting boundaries
 
@@ -151,4 +169,4 @@ sanitization without capturing operation arguments automatically.
 
 The HTML report includes product, framework and preparation outcomes. TestOps
 receives product results and their referenced evidence. See
-[TAXONOMY.md](TAXONOMY.md) and [REPORTING.md](REPORTING.md).
+[pytest metadata](pytest-metadata.md) and [result contract](result-contract.md).
