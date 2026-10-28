@@ -1,6 +1,6 @@
 """Qualification selection records, phases and workload parameters."""
 from dataclasses import dataclass
-REQUIRED_PHASES = ('tools-preflight', 'install-candidate', 'mcu-runtime', 'smoke-and-tools', 'cpu-stress',
+REQUIRED_PHASES = ('tools-preflight', 'install-candidate', 'mcu-standalone', 'mcu-runtime', 'smoke-and-tools', 'cpu-stress',
                    'memory-integrity', 'ufs-file-integrity', 'ethernet-bidirectional', 'wifi-connectivity',
                    'kernel-selftests', 'post-stress-health', 'planned-reboot', 'mcu-after-reboot')
 WORKLOAD_PROFILE = 'peak-smoke'

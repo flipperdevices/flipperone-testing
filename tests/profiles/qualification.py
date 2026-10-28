@@ -18,16 +18,30 @@ INSTALL = 'tests/product/firmware/test_installation.py::'
 COMPUTE = 'tests/product/compute/'
 BOOT = 'tests/product/boot/test_recovery.py::'
 TOOLS = 'tests/support/test_workloads.py::'
+RUNTIME = 'tests/support/test_runtime_state.py::'
 
 QUALIFICATION = (
     Selection('tools-preflight', (TOOLS + 'test_tool_bundle_matches_selected_kernel',),
               provides=('workload-bundle',)),
     Selection('install-candidate', (INSTALL + 'TestCandidateInstallation',),
-              provides=('candidate-installed', 'linux-online')),
+              provides=('candidate-installed',)),
     Selection('install-candidate', (INSTALL + 'TestMcuImageWrite',),
               requires=('candidate-installed',), provides=('mcu-written',)),
+    Selection('mcu-standalone', (RUNTIME + 'test_mcu_standalone_is_ready',), 'mcu-standalone',
+              requires=('mcu-written',), provides=('mcu-standalone-ready',)),
+    Selection('mcu-standalone', (MCU + 'test_prepared_mcu_identity',), 'mcu-standalone',
+              requires=('mcu-standalone-ready',)),
+    Selection('mcu-standalone', (MCU + 'test_mcu_runtime',), 'mcu-standalone',
+              requires=('mcu-standalone-ready',)),
+    Selection('mcu-standalone', (MCU + 'test_embedded_unit_tests',), 'mcu-standalone',
+              requires=('mcu-standalone-ready',)),
+    Selection('mcu-standalone', (MCU + 'test_uptime_continuity',), 'mcu-standalone',
+              requires=('mcu-standalone-ready',)),
+    # Restart Linux even when standalone preparation or an MCU check failed.
+    Selection('mcu-standalone', (RUNTIME + 'test_linux_returns_after_mcu_standalone',),
+              requires=('candidate-installed',), provides=('linux-online',)),
     Selection('mcu-runtime', (MCU + 'test_prepared_mcu_identity',), 'mcu-before',
-              requires=('mcu-written',), provides=('candidate-ready',)),
+              requires=('mcu-written', 'linux-online'), provides=('candidate-ready',)),
     Selection('mcu-runtime', (MCU + 'test_mcu_runtime',), 'mcu-before',
               requires=('candidate-ready',)),
     Selection('mcu-runtime', ('tests/support/test_mcu.py::test_mcu_uptime_baseline',), 'mcu-before',

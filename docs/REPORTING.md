@@ -34,10 +34,10 @@ tests and support checks in the required order:
 | 4 | pidfd, membarrier single/multi and rseq selftests |
 | 2 | Forward and reverse Ethernet transfers |
 | 8 | Wi-Fi security/band combinations, switching and AP reconfiguration |
-| 24 | Installation, identities, MCU runtime/embedded tests, preparation, workloads, health, reboot and USB return |
+| 32 | Installation, identities, MCU runtime/embedded tests including standalone mode, preparation, workloads, health, reboot and USB return |
 
 [qualification_state.py](../src/fone_testing/execution/qualification_state.py)
-declares expected counts for thirteen ordered phases. The pytest adapter records
+declares expected counts for fourteen ordered phases. The pytest adapter records
 each execution in `native-checks.json` and collects bounded evidence in teardown.
 `summary.json` and `nightly.xml` retain phase completion records.
 Completion is checked when each phase closes and at the final gate. Filtering,
@@ -53,6 +53,8 @@ checks remain runnable after a local failure.
 | Prerequisite | Dependent checks |
 | --- | --- |
 | Verified installation, MCU write/readback and runtime identity | Candidate qualification |
+| Verified standalone transition | MCU checks with Linux stopped |
+| Linux restart after standalone checks | Linux-dependent checks and the MCU checks with Linux running |
 | Initial Linux identity | Device checks, Wi-Fi and workload preparation |
 | Verified tool bundle and workload baseline | CPU, RAM, UFS, Ethernet, selftests and kernel health |
 | Initial MCU uptime | Final MCU uptime comparison |
