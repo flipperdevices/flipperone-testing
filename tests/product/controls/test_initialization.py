@@ -27,7 +27,8 @@ class TestControlsInitialization:
         ('Flipper One Headset', 'flipper-one-input'),
         ('Flipper One Software Buttons', 'flipper-one-input'),
         ('Flipper One Haptic', 'flipper-one-haptic'),
-    ], ids=['buttons', 'touchpad', 'headset-detection', 'software-buttons', 'haptic'])
+        ('rk805 pwrkey', 'rk805-pwrkey'),
+    ], ids=['buttons', 'touchpad', 'headset-detection', 'software-buttons', 'haptic', 'power-key'])
     @allure.title('Input device initialization: {name}')
     def test_input_device_initialized(self, devices, name, expected_driver, reporting):
         device = require(devices['input'], name, name=name, driver=expected_driver, reporting=reporting)
@@ -38,3 +39,8 @@ class TestControlsInitialization:
     def test_rgb_led_initialized(self, devices, name, reporting):
         led = require(devices['leds'], f'{name} RGB LED', name=f'flipper-one:rgb:{name}', driver='flipper-one-leds', reporting=reporting)
         assert set(led['colors']) == {'red', 'green', 'blue'}, led
+
+    @pytest.mark.parametrize('name', ['heartbeat', 'status'])
+    @allure.title('Status LED initialization: {name}')
+    def test_status_led_initialized(self, devices, name, reporting):
+        require(devices['leds'], f'yellow {name} LED', name=f'yellow:{name}', driver='leds-gpio', reporting=reporting)

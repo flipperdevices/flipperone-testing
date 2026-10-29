@@ -6,15 +6,15 @@ defined separately in [TAXONOMY.md](TAXONOMY.md).
 
 | Profile | Collected items | Preparation | Workflow |
 | --- | ---: | --- | --- |
-| Linux smoke | 22 | State-only `linux` | `test-linux.yml`, `suite=smoke` |
+| Linux smoke | 64 | State-only `linux` | `test-linux.yml`, `suite=smoke` |
 | Wi-Fi | 8 | State-only `linux`, temporary AP controller | `test-linux.yml`, `suite=wifi` |
 | MCU smoke | 6 per mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
-| Device baseline | 28 | Current Linux runtime, connected Wi-Fi and USB to the test host | Local execution |
-| Linux + MCU qualification | 109 | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
+| Device baseline | 70 | Current Linux runtime, connected Wi-Fi and USB to the test host | Local execution |
+| Linux + MCU qualification | 235 | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
 
-Unprofiled `tests/product` collection contains 58 execution variants, including
+Unprofiled `tests/product` collection contains 100 execution variants, including
 parameterized checks. Qualification selects original tests and repeats inventory
-checks at three checkpoints, producing 109 mandatory items: 104 product results
+checks at three checkpoints, producing 235 mandatory items: 230 product results
 and five preparation results. These are execution counts; repeated checkpoints
 do not create separate TestOps case identities.
 
@@ -36,7 +36,7 @@ Neither level uses hardware. Product collection alone does not prepare a DUT.
 
 `device_baseline` selects checks from every product area: audio, boot, compute,
 controls, display, firmware, networking, power, storage and system. It reuses the
-22 Linux initialization/identity checks and adds six checks for CPU topology,
+64 Linux initialization/identity checks and adds six checks for CPU topology,
 RAM accounting, battery readings, an existing Wi-Fi link, Linux service-manager
 state and host/DUT USB identity.
 
@@ -79,7 +79,12 @@ baseline; the identity check verifies continuity against it, without claiming
 installation or validation of an externally selected firmware candidate.
 
 The checks verify software-visible readiness: ALSA/DRM/evdev nodes, bound
-drivers, reported resource state and USB enumeration. CPU/RAM checks do not run
+drivers, reported resource state and USB enumeration. Initialization checks also
+compare the inventory with the F0B1C2 engineering board: power ICs and rail
+monitors on I2C, on-board USB link speeds, Type-C ports, MCU functions, cpufreq
+limits, installed RAM, thermal zone readings, UFS health and RTC agreement with
+the system clock. The MCU power, regulator and thermal functions have no Linux
+driver yet, so only their registration is checked. CPU/RAM checks do not run
 computation or memory-integrity workloads. USB verification matches the gadget's
 serial number to the host device; it does not transfer data through each USB
 function. MCU CLI and physical audio/button/display behavior require their own

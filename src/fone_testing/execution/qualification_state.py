@@ -9,9 +9,9 @@ from fone_testing.execution.profiles import REQUIRED_PHASES
 
 EXPECTED_COUNTS = {
     'tools-preflight': 1, 'install-candidate': 2, 'mcu-standalone': 8, 'mcu-runtime': 6,
-    'smoke-and-tools': 23, 'cpu-stress': 1, 'memory-integrity': 1, 'ufs-file-integrity': 1,
+    'smoke-and-tools': 65, 'cpu-stress': 1, 'memory-integrity': 1, 'ufs-file-integrity': 1,
     'ethernet-bidirectional': 2, 'wifi-connectivity': 8, 'kernel-selftests': 4,
-    'post-stress-health': 23, 'planned-reboot': 24, 'mcu-after-reboot': 5,
+    'post-stress-health': 65, 'planned-reboot': 66, 'mcu-after-reboot': 5,
 }
 
 PREREQUISITES = {

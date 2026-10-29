@@ -70,9 +70,9 @@ raise SystemExit(pytest.main((['tests/product', '-m', 'linux_smoke'] if componen
 '''
 
 
-@pytest.mark.parametrize('mode,count,status', [('linux',22,'passed'), ('mcu',6,'passed'),
+@pytest.mark.parametrize('mode,count,status', [('linux',64,'passed'), ('mcu',6,'passed'),
     ('mcu-standalone',6,'passed'), ('bad-desktop',6,'failed'),
-    ('missing-linux',22,'failed'), ('prepare-fail',22,'broken')])
+    ('missing-linux',64,'failed'), ('prepare-fail',64,'broken')])
 def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode, count, status):
     output = tmp_path / mode
     proc = subprocess.run([sys.executable, '-c', SMOKE, mode, str(output)], cwd=ROOT,
@@ -86,7 +86,7 @@ def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode
         assert all(row['status'] == 'passed' for row in records)
     if mode in ('linux', 'missing-linux'):
         assert len((output / 'inventories.txt').read_text().splitlines()) == 1
-        assert sum('.Test' in row['fullName'] for row in records) == 21
+        assert sum('.Test' in row['fullName'] for row in records) == 63
     assert not any(row['status'] == 'skipped' for row in records)
     if status == 'passed':
         assert all(not row['name'].startswith('test_') for row in records)

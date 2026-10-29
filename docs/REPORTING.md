@@ -30,7 +30,7 @@ tests and support checks in the required order:
 
 | Items | Coverage |
 | --- | --- |
-| 63 | 21 device assertions before load, after load and after reboot |
+| 189 | 63 device assertions before load, after load and after reboot |
 | 4 | pidfd, membarrier single/multi and rseq selftests |
 | 2 | Forward and reverse Ethernet transfers |
 | 8 | Wi-Fi security/band combinations, switching and AP reconfiguration |

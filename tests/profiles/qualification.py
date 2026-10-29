@@ -9,9 +9,12 @@ DEVICES = (
     'tests/product/networking/bluetooth/test_initialization.py::TestBluetoothInitialization',
     'tests/product/display/test_initialization.py::TestDisplayInitialization',
     'tests/product/compute/test_initialization.py::TestComputeInitialization',
+    'tests/product/compute/test_initialization.py::TestProcessorInitialization',
     'tests/product/controls/test_initialization.py::TestControlsInitialization',
     'tests/product/boot/test_initialization.py::TestClockInitialization',
     'tests/product/storage/test_initialization.py::TestStorageInitialization',
+    'tests/product/power/test_initialization.py::TestPowerInitialization',
+    'tests/product/system/test_initialization.py::TestUsbInitialization',
 )
 MCU = 'tests/product/system/test_mcu_runtime.py::TestMcuRuntime::'
 INSTALL = 'tests/product/firmware/test_installation.py::'
