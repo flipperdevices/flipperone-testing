@@ -25,6 +25,24 @@ class Firmware(Component):
     def unit_tests(self, checkpoint='before'):
         return self.context.dut.mcu._check('unit_tests', parsers.unit_tests, checkpoint=checkpoint, timeout=60)
 
+    @step('Read the MCU log buffer')
+    def log(self, checkpoint='before'):
+        return self.context.dut.mcu._check('dmesg', parsers.log, checkpoint=checkpoint, timeout=30)
+
+    @step('Scan an MCU I2C bus')
+    def i2c_devices(self, bus, checkpoint='before'):
+        return self.context.dut.mcu._check('i2c search ' + bus, parsers.i2c_devices, bus, checkpoint=checkpoint,
+                                           timeout=30)
+
+    @step('List the MCU applications')
+    def apps(self, checkpoint='before'):
+        return self.context.dut.mcu._check('desktop list_apps', parsers.apps, checkpoint=checkpoint)
+
+    @step('Play an MCU haptic test effect')
+    def haptic(self, effect, duration_ms, checkpoint='before'):
+        return self.context.dut.mcu._check(f'hmi_test haptic {effect} {duration_ms}', parsers.verdict,
+                                           checkpoint=checkpoint)
+
 
     @step('Install and verify the selected Linux and MCU images')
     def install_candidate(self):

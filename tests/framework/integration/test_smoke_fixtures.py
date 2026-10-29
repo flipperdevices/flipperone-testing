@@ -17,6 +17,7 @@ import fone_testing.domains.firmware.mcu as mcu
 import fone_testing.pytest_plugin.fixtures.runtime as fixtures
 from fone_testing.runtime.prepared import PreparedDut
 from tests.framework.fakes.device import inventory
+from tests.framework.fakes.mcu import REPLIES
 
 mode, output = sys.argv[1], Path(sys.argv[2])
 output.mkdir()
@@ -52,7 +53,8 @@ class FakePrepared(PreparedDut):
             'desktop get_run_app': ('no app is running\n' if state == 'mcu-standalone' and mode != 'bad-desktop'
                                     else 'running app: cpu_app_start\n'),
             'uptime': 'Uptime: 0h0m10s\n',
-            'unit_tests': 'test_test_basic()\ncb_basic()\nnvm_basic()\nclay_basic()\nConsumed: 1 ms\nStatus: PASSED\n'}
+            'unit_tests': 'test_test_basic()\ncb_basic()\nnvm_basic()\nclay_basic()\nConsumed: 1 ms\nStatus: PASSED\n',
+            **REPLIES}
         return SimpleNamespace(returncode=0, stdout=replies[command].encode())
     def ssh(self, command, label, **kwargs):
         if label.endswith('-inventory'):
@@ -70,8 +72,8 @@ raise SystemExit(pytest.main((['tests/product', '-m', 'linux_smoke'] if componen
 '''
 
 
-@pytest.mark.parametrize('mode,count,status', [('linux',64,'passed'), ('mcu',6,'passed'),
-    ('mcu-standalone',6,'passed'), ('bad-desktop',6,'failed'),
+@pytest.mark.parametrize('mode,count,status', [('linux',64,'passed'), ('mcu',11,'passed'),
+    ('mcu-standalone',11,'passed'), ('bad-desktop',11,'failed'),
     ('missing-linux',64,'failed'), ('prepare-fail',64,'broken')])
 def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode, count, status):
     output = tmp_path / mode

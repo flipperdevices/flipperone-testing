@@ -8,6 +8,17 @@ from tests.product.boot.assertions import continuous_uptime
 
 pytestmark = pytest.mark.fone_platform('mcu')
 
+STACK_HEADROOM_BYTES = 64
+BATTERY_MV = (6000, 8800)
+BATTERY_C = (0, 60)
+CHARGER_C = (0, 85)
+CPU_CONTROL_APPS = ('cpu_app_start', 'cpu_app_maskrom')
+HAPTIC_EFFECT = 47  # DRV2605L Buzz 1, 100 %
+
+
+def reading(value, name):
+    return float(value[name].split()[0].rstrip('%C'))
+
 
 @allure.epic('Platform')
 @pytest.mark.fone_metadata(
@@ -23,11 +34,42 @@ pytestmark = pytest.mark.fone_platform('mcu')
 )
 class TestMcuRuntime:
     @allure.feature('MCU runtime diagnostics')
-    @pytest.mark.parametrize('check', ['heap', 'power', 'desktop'])
+    @pytest.mark.parametrize('check', ['heap', 'power', 'desktop', 'log'])
     @allure.title('MCU runtime health: {check}')
     def test_mcu_runtime(self, check, reporting, dut, checkpoint):
-        operation = {'heap': dut.compute.heap, 'power': dut.power.status, 'desktop': dut.boot.desktop}[check]
+        operation = {'heap': dut.compute.heap, 'power': dut.power.status, 'desktop': dut.boot.desktop,
+                     'log': dut.firmware.log}[check]
         operation(checkpoint=checkpoint)
+
+    @allure.feature('MCU runtime diagnostics')
+    @allure.title('Verify every MCU thread keeps stack headroom')
+    def test_thread_stack_headroom(self, reporting, dut, checkpoint):
+        threads = dut.compute.threads(checkpoint=checkpoint)['threads']
+        low = [row for row in threads if row['stack_min_free'] < STACK_HEADROOM_BYTES]
+        assert not low, f'MCU threads below {STACK_HEADROOM_BYTES} free stack bytes: {low}'
+
+    @allure.feature('MCU power readings')
+    @pytest.mark.fone_metadata(component='Battery')
+    @allure.title('Verify MCU battery and charger readings are within limits')
+    def test_power_readings_within_limits(self, reporting, dut, checkpoint):
+        value = dut.power.status(checkpoint=checkpoint)
+        for name, (low, high) in {'BAT.voltage': BATTERY_MV, 'BAT.NTC': BATTERY_C,
+                                  'charger.temperature': CHARGER_C}.items():
+            assert low <= reading(value, name) <= high, f'{name} {value[name]} outside {low}..{high}'
+
+    @allure.feature('MCU applications')
+    @allure.title('Verify the MCU registers the CPU control applications')
+    def test_cpu_control_apps_registered(self, reporting, dut, checkpoint):
+        apps = dut.firmware.apps(checkpoint=checkpoint)
+        missing = [appid for appid in CPU_CONTROL_APPS if appid not in apps]
+        assert not missing, f'MCU applications missing: {missing}'
+
+    @allure.feature('MCU haptic feedback')
+    @pytest.mark.fone_metadata(component='Haptics', level='Integration')
+    @allure.title('Verify the MCU plays a haptic test effect')
+    def test_haptic_effect_plays(self, reporting, dut, checkpoint):
+        result = dut.firmware.haptic(HAPTIC_EFFECT, 300, checkpoint=checkpoint)
+        assert result['status'] == 0, f'MCU haptic test reported RET: {result["status"]}'
 
     @allure.feature('MCU runtime identity')
     @pytest.mark.fone_metadata(component='Firmware', suite='Identity')

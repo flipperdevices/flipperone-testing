@@ -35,6 +35,7 @@ run.write_json(candidate / 'candidate.json', {'linux': {'expect': {'BUILD_ID': '
 run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
 
 from tests.framework.fakes.device import inventory
+from tests.framework.fakes.mcu import REPLIES
 from tests.framework.fakes.wifi import FakeBroker
 import fone_testing.infrastructure.equipment.mikrotik
 from fone_testing.domains.networking.wifi.client import WifiClient, WifiConnection
@@ -98,6 +99,7 @@ class FakeSuite(run.Suite):
             'power info': 'state: charged\nBAT.level: 90%\nBAT.voltage: 8000 mV\nBAT.NTC: 30.0C\nUSB.voltage: 5000 mV\ncharger.temperature: 35.0C\ncharger.enabled: 1\n',
             'desktop get_run_app': 'running app: cpu_app_start\n',
             'unit_tests': 'test_test_basic()\n..cb_basic()\n.nvm_basic()\n.clay_basic()\nConsumed: 50 ms\nStatus: PASSED\n',
+            **REPLIES,
         }
         text = outputs[command]
         standalone = kwargs.get('checkpoint') == 'mcu-standalone'
@@ -110,7 +112,7 @@ class FakeSuite(run.Suite):
         if kwargs.get('checkpoint', 'before') in ('before', 'mcu-before'):
             if mode == 'mcu-power-failed' and command == 'power info': text = text.replace('8000 mV', '0 mV')
             if mode == 'uptime-failed' and command == 'uptime': text = 'no uptime response'
-            if mode == 'one-skipped' and command == 'power info': pytest.skip('Synthetic optional skip')
+            if mode == 'one-skipped' and command == 'desktop get_run_app': pytest.skip('Synthetic optional skip')
         return parser(text, *args)
     def device_inventory(self, checkpoint):
         self.event(checkpoint+'-devices')
@@ -193,7 +195,8 @@ class Faults:
     def pytest_runtest_teardown(self, item):
         if mode == 'provider-teardown-failed' and item.originalname == 'test_mcu_uptime_baseline':
             raise run.Failure('Synthetic provider cleanup failure')
-        if mode == 'last-teardown-failed' and item.originalname == 'test_uptime_continuity':
+        if (mode == 'last-teardown-failed' and item.originalname == 'test_haptic_effect_plays'
+                and item.get_closest_marker('fone_checkpoint').args[0] == 'mcu-after-reboot'):
             raise run.Failure('Synthetic final cleanup failure')
 code = pytest.main(options, plugins=[Faults()])
 raise SystemExit(int(code))
@@ -228,8 +231,8 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if mode == 'passed' else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 235)
-                    self.assertEqual(len(native), 235)
+                    self.assertEqual(len(checks), 251)
+                    self.assertEqual(len(native), 251)
                     self.assertTrue(all(row['status'] == 'passed' for row in native))
                     self.assertTrue(all(row['fullName'].startswith(('tests.product.', 'tests.support.')) for row in native))
                     self.assertFalse(any('_fone_profile_case' in json.dumps(row.get('parameters', [])) for row in native))
@@ -245,7 +248,7 @@ class NativeNightly(unittest.TestCase):
                     for checkpoint in ('before', 'after-stress', 'after-reboot'):
                         self.assertEqual(calls.count(checkpoint + '-devices'), 1)
                     hardware = [row for row in native if {'name': 'suite', 'value': 'Hardware'} in row['labels']]
-                    self.assertEqual(len(hardware), 189)
+                    self.assertEqual(len(hardware), 190)
                     for checkpoint in ('before', 'after-stress', 'after-reboot'):
                         self.assertEqual(sum({'name': 'checkpoint', 'value': repr(checkpoint)} in row['parameters']
                                              for row in hardware), 63)
@@ -276,7 +279,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertEqual(sum(any(label == {'name': 'test_scope', 'value': 'support'}
                                              for label in row['labels']) for row in native), 5)
                     standalone = [row for row in checks if row['checkpoint'] == 'mcu-standalone']
-                    self.assertEqual(len(standalone), 7)
+                    self.assertEqual(len(standalone), 13)
                     stop, start = calls.index('state-mcu-standalone'), calls.index('state-linux')
                     self.assertLess(stop, start)
                     self.assertLess(start, calls.index('cpu'))
@@ -288,7 +291,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn({'stage': 'storage', 'args': ['--size-mib', '128', '--timeout', '60'], 'timeout': 90}, commands)
                 elif mode == 'install-failed':
                     self.assertEqual(calls, ['tools', 'install', 'collect'])
-                    self.assertEqual(sum(row['status'] == 'skipped' for row in native), 233)
+                    self.assertEqual(sum(row['status'] == 'skipped' for row in native), 249)
                 elif mode == 'mcu-failed':
                     self.assertIn('mcu-unit_tests', calls)
                     self.assertIn('cpu', calls)
@@ -341,14 +344,14 @@ class NativeNightly(unittest.TestCase):
                     self.assertNotIn('selftests', calls)
                     self.assertIn('wifi-connect', calls)
                     self.assertIn('after-reboot-devices', calls)
-                    self.assertEqual(calls.count('mcu-power info'), 3)
+                    self.assertEqual(calls.count('mcu-power info'), 6)
                 elif mode == 'reboot-failed':
                     self.assertNotIn('after-reboot-devices', calls)
-                    self.assertEqual(sum(row['status'] == 'skipped' for row in checks), 70)
+                    self.assertEqual(sum(row['status'] == 'skipped' for row in checks), 75)
                     self.assertTrue(all('linux-rebooted' in row.get('blocked_by', {})
                         for row in checks if row['status'] == 'skipped'))
                 elif mode == 'filtered-case':
-                    self.assertEqual(len(checks), 234)
+                    self.assertEqual(len(checks), 250)
                     self.assertIn('cpu', calls)
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
@@ -369,7 +372,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertTrue(all('workloads-safe' in row['blocked_by'] for row in skipped))
                 elif mode == 'ssh-lost-after-reboot':
                     self.assertNotIn('after-reboot-devices', calls)
-                    self.assertEqual(calls.count('mcu-power info'), 3)
+                    self.assertEqual(calls.count('mcu-power info'), 6)
                     self.assertIn('usb-after-reboot', calls)
                     skipped = [row for row in checks if row['status'] == 'skipped']
                     self.assertEqual(len(skipped), 63)
@@ -386,15 +389,16 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('state-linux', calls)
                     self.assertIn('cpu', calls)
                     skipped = [row for row in checks if row['status'] == 'skipped']
-                    self.assertEqual(len(skipped), 6)
+                    self.assertEqual(len(skipped), 12)
                     self.assertTrue(all('mcu-standalone-ready' in row['blocked_by'] for row in skipped))
                 elif mode in ('standalone-desktop-failed', 'standalone-power-failed'):
                     self.assertIn('state-linux', calls)
                     self.assertIn('cpu', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
                     failed = [row for row in checks if row['status'] == 'failed']
-                    self.assertEqual(len(failed), 1)
-                    self.assertEqual(failed[0]['checkpoint'], 'mcu-standalone')
+                    # Both the power diagnostic and its limits read the corrupted battery voltage.
+                    self.assertEqual(len(failed), 2 if mode == 'standalone-power-failed' else 1)
+                    self.assertTrue(all(row['checkpoint'] == 'mcu-standalone' for row in failed))
                 elif mode == 'linux-return-failed':
                     self.assertNotIn('cpu', calls)
                     self.assertNotIn('before-devices', calls)
@@ -411,5 +415,5 @@ class NativeNightly(unittest.TestCase):
                 records = [run.read_json(p) for p in (output/'allure-results').glob('*-result.json')]
                 histories.append({(r['fullName'], r['name'], next(p['value'] for p in r['parameters'] if p['name'] == 'checkpoint')): r['historyId'] for r in records
                                   if r['fullName'].endswith('#test_mcu_runtime')})
-                self.assertEqual(len(histories[-1]), 9)
+                self.assertEqual(len(histories[-1]), 12)
         self.assertEqual(histories[0], histories[1])

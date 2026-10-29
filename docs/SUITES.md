@@ -8,13 +8,13 @@ defined separately in [TAXONOMY.md](TAXONOMY.md).
 | --- | ---: | --- | --- |
 | Linux smoke | 64 | State-only `linux` | `test-linux.yml`, `suite=smoke` |
 | Wi-Fi | 8 | State-only `linux`, temporary AP controller | `test-linux.yml`, `suite=wifi` |
-| MCU smoke | 6 per mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
+| MCU smoke | 11 per mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
 | Device baseline | 70 | Current Linux runtime, connected Wi-Fi and USB to the test host | Local execution |
-| Linux + MCU qualification | 235 | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
+| Linux + MCU qualification | 251 | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
 
-Unprofiled `tests/product` collection contains 100 execution variants, including
+Unprofiled `tests/product` collection contains 106 execution variants, including
 parameterized checks. Qualification selects original tests and repeats inventory
-checks at three checkpoints, producing 235 mandatory items: 230 product results
+checks at three checkpoints, producing 251 mandatory items: 246 product results
 and five preparation results. These are execution counts; repeated checkpoints
 do not create separate TestOps case identities.
 
@@ -128,9 +128,9 @@ the tool bundle, establish the workload baseline, record initial MCU uptime and
 switch the DUT into and out of standalone MCU mode.
 
 After candidate installation, the `mcu-standalone` phase requests
-`fo state dut0 mcu-standalone` to stop Linux and the CPU app. It executes the six
-MCU smoke checks: identity, heap, power, desktop, embedded unit tests and uptime
-continuity. The desktop check requires that no app is running. A separate
+`fo state dut0 mcu-standalone` to stop Linux and the CPU app. It executes the
+eleven MCU smoke checks and scans the MCU's power I2C bus; see [MCU.md](MCU.md).
+The desktop check requires that no app is running. A separate
 mandatory support check starts Linux again and refreshes the lease's SSH data,
 even if a standalone check fails. Linux-dependent checks require that restart to
 succeed. The existing `mcu-before` and `mcu-after-reboot` groups run with Linux up.

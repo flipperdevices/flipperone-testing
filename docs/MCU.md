@@ -38,10 +38,13 @@ baseline as the hardware-UID reference.
 ## Runtime checks
 
 After installation, qualification explicitly enters `mcu-standalone`, stopping
-Linux and the CPU app. It repeats the six MCU smoke checks at checkpoint
-`mcu-standalone`: firmware/hardware identity, heap, power, desktop, embedded unit
-tests and uptime continuity within this standalone interval. The desktop must
-report `no app is running`.
+Linux and the CPU app. It repeats the eleven MCU smoke checks at checkpoint
+`mcu-standalone`: firmware/hardware identity, heap, power, desktop, log buffer,
+thread stacks, power limits, CPU control apps, haptic effect, embedded unit tests
+and uptime continuity within this standalone interval. The desktop must report
+`no app is running`. With Linux stopped the MCU alone drives the shared power
+bus, so this phase also scans its `main` I2C bus for the expander, FUSB302,
+HD3SS3220, fuel gauge and charger. Linux-running groups do not scan that bus.
 
 A separate mandatory transition returns to `linux`, validates readiness and
 refreshes SSH connection data before the runtime groups below. It still runs
@@ -54,6 +57,11 @@ checks. The pre-workload uptime baseline is recorded afresh after this transitio
 | Firmware and hardware UID | Selected commit, clean build, target 2, original UID | Same identity and UID |
 | Heap | Nonzero accounting, valid minimum and largest block | Same accounting checks |
 | Power | State, battery percentage/voltage, finite temperature/USB readings | Same property checks |
+| Power limits | Battery 6000–8800 mV and 0–60 C, charger 0–85 C | Same limits |
+| Log buffer | `dmesg` contains log lines; error and warning lines are attached, not judged | Same |
+| Thread stacks | `top 0` lists every thread with at least 64 free stack bytes | Same |
+| Applications | `desktop list_apps` registers `cpu_app_start` and `cpu_app_maskrom` | Same |
+| Haptic effect | `hmi_test haptic 47 300` ends with `RET: 0` | Same |
 | Desktop | `cpu_app_start` or installer-retained `cpu_app_maskrom` active | CPU app active |
 | Uptime | Record uptime and observer clock | Uptime advances with elapsed time; five seconds of sampling skew allowed |
 | Embedded tests | `unit_tests`, bounded to 60 seconds | — |
