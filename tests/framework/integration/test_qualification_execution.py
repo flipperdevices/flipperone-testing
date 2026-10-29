@@ -248,7 +248,7 @@ class NativeNightly(unittest.TestCase):
                     for checkpoint in ('before', 'after-stress', 'after-reboot'):
                         self.assertEqual(calls.count(checkpoint + '-devices'), 1)
                     hardware = [row for row in native if {'name': 'suite', 'value': 'Hardware'} in row['labels']]
-                    self.assertEqual(len(hardware), 190)
+                    self.assertEqual(len(hardware), 193)
                     for checkpoint in ('before', 'after-stress', 'after-reboot'):
                         self.assertEqual(sum({'name': 'checkpoint', 'value': repr(checkpoint)} in row['parameters']
                                              for row in hardware), 63)

@@ -72,8 +72,8 @@ raise SystemExit(pytest.main((['tests/product', '-m', 'linux_smoke'] if componen
 '''
 
 
-@pytest.mark.parametrize('mode,count,status', [('linux',64,'passed'), ('mcu',11,'passed'),
-    ('mcu-standalone',11,'passed'), ('bad-desktop',11,'failed'),
+@pytest.mark.parametrize('mode,count,status', [('linux',64,'passed'), ('mcu',10,'passed'),
+    ('mcu-standalone',10,'passed'), ('bad-desktop',10,'failed'),
     ('missing-linux',64,'failed'), ('prepare-fail',64,'broken')])
 def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode, count, status):
     output = tmp_path / mode

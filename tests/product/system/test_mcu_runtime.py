@@ -13,7 +13,6 @@ BATTERY_MV = (6000, 8800)
 BATTERY_C = (0, 60)
 CHARGER_C = (0, 85)
 CPU_CONTROL_APPS = ('cpu_app_start', 'cpu_app_maskrom')
-HAPTIC_EFFECT = 47  # DRV2605L Buzz 1, 100 %
 
 
 def reading(value, name):
@@ -63,13 +62,6 @@ class TestMcuRuntime:
         apps = dut.firmware.apps(checkpoint=checkpoint)
         missing = [appid for appid in CPU_CONTROL_APPS if appid not in apps]
         assert not missing, f'MCU applications missing: {missing}'
-
-    @allure.feature('MCU haptic feedback')
-    @pytest.mark.fone_metadata(component='Haptics', level='Integration')
-    @allure.title('Verify the MCU plays a haptic test effect')
-    def test_haptic_effect_plays(self, reporting, dut, checkpoint):
-        result = dut.firmware.haptic(HAPTIC_EFFECT, 300, checkpoint=checkpoint)
-        assert result['status'] == 0, f'MCU haptic test reported RET: {result["status"]}'
 
     @allure.feature('MCU runtime identity')
     @pytest.mark.fone_metadata(component='Firmware', suite='Identity')

@@ -38,10 +38,10 @@ baseline as the hardware-UID reference.
 ## Runtime checks
 
 After installation, qualification explicitly enters `mcu-standalone`, stopping
-Linux and the CPU app. It repeats the eleven MCU smoke checks at checkpoint
+Linux and the CPU app. It repeats the ten MCU smoke checks at checkpoint
 `mcu-standalone`: firmware/hardware identity, heap, power, desktop, log buffer,
-thread stacks, power limits, CPU control apps, haptic effect, embedded unit tests
-and uptime continuity within this standalone interval. The desktop must report
+thread stacks, power limits, CPU control apps, embedded unit tests and uptime
+continuity within this standalone interval, then plays the haptic effect. The desktop must report
 `no app is running`. With Linux stopped the MCU alone drives the shared power
 bus, so this phase also scans its `main` I2C bus for the expander, FUSB302,
 HD3SS3220, fuel gauge and charger. Linux-running groups do not scan that bus.
@@ -61,7 +61,7 @@ checks. The pre-workload uptime baseline is recorded afresh after this transitio
 | Log buffer | `dmesg` contains log lines; error and warning lines are attached, not judged | Same |
 | Thread stacks | `top 0` lists every thread with at least 64 free stack bytes | Same |
 | Applications | `desktop list_apps` registers `cpu_app_start` and `cpu_app_maskrom` | Same |
-| Haptic effect | `hmi_test haptic 47 300` ends with `RET: 0` | Same |
+| Haptic effect | `hmi_test haptic 47 300` ends with `RET: 0`; qualification only, since the lab baseline firmware predates `hmi_test` | Same |
 | Desktop | `cpu_app_start` or installer-retained `cpu_app_maskrom` active | CPU app active |
 | Uptime | Record uptime and observer clock | Uptime advances with elapsed time; five seconds of sampling skew allowed |
 | Embedded tests | `unit_tests`, bounded to 60 seconds | — |
