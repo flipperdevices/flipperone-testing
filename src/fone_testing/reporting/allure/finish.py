@@ -37,6 +37,27 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
 
 
+def empty_passed_container(record):
+    """Omit only fixture bookkeeping with an explicit successful outcome.
+
+    Unknown fields/statuses stay visible, including interrupted finalizers from
+    older adapters. Never remove test results or fixtures carrying evidence.
+    """
+    if set(record) - {'uuid', 'children', 'befores', 'afters', 'start', 'stop'}:
+        return False
+    fixtures = []
+    for phase in ('befores', 'afters'):
+        values = record.get(phase, [])
+        if not isinstance(values, list):
+            return False
+        fixtures.extend(values)
+    return bool(fixtures) and all(
+        isinstance(fixture, dict) and fixture.get('status') == 'passed'
+        and not (set(fixture) - {'name', 'status', 'start', 'stop', 'steps', 'attachments'})
+        and fixture.get('steps', []) == [] and fixture.get('attachments', []) == []
+        for fixture in fixtures)
+
+
 def https_url(value):
     if not value:
         return None
@@ -171,6 +192,7 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
     native.mkdir()
     sanitizer = Sanitizer.from_environment()
     metadata, records, metrics, profiles, copied, total = [], [], [], set(), 0, 0
+    omitted_containers = {'files': 0, 'bytes': 0}
     reasons = []
     now = int(time.time() * 1000)
     try:
@@ -205,6 +227,10 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                 reasons.append('A pytest session has missing or inconsistent native result inventory.')
             for path in sorted(staging.iterdir()):
                 if path.name.startswith('fone-'):
+                    continue
+                if path.name.endswith('-container.json') and empty_passed_container(read_json(path)):
+                    omitted_containers['files'] += 1
+                    omitted_containers['bytes'] += path.stat().st_size
                     continue
                 if path.name.endswith('-result.json'):
                     records.append(read_json(path))
@@ -268,6 +294,7 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                          'timing_source': timing_source},
                  'source_status': source_status, 'source_jobs': source_jobs,
                  'expected_results': len(records),
+                 'omitted_empty_passed_fixture_containers': omitted_containers,
                  'sessions': metadata, 'counts': dict(Counter(r.get('status', 'unknown') for r in records)),
                  'infrastructure_findings': reasons, 'metrics': metrics,
                  'test_results_source': 'Native allure-pytest results; no JUnit reconstruction or phase duplication.'}
