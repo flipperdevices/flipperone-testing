@@ -38,7 +38,7 @@ class Firmware(Component):
     def apps(self, checkpoint='before'):
         return self.context.dut.mcu._check('desktop list_apps', parsers.apps, checkpoint=checkpoint)
 
-    @step('Play an MCU haptic test effect')
+    @step('Request an MCU haptic test effect')
     def haptic(self, effect, duration_ms, checkpoint='before'):
         return self.context.dut.mcu._check(f'hmi_test haptic {effect} {duration_ms}', parsers.verdict,
                                            checkpoint=checkpoint)

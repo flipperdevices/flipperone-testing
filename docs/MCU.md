@@ -38,10 +38,10 @@ baseline as the hardware-UID reference.
 ## Runtime checks
 
 After installation, qualification explicitly enters `mcu-standalone`, stopping
-Linux and the CPU app. It repeats the ten MCU smoke checks at checkpoint
-`mcu-standalone`: firmware/hardware identity, heap, power, desktop, log buffer,
-thread stacks, power limits, CPU control apps, embedded unit tests and uptime
-continuity within this standalone interval, then plays the haptic effect. The desktop must report
+Linux and the CPU app. It repeats the eight MCU smoke checks at checkpoint
+`mcu-standalone`: firmware/hardware identity, heap, power readings and limits,
+desktop, thread stacks, CPU control apps, embedded unit tests and uptime
+continuity within this standalone interval, then requests a haptic effect. The desktop must report
 `no app is running`. With Linux stopped the MCU alone drives the shared power
 bus, so this phase also scans its `main` I2C bus for the expander, FUSB302,
 HD3SS3220, fuel gauge and charger. Linux-running groups do not scan that bus.
@@ -56,12 +56,10 @@ checks. The pre-workload uptime baseline is recorded afresh after this transitio
 | MCU write/readback | Desired SHA-256 and selected runtime identity | — |
 | Firmware and hardware UID | Selected commit, clean build, target 2, original UID | Same identity and UID |
 | Heap | Nonzero accounting, valid minimum and largest block | Same accounting checks |
-| Power | State, battery percentage/voltage, finite temperature/USB readings | Same property checks |
-| Power limits | Battery 6000–8800 mV and 0–60 C, charger 0–85 C | Same limits |
-| Log buffer | `dmesg` contains log lines; error and warning lines are attached, not judged | Same |
+| Power | One `power info` response: state, battery percentage/voltage, finite temperature/USB readings; battery 6000–8800 mV and 0–60 C, charger 0–85 C | Same checks |
 | Thread stacks | `top 0` lists every thread with at least 64 free stack bytes | Same |
 | Applications | `desktop list_apps` registers `cpu_app_start` and `cpu_app_maskrom` | Same |
-| Haptic effect | `hmi_test haptic 47 300` ends with `RET: 0`; qualification only, since the lab baseline firmware predates `hmi_test` | Same |
+| Haptic request | `hmi_test haptic 47 300` ends with `RET: 0`: the initialized service accepted the request into its queue; qualification only, since the lab baseline firmware predates `hmi_test` | Same |
 | Desktop | `cpu_app_start` or installer-retained `cpu_app_maskrom` active | CPU app active |
 | Uptime | Record uptime and observer clock | Uptime advances with elapsed time; five seconds of sampling skew allowed |
 | Embedded tests | `unit_tests`, bounded to 60 seconds | — |
@@ -85,3 +83,8 @@ These tests cover software-visible interfaces and embedded tests. Physical butto
 actuation, audio, haptics and USB-PD partner negotiation require dedicated
 fixtures and are outside the implemented runtime checks. Standalone MCU smoke
 modes are described in [SUITES.md](SUITES.md).
+
+`dmesg` is collected once per MCU checkpoint as diagnostic evidence alongside
+the runtime checks. Errors, warnings and log collection failures are attached;
+there is no separate log-health result. Haptic success does not confirm the
+asynchronous I2C operation completed or that the actuator physically vibrated.

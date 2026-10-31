@@ -5,13 +5,11 @@ import time
 import pytest
 
 from tests.product.boot.assertions import continuous_uptime
+from tests.product.board_expectations import BATTERY_MV, BATTERY_C, CHARGER_C
 
 pytestmark = pytest.mark.fone_platform('mcu')
 
 STACK_HEADROOM_BYTES = 64
-BATTERY_MV = (6000, 8800)
-BATTERY_C = (0, 60)
-CHARGER_C = (0, 85)
 CPU_CONTROL_APPS = ('cpu_app_start', 'cpu_app_maskrom')
 
 
@@ -33,11 +31,10 @@ def reading(value, name):
 )
 class TestMcuRuntime:
     @allure.feature('MCU runtime diagnostics')
-    @pytest.mark.parametrize('check', ['heap', 'power', 'desktop', 'log'])
+    @pytest.mark.parametrize('check', ['heap', 'desktop'])
     @allure.title('MCU runtime health: {check}')
-    def test_mcu_runtime(self, check, reporting, dut, checkpoint):
-        operation = {'heap': dut.compute.heap, 'power': dut.power.status, 'desktop': dut.boot.desktop,
-                     'log': dut.firmware.log}[check]
+    def test_mcu_runtime(self, check, reporting, dut, checkpoint, mcu_log_evidence):
+        operation = {'heap': dut.compute.heap, 'desktop': dut.boot.desktop}[check]
         operation(checkpoint=checkpoint)
 
     @allure.feature('MCU runtime diagnostics')

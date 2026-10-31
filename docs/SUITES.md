@@ -6,15 +6,15 @@ defined separately in [TAXONOMY.md](TAXONOMY.md).
 
 | Profile | Collected items | Preparation | Workflow |
 | --- | ---: | --- | --- |
-| Linux smoke | 64 | State-only `linux` | `test-linux.yml`, `suite=smoke` |
+| Linux smoke | 60 | State-only `linux` | `test-linux.yml`, `suite=smoke` |
 | Wi-Fi | 8 | State-only `linux`, temporary AP controller | `test-linux.yml`, `suite=wifi` |
-| MCU smoke | 10 per mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
-| Device baseline | 70 | Current Linux runtime, connected Wi-Fi and USB to the test host | Local execution |
-| Linux + MCU qualification | 251 | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
+| MCU smoke | 8 per mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
+| Device baseline | 65 | Current Linux runtime, connected Wi-Fi and USB to the test host | Local execution |
+| Linux + MCU qualification | 233 | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
 
-Unprofiled `tests/product` collection contains 106 execution variants, including
+Unprofiled `tests/product` collection contains 99 execution variants, including
 parameterized checks. Qualification selects original tests and repeats inventory
-checks at three checkpoints, producing 251 mandatory items: 246 product results
+checks at three checkpoints, producing 233 mandatory items: 228 product results
 and five preparation results. These are execution counts; repeated checkpoints
 do not create separate TestOps case identities.
 
@@ -36,9 +36,9 @@ Neither level uses hardware. Product collection alone does not prepare a DUT.
 
 `device_baseline` selects checks from every product area: audio, boot, compute,
 controls, display, firmware, networking, power, storage and system. It reuses the
-64 Linux initialization/identity checks and adds six checks for CPU topology,
-RAM accounting, battery readings, an existing Wi-Fi link, Linux service-manager
-state and host/DUT USB identity.
+60 Linux initialization/identity checks and adds five checks for RAM accounting,
+battery readings, an existing Wi-Fi link, Linux service-manager state and
+host/DUT USB identity.
 
 Direct execution reads the current image without selecting firmware, rebooting,
 running stress workloads or changing NetworkManager profiles. It needs Python 3,
@@ -80,12 +80,15 @@ installation or validation of an externally selected firmware candidate.
 
 The checks verify software-visible readiness: ALSA/DRM/evdev nodes, bound
 drivers, reported resource state and USB enumeration. Initialization checks also
-compare the inventory with the F0B1C2 engineering board: power ICs and rail
-monitors on I2C, on-board USB link speeds, Type-C ports, MCU functions, cpufreq
+compare the inventory with the F0B1C2 engineering board with 8 GiB RAM: power ICs
+and rail monitors on I2C, on-board USB link speeds, Type-C ports, MCU functions, cpufreq
 limits, installed RAM, thermal zone readings, UFS health and RTC agreement with
 the system clock. The MCU power, regulator and thermal functions have no Linux
-driver yet, so only their registration is checked. CPU/RAM checks do not run
-computation or memory-integrity workloads. USB verification matches the gadget's
+driver yet, so their registration is checked together. Board-specific topology
+and limits live in [board_expectations.py](../tests/product/board_expectations.py);
+checks using that contract fail explicitly if the Linux model is not F0B1C2.
+RTC readiness/time agreement and UFS readiness/health each form one result.
+CPU/RAM checks do not run computation or memory-integrity workloads. USB verification matches the gadget's
 serial number to the host device; it does not transfer data through each USB
 function. MCU CLI and physical audio/button/display behavior require their own
 execution paths and fixtures.
@@ -129,8 +132,8 @@ switch the DUT into and out of standalone MCU mode.
 
 After candidate installation, the `mcu-standalone` phase requests
 `fo state dut0 mcu-standalone` to stop Linux and the CPU app. It executes the
-ten MCU smoke checks, the haptic effect and a scan of the MCU's power I2C bus;
-see [MCU.md](MCU.md).
+eight MCU smoke checks, acceptance of a haptic effect request and a scan of the
+MCU's power I2C bus; see [MCU.md](MCU.md).
 The desktop check requires that no app is running. A separate
 mandatory support check starts Linux again and refreshes the lease's SSH data,
 even if a standalone check fails. Linux-dependent checks require that restart to

@@ -1,4 +1,4 @@
-"""Haptic feedback driven by the MCU firmware test command."""
+"""Acceptance of a haptic request by the MCU service; no physical feedback measurement."""
 import allure
 import pytest
 
@@ -22,7 +22,8 @@ HAPTIC_EFFECT = 47  # DRV2605L Buzz 1, 100 %
     criticality='High',
 )
 class TestMcuHaptic:
-    @allure.title('Verify the MCU plays a haptic test effect')
-    def test_haptic_effect_plays(self, reporting, dut, checkpoint):
+    @allure.title('Verify the MCU haptic service accepts an effect request')
+    def test_haptic_request_accepted(self, reporting, dut, checkpoint):
+        # RET: 0 confirms initialization and enqueueing, not I2C playback completion or vibration.
         result = dut.firmware.haptic(HAPTIC_EFFECT, 300, checkpoint=checkpoint)
         assert result['status'] == 0, f'MCU haptic test reported RET: {result["status"]}'

@@ -30,11 +30,11 @@ tests and support checks in the required order:
 
 | Items | Coverage |
 | --- | --- |
-| 189 | 63 device assertions before load, after load and after reboot |
+| 177 | 59 device assertions before load, after load and after reboot |
 | 4 | pidfd, membarrier single/multi and rseq selftests |
 | 2 | Forward and reverse Ethernet transfers |
 | 8 | Wi-Fi security/band combinations, switching and AP reconfiguration |
-| 48 | Installation, identities, MCU runtime/embedded tests including standalone mode, preparation, workloads, health, reboot and USB return |
+| 42 | Installation, identities, MCU runtime/embedded tests including standalone mode, preparation, workloads, health, reboot and USB return |
 
 [qualification_state.py](../src/fone_testing/execution/qualification_state.py)
 declares expected counts for fourteen ordered phases. The pytest adapter records

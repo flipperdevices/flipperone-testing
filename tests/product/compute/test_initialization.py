@@ -2,6 +2,7 @@
 import allure
 import pytest
 from tests.product.linux_assertions import require
+from tests.product import board_expectations as board
 
 
 pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
@@ -41,17 +42,16 @@ class TestComputeInitialization:
     release_lanes=('Smoke', 'RC', 'Regression', 'Nightly'),
     criticality='Core',
 )
+@pytest.mark.usefixtures('engineering_board')
 class TestProcessorInitialization:
     @allure.title('Verify all eight CPU cores are online')
     def test_cpu_cores_online(self, devices, reporting):
         reporting.attach_json('CPU online mask', {'online': devices['cpu_online'], 'cpus': devices['cpu']})
-        assert devices['cpu_online'] == '0-7', f'Online CPUs: {devices["cpu_online"]}'
-        assert len(devices['cpu']) == 8 and all(cpu['online'] for cpu in devices['cpu']), devices['cpu']
+        assert devices['cpu_online'] == board.CPU_ONLINE, f'Online CPUs: {devices["cpu_online"]}'
+        assert len(devices['cpu']) == board.CPU_COUNT and all(cpu['online'] for cpu in devices['cpu']), devices['cpu']
+        assert {cpu['name'] for cpu in devices['cpu']} == {f'cpu{i}' for i in range(board.CPU_COUNT)}, devices['cpu']
 
-    @pytest.mark.parametrize('name,cpus,max_khz', [
-        ('policy0', '0 1 2 3', 2016000),
-        ('policy4', '4 5 6 7', 2208000),
-    ], ids=['little-cores', 'big-cores'])
+    @pytest.mark.parametrize('name,cpus,max_khz', board.CPU_POLICIES, ids=['little-cores', 'big-cores'])
     @allure.title('CPU frequency policy initialization: {name}')
     def test_cpu_frequency_policy(self, devices, name, cpus, max_khz, reporting):
         policy = require(devices['cpufreq'], f'cpufreq {name}', name=name, cpus=cpus, driver='cpufreq-dt',
@@ -63,13 +63,11 @@ class TestProcessorInitialization:
     def test_ram_size(self, devices, reporting):
         total, unit = devices['meminfo']['MemTotal'].split()
         reporting.attach_json('Memory size', {'MemTotal': devices['meminfo']['MemTotal']})
-        assert unit == 'kB' and int(total) >= 7_900_000, f'MemTotal {total} {unit}'
+        assert unit == 'kB' and int(total) >= board.MIN_RAM_KB, f'MemTotal {total} {unit}'
 
-    @pytest.mark.parametrize('zone', ['package-thermal', 'bigcore-thermal', 'littlecore-thermal', 'gpu-thermal',
-                                      'npu-thermal', 'ddr-thermal', 'bq28z620-0'])
+    @pytest.mark.parametrize('zone', board.THERMAL_ZONES)
     @allure.title('Thermal zone initialization: {zone}')
     @pytest.mark.fone_metadata(component='Thermal')
     def test_thermal_zone_initialized(self, devices, zone, reporting):
         sensor = require(devices['thermal'], zone, type=zone, reporting=reporting)
-        # A plausibility window: checkpoints after stress legitimately read up to about 85 C.
-        assert sensor['temp'] is not None and -20_000 <= sensor['temp'] <= 105_000, sensor
+        assert sensor['temp'] is not None and board.THERMAL_MC[0] <= sensor['temp'] <= board.THERMAL_MC[1], sensor

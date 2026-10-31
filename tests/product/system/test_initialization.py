@@ -2,6 +2,7 @@
 import allure
 import pytest
 from tests.product.linux_assertions import require
+from tests.product import board_expectations as board
 
 
 pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
@@ -20,21 +21,16 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
     release_lanes=('Smoke', 'RC', 'Regression', 'Nightly'),
     criticality='High',
 )
+@pytest.mark.usefixtures('engineering_board')
 class TestUsbInitialization:
-    @pytest.mark.parametrize('name,usb_id,expected_driver,speed', [
-        ('1-1', '3431:6241', 'onboard-usb-dev', 480),
-        ('2-1', '3431:6341', 'onboard-usb-dev', 5000),
-        ('2-1.1', '0e8d:7961', 'usb', 5000),
-    ], ids=['usb2-hub', 'usb3-hub', 'wireless-module'])
+    @pytest.mark.parametrize('name,usb_id,expected_driver,speed', board.ONBOARD_USB_LINKS,
+                             ids=['usb2-hub', 'usb3-hub', 'wireless-module'])
     @allure.title('On-board USB device link: {name} {usb_id}')
     def test_onboard_usb_device_link(self, devices, name, usb_id, expected_driver, speed, reporting):
         device = require(devices['usb'], name, name=name, usb_id=usb_id, driver=expected_driver, reporting=reporting)
         assert float(device['speed']) >= speed, f'{name} links at {device["speed"]} Mbit/s, expected {speed}'
 
-    @pytest.mark.parametrize('compatible,expected_driver', [
-        ('fcs,fusb302', 'typec_fusb302'),
-        ('ti,hd3ss3220', 'hd3ss3220'),
-    ], ids=['fusb302', 'hd3ss3220'])
+    @pytest.mark.parametrize('compatible,expected_driver', board.TYPEC_PORTS, ids=['fusb302', 'hd3ss3220'])
     @allure.title('Type-C port initialization: {compatible}')
     def test_typec_port_initialized(self, devices, compatible, expected_driver, reporting):
         ports = [port for port in devices['typec'] if compatible in port['compatible']]

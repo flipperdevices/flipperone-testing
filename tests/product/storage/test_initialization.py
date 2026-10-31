@@ -20,7 +20,7 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
     criticality='Core',
 )
 class TestStorageInitialization:
-    @allure.title('Verify the UFS controller and logical units')
+    @allure.title('Verify UFS logical units and device health')
     def test_ufs_initialized(self, devices, reporting):
         disks = devices['ufs']
         reporting.attach_json('Observed UFS logical units', disks)
@@ -29,8 +29,6 @@ class TestStorageInitialization:
             assert disk['controller']['driver'], f'UFS controller driver not bound: {disk}'
             assert disk['state'] == 'running' and int(disk['size'] or 0) > 0 and disk['devnode'], disk
 
-    @allure.title('Verify the UFS device reports normal health')
-    def test_ufs_health_is_normal(self, devices, reporting):
         health = devices['ufs_health']
         reporting.attach_json('UFS device health', health)
         assert health, 'UFS controller not found'

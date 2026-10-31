@@ -13,7 +13,7 @@ def inventory():
        [('Flipper One Buttons','flipper-one-input'), ('Flipper One Touchpad','flipper-one-input'),
         ('Flipper One Headset','flipper-one-input'), ('Flipper One Software Buttons','flipper-one-input'),
         ('Flipper One Haptic','flipper-one-haptic'), ('rk805 pwrkey','rk805-pwrkey')]]
-    return {'i2c': i2c, 'sound': [{'id': name, 'driver': 'asoc-simple-card', 'control': True,
+    return {'model': 'Flipper One rev. F0B1C2', 'i2c': i2c, 'sound': [{'id': name, 'driver': 'asoc-simple-card', 'control': True,
            'playback': True, 'capture': True} for name in ('NAU8822','HDMI','DP0')],
        'ethernet_aliases': {'ethernet0': '/eth0', 'ethernet1': '/eth1'},
        'net': [{'of_path': '/eth0','driver':'rk_gmac-dwmac','phy_driver':'fake'},
