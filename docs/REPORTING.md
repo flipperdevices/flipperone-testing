@@ -168,6 +168,10 @@ The export omits fixture containers only when every setup/teardown explicitly
 passed and has no steps, attachments or other diagnostic fields. Failed, skipped,
 unfinished and evidence-bearing fixtures remain. `audit.json` records the omitted
 file/byte counts; the source artifact retains the complete native session.
+Evidence-free containers with the same test children are also combined, retaining
+all their fixture records, including status-less finalizers. `audit.json` maps
+the original container UUIDs and time ranges to the combined container. Containers
+with errors, steps, attachments or extra diagnostic fields stay separate.
 
 Nightly reporting packages collected runner metadata/logs, text diagnostics under
 the DUT archive's `results/` tree, sanitized probe metadata/transcripts and native
