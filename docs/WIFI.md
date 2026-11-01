@@ -17,8 +17,10 @@ hidden SSID. Each connection must:
 
 Before activation, the DUT requests a directed scan and waits up to 20 seconds
 for the exact UTF-8 SSID bytes, BSSID and band in NetworkManager's AP list. This
-prevents activation against a cached entry after AP reconfiguration. Results
-record visibility, wait time and poll count. Activation failures are not retried.
+prevents activation against a cached entry after AP reconfiguration. If the target
+is still absent after 10 seconds, it requests another scan within the original
+deadline: the first scan may have preceded AP readiness. Results record visibility,
+wait time, scan request count and poll count. Activation failures are not retried.
 
 The checks run in qualification or independently through `test-linux.yml` with
 `suite=wifi`. For local execution, configure the router identity below and use

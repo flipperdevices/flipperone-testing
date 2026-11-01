@@ -53,16 +53,23 @@ def nm(*args, timeout=15, check=True):
 
 def directed_scan(interface, ap):
     # RequestScan only queues a scan. A new/reconfigured AP can reuse a BSSID
-    # whose old SSID is still cached; wait for the exact target before activation.
+    # whose old SSID is still cached. If the first scan precedes AP readiness,
+    # request another within the same deadline instead of only polling its cache.
     started = time.monotonic()
     deadline = started + 20
+    next_request = started
     scan = {'status': 'not-visible', 'ssid': ap['ssid'], 'bssid': ap['bssid'],
-            'band': ap['band'], 'requested': False, 'polls': 0}
+            'band': ap['band'], 'requested': False, 'requests': 0, 'polls': 0}
     while time.monotonic() < deadline:
-        if not scan['requested']:
+        now = time.monotonic()
+        if (not scan['requested'] or now >= next_request) and deadline - now >= 3:
             try:
-                nm('device', 'wifi', 'rescan', 'ifname', interface, 'ssid', ap['ssid'])
+                nm('device', 'wifi', 'rescan', 'ifname', interface, 'ssid', ap['ssid'],
+                   timeout=min(15, int(deadline - now)))
                 scan['requested'] = True
+                scan['requests'] += 1
+                # Leave time for the queued scan and respect NM's scan throttling.
+                next_request = time.monotonic() + 10
             except RuntimeError as error:
                 if '(scan-busy)' not in str(error):
                     raise
