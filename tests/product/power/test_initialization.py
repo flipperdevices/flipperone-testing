@@ -1,7 +1,7 @@
 """Linux initialization tests for power."""
 import allure
 import pytest
-from tests.product.linux_assertions import require
+from tests.product.linux_assertions import require, require_number
 from tests.product import board_expectations as board
 
 
@@ -42,6 +42,7 @@ class TestPowerInitialization:
     def test_battery_reports_healthy_state(self, devices, reporting):
         battery = require(devices['power_supply'], 'Battery gauge', name=board.BATTERY_NAME, reporting=reporting)
         assert battery['present'] == '1' and battery['health'] == 'Good', battery
-        millivolts, celsius = int(battery['voltage_now']) // 1000, int(battery['temp']) / 10
+        millivolts = require_number(battery, 'voltage_now', integer=True) // 1000
+        celsius = require_number(battery, 'temp', integer=True) / 10
         assert board.BATTERY_MV[0] <= millivolts <= board.BATTERY_MV[1], f'Battery voltage {millivolts} mV outside {board.BATTERY_MV}'
         assert board.BATTERY_C[0] <= celsius <= board.BATTERY_C[1], f'Battery temperature {celsius} C outside {board.BATTERY_C}'

@@ -1,7 +1,7 @@
 """Linux initialization tests for USB."""
 import allure
 import pytest
-from tests.product.linux_assertions import require
+from tests.product.linux_assertions import require, require_number
 from tests.product import board_expectations as board
 
 
@@ -28,7 +28,8 @@ class TestUsbInitialization:
     @allure.title('On-board USB device link: {name} {usb_id}')
     def test_onboard_usb_device_link(self, devices, name, usb_id, expected_driver, speed, reporting):
         device = require(devices['usb'], name, name=name, usb_id=usb_id, driver=expected_driver, reporting=reporting)
-        assert float(device['speed']) >= speed, f'{name} links at {device["speed"]} Mbit/s, expected {speed}'
+        observed_speed = require_number(device, 'speed')
+        assert observed_speed >= speed, f'{name} links at {device["speed"]} Mbit/s, expected {speed}'
 
     @pytest.mark.parametrize('compatible,expected_driver', board.TYPEC_PORTS, ids=['fusb302', 'hd3ss3220'])
     @allure.title('Type-C port initialization: {compatible}')

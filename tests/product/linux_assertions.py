@@ -1,4 +1,18 @@
 """Assertions over Linux device inventory shared by product tests."""
+from math import isfinite
+
+
+def require_number(device, field, *, integer=False):
+    raw = device.get(field)
+    message = f'{device.get("name", "Device")} missing or invalid {field} reading: {raw!r}'
+    assert raw is not None, message
+    try:
+        value = int(raw) if integer else float(raw)
+    except (TypeError, ValueError):
+        raise AssertionError(message) from None
+    assert integer or isfinite(value), message
+    return value
+
 
 def require(items, description, reporting=None, **fields):
     found = [item for item in items if all(item.get(key) == value for key, value in fields.items())]

@@ -7,6 +7,7 @@ import pytest
 from fone_testing.agents.linux import inventory
 from tests.product.compute import test_initialization as compute
 from tests.product.firmware import test_initialization as firmware
+from tests.product.power import test_initialization as power
 from tests.product.system import test_initialization as usb
 
 
@@ -108,6 +109,38 @@ def test_slow_or_unbound_usb_device_cannot_pass(sysfs, reporting, speed, bound):
     assert observed['usb'][0]['speed'] == speed
     assert observed['usb'][0]['driver'] == ('usb' if bound else None)
     with pytest.raises(AssertionError):
+        usb.TestUsbInitialization().test_onboard_usb_device_link(
+            observed, '2-1.1', '0e8d:7961', 'usb', 5000, reporting)
+
+
+@pytest.mark.parametrize('field', ['voltage_now', 'temp'])
+@pytest.mark.parametrize('raw', [None, '', 'unavailable', '42.5'])
+def test_missing_or_invalid_battery_reading_is_a_descriptive_failure(sysfs, reporting, field, raw):
+    supply = '/sys/class/power_supply/bq28z620-0/'
+    values = {'present': '1', 'health': 'Good', 'voltage_now': '8587000', 'temp': '275'}
+    values[field] = raw
+    for attribute, value in values.items():
+        if value is not None:
+            put(sysfs, supply + attribute, value)
+    observed = inventory.collect()
+    assert observed['power_supply'][0][field] == raw
+    with pytest.raises(AssertionError, match=rf'bq28z620-0.*{field}.*{raw!r}'):
+        power.TestPowerInitialization().test_battery_reports_healthy_state(observed, reporting)
+
+
+@pytest.mark.parametrize('raw', [None, '', 'unavailable', 'NaN', 'inf', '-inf'])
+def test_missing_or_invalid_usb_speed_is_a_descriptive_failure(sysfs, reporting, raw):
+    device = '/sys/bus/usb/devices/2-1.1/'
+    put(sysfs, device + 'idVendor', '0e8d')
+    put(sysfs, device + 'idProduct', '7961')
+    if raw is not None:
+        put(sysfs, device + 'speed', raw)
+    driver = sysfs / 'sys/bus/usb/drivers/usb'
+    driver.mkdir(parents=True)
+    (sysfs / (device + 'driver').lstrip('/')).symlink_to(driver, target_is_directory=True)
+    observed = inventory.collect()
+    assert observed['usb'][0]['speed'] == raw
+    with pytest.raises(AssertionError, match=rf'2-1\.1.*speed.*{raw!r}'):
         usb.TestUsbInitialization().test_onboard_usb_device_link(
             observed, '2-1.1', '0e8d:7961', 'usb', 5000, reporting)
 
