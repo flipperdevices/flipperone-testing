@@ -20,7 +20,7 @@ on:
       suite:
         description: Execution profile
         type: choice
-        options: [smoke, wifi, nightly, features, framework-check]
+        options: [smoke, baseline, wifi, nightly, features, framework-check]
         default: smoke
       build_number:
         description: Nightly only; selects once before tool preparation, empty uses latest successful dev
@@ -37,7 +37,7 @@ on:
 
 jobs:
   linux:
-    if: inputs.suite == 'smoke'
+    if: inputs.suite == 'smoke' || inputs.suite == 'baseline'
     runs-on: [fone-lab]
     timeout-minutes: 15
     container:
@@ -53,8 +53,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-tests
-      - name: Run the Linux product smoke suite
-        run: python3 -m fone_testing.reporting.allure.run --suite linux-smoke --results test-results --no-html --full-profile -- tests/product -m linux_smoke -v -s --system-output test-results --junitxml=test-results/linux.xml
+      - name: Run the selected Linux product checks
+        env:
+          LINUX_SELECTION: ${{ inputs.suite == 'baseline' && 'device_baseline and not linux_smoke' || 'linux_smoke' }}
+          REPORT_SUITE: ${{ inputs.suite == 'baseline' && 'baseline-complement' || 'linux-smoke' }}
+        run: python3 -m fone_testing.reporting.allure.run --suite "$REPORT_SUITE" --results test-results --no-html --full-profile -- tests/product -m "$LINUX_SELECTION" -v -s --system-output test-results --junitxml=test-results/linux.xml
       - name: Save readiness and test results
         if: always()
         uses: actions/upload-artifact@v7
@@ -67,7 +70,7 @@ jobs:
         if: always()
         uses: ./.github/actions/allure-report
         with:
-          suite: linux-smoke
+          suite: ${{ inputs.suite == 'baseline' && 'baseline-complement' || 'linux-smoke' }}
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}

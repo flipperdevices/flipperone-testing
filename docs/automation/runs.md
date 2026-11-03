@@ -36,6 +36,13 @@ Repeated checkpoints count as executions of the same case.
 Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
+To attempt every product execution variant, run qualification, `suite=features`
+in `test-linux.yml`, and its `suite=baseline` selection. The latter selects
+`device_baseline and not linux_smoke`: the baseline-only RAM, Wi-Fi, battery,
+service-manager and host/DUT USB identity checks. It uses a managed Linux lease
+and reports separately as `baseline-complement`. An existing Wi-Fi association
+is an explicit prerequisite of the read-only Wi-Fi baseline check.
+
 ## Framework tests
 
 ~~~sh
