@@ -17,7 +17,7 @@ class Firmware(Component):
     def identity(self, checkpoint='before'):
         ctx = self.context
         from fone_testing.domains.firmware.parsers import identity
-        uid = ctx.initial['report']['versions']['mcu']['rp2350_hardware_uid']
+        uid = ctx.initial.get('report', {}).get('versions', {}).get('mcu', {}).get('rp2350_hardware_uid')
         return self.context.dut.mcu._check('device_info', identity, ctx.candidate['mcu']['expect'], uid,
                               checkpoint=checkpoint)
 

@@ -12,6 +12,8 @@ and [priorities](../strategy/priorities.md).
 | [Workload preparation](workloads.md) | Builder environment, bundle preparation, and verification |
 | [MCU firmware and runtime](mcu.md) | Image conversion, installation, standalone mode, and runtime checks |
 | [Wi-Fi test access points](wifi.md) | Router setup, temporary AP ownership, and cleanup |
+| [Functional network links](network-functions.md) | Independent USB NCM/AP peers, finite traffic, and scope limits |
+| [Functional product checks](product-functions.md) | FlipCTL, apps, MediaBox, profiles, and Linux update transactions |
 | [Reports and TestOps](reports.md) | Allure, publication, and profile execution from TestOps |
 
 Standalone utilities in `tools/` may have their own dependencies and output.

@@ -1,0 +1,151 @@
+"""Link identity, topology rejection and finite payload protocol regressions."""
+import concurrent.futures
+import hashlib
+import json
+import socket
+import threading
+from unittest import mock
+
+import pytest
+
+from fone_testing.agents.linux import network_link as agent
+from fone_testing.domains.networking.links.client import load_topology, last_json
+from fone_testing.runtime.errors import Failure
+
+
+def topology(tmp_path):
+    identity, known = tmp_path / 'identity', tmp_path / 'known_hosts'
+    identity.touch()
+    known.touch()
+    return {'address': '10.0.0.1', 'interface': 'flipusb0', 'subnet': '10.0.0.0/24',
+            'usb_serial': 'dut123', 'peer': {'address': '10.0.0.2', 'interface': 'enx123',
+            'host': '192.0.2.1', 'user': 'ci', 'identity': str(identity), 'known_hosts': str(known)}}
+
+
+def test_explicit_topology_rejects_missing_resources_and_management_data_alias(tmp_path):
+    with pytest.raises(ValueError, match='explicit reserved peer'):
+        load_topology(None, 'usb')
+    row = topology(tmp_path)
+    path = tmp_path / 'topology.json'
+    path.write_text(json.dumps({'usb': row}))
+    assert load_topology(path, 'usb')['peer']['interface'] == 'enx123'
+    row['peer']['host'] = row['peer']['address']
+    path.write_text(json.dumps({'usb': row}))
+    with pytest.raises(ValueError, match='management must be separate'):
+        load_topology(path, 'usb')
+
+
+@pytest.mark.parametrize('change', [
+    lambda row: row.update(usb_serial=''),
+    lambda row: row['peer'].update(address='10.0.1.2'),
+    lambda row: row['peer'].update(known_hosts='/nonexistent/known_hosts'),
+    lambda row: row['peer'].update(interface='enx0;bad'),
+])
+def test_topology_refuses_ambiguous_identity_untrusted_host_or_wrong_subnet(tmp_path, change):
+    row = topology(tmp_path)
+    change(row)
+    path = tmp_path / 'topology.json'
+    path.write_text(json.dumps({'usb': row}))
+    with pytest.raises(ValueError):
+        load_topology(path, 'usb')
+
+
+def test_data_observation_rejects_route_over_management_interface():
+    outputs = [json.dumps([{'addr_info': [{'local': '10.0.0.2'}]}]),
+               json.dumps([{'dev': 'management0'}])]
+    with mock.patch.object(agent, 'command', side_effect=outputs):
+        with pytest.raises(RuntimeError, match='another interface'):
+            agent.observe({'interface': 'usb0', 'address': '10.0.0.2', 'remote_address': '10.0.0.1'})
+
+
+def test_truncated_tcp_payload_fails_and_nonce_changes_expected_bytes():
+    reader = mock.Mock()
+    reader.recv.side_effect = [b'ab', b'']
+    with pytest.raises(RuntimeError, match='Truncated'):
+        agent.receive(reader, 3)
+    assert len(agent.payload('a' * 32, 'up')) == agent.SIZE
+    assert agent.payload('a' * 32, 'up') != agent.payload('b' * 32, 'up')
+    assert agent.payload('a' * 32, 'up') != agent.payload('a' * 32, 'down')
+
+
+def test_malformed_remote_output_is_not_success():
+    with pytest.raises(Failure, match='structured result'):
+        last_json(b'warning: no output')
+
+
+def test_finite_exchange_checks_both_direction_hashes_and_fresh_nonce(monkeypatch):
+    """Exercise actual TCP framing, substituting only Linux-specific NIC binding."""
+    listening = threading.Event()
+    port = []
+    def bind_local(stream, name, local):
+        stream.bind((local, 0))
+        stream.settimeout(3)
+    def print_status(text, **kwargs):
+        port.append(json.loads(text)['port'])
+        listening.set()
+    request = {'interface': 'lo', 'address': '127.0.0.1', 'remote_address': '127.0.0.1',
+               'nonce': 'a' * 32}
+    monkeypatch.setattr(agent, 'bind_socket', bind_local)
+    with mock.patch('builtins.print', side_effect=print_status):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(agent.serve, request)
+            if not listening.wait(3):
+                future.result(timeout=1)
+                raise AssertionError('TCP listener did not start')
+            client = agent.exchange({**request, 'port': port[0]})
+            server = future.result(timeout=3)
+    assert server == client
+    assert server['upload_bytes'] == server['download_bytes'] == agent.SIZE
+    assert server['upload_sha256'] == hashlib.sha256(agent.payload(request['nonce'], 'up')).hexdigest()
+    assert server['download_sha256'] == hashlib.sha256(agent.payload(request['nonce'], 'down')).hexdigest()
+
+
+def test_wrong_nonce_upload_is_rejected_by_actual_receiver(monkeypatch):
+    listening = threading.Event()
+    port = []
+    def bind_local(stream, name, local):
+        stream.bind((local, 0))
+        stream.settimeout(2)
+    def print_status(text, **kwargs):
+        port.append(json.loads(text)['port'])
+        listening.set()
+    request = {'interface': 'lo', 'address': '127.0.0.1', 'remote_address': '127.0.0.1',
+               'nonce': 'a' * 32}
+    monkeypatch.setattr(agent, 'bind_socket', bind_local)
+    with mock.patch('builtins.print', side_effect=print_status):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(agent.serve, request)
+            if not listening.wait(3):
+                future.result(timeout=1)
+                raise AssertionError('TCP listener did not start')
+            with socket.create_connection(('127.0.0.1', port[0]), timeout=2) as stream:
+                stream.sendall(agent.payload('b' * 32, 'up'))
+            with pytest.raises(RuntimeError, match='upload payload mismatch'):
+                future.result(timeout=3)
+
+
+@pytest.mark.parametrize('dhcp_server,accepted', [('192.168.50.1', True), ('192.168.50.99', False)])
+def test_ap_client_requires_its_lease_from_the_actual_dut(dhcp_server, accepted):
+    outputs = [json.dumps([{'addr_info': [{'local': '192.168.50.2'}]}]),
+               json.dumps([{'dev': 'wlan0'}]), 'type managed',
+               'Connected to 02:11:22:33:44:55 (on wlan0)\n\tfreq: 5180',
+               'connection-uuid', 'auto', 'dhcp_server_identifier = ' + dhcp_server]
+    request = {'interface': 'wlan0', 'wifi_interface': 'wlan0', 'role': 'peer', 'kind': 'ap',
+               'address': '192.168.50.2', 'remote_address': '192.168.50.1'}
+    with mock.patch.object(agent, 'command', side_effect=outputs), mock.patch.object(agent, 'read_text', return_value='1'):
+        if accepted:
+            assert agent.observe(request)['dhcp_auto'] is True
+        else:
+            with pytest.raises(RuntimeError, match='DHCP lease'):
+                agent.observe(request)
+
+
+def test_dut_ap_must_advertise_the_declared_ssid():
+    outputs = [json.dumps([{'addr_info': [{'local': '192.168.50.1'}]}]),
+               json.dumps([{'dev': 'wlan0'}]),
+               '\ttype AP\n\taddr 02:11:22:33:44:55\n\tchannel 36 (5180 MHz)\n\tssid wrong-network']
+    request = {'interface': 'wlan0', 'wifi_interface': 'wlan0', 'role': 'dut', 'kind': 'ap',
+               'address': '192.168.50.1', 'remote_address': '192.168.50.2', 'ssid': 'expected-network'}
+    with mock.patch.object(agent, 'command', side_effect=outputs), mock.patch.object(agent, 'read_text', return_value='1'):
+        with pytest.raises(RuntimeError, match='another SSID'):
+            agent.observe(request)

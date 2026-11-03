@@ -4,6 +4,9 @@ import pytest
 def pytest_addoption(parser):
     group = parser.getgroup('system-smoke')
     group.addoption('--system-output', default='test-results')
+    group.addoption('--system-timeout-seconds', type=int, default=600,
+                    help='Total managed smoke/feature run budget; profile/update scenarios need an explicit larger budget')
+    group.addoption('--network-links-config', help='JSON topology for reserved USB NCM / Router AP data peers')
     group.addoption('--mcu-state', choices=('mcu', 'mcu-standalone'), default='mcu')
     group.addoption('--dut-host', help='Direct SSH IPv4/IPv6 address for the device baseline')
     group.addoption('--dut-user', default='user', help='Direct DUT SSH username')
@@ -12,6 +15,8 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
+    if config.getoption('--system-timeout-seconds') <= 0:
+        raise pytest.UsageError('--system-timeout-seconds must be positive')
     config.addinivalue_line('markers', 'fone_platform(name): smoke preparation platform (linux or mcu)')
     config.addinivalue_line('markers', 'device_baseline: read-only baseline on the current Linux runtime')
 

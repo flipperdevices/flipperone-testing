@@ -68,3 +68,19 @@ class TestWifiConnectivity:
                         hidden=True, passphrase=secrets.token_urlsafe(18))
         connection = dut.wifi.connect(ap)
         assert_wifi_connection(connection, ap, wifi_aps.info['subnet'], reporting)
+
+
+@allure.epic('Networking')
+@allure.feature('Wi-Fi connectivity')
+@pytest.mark.fone_metadata(
+    component='Wi-Fi', suite='Connectivity', level='Integration', intent='Business',
+    primary_system='Network', systems=('CPU Linux', 'Network'), interfaces=('CLI', 'Network'),
+    release_lanes=('Regression',), criticality='High',
+)
+class TestHiddenWifiConnectivity:
+    @allure.title('Join a hidden Wi-Fi SSID and restore the original connection')
+    def test_hidden_wifi_connection(self, wifi_aps, dut, reporting):
+        ap = wifi_aps.create('FONE-' + wifi_aps.token[:8] + '-hidden', hidden=True,
+                             passphrase=secrets.token_urlsafe(18))
+        connection = dut.wifi.connect(ap)
+        assert_wifi_connection(connection, ap, wifi_aps.info['subnet'], reporting)

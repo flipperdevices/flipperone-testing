@@ -26,7 +26,8 @@ python3 -m pytest --collect-only -q -c pyproject.toml . --fone-profile qualifica
 Collection resolves selectors and parametrization without preparing a DUT.
 Use the selector from another execution command to inspect that set.
 The [qualification descriptor](../../tests/profiles/qualification.py)
-defines ordered selections, checkpoints, and prerequisites.
+defines ordered selections, checkpoints, and declared resource relationships.
+Earlier testcase outcomes never determine whether another testcase runs.
 Module markers and parametrization define independent product selections.
 
 Collection shows planned execution. Run results show what actually executed,
@@ -114,6 +115,12 @@ Assess results against the [testing plan](../strategy/baseline.md).
 Run inside an existing fo-lab lease, with one smoke platform per invocation
 and a fresh results directory.
 Linux smoke prepares state once and shares inventory within each checkpoint.
+Only successful preparation is shared: a failed state acquisition fails the
+current case, and the next case retries within the run budget. Firmware identity
+and MCU uptime are assessed by their own cases; they do not block unrelated
+capabilities through a shared setup failure.
+An SSH transport loss invalidates successful managed preparation and cached
+inventory; the next case reloads readiness and its current lease address.
 MCU mode leaves CPU power unchanged; standalone mode requires no running CPU app.
 
 ~~~sh
@@ -140,13 +147,29 @@ Wi-Fi also needs the [restricted router identity](wifi.md#ci-identity).
 ## Candidate qualification
 
 The [profile descriptor](../../tests/profiles/qualification.py) defines selection
-and dependencies; [completion rules](../reference/result-contract.md#qualification-completion)
+and resource relationships; [completion rules](../reference/result-contract.md#qualification-completion)
 define success. The controller coordinates installation, state transitions,
 and execution within one lease.
 
-The profile changes MCU/Linux state and performs workloads and a planned reboot.
+The profile changes MCU/Linux state and performs workloads and two Linux reboots.
+Candidate reboot recovery checks the selected candidate. USB recovery then reads
+the current runtime identity and initiates its own reboot, verifies a fresh boot
+ID, and waits for the DUT USB device. It cannot pass solely because USB remained
+present after a preceding testcase failed before restarting Linux. Each reboot
+uses a 240-second recovery polling window; request and SSH probe time also consume
+the shared qualification deadline, so this is not a strict total operation bound.
+Running the complete profile must budget for both operations.
+The CPU admission guard reserves 1,140 seconds of remaining run time, including
+240 seconds of additional USB reboot recovery allowance. The overall deadline is unchanged.
+The `after-reboot` inventory observes hardware after candidate recovery's attempt.
+Its checkpoint name does not prove that the preceding transition succeeded;
+the reboot testcase owns that verdict. USB recovery proves its separate transition afterward.
 See [MCU state transitions](mcu.md#runtime-checks) for standalone operation
-and the required return to Linux before dependent checks.
+and the required return to Linux before Linux operations. A case without the
+required runtime attempts bounded state-only readiness itself; a failed earlier
+transition does not skip later checks. Workloads verify boot continuity and
+readable thermal sensors before starting their own load; qualification does not
+currently set the agent's optional upper-temperature limit.
 
 [nightly-linux.yml](../../.github/workflows/nightly-linux.yml) provides scheduled,
 manual, and reusable execution.

@@ -89,7 +89,7 @@ QUALIFICATION = (
               requires=('linux-rebooted', 'workload-baseline', 'linux-online')),
     Selection('planned-reboot', DEVICES, 'after-reboot', requires=('linux-rebooted', 'linux-online')),
     Selection('planned-reboot', ('tests/product/system/test_usb.py::TestUsbRecovery',),
-              requires=('linux-rebooted',)),
+              requires=('linux-online',)),
     Selection('mcu-after-reboot', (MCU + 'test_mcu_runtime',), 'mcu-after-reboot',
               requires=('candidate-ready', 'linux-rebooted')),
     Selection('mcu-after-reboot', (MCU + 'test_prepared_mcu_identity',), 'mcu-after-reboot',

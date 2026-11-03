@@ -75,5 +75,7 @@ class TestMcuRuntime:
     @allure.feature('MCU runtime continuity')
     @allure.title('Verify MCU uptime continuity')
     def test_uptime_continuity(self, suite, reporting, dut, checkpoint):
+        assert hasattr(suite, 'mcu_uptime_before') and hasattr(suite, 'mcu_uptime_clock'), (
+            'MCU continuity baseline unavailable: ' + getattr(suite, 'mcu_uptime_baseline_error', 'not recorded'))
         after = dut.boot.uptime(checkpoint=checkpoint)
         continuous_uptime(suite.mcu_uptime_before, after, time.monotonic() - suite.mcu_uptime_clock)

@@ -5,8 +5,12 @@ from fone_testing.platforms.mcu.parsers import clean, properties, require
 
 def identity(text, expected, uid):
     value = properties(text)
+    require(bool(re.fullmatch(r'[0-9a-f]{7,40}', str(value.get('rp2350_firmware_commit'))))
+            and value.get('rp2350_firmware_commit_dirty') == 'false'
+            and value.get('rp2350_firmware_target') == '2',
+            'MCU identity is incomplete or not a clean target-2 build')
     require(all(value.get(k) == v for k, v in expected.items()), 'MCU candidate identity mismatch')
-    require(bool(re.fullmatch(r'[0-9a-f]{16}', uid)) and value.get('rp2350_hardware_uid') == uid,
+    require(bool(re.fullmatch(r'[0-9a-f]{16}', str(uid))) and value.get('rp2350_hardware_uid') == uid,
             'MCU hardware UID changed')
     return value
 

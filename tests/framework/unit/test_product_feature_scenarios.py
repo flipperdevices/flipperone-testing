@@ -1,0 +1,262 @@
+"""Failure-oriented protocol and cleanup checks for shipped product scenarios."""
+import io
+import os
+from pathlib import Path
+import struct
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from fone_testing.agents.linux import product_features as apps
+from fone_testing.agents.linux import profile_features as profiles
+
+
+class FrameResponse(io.BytesIO):
+    status = 200
+
+
+class Connection:
+    def __init__(self, response):
+        self.response = response
+        self.closed = False
+
+    def request(self, *args):
+        pass
+
+    def getresponse(self):
+        return self.response
+
+    def close(self):
+        self.closed = True
+
+
+def test_real_frame_protocol_ignores_heartbeat_but_requires_complete_panel(monkeypatch):
+    pixels = bytes(range(256)) * 144
+    connection = Connection(FrameResponse(b'\0' * 8 + struct.pack('<4H', 0, 0, 256, 144) + pixels))
+    monkeypatch.setattr(apps.http.client, 'HTTPConnection', lambda *args, **kwargs: connection)
+    observed = apps.Panel().frame()
+    assert observed['bytes'] == 36864 and observed['distinct_greys'] == 256
+    assert connection.closed
+
+
+@pytest.mark.parametrize('payload,reason', [
+    (struct.pack('<4H', 0, 0, 256, 144) + b'x', 'Truncated panel pixels'),
+    (b'123', 'Truncated panel frame header'),
+    (struct.pack('<4H', 0, 0, 65535, 65535), 'Unexpected panel frame region'),
+])
+def test_corrupt_or_oversized_stream_cannot_pass_as_a_rendered_frame(monkeypatch, payload, reason):
+    connection = Connection(FrameResponse(payload))
+    monkeypatch.setattr(apps.http.client, 'HTTPConnection', lambda *args, **kwargs: connection)
+    with pytest.raises(RuntimeError, match=reason):
+        apps.Panel().frame()
+    assert connection.closed
+
+
+def test_app_fixture_removed_when_discovery_api_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(apps, 'service_environment', lambda: (os.getuid(), tmp_path, {}))
+    neighbor = tmp_path / 'Apps' / 'unrelated.py'
+    neighbor.parent.mkdir()
+    neighbor.write_text('keep me')
+    class BrokenPanel:
+        def request(self, *args):
+            raise RuntimeError('discovery unavailable')
+    with pytest.raises(RuntimeError, match='discovery unavailable'):
+        apps.app_remove(BrokenPanel())
+    assert list(neighbor.parent.iterdir()) == [neighbor]
+    assert not list(tmp_path.glob('.local/share/flipctl/apps/qa-*'))
+    assert not list(tmp_path.glob('.cache/flipctl/bundles/qa-*'))
+    assert not (tmp_path / '.local').exists() and not (tmp_path / '.cache').exists()
+    assert neighbor.read_text() == 'keep me'
+
+
+def test_unknown_app_failures_do_not_require_a_previous_install_case():
+    class Panel:
+        def request(self, path, body=None):
+            if path == '/apps.json':
+                return {'installed': [{'key': 'existing'}]}
+            assert body['key'].startswith('qa-missing-')
+            return {'ok': False, 'said': 'no such app'}
+    result = apps.app_unknown(Panel())
+    assert result['inventory_unchanged']
+    assert set(result['answers']) == {'run', 'remove'}
+
+
+def test_profile_boot_oracle_requires_real_kernel_and_initrd(tmp_path):
+    entry = tmp_path / 'boot/loader/entries/qa.conf'
+    entry.parent.mkdir(parents=True)
+    kernel = tmp_path / '@QA/usr/lib/modules/test/vmlinuz'
+    kernel.parent.mkdir(parents=True)
+    kernel.write_bytes(b'real-kernel-fixture')
+    initrd = kernel.parent / 'initrd'
+    initrd.write_bytes(b'real-initrd-fixture')
+    entry.write_text('linux /@QA/usr/lib/modules/test/vmlinuz\n'
+                     'initrd /@QA/usr/lib/modules/test/initrd\noptions rootflags=subvol=@QA,compress=zstd\n')
+    assert profiles.entries(tmp_path, '@QA') == ['qa.conf']
+    initrd.unlink()
+    with pytest.raises(RuntimeError, match='missing/empty/outside initrd'):
+        profiles.entries(tmp_path, '@QA')
+
+
+@pytest.mark.parametrize('unmount_fails,lost_allocation_reply', [(False, False), (True, False), (False, True)])
+def test_failed_profile_setup_detaches_owned_loop_and_never_deletes_failed_mount(
+        monkeypatch, tmp_path, unmount_fails, lost_allocation_reply):
+    root = tmp_path / 'scratch'
+    root.mkdir()
+    monkeypatch.setattr(profiles.tempfile, 'mkdtemp', lambda **kwargs: str(root))
+    monkeypatch.setattr(profiles, 'origin', lambda path: '@Minimal_100_stock')
+    monkeypatch.setattr(profiles, 'info', lambda path: {'Flags': 'readonly'})
+    monkeypatch.setattr(profiles, 'mounted', lambda path: False)
+    monkeypatch.setattr(profiles.shutil, 'which', lambda tool: '/bin/' + tool)
+    monkeypatch.setattr(profiles.shutil, 'disk_usage', lambda path: SimpleNamespace(free=9 * 1024**3))
+    calls = []
+    def run(*argv, **kwargs):
+        calls.append(argv)
+        if argv[:4] == ('findmnt', '-n', '-o', 'FSTYPE'):
+            return 'btrfs'
+        if argv[:4] == ('findmnt', '-n', '-o', 'UUID'):
+            return '12345678-1234-1234-1234-123456789012'
+        if argv[0] == 'losetup' and '--find' in argv:
+            if lost_allocation_reply:
+                raise subprocess.TimeoutExpired('losetup allocation reply lost', 120)
+            return '/dev/loop42'
+        if argv[:4] == ('losetup', '--noheadings', '--output', 'BACK-FILE'):
+            return str(root / 'target.btrfs')
+        if argv[:3] == ('losetup', '--json', '--list'):
+            if lost_allocation_reply:
+                import json
+                return json.dumps({'loopdevices': [{'name': '/dev/loop42', 'back-file': str(root / 'target.btrfs')}]})
+            return '{"loopdevices":[]}'
+        if argv[:3] == ('btrfs', 'subvolume', 'create'):
+            raise RuntimeError('seed setup failed')
+        if argv == ('umount', str(root / 'target')) and unmount_fails:
+            raise RuntimeError('target still busy')
+        return ''
+    monkeypatch.setattr(profiles, 'run', run)
+    expected = subprocess.TimeoutExpired if lost_allocation_reply else RuntimeError
+    with pytest.raises(expected):
+        with profiles.volume():
+            pytest.fail('Failed setup must not yield a filesystem')
+    assert ('losetup', '--detach', '/dev/loop42') in calls
+    assert ('umount', str(root / 'source')) in calls
+    assert root.exists() is unmount_fails
+
+
+def test_update_requires_a_pinned_numeric_build_before_allocating_storage(monkeypatch):
+    monkeypatch.setattr(profiles, 'volume', lambda: pytest.fail('must validate input first'))
+    with pytest.raises(RuntimeError, match='numeric real target'):
+        profiles.linux_update('latest')
+
+
+def test_isolated_panel_ownership_includes_other_process_groups_and_detached_home(monkeypatch, tmp_path):
+    procroot = tmp_path / 'proc'
+    procroot.mkdir()
+    private = tmp_path / 'owned-home'
+    for pid, group, session, home in ((50, 50, 50, '/service'), (51, 51, 50, '/service'),
+                                      (52, 52, 52, str(private)), (53, 53, 53, '/service')):
+        proc = procroot / str(pid)
+        proc.mkdir()
+        (proc / 'stat').write_text(f'{pid} (fixture) S 1 {group} {session} 0 0')
+        (proc / 'environ').write_bytes(('HOME=' + home).encode() + b'\0')
+    real_path = apps.Path
+    monkeypatch.setattr(apps, 'Path', lambda *args: procroot if args == ('/proc',) else real_path(*args))
+    assert apps.owned_session_processes(50, os.getuid(), private) == [50, 51, 52]
+
+
+def test_timed_out_install_stops_panel_session_before_removing_partial_download(monkeypatch, tmp_path):
+    directory = tmp_path / 'app-private'
+    directory.mkdir()
+    monkeypatch.setattr(apps.tempfile, 'mkdtemp', lambda **kwargs: str(directory))
+    uid = os.getuid() or 1000
+    monkeypatch.setattr(apps, 'service_environment', lambda: (uid, tmp_path, {}))
+    monkeypatch.setattr(apps.pwd, 'getpwuid', lambda selected: SimpleNamespace(pw_gid=os.getgid(), pw_name='fixture'))
+    monkeypatch.setattr(apps.os, 'getgrouplist', lambda *args: [os.getgid()])
+    monkeypatch.setattr(apps.os, 'chown', lambda *args: None)
+    class Reservation:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def bind(self, *args):
+            pass
+        def getsockname(self):
+            return ('127.0.0.1', 45678)
+    monkeypatch.setattr(apps.socket, 'socket', Reservation)
+    process = SimpleNamespace(pid=55, poll=lambda: None)
+    def start(*args, **kwargs):
+        assert kwargs['user'] == uid and uid != 0
+        assert kwargs['preexec_fn'] is apps.deny_new_privileges
+        assert kwargs['env']['APPIMAGE_EXTRACT_AND_RUN'] == '1'
+        assert kwargs['env']['TMPDIR'] == str(directory / 'tmp')
+        return process
+    monkeypatch.setattr(apps.subprocess, 'Popen', start)
+    monkeypatch.setattr(apps, 'verify_isolated_privileges', lambda *args: None)
+    monkeypatch.setattr(apps, 'Panel', lambda port: SimpleNamespace(request=lambda *args: {'installed': []}))
+    stopped = []
+    def timeout(*args):
+        (directory / 'hello-aarch64.fap.part').write_bytes(b'in-progress download')
+        raise subprocess.TimeoutExpired('install HTTP', 90)
+    monkeypatch.setattr(apps, 'app_lifecycle_in', timeout)
+    def stop(selected, uid, home):
+        assert selected is process and home == directory
+        assert (directory / 'hello-aarch64.fap.part').exists()
+        stopped.append(True)
+    monkeypatch.setattr(apps, 'stop_owned_session', stop)
+    original = apps.shutil.rmtree
+    def remove(path, *args, **kwargs):
+        assert stopped, 'Removing partial files before downloader termination permits a late rename'
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(apps.shutil, 'rmtree', remove)
+    with pytest.raises(subprocess.TimeoutExpired):
+        apps.app_lifecycle(None)
+    assert stopped and not directory.exists()
+
+
+@pytest.mark.parametrize('target', ['../usr/lib/os-release', '/usr/lib/os-release'])
+def test_profile_build_reads_target_root_even_with_absolute_os_release_symlink(tmp_path, target):
+    (tmp_path / 'etc').mkdir()
+    (tmp_path / 'usr/lib').mkdir(parents=True)
+    (tmp_path / 'usr/lib/os-release').write_text('NAME=Flipper\nBUILD_ID="1234"\n')
+    (tmp_path / 'etc/os-release').symlink_to(target)
+    assert profiles.profile_build(tmp_path) == '1234'
+
+
+def test_isolated_panel_denies_privilege_gain_before_executing_product_code(monkeypatch):
+    calls = []
+    class Prctl:
+        def __call__(self, *args):
+            calls.append(args)
+            return 1 if args[0] == 39 else 0
+    monkeypatch.setattr(apps.os, 'geteuid', lambda: 1000)
+    monkeypatch.setattr(apps.ctypes, 'CDLL', lambda *args, **kwargs: SimpleNamespace(prctl=Prctl()))
+    apps.deny_new_privileges()
+    assert calls == [(38, 1, 0, 0, 0), (39, 0, 0, 0, 0)]
+
+
+def test_isolated_panel_refuses_root_and_cannot_continue_when_barrier_fails(monkeypatch):
+    monkeypatch.setattr(apps.os, 'geteuid', lambda: 0)
+    with pytest.raises(RuntimeError, match='non-root'):
+        apps.deny_new_privileges()
+    monkeypatch.setattr(apps.os, 'geteuid', lambda: 1000)
+    class FailedPrctl:
+        def __call__(self, *args):
+            return -1
+    monkeypatch.setattr(apps.ctypes, 'CDLL', lambda *args, **kwargs: SimpleNamespace(prctl=FailedPrctl()))
+    with pytest.raises(OSError, match='deny child privilege'):
+        apps.deny_new_privileges()
+
+
+@pytest.mark.parametrize('change', [{}, {'NoNewPrivs': '0'}, {'Uid': '1000 0 0 0'},
+                                  {'CapPrm': '1'}, {'CapEff': '1'}, {'CapAmb': '1'}])
+def test_executed_panel_must_retain_non_root_identity_and_no_capabilities(monkeypatch, tmp_path, change):
+    fields = {'NoNewPrivs': '1', 'Uid': '1000 1000 1000 1000',
+              'CapPrm': '00000000', 'CapEff': '00000000', 'CapAmb': '00000000'}
+    fields.update(change)
+    status = tmp_path / 'status'
+    status.write_text('\n'.join(key + ': ' + value for key, value in fields.items()))
+    monkeypatch.setattr(apps, 'Path', lambda *args: status)
+    if change:
+        with pytest.raises(RuntimeError, match='unexpected UID/capabilities'):
+            apps.verify_isolated_privileges(SimpleNamespace(pid=50), 1000)
+    else:
+        apps.verify_isolated_privileges(SimpleNamespace(pid=50), 1000)

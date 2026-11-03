@@ -21,8 +21,8 @@ def pytest_addoption(parser):
 
 def pytest_configure(config):
     config.addinivalue_line('markers', 'nightly_phase(name): ordered controller completion group')
-    config.addinivalue_line('markers', 'nightly_requires(*names): prerequisites needed by this check')
-    config.addinivalue_line('markers', 'nightly_provides(*names): prerequisites published after successful teardown')
+    config.addinivalue_line('markers', 'nightly_requires(*names): declared resource relationships, not testcase verdict gates')
+    config.addinivalue_line('markers', 'nightly_provides(*names): preparation outcomes retained for diagnostics')
 
 
 @pytest.hookimpl(trylast=True)

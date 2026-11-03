@@ -1,0 +1,154 @@
+# Application, profile and update behavior
+
+These cases exercise shipped product interfaces in an existing Linux fo-lab
+lease. Select the cases for the runtime under test explicitly. Each case acquires
+its own observations and temporary state; it neither consumes the result of a
+previous case nor skips after another case fails. Missing software, equipment,
+artifact selection or execution budget fails that case's prerequisite.
+
+## Runtime contracts
+
+The Slint implementation provides desktop IPC, grayscale frame streaming and
+the App Manager endpoints. The older `fake-flipctl2` implementation provides
+the MediaBox endpoints. These are different product runtimes; finding a feature
+in one source tree does not establish that the selected image ships it.
+
+| Capability | Product interface exercised | Observable result |
+| --- | --- | --- |
+| FlipCTL event loop | `/run/user/<service-uid>/flipctl.sock`, `ping` | The live panel event loop answers `ok flipctl`; its systemd service is active. |
+| Remote display | HTTP `GET /stream` | A complete, nonuniform 256×144 grayscale frame arrives; heartbeats alone cannot pass. |
+| App discovery and removal | `/apps.json`, `/apps/remove` | A unique script is discovered without execution; uninstall removes its file, state and cache and preserves an adjacent file. |
+| Invalid app actions | `/apps/run`, `/apps/remove` | An unknown key is refused and the installed app inventory is preserved. |
+| App installation and launch | `/apps/install`, `/apps/run`, `/input` | Hello World matches catalogue SHA-256/size, runs as the service user in its own working directory, exits via the Close soft key and is completely uninstalled. |
+| MediaBox | `/api/tvmb/start`, `/api/tvmb/status`, `/api/tvmb/stop` | Kodi's real process survives startup observations and exits after Stop. HTTP spawn acknowledgement alone cannot pass. |
+| Profiles | `create-profile`, `create-snapshot`, `rename-profile`, `delete-profile`, `delete-snapshot` | Actual subvolume UUIDs/ancestry, read-only snapshot, restored content and cleanup agree with the operations. |
+| Linux profile update | `update-profile --force`, `update-profile --rollback` | A newer rootfs origin replaces the old one, configuration survives, forced system changes are dropped and rollback restores the original root identity and data. |
+
+Source contracts live in
+[FlipCTL IPC](https://github.com/flipperdevices/flipctl-slint/blob/dev/crates/flipper-ui/src/ipc.rs),
+[the Slint remote server](https://github.com/flipperdevices/flipctl-slint/blob/dev/crates/flipper-ui/src/remote/mod.rs),
+[the app catalogue](https://github.com/flipperdevices/flipctl-apps/blob/dev/apps.toml),
+[the legacy backend](https://github.com/flipperdevices/flipperone-testing/blob/dev/fake-flipctl2/server.js),
+and [the profile tools](https://github.com/flipperdevices/flipperos-btrfs-tools/tree/dev/scripts).
+When those contracts change, update their adapter and assertions together.
+
+## Slint FlipCTL and App Manager
+
+The image must run `flipctl.service` with its Slint remote interface on localhost
+port 8899, and have Python 3.11 or newer. The helper reads the actual service UID
+and home/XDG directories from its live process rather than guessing a username.
+It requires noninteractive sudo inside the lease.
+
+The install/run/close/uninstall lifecycle launches the actual installed
+`/usr/bin/flipctl --headless` binary as the service user in a separate session,
+with a private home, XDG directories and localhost port. It needs headless app
+hosting (including sway) enabled in that installed binary. Existing user apps
+are preserved. The fixture uses the published `hello-aarch64.fap.AppImage`;
+its catalogue entry must not install an additional runtime dependency.
+The service UID must be non-root. Before executing FlipCTL, the fixture sets
+and verifies Linux `no_new_privs`, then checks the executed process has no
+permitted, effective or ambient capabilities. This blocks privileged startup
+actions such as FlipCTL's live-profile backup reaper through `sudo`; changing
+HOME alone would not isolate them. All descendants inherit the privilege barrier.
+Hello uses the type-2 runtime's [extract-and-run mode](https://docs.appimage.org/user-guide/troubleshooting/fuse.html#extract-and-run-type-2-appimages)
+with extraction under the private temporary directory. This scenario verifies
+the real App Manager transaction and hosted app lifecycle; privileged system
+actions and the normal FUSE mounting path need separate coverage.
+The device needs access to its configured catalogue and artifact URLs.
+The test reads the service's `FLIPCTL_APPS_URL` override when present and
+compares installed bytes against that catalogue's own digest and size.
+The catalogue entry and artifact must remain unchanged during the transaction.
+
+```sh
+python3 -m pytest tests/product/applications/test_flipctl.py \
+  --system-timeout-seconds 1800 --system-output test-results/applications \
+  --alluredir test-results/applications/allure-results -v
+```
+
+Failed discovery still removes the unique script fixture and any newly created
+empty parents, preserving the ownership of existing directories. Interrupted
+lifecycle execution stops the complete isolated panel session, including
+downloader, compositor and app process groups, and verifies termination before
+removing its private root and partial downloads. This matters because the
+product's downloader can outlive an HTTP request timeout. A cleanup failure is
+reported as failure. The installed service is observed by the separate IPC,
+frame, discovery/removal and invalid-action tests; it is never replaced or
+restarted to make the lifecycle fixture pass.
+
+## Legacy MediaBox
+
+Use an image that intentionally ships the `fake-flipctl2` MediaBox backend on
+port 8899. The Kodi TV preset currently uses user 1000's `wayland-0` compositor;
+that session, Kodi and an HDMI display must be available. No preset/Kodi session
+may already be running. This prevents the test's Stop operation from terminating
+an unrelated display session.
+
+```sh
+python3 -m pytest tests/product/applications/test_mediabox.py \
+  --system-timeout-seconds 600 --system-output test-results/mediabox -v
+```
+
+The scenario proves backend/process lifecycle. It does not establish decoded
+video, audible HDMI output, display image quality, CEC key delivery or TV power
+behavior. Those need separate media fixtures and an external display/audio/CEC
+oracle. The legacy backend returns success before some asynchronous subprocess
+errors are known, which is why process survival is checked independently.
+
+## Profiles and Linux update
+
+These cases execute the installed product tools on the DUT with genuine product
+rootfs artifacts. Each creates a private mount namespace and its own sparse
+8 GiB loop filesystem. A read-only golden stock belonging to the booted profile
+is transferred using real `btrfs send`/`receive`, then used to create the test
+profile. No placeholder kernel or initrd stands in for a product image. Boot
+entries must resolve to nonempty kernel/initrd files within the owned filesystem.
+
+The disposable filesystem is deliberate: the updater prunes unused golden
+stocks on the filesystem it operates on. Running it against a temporary profile
+on the live drive could therefore alter unrelated installed stock inventory.
+
+The DUT needs at least 4 GiB free scratch storage, Btrfs, loop-device support,
+`unshare`, GNU `timeout` and the shipped profile tools. Larger rootfs artifacts
+may require more free space or a larger fixture than the current bounded image.
+The runtime helper kills its command process groups before unmounting, detaches
+the owned loop device and removes the image. It never recursively removes a
+mount path whose unmount failed; such a failure remains visible for recovery.
+
+Run each long scenario separately with sufficient session time:
+
+```sh
+python3 -m pytest tests/product/profiles/test_lifecycle.py::test_profile_create_snapshot_restore_delete \
+  --system-timeout-seconds 1800 --system-output test-results/profiles -v
+
+FO_TEST_LINUX_UPDATE_BUILD=<newer-rootfs-build-number> \
+python3 -m pytest tests/product/profiles/test_lifecycle.py::test_linux_profile_update_and_rollback \
+  --system-timeout-seconds 1800 --system-output test-results/linux-update -v
+```
+
+Choose an actual newer rootfs build that publishes the booted profile's kind and
+its Minimal dependency. The update uses the product's configured artifact server
+and digest verification. The updated root must report the selected `BUILD_ID`
+and descend from the actual target stock UUID; rollback must restore the old
+`BUILD_ID`. It intentionally modifies one owned `/etc` file and one
+owned `/usr/lib` file: the former must migrate, the latter must be discarded by
+`--force`, and the old profile must be retained for rollback. The original
+filesystem, running root and boot order are preserved.
+
+These scenarios prove profile filesystem transactions and the Linux profile
+update/rollback path. They do not boot the created/updated root, update U-Boot or
+recovery firmware, exercise power-loss interruption, or establish that every
+profile's services work. A full update acceptance scenario must additionally
+boot the updated profile, rediscover its address through the leased console,
+assert its build/kernel/root identity and services, and return to the original
+profile with an independent recovery path.
+
+## MCU update availability
+
+The inspected installer bundle contract explicitly ignores the `mcu/` payload:
+[installer bundle handling](https://github.com/flipperdevices/flipperos-installer/blob/dev/src/core/bundle.rs).
+The inspected Linux product scripts expose MCU control, not an MCU firmware
+update transaction. Existing `fo prepare`/SWD installation and MCU readback
+checks establish lab programming, not a user updating MCU firmware from Linux
+or the installer. Do not describe those checks as covering this requested path.
+Add the functional case when an owning product updater exposes the real write,
+reconnect/restart and version/readback contract.

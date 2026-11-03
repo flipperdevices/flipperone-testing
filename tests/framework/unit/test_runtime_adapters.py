@@ -100,6 +100,22 @@ def test_reboot_polling_keeps_expected_connection_failures_inside_one_wait_step(
     assert names == ['Restart Linux and wait for the selected image']
 
 
+def test_each_reboot_attempt_uses_its_own_transient_unit_after_request_failure(tmp_path):
+    suite = controller(tmp_path)
+    identity = LinuxIdentity('42', 'kernel', 'Desktop', 'aarch64', 'new-boot')
+    expected = {'BUILD_ID': '42', 'kernel': 'kernel', 'profile': 'Desktop'}
+    with patch.object(suite.shell, 'run', side_effect=[Failure('request failed'), None]) as request, \
+            patch.object(suite.dut.linux, '_identity', return_value=identity), \
+            patch('fone_testing.domains.boot.operations.time.sleep'):
+        with pytest.raises(Failure, match='request failed'):
+            suite.dut.boot.reboot(expected, 'old-boot')
+        assert suite.dut.boot.reboot(expected, 'old-boot') == identity
+    units = [next(value for value in call.args[0] if value.startswith('--unit='))
+             for call in request.call_args_list]
+    assert len(set(units)) == 2
+    assert all(value.startswith('--unit=fone-nightly-reboot-' + suite.run_id + '-') for value in units)
+
+
 def test_wifi_component_uses_owned_aps_and_sends_credentials_only_as_stdin(tmp_path):
     suite = controller(tmp_path)
     requests = []

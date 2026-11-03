@@ -85,12 +85,12 @@ def test_failed_local_setup_still_closes_the_connection(tmp_path, monkeypatch):
             closed.append(True)
     monkeypatch.setattr(fixtures, 'LocalDut', BrokenLocal)
     options = {'--dut-host': '192.0.2.1', '--dut-user': 'user', '--dut-port': 22,
-               '--dut-identity': None, '--system-output': str(tmp_path)}
+               '--dut-identity': None, '--system-output': str(tmp_path), '--system-timeout-seconds': 600}
     item = SimpleNamespace(get_closest_marker=lambda name: SimpleNamespace(args=('linux',)))
     request = SimpleNamespace(session=SimpleNamespace(items=[item]),
                               config=SimpleNamespace(getoption=lambda name: options[name]))
     reporting = Reporting(Sanitizer(), enabled=False)
-    fixture = fixtures.suite.__wrapped__(request, reporting)
+    fixture = fixtures._suite_controller.__wrapped__(request, reporting)
     with pytest.raises(Failure, match='synthetic connection failure'):
         next(fixture)
     assert closed == [True]

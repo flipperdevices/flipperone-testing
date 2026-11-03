@@ -36,6 +36,10 @@ or adapter. Follow the [architecture](docs/reference/architecture.md) and
 Validate affected framework behavior and collect the changed product tests
 before review.
 
+`framework-validation.yml` runs framework checks and product collection on
+pushes and pull requests using a hosted runner, without a DUT or report-service
+credentials. Hardware qualification is a separate workflow.
+
 ## Standalone checks and utilities
 
 Use `tools/` for focused checks, diagnostic scripts, measurement tools,
