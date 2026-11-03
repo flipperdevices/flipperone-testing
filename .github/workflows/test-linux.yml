@@ -30,6 +30,11 @@ on:
         description: Features only; explicit newer rootfs build for the independent profile update case
         type: string
         default: ''
+      feature_scope:
+        description: Features only; complete set or focused App Manager lifecycle rerun
+        type: choice
+        options: [all, app-manager-lifecycle]
+        default: all
       network_links_json:
         description: Features only; optional one-line reserved-peer topology JSON without credentials
         type: string
@@ -141,6 +146,7 @@ jobs:
     if: inputs.suite == 'features'
     uses: ./.github/workflows/test-features.yml
     with:
+      scope: ${{ inputs.feature_scope }}
       linux_update_build: ${{ inputs.linux_update_build }}
       network_links_json: ${{ inputs.network_links_json }}
       ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}

@@ -15,6 +15,9 @@ known-host files must already be available at the declared paths in the job;
 the workflow does not invent clients, credentials or device software. Empty
 inputs leave the affected cases to report their own missing prerequisites while
 unrelated cases continue. Native Allure/JUnit evidence is retained on failure.
+For a focused lifecycle rerun, use `suite=features` and
+`feature_scope=app-manager-lifecycle`. It selects only that scenario and reports
+under its own `app-manager-lifecycle` scope; the default remains all feature cases.
 
 The workflow uses the Linux runtime already prepared by fo-lab and requests
 Linux restoration at lease teardown. It neither installs a Slint/legacy backend
@@ -73,6 +76,14 @@ The device needs access to its configured catalogue and artifact URLs.
 The test reads the service's `FLIPCTL_APPS_URL` override when present and
 compares installed bytes against that catalogue's own digest and size.
 The catalogue entry and artifact must remain unchanged during the transaction.
+
+Before sending Close, the lifecycle waits for Hello's own PID to have a mapped,
+visible, keyboard-focused window in the private compositor on two consecutive
+observations. A running process and the remote stream's cached panel/spinner
+frame are insufficient: both can exist before an app can receive input. The
+test sends Close once after readiness, then checks process exit and uninstall.
+Failures retain the observed app PID/window and a bounded set of panel
+input/render lifecycle messages before removing the private fixture.
 
 ```sh
 python3 -m pytest tests/product/applications/test_flipctl.py \

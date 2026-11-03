@@ -260,3 +260,53 @@ def test_executed_panel_must_retain_non_root_identity_and_no_capabilities(monkey
             apps.verify_isolated_privileges(SimpleNamespace(pid=50), 1000)
     else:
         apps.verify_isolated_privileges(SimpleNamespace(pid=50), 1000)
+
+
+@pytest.mark.parametrize('node,ready', [
+    ({'pid': 42, 'focused': True, 'rect': {'width': 256, 'height': 144}}, True),
+    ({'pid': 42, 'focused': False, 'rect': {'width': 256, 'height': 144}}, False),
+    ({'pid': 42, 'focused': True, 'rect': {'width': 0, 'height': 0}}, False),
+    ({'pid': 99, 'focused': True, 'rect': {'width': 256, 'height': 144}}, False),
+    ({'pid': 42, 'focused': True, 'visible': False, 'rect': {'width': 256, 'height': 144}}, False),
+    ({'pid': 42, 'focused': True}, False),
+])
+def test_process_birth_does_not_establish_app_keyboard_readiness(monkeypatch, node, ready):
+    import json
+    payload = json.dumps({'nodes': [], 'floating_nodes': [node]}).encode()
+    response = io.BytesIO(b'i3-ipc' + struct.pack('=II', len(payload), 4) + payload)
+    class PrivateSocket:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def settimeout(self, seconds):
+            assert seconds == 1
+        def connect(self, path):
+            assert path == '/private-owned/sway-ipc.1000.55.sock'
+        def sendall(self, data):
+            assert data == b'i3-ipc' + struct.pack('=II', 0, 4), 'Readiness must not send compositor commands'
+        def recv(self, size):
+            return response.read(min(size, 3))  # Native socket reads can be partial.
+    class SocketPath:
+        def is_socket(self):
+            return True
+        def __str__(self):
+            return '/private-owned/sway-ipc.1000.55.sock'
+    runtime = SimpleNamespace(rglob=lambda pattern: [SocketPath()])
+    monkeypatch.setattr(apps.socket, 'socket', lambda *args: PrivateSocket())
+    observed = apps.focused_app_window(runtime, [42])
+    assert bool(observed) is ready
+    if ready:
+        assert observed == {'pid': 42, 'focused': True, 'width': 256, 'height': 144}
+
+
+def test_panel_failure_evidence_preserves_only_bounded_input_and_render_milestones(tmp_path):
+    log = tmp_path / 'panel.log'
+    log.write_text('general output with unrelated contents\n'
+                   'key            Escape down=true to Hello World\n'
+                   'remote viewer  connected, sending the current app frame\n'
+                   'wl: first frame has 45000 lit bytes, 0 blank held back\n'
+                   'app            Hello World exited, giving the panel back\n')
+    observed = apps.panel_lifecycle_evidence(log)
+    assert len(observed) == 4
+    assert not any('unrelated' in line for line in observed)

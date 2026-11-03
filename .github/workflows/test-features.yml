@@ -3,6 +3,11 @@ name: test-features
 on:
   workflow_dispatch:
     inputs:
+      scope:
+        description: Complete new feature set or a focused App Manager lifecycle rerun
+        type: choice
+        options: [all, app-manager-lifecycle]
+        default: all
       linux_update_build:
         description: Newer rootfs build for the update case; empty makes that case report its missing prerequisite
         type: string
@@ -21,6 +26,9 @@ on:
         default: ''
   workflow_call:
     inputs:
+      scope:
+        type: string
+        default: all
       linux_update_build:
         type: string
         default: ''
@@ -51,6 +59,8 @@ jobs:
   features:
     runs-on: [fone-lab]
     timeout-minutes: 90
+    env:
+      FEATURE_REPORT_SUITE: ${{ inputs.scope == 'app-manager-lifecycle' && 'app-manager-lifecycle' || 'functional-features' }}
     container:
       image: fo-test:runtime
       env:
@@ -92,17 +102,27 @@ jobs:
           if not isinstance(json.loads(raw), dict):
               raise SystemExit('Peer topology must be a JSON object')
           PYTHON
-      - name: Exercise every added product feature without previous-case gates
+      - name: Exercise selected product scenarios without previous-case gates
         id: features
         if: always() && steps.setup.outcome == 'success'
         env:
           FO_TEST_LINUX_UPDATE_BUILD: ${{ inputs.linux_update_build }}
+          FEATURE_SCOPE: ${{ inputs.scope }}
         run: |
+          case "$FEATURE_SCOPE" in
+            all)
+              set -- tests/product/applications tests/product/profiles \
+                tests/product/networking/links \
+                tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity
+              ;;
+            app-manager-lifecycle)
+              set -- tests/product/applications/test_flipctl.py::test_app_manager_install_run_close_uninstall
+              ;;
+            *) echo 'Unknown feature scope' >&2; exit 2 ;;
+          esac
           python3 -m fone_testing.reporting.allure.run \
-            --suite functional-features --results test-results --no-html --full-profile -- \
-            tests/product/applications tests/product/profiles \
-            tests/product/networking/links \
-            tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity \
+            --suite "$FEATURE_REPORT_SUITE" --results test-results --no-html --full-profile -- \
+            "$@" \
             --network-links-config "$FONE_NETWORK_LINKS_CONFIG" \
             --system-timeout-seconds 3600 --system-output test-results \
             --junitxml=test-results/features.xml -v
@@ -113,7 +133,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: functional-features-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ env.FEATURE_REPORT_SUITE }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: test-results/
           if-no-files-found: warn
       - name: Finish Allure report
@@ -121,7 +141,7 @@ jobs:
         timeout-minutes: 12
         uses: ./.github/actions/allure-report
         with:
-          suite: functional-features
+          suite: ${{ env.FEATURE_REPORT_SUITE }}
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}

@@ -168,6 +168,53 @@ def app_inventory(rows):
                    for row in rows], key=lambda row: row['key'])
 
 
+def focused_app_window(runtime, pids):
+    """Observe a mapped keyboard target in this fixture's compositor, read-only.
+
+    Process creation and a cached /stream frame precede Wayland surface mapping.
+    A Close event sent then has no recipient; the compositor tree supplies the
+    missing input-readiness condition without sleeping or retrying the action.
+    """
+    def receive(stream, size):
+        result = bytearray()
+        while len(result) < size:
+            piece = stream.recv(size - len(result))
+            if not piece:
+                raise RuntimeError('Truncated private compositor tree response')
+            result.extend(piece)
+        return bytes(result)
+
+    def find(node):
+        rect = node.get('rect', {})
+        if (node.get('pid') in pids and node.get('focused') is True
+                and node.get('visible', True) is not False
+                and rect.get('width', 0) > 0 and rect.get('height', 0) > 0):
+            return {'pid': node['pid'], 'focused': True,
+                    'width': rect['width'], 'height': rect['height']}
+        for child in node.get('nodes', []) + node.get('floating_nodes', []):
+            result = find(child)
+            if result:
+                return result
+        return None
+
+    for path in runtime.rglob('sway-ipc.*.sock'):
+        if not path.is_socket():
+            continue
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(1)
+                client.connect(str(path))
+                client.sendall(b'i3-ipc' + struct.pack('=II', 0, 4))  # GET_TREE; no commands.
+                header = receive(client, 14)
+                size, kind = struct.unpack('=II', header[6:])
+                if header[:6] != b'i3-ipc' or kind != 4 or size > 2 * 1024 * 1024:
+                    raise RuntimeError('Invalid private compositor tree response')
+                return find(json.loads(receive(client, size)))
+        except (ConnectionError, FileNotFoundError, TimeoutError):
+            continue
+    return None
+
+
 def app_lifecycle_in(panel, uid, home, env):
     """Use the published Hello app; never overwrite an already installed user copy."""
     path = 'hello-aarch64.fap.AppImage'
@@ -196,6 +243,8 @@ def app_lifecycle_in(panel, uid, home, env):
         owned = []
         for proc in Path('/proc').glob('[0-9]*'):
             try:
+                if (proc / 'stat').read_text().rsplit(')', 1)[1].split()[0] == 'Z':
+                    continue
                 if proc.stat().st_uid == uid and (proc / 'cwd').resolve() == data:
                     if b'FLIPCTL_HOSTED=1' in (proc / 'environ').read_bytes().split(b'\0'):
                         owned.append(int(proc.name))
@@ -226,13 +275,19 @@ def app_lifecycle_in(panel, uid, home, env):
         if launch.get('ok') is not True:
             raise RuntimeError('App Manager rejected Hello World launch')
         deadline = time.monotonic() + 20
+        previous_window = None
         while time.monotonic() < deadline:
             pids = hello_processes()
             if pids:
-                break
+                ready_window = focused_app_window(Path(env['XDG_RUNTIME_DIR']), pids)
+                if ready_window is not None and ready_window == previous_window:
+                    break
+                previous_window = ready_window
+            else:
+                previous_window = None
             time.sleep(0.2)
         else:
-            raise RuntimeError('Accepted app launch never produced an owned hosted app process')
+            raise RuntimeError('Accepted app launch never produced a mapped focused Hello World window')
         frame = panel.frame()
         refused = panel.request('/apps/remove', {'key': key})
         if refused.get('ok') is not False or 'running' not in refused.get('said', ''):
@@ -257,8 +312,13 @@ def app_lifecycle_in(panel, uid, home, env):
         return {'install': install, 'sha256': digest, 'launch': launch, 'hosted_pids': pids,
                 'frame': frame, 'closed_via_input': closed, 'remove': removal,
                 'running_uninstall_refused': refused,
+                'input_ready_window': ready_window,
                 'files_removed': not any(p.exists() for p in (bundle, data, cache)),
                 'inventory_restored': app_inventory(panel.request('/apps.json')['installed']) == installed}
+    except Exception as error:
+        error.fone_diagnostics = {'owned_hosted_pids': processes(),
+                                  'input_ready_window': locals().get('ready_window')}
+        raise
     finally:
         if attempted:
             for pid in processes():
@@ -346,6 +406,19 @@ def verify_isolated_privileges(process, uid):
         raise RuntimeError('The isolated panel acquired unexpected UID/capabilities or lost no-new-privileges')
 
 
+def panel_lifecycle_evidence(path):
+    """Keep bounded rendering/input milestones without dumping general app logs."""
+    try:
+        with path.open('rb') as stream:
+            stream.seek(max(0, path.stat().st_size - 256 * 1024))
+            lines = stream.read(256 * 1024).decode(errors='replace').splitlines()
+        return [line[:300] for line in lines
+                if line.startswith(('key ', 'remote viewer ', 'wl: first frame'))
+                or (line.startswith('app ') and ('exited' in line or 'drew nothing' in line))][-30:]
+    except OSError:
+        return []
+
+
 def app_lifecycle(panel):
     """Own the actual binary's whole session, including unbounded HTTP downloads.
 
@@ -362,7 +435,7 @@ def app_lifecycle(panel):
     environment = dict(os.environ, HOME=str(directory), XDG_RUNTIME_DIR=str(directory / 'run'),
                        XDG_DATA_HOME=str(directory / 'data'), XDG_CACHE_HOME=str(directory / 'cache'),
                        XDG_CONFIG_HOME=str(directory / 'config'), XDG_STATE_HOME=str(directory / 'state'),
-                       TMPDIR=str(directory / 'tmp'), APPIMAGE_EXTRACT_AND_RUN='1')
+                       TMPDIR=str(directory / 'tmp'), APPIMAGE_EXTRACT_AND_RUN='1', FLIPCTL_KEYLOG='1')
     for name in ('run', 'data', 'cache', 'config', 'state', 'tmp'):
         (directory / name).mkdir(mode=0o700)
         os.chown(directory / name, uid, account.pw_gid)
@@ -395,6 +468,11 @@ def app_lifecycle(panel):
             else:
                 raise RuntimeError('The isolated installed FlipCTL did not expose its app manager')
             result = app_lifecycle_in(isolated, uid, directory, environment)
+            result['panel_lifecycle'] = panel_lifecycle_evidence(directory / 'panel.log')
+    except Exception as error:
+        error.fone_diagnostics = {**getattr(error, 'fone_diagnostics', {}),
+                                  'panel_lifecycle': panel_lifecycle_evidence(directory / 'panel.log')}
+        raise
     finally:
         if process is not None:
             stop_owned_session(process, uid, directory)
@@ -462,6 +540,8 @@ def main():
         result = {'ok': True, 'observation': actions[request['action']]()}
     except Exception as error:
         result = {'ok': False, 'error': str(error)}
+        if getattr(error, 'fone_diagnostics', None):
+            result['diagnostics'] = error.fone_diagnostics
     print(json.dumps(result))
     return 0 if result['ok'] else 1
 
