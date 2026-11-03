@@ -11,9 +11,10 @@ from fone_testing.execution.qualification_state import NightlyState
 from fone_testing.runtime.errors import ConnectionLost, Failure
 
 
-def item(name='feature', checkpoint=None, requires=('candidate-ready', 'linux-online'), platform=None):
+def item(name='feature', checkpoint=None, requires=('candidate-ready', 'linux-online'), platform=None,
+         phase='smoke-and-tools'):
     marks = {
-        'nightly_phase': SimpleNamespace(args=('smoke-and-tools',)),
+        'nightly_phase': SimpleNamespace(args=(phase,)),
         'nightly_requires': SimpleNamespace(args=requires),
     }
     if checkpoint:
@@ -96,3 +97,23 @@ def test_mcu_and_host_usb_remain_independent_of_linux_readiness(tmp_path, platfo
     state.suite.dut.lab.switch_runtime.side_effect = Failure('Linux cannot boot')
     state.begin(item('independent', platform=platform, requires=requires))
     state.suite.dut.lab.switch_runtime.assert_not_called()
+
+
+@pytest.mark.parametrize('mismatch', ['linux', 'mcu'])
+def test_each_functional_case_checks_current_candidate_and_next_case_can_recover(tmp_path, mismatch):
+    from fone_testing.platforms.linux.client import LinuxIdentity
+    state = controller(tmp_path)
+    state.suite.expected = {'BUILD_ID': 'candidate', 'kernel': 'kernel', 'profile': 'Desktop'}
+    current = LinuxIdentity('candidate', 'kernel', 'Desktop', 'aarch64', 'boot')
+    wrong = LinuxIdentity('baseline', 'kernel', 'Desktop', 'aarch64', 'boot')
+    state.suite.dut.linux = SimpleNamespace(identity=Mock(
+        side_effect=[wrong, current] if mismatch == 'linux' else [current, current]))
+    state.suite.dut.firmware = SimpleNamespace(identity=Mock(
+        side_effect=[Failure('Wrong live MCU'), None] if mismatch == 'mcu' else None))
+    # The old installation verdict neither proves nor vetoes the current image.
+    state.prerequisites['candidate-installed'] = {'status': 'failed'}
+    with pytest.raises(Failure):
+        state.begin(item('first', phase='functional-features'))
+    state.begin(item('second', phase='functional-features'))
+    assert state.suite.dut.linux.identity.call_count == 2
+    state.suite.dut.firmware.identity.assert_called_with(checkpoint='functional-second')

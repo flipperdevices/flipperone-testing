@@ -54,6 +54,15 @@ All mandatory items must complete successfully.
 Filtering, missing items, mandatory skips, preparation failures,
 and interruption fail the completion gate.
 
+The mandatory selection has 244 executions: the existing qualification and all
+11 feature cases in a final `functional-features` phase. It represents 105
+unique product variants, with repeated checkpoints and five preparation items.
+The five baseline-only read-only variants are selected separately. Every new
+feature case re-reads live Linux build/kernel/profile and MCU identity before
+its action; only the selected candidate is applicable to that qualification
+result. A mismatched image fails that case's setup even when SSH is available.
+No earlier install verdict substitutes for the current identity observation.
+
 Profile selections declare `requires` and `provides`; the adapter attaches
 `nightly_requires(*names)` and `nightly_provides(*names)` to the selected items.
 These markers document the execution plan. Provider call and teardown outcomes
@@ -91,6 +100,19 @@ from the workflow-attempt API. Each attempt has a fresh budget; queueing and
 preparation within that attempt consume its overall window.
 [Workflow timing policy](../../src/fone_testing/execution/workflow_start.py)
 calculates the budget. `run-origin.json` retains the attempt, origin, and cutoff.
+The default window is 120 minutes, the admission minimum is 110 minutes, and
+the dispatch cutoff is 150 minutes. The job's 180-minute timeout leaves report
+finalization headroom. CPU admission reserves 5,940 seconds, including 80 minutes
+for the functional tail. These bounds do not promise simultaneous completion of
+every per-operation maximum timeout.
+
+The nightly update target comes from the candidate rootfs `BUILD_ID`. The
+explicit older source and reserved USB/AP topology come from workflow inputs or
+the corresponding repository variables for scheduled execution. Missing resource
+inputs produce case-local failures or setup errors and cannot be converted into
+skips or a successful qualification. Rootfs transaction results do not establish
+that the updated root boots; the running candidate and the temporary older/newer
+roots remain separate identities in evidence.
 
 Selected `fone_support` preparation items remain mandatory but are excluded from
 product TestOps coverage. The exporter selects `test_scope=product` results and

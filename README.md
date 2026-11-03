@@ -61,6 +61,15 @@ Choose an [execution profile](docs/automation/runs.md):
   [fo-lab](https://github.com/flipperdevices/flipperone-github-runner) lease.
   fo-lab owns device preparation and baseline restoration.
 
+Nightly qualification includes all 11 functional feature cases in the same lease
+as candidate installation, workloads and reboot checks. It selects 244 executions
+representing 105 unique product variants plus preparation checks. The five
+existing baseline-only variants remain a separate read-only selection. See
+[functional coverage](docs/reference/functional-coverage.md) and
+[qualification inputs](docs/automation/runs.md#candidate-qualification) for the
+older update source, reserved network peers and runtime requirements. Missing
+resources fail their cases; an earlier testcase verdict does not skip them.
+
 [Reports and TestOps](docs/automation/reports.md) covers HTML reports,
 publication, and starting a profile from TestOps.
 The [result contract](docs/reference/result-contract.md) defines completion,

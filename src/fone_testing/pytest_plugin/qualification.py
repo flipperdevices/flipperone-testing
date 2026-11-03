@@ -5,7 +5,7 @@ import signal
 from types import SimpleNamespace
 import pytest
 from fone_testing.execution.qualification import Suite, complete
-from fone_testing.execution.profiles import REQUIRED_PHASES
+from fone_testing.execution.profiles import REQUIRED_PHASES, QUALIFICATION_SECONDS
 from fone_testing.execution.qualification_state import PREREQUISITES, NightlyState, prerequisites
 from fone_testing.runtime.errors import Failure
 
@@ -16,7 +16,7 @@ def pytest_addoption(parser):
     group.addoption('--nightly-tools-dir', default='workload-tools')
     group.addoption('--nightly-output', default='test-results')
     group.addoption('--nightly-started-at', type=float)
-    group.addoption('--nightly-timeout-seconds', type=int, default=2700)
+    group.addoption('--nightly-timeout-seconds', type=int, default=QUALIFICATION_SECONDS)
 
 
 def pytest_configure(config):

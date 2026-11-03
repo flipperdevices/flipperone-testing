@@ -6,11 +6,21 @@ its own observations and temporary state; it neither consumes the result of a
 previous case nor skips after another case fails. Missing software, equipment,
 artifact selection or execution budget fails that case's prerequisite.
 
-For a complete feature attempt in Actions, select `suite=features` in
+All 11 feature cases are mandatory in nightly qualification's final
+`functional-features` phase. They run after workload and reboot observations,
+against the same selected candidate and lease. Before each new case, the guard
+reads Linux build/kernel/profile and MCU identity again; an earlier successful
+install is not used as proof of the current image. A mismatch fails the current
+case rather than attributing a baseline observation to the candidate.
+
+For a standalone feature attempt in Actions, select `suite=features` in
 `test-linux.yml`. It calls the reusable `test-features.yml`, which also supports
 manual dispatch, and selects applications, profiles, network links and hidden
 Wi-Fi together. `linux_update_build` supplies the newer rootfs build;
-`network_links_json` supplies the optional reserved-peer topology. Peer keys and
+`linux_update_source_build` optionally supplies a real older source for that
+target. The standalone feature run has a 4,800-second execution budget and a
+120-minute job timeout for preparation and report finalization.
+`network_links_json` supplies the reserved-peer topology. Peer keys and
 known-host files must already be available at the declared paths in the job;
 the workflow does not invent clients, credentials or device software. Empty
 inputs leave the affected cases to report their own missing prerequisites while
@@ -19,10 +29,18 @@ For a focused lifecycle rerun, use `suite=features` and
 `feature_scope=app-manager-lifecycle`. It selects only that scenario and reports
 under its own `app-manager-lifecycle` scope; the default remains all feature cases.
 
-The workflow uses the Linux runtime already prepared by fo-lab and requests
-Linux restoration at lease teardown. It neither installs a Slint/legacy backend
+The standalone feature workflow uses the Linux runtime already prepared by
+fo-lab and requests Linux restoration at lease teardown. It neither installs a Slint/legacy backend
 to make a case pass nor changes the selected OS profile. Runtime applicability
 and equipment requirements below therefore still apply.
+
+Nightly qualification obtains the update target from the selected candidate's
+rootfs `BUILD_ID`, not from `linux_update_build` or the bundle build number.
+Supply `linux_update_source_build` to the nightly workflow or its callers;
+scheduled runs and empty inputs use repository variable
+`FONE_LINUX_UPDATE_SOURCE_BUILD`. Supply reserved peers through
+`network_links_json` or `FONE_NETWORK_LINKS_JSON`. These are resource inputs, not
+prior-test verdicts. Missing inputs fail only their affected cases.
 
 ## Runtime contracts
 
@@ -124,7 +142,8 @@ errors are known, which is why process survival is checked independently.
 
 These cases execute the installed product tools on the DUT with genuine product
 rootfs artifacts. Each creates a private mount namespace and its own sparse
-8 GiB loop filesystem. A read-only golden stock belonging to the booted profile
+loop filesystem: 8 GiB for profile lifecycle and 16 GiB for Linux update. A
+read-only golden stock belonging to the booted profile
 is transferred using real `btrfs send`/`receive`, then used to create the test
 profile. No placeholder kernel or initrd stands in for a product image. Boot
 entries must resolve to nonempty kernel/initrd files within the owned filesystem.
@@ -133,26 +152,43 @@ The disposable filesystem is deliberate: the updater prunes unused golden
 stocks on the filesystem it operates on. Running it against a temporary profile
 on the live drive could therefore alter unrelated installed stock inventory.
 
-The DUT needs at least 4 GiB free scratch storage, Btrfs, loop-device support,
-`unshare`, GNU `timeout` and the shipped profile tools. Larger rootfs artifacts
-may require more free space or a larger fixture than the current bounded image.
+The DUT needs at least 4 GiB free scratch storage for profile lifecycle and
+20 GiB for Linux update, plus Btrfs, loop-device support, `unshare`, GNU `timeout`
+and the shipped profile tools. The update allocation accounts for its larger
+image, downloads outside that image and remaining physical free space. The
+shipped updater also checks free space inside the loop filesystem relative to
+the compressed streams it will receive; sparse capacity alone does not satisfy
+that check or guarantee physical backing storage. Larger rootfs artifacts may
+need more space or a larger fixture than these bounded sizes.
 The runtime helper kills its command process groups before unmounting, detaches
 the owned loop device and removes the image. It never recursively removes a
 mount path whose unmount failed; such a failure remains visible for recovery.
 
-Run each long scenario separately with sufficient session time:
+Run long standalone scenarios separately with sufficient session time:
 
 ```sh
 python3 -m pytest tests/product/profiles/test_lifecycle.py::test_profile_create_snapshot_restore_delete \
   --system-timeout-seconds 1800 --system-output test-results/profiles -v
 
-FO_TEST_LINUX_UPDATE_BUILD=<newer-rootfs-build-number> \
+FO_TEST_LINUX_UPDATE_BUILD=TARGET_ROOTFS_BUILD \
+FO_TEST_LINUX_UPDATE_SOURCE_BUILD=OLDER_ROOTFS_BUILD \
 python3 -m pytest tests/product/profiles/test_lifecycle.py::test_linux_profile_update_and_rollback \
-  --system-timeout-seconds 1800 --system-output test-results/linux-update -v
+  --system-timeout-seconds 2400 --system-output test-results/linux-update -v
 ```
 
-Choose an actual newer rootfs build that publishes the booted profile's kind and
-its Minimal dependency. The update uses the product's configured artifact server
+Replace the symbolic build values with actual numeric rootfs builds. The source
+must be older than the target and publish the booted profile's kind and its
+Minimal dependency. When no source is supplied in a standalone run, the installed
+stock can serve as the source only if the target is newer.
+
+In qualification the running stock normally already matches the selected target.
+The helper therefore uses the real product updater to bootstrap the requested
+older build on the disposable filesystem. It verifies the older root and its
+read-only stock, creates a clean profile from that stock, then measures the
+upgrade to the selected candidate build and rollback to the older root. No live
+profile is downgraded, no source version is fabricated, and the original running
+root and boot order stay unchanged. Both bootstrap and measured transactions
+use the product's configured artifact server
 and digest verification. The updated root must report the selected `BUILD_ID`
 and descend from the actual target stock UUID; rollback must restore the old
 `BUILD_ID`. It intentionally modifies one owned `/etc` file and one

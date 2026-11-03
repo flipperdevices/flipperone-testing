@@ -6,6 +6,7 @@ from fone_testing.runtime.errors import Failure, ConnectionLost, LoadMonitoringF
 from fone_testing.runtime.artifacts import write_json
 from fone_testing.execution.profiles import REQUIRED_PHASES
 from fone_testing.domains.boot import parsers as boot_parsers
+from fone_testing.domains.boot.contracts import require_identity
 
 
 EXPECTED_COUNTS = {
@@ -13,6 +14,7 @@ EXPECTED_COUNTS = {
     'smoke-and-tools': 61, 'cpu-stress': 1, 'memory-integrity': 1, 'ufs-file-integrity': 1,
     'ethernet-bidirectional': 2, 'wifi-connectivity': 8, 'kernel-selftests': 4,
     'post-stress-health': 61, 'planned-reboot': 62, 'mcu-after-reboot': 8,
+    'functional-features': 11,
 }
 
 PREREQUISITES = {
@@ -61,6 +63,14 @@ class NightlyState:
         # inputs (including workload baseline, boot and thermal admission).
         if phase not in ('tools-preflight', 'install-candidate'):
             self.ensure_runtime(item)
+        if phase == 'functional-features':
+            # A successful earlier install is not evidence for this operation.
+            # Re-read both identities before each feature, including after a
+            # failed install or a previous helper's cleanup/transport failure.
+            label = 'functional-' + item.originalname
+            observed = self.suite.dut.linux.identity(label)
+            require_identity(self.suite.expected, observed.as_dict())
+            self.suite.dut.firmware.identity(checkpoint=label)
 
     def ensure_runtime(self, item):
         """Retry bounded state-only readiness when this case lacks its runtime.

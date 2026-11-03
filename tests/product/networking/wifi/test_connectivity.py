@@ -75,7 +75,7 @@ class TestWifiConnectivity:
 @pytest.mark.fone_metadata(
     component='Wi-Fi', suite='Connectivity', level='Integration', intent='Business',
     primary_system='Network', systems=('CPU Linux', 'Network'), interfaces=('CLI', 'Network'),
-    release_lanes=('Regression',), criticality='High',
+    release_lanes=('Nightly', 'Regression'), criticality='High',
 )
 class TestHiddenWifiConnectivity:
     @allure.title('Join a hidden Wi-Fi SSID and restore the original connection')

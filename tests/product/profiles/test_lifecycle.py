@@ -8,7 +8,7 @@ from fone_testing.domains.profiles.operations import Profiles
 pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.fone_metadata(
     component='Profiles', suite='Lifecycle', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux',), interfaces=('CLI', 'Btrfs'),
-    release_lanes=('Regression',), criticality='High')]
+    release_lanes=('Nightly', 'Regression'), criticality='High')]
 
 
 @allure.epic('Boot & Profiles')

@@ -6,7 +6,7 @@ import pytest
 pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.fone_metadata(
     component='FlipCTL', suite='Applications', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux',), interfaces=('CLI', 'HTTP'),
-    release_lanes=('Regression',), criticality='High')]
+    release_lanes=('Nightly', 'Regression'), criticality='High')]
 
 
 @allure.epic('Applications')

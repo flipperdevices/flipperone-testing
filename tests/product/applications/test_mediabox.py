@@ -12,7 +12,7 @@ pytestmark = [pytest.mark.fone_platform('linux')]
 @pytest.mark.fone_metadata(
     component='MediaBox', suite='Applications', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux', 'HDMI Display'), interfaces=('HTTP', 'HDMI'),
-    release_lanes=('Regression',), criticality='High')
+    release_lanes=('Nightly', 'Regression'), criticality='High')
 def test_mediabox_kodi_lifecycle(applications, reporting):
     result = applications.observe('mediabox')
     with reporting.step('Verify launch survives startup and stop removes the runtime'):

@@ -99,8 +99,9 @@ def test_profile_boot_oracle_requires_real_kernel_and_initrd(tmp_path):
 
 
 @pytest.mark.parametrize('unmount_fails,lost_allocation_reply', [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize('image_gib,free_gib', [(8, 4), (16, 20)])
 def test_failed_profile_setup_detaches_owned_loop_and_never_deletes_failed_mount(
-        monkeypatch, tmp_path, unmount_fails, lost_allocation_reply):
+        monkeypatch, tmp_path, unmount_fails, lost_allocation_reply, image_gib, free_gib):
     root = tmp_path / 'scratch'
     root.mkdir()
     monkeypatch.setattr(profiles.tempfile, 'mkdtemp', lambda **kwargs: str(root))
@@ -108,7 +109,7 @@ def test_failed_profile_setup_detaches_owned_loop_and_never_deletes_failed_mount
     monkeypatch.setattr(profiles, 'info', lambda path: {'Flags': 'readonly'})
     monkeypatch.setattr(profiles, 'mounted', lambda path: False)
     monkeypatch.setattr(profiles.shutil, 'which', lambda tool: '/bin/' + tool)
-    monkeypatch.setattr(profiles.shutil, 'disk_usage', lambda path: SimpleNamespace(free=9 * 1024**3))
+    monkeypatch.setattr(profiles.shutil, 'disk_usage', lambda path: SimpleNamespace(free=(free_gib + 1) * 1024**3))
     calls = []
     def run(*argv, **kwargs):
         calls.append(argv)
@@ -117,6 +118,7 @@ def test_failed_profile_setup_detaches_owned_loop_and_never_deletes_failed_mount
         if argv[:4] == ('findmnt', '-n', '-o', 'UUID'):
             return '12345678-1234-1234-1234-123456789012'
         if argv[0] == 'losetup' and '--find' in argv:
+            assert (root / 'target.btrfs').stat().st_size == image_gib * 1024**3
             if lost_allocation_reply:
                 raise subprocess.TimeoutExpired('losetup allocation reply lost', 120)
             return '/dev/loop42'
@@ -135,11 +137,39 @@ def test_failed_profile_setup_detaches_owned_loop_and_never_deletes_failed_mount
     monkeypatch.setattr(profiles, 'run', run)
     expected = subprocess.TimeoutExpired if lost_allocation_reply else RuntimeError
     with pytest.raises(expected):
-        with profiles.volume():
+        with profiles.volume(image_gib=image_gib, free_gib=free_gib):
             pytest.fail('Failed setup must not yield a filesystem')
     assert ('losetup', '--detach', '/dev/loop42') in calls
     assert ('umount', str(root / 'source')) in calls
     assert root.exists() is unmount_fails
+
+
+@pytest.mark.parametrize('image_gib,free_gib', [(8, 4), (16, 20)])
+def test_profile_scratch_admission_reports_required_physical_space_before_loop_allocation(
+        monkeypatch, tmp_path, image_gib, free_gib):
+    root = tmp_path / 'scratch'
+    root.mkdir()
+    monkeypatch.setattr(profiles.tempfile, 'mkdtemp', lambda **kwargs: str(root))
+    monkeypatch.setattr(profiles, 'origin', lambda path: '@Desktop_100_stock')
+    monkeypatch.setattr(profiles, 'info', lambda path: {'Flags': 'readonly'})
+    monkeypatch.setattr(profiles, 'mounted', lambda path: False)
+    monkeypatch.setattr(profiles.shutil, 'which', lambda tool: '/bin/' + tool)
+    monkeypatch.setattr(profiles.shutil, 'disk_usage', lambda path: SimpleNamespace(free=free_gib * 1024**3 - 1))
+    calls = []
+    def run(*argv, **kwargs):
+        calls.append(argv)
+        if argv[:4] == ('findmnt', '-n', '-o', 'FSTYPE'):
+            return 'btrfs'
+        if argv[:4] == ('findmnt', '-n', '-o', 'UUID'):
+            return '12345678-1234-1234-1234-123456789012'
+        assert argv[0] in ('mount', 'umount'), 'Insufficient storage must not allocate/query a loop image'
+        return ''
+    monkeypatch.setattr(profiles, 'run', run)
+    with pytest.raises(RuntimeError, match=f'at least {free_gib} GiB free scratch storage'):
+        with profiles.volume(image_gib=image_gib, free_gib=free_gib):
+            pytest.fail('Insufficient physical storage must fail before yielding a filesystem')
+    assert ('umount', str(root / 'source')) in calls
+    assert not root.exists()
 
 
 def test_update_requires_a_pinned_numeric_build_before_allocating_storage(monkeypatch):

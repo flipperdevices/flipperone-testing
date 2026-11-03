@@ -36,8 +36,12 @@ Repeated checkpoints count as executions of the same case.
 Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
-To attempt every product execution variant, run qualification, `suite=features`
-in `test-linux.yml`, and its `suite=baseline` selection. The latter selects
+Qualification includes all 11 new feature cases as a mandatory final phase in
+the same lease and candidate. Its 244 executions cover 105 unique product
+variants and five preparation checks; repeated checkpoints are separate
+executions, not additional source variants. The complete product collection
+contains 110 variants. To attempt the remaining five read-only variants, use
+`suite=baseline` in `test-linux.yml`. That separate selection uses
 `device_baseline and not linux_smoke`: the baseline-only RAM, Wi-Fi, battery,
 service-manager and host/DUT USB identity checks. It uses a managed Linux lease
 and reports separately as `baseline-complement`. An existing Wi-Fi association
@@ -166,8 +170,15 @@ present after a preceding testcase failed before restarting Linux. Each reboot
 uses a 240-second recovery polling window; request and SSH probe time also consume
 the shared qualification deadline, so this is not a strict total operation bound.
 Running the complete profile must budget for both operations.
-The CPU admission guard reserves 1,140 seconds of remaining run time, including
-240 seconds of additional USB reboot recovery allowance. The overall deadline is unchanged.
+The CPU admission guard requires 5,940 seconds remaining: the existing
+1,140-second workload/recovery allowance plus 4,800 seconds reserved for the
+functional tail. The default qualification window is 7,200 seconds (120 minutes).
+The workflow admits a run only when at least 110 minutes remain before its
+150-minute dispatch cutoff; queueing and preparation consume that allowance.
+The window is assigned before the final firmware download, which also consumes
+it. The job timeout is 180 minutes, leaving room for bounded report finalization.
+These are admission limits, not a guarantee that every operation's maximum
+timeout can fit simultaneously. Missing remaining time fails that case visibly.
 The `after-reboot` inventory observes hardware after candidate recovery's attempt.
 Its checkpoint name does not prove that the preceding transition succeeded;
 the reboot testcase owns that verdict. USB recovery proves its separate transition afterward.
@@ -184,6 +195,32 @@ manual, and reusable execution.
 An optional build number selects a successful build; an empty value selects
 the latest successful dev bundle containing Linux and MCU.
 
+The final `functional-features` phase runs applications, MediaBox, profiles,
+Linux profile update, USB/AP peer traffic and hidden Wi-Fi without using earlier
+testcase verdicts as gates. Each new case checks live Linux and MCU identity
+against the selected candidate before its own action. A failure in this phase
+fails qualification; unavailable implementations or peers are not skipped.
+
+Configure these explicit resource inputs:
+
+- `linux_update_source_build`: an actual older numeric rootfs build for the
+  product update transaction. Empty inputs and scheduled runs use repository
+  variable `FONE_LINUX_UPDATE_SOURCE_BUILD`. The update target is always the
+  selected candidate's rootfs `BUILD_ID`, not its bundle build number. The helper
+  bootstraps the older root on an isolated filesystem, then upgrades it to that
+  target and rolls back without changing the running root.
+- `network_links_json`: one-line reserved USB/AP topology without passwords or
+  private keys. Empty inputs and scheduled runs use repository variable
+  `FONE_NETWORK_LINKS_JSON`. Peer key and known-host files must already be
+  available inside the job at the declared paths.
+
+These inputs are forwarded by `test-integration.yml` and `test-linux.yml` with
+`suite=nightly`. Missing inputs fail the affected cases independently. The five
+baseline-only read-only cases are deliberately outside qualification, since an
+existing Wi-Fi association is a separate prerequisite of that selection.
+See [product functional checks](product-functions.md) and
+[network functional checks](network-functions.md) for runtime and cleanup limits.
+
 TestOps dispatches the same complete profiles.
 See [TestOps execution scope](reports.md#start-a-profile-from-testops).
 
@@ -196,12 +233,15 @@ python3 tools/run_nightly.py --help
 The launcher invokes pytest from the checkout root:
 
 ~~~sh
+FO_TEST_LINUX_UPDATE_SOURCE_BUILD=OLDER_ROOTFS_BUILD \
 python3 -m pytest -c pyproject.toml . --fone-profile qualification \
   --nightly-candidate-dir candidate --nightly-tools-dir workload-tools \
-  --nightly-output test-results/qualification
+  --nightly-output test-results/qualification \
+  --network-links-config /run/qa/network-links.json
 ~~~
 
 Use `tools/run_nightly.py` for managed execution with report finalization.
+Replace `OLDER_ROOTFS_BUILD` with an actual older numeric source build.
 The profile owns test paths; use the checkout root as the collection anchor.
 Use saved selection metadata when downloading the candidate.
 See [workload preparation](workloads.md) and [MCU installation](mcu.md).

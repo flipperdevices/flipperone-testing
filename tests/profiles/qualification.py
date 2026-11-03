@@ -98,4 +98,15 @@ QUALIFICATION = (
               requires=('candidate-ready', 'linux-rebooted', 'mcu-uptime')),
     Selection('mcu-after-reboot', MCU_DIAGNOSTICS, 'mcu-after-reboot',
               requires=('candidate-ready', 'linux-rebooted')),
+    # These tests share the installed candidate and lease. Keep their mutations
+    # after workload/boot continuity checks, without requiring an earlier verdict.
+    Selection('functional-features', (
+        'tests/product/applications/test_flipctl.py',
+        'tests/product/applications/test_mediabox.py',
+        'tests/product/profiles/test_lifecycle.py',
+        'tests/product/networking/links/test_functional_links.py',
+    ), requires=('linux-online',)),
+    Selection('functional-features', (
+        'tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity',
+    ), requires=('linux-online', 'wifi-control')),
 )

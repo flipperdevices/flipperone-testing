@@ -8,10 +8,12 @@ The TCP sockets bind to the declared interface and address on both endpoints;
 management connectivity alone cannot pass a case. A failed preceding testcase is
 never used as an oracle or a reason to skip these scenarios.
 
-These cases are explicit equipment tests and are not yet part of the managed
-qualification profile. They need their own hardware qualification before being
-added to a release gate. Missing topology, wrong routes, absent interfaces,
-association failure and malformed results fail visibly.
+These equipment cases are mandatory in qualification's `functional-features`
+phase and also run independently. Qualification uses the same candidate and lease
+as its earlier phases; each new case rechecks live Linux and MCU identities.
+Missing topology, wrong routes, absent interfaces, association failure and
+malformed results fail visibly instead of skipping a case. Selection alone is
+not evidence that the topology or product behavior has been validated.
 
 ## Equipment and preparation
 
@@ -90,6 +92,19 @@ python3 -m pytest tests/product/networking/links/test_functional_links.py \
 Select one case with its node ID when only one resource is prepared. The AP case
 checks one configured band per run; separate runs can qualify 2.4, 5 and 6 GHz
 without pretending one active radio demonstrates all bands.
+
+For nightly execution, pass the same JSON through `network_links_json` to
+`nightly-linux.yml`, `test-integration.yml`, or `test-linux.yml` with
+`suite=nightly`. An empty input, including a scheduled run, uses repository
+variable `FONE_NETWORK_LINKS_JSON`. The workflow writes the topology outside
+the evidence directory with restricted permissions and removes it afterward.
+Peer identities and known-host files must already exist at the configured paths
+inside the job; the action does not create credentials or reserve equipment.
+An absent configuration leaves the two cases to report their own setup errors.
+
+Qualification does not switch the selected Desktop profile to Router or enable
+an AP to satisfy the topology. The candidate must already provide the declared
+AP contract, with a separate management path and a reserved associated peer.
 
 ## Coverage boundaries
 

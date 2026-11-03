@@ -129,8 +129,8 @@ def entries(top, profile):
 
 
 @contextmanager
-def volume():
-    """Copy only a genuine readonly golden root into an owned 8 GiB sparse image."""
+def volume(*, image_gib=8, free_gib=4):
+    """Copy only a genuine readonly golden root into an owned sparse image."""
     for tool in ('btrfs', 'mkfs.btrfs', 'losetup', 'mount', 'umount', 'create-profile',
                  'create-snapshot', 'rename-profile', 'delete-profile', 'delete-snapshot'):
         if not shutil.which(tool):
@@ -159,10 +159,10 @@ def volume():
             if 'readonly' not in info(stock).get('Flags', ''):
                 raise RuntimeError('Installed origin stock is not read-only')
             # Sparse image capacity is not a promise of physical host storage.
-            if shutil.disk_usage(root).free < 4 * 1024**3:
-                raise RuntimeError('Profile scenarios need at least 4 GiB free scratch storage')
+            if shutil.disk_usage(root).free < free_gib * 1024**3:
+                raise RuntimeError(f'Profile scenario needs at least {free_gib} GiB free scratch storage')
             with image.open('wb') as output:
-                output.truncate(8 * 1024**3)
+                output.truncate(image_gib * 1024**3)
             selected = run('losetup', '--find', '--show', str(image))
             if not re.fullmatch(r'/dev/loop[0-9]+', selected):
                 raise RuntimeError('losetup returned an unexpected owned device')
@@ -205,8 +205,9 @@ def volume():
             try:
                 # Allocation may have completed before its stdout was lost to an
                 # interrupt. Discover by the uniquely owned backing image too.
-                associated = json.loads(run('losetup', '--json', '--list', '--associated', str(image),
-                                            '--output', 'NAME,BACK-FILE', timeout=10))
+                associated = (json.loads(run('losetup', '--json', '--list', '--associated', str(image),
+                                             '--output', 'NAME,BACK-FILE', timeout=10))
+                              if image.exists() else {'loopdevices': []})
                 devices = {loop} if loop else set()
                 for device in associated.get('loopdevices', []):
                     if (re.fullmatch(r'/dev/loop[0-9]+', str(device.get('name')))
@@ -263,23 +264,59 @@ def profile_lifecycle():
                 'renamed_entries': renamed_entries, 'leftovers': leftovers}
 
 
-def linux_update(build):
+def linux_update(build, source_build=None):
     if not isinstance(build, str) or not re.fullmatch(r'[0-9]+', build):
         raise RuntimeError('Set FO_TEST_LINUX_UPDATE_BUILD to the numeric real target rootfs build')
+    if source_build is not None:
+        if not isinstance(source_build, str) or not re.fullmatch(r'[0-9]+', source_build):
+            raise RuntimeError('FO_TEST_LINUX_UPDATE_SOURCE_BUILD must select a numeric real source rootfs build')
+        if int(source_build) >= int(build):
+            raise RuntimeError('FO_TEST_LINUX_UPDATE_SOURCE_BUILD must be older than the selected target build')
     if not shutil.which('update-profile'):
         raise RuntimeError('The shipped update-profile command is missing')
-    with volume() as (top, device, stock, root):
+    with volume(image_gib=16, free_gib=20) as (top, device, stock, root):
+        installed_stock = stock
         kind, old_build = stock[1:-len('_stock')].rsplit('_', 1)
-        if int(build) <= int(old_build):
-            raise RuntimeError('FO_TEST_LINUX_UPDATE_BUILD must be newer than the installed stock build')
+        if source_build is None and int(build) <= int(old_build):
+            raise RuntimeError('Selected target is not newer than the installed stock; set '
+                               'FO_TEST_LINUX_UPDATE_SOURCE_BUILD to a real older source build')
         name = '@QA-' + uuid.uuid4().hex
+        environment = dict(os.environ, FLIPPER_UPDATE_CACHE=str(root / 'cache'))
         run('create-profile', '-d', device, '-y', '@stock-snapshots/' + stock, name)
+        bootstrap = None
+        if source_build is not None:
+            # The product updater supports --force for a real older build. Its
+            # artifact download, digest verification, receive and migration stay
+            # authoritative; no fabricated version or copied root stands in.
+            run('update-profile', '-d', device, '--force', source_build, name,
+                timeout=600, env=environment)
+            source_stock = '@' + kind + '_' + source_build + '_stock'
+            observed_origin = origin(top / name)
+            observed_build = profile_build(top / name)
+            stock_root = top / '@stock-snapshots' / source_stock
+            source_info = info(stock_root)
+            stock_build = profile_build(stock_root)
+            if (observed_origin != source_stock or observed_build != source_build
+                    or stock_build != source_build or 'readonly' not in source_info.get('Flags', '')):
+                raise RuntimeError('Bootstrap updater did not install the requested older source build '
+                                   'and its read-only golden stock')
+            bootstrap_entries = entries(top, name)
+            # Start the measured upgrade from the pristine older stock, rather
+            # than bootstrap migration leftovers. This also makes rollback UUID
+            # assertions refer to the actual source of the measured transaction.
+            run('delete-profile', '-d', device, '-y', name)
+            run('create-profile', '-d', device, '-y', '@stock-snapshots/' + source_stock, name)
+            if origin(top / name) != source_stock or profile_build(top / name) != source_build:
+                raise RuntimeError('Clean source profile does not match the bootstrapped older build')
+            bootstrap = {'build': source_build, 'origin': observed_origin,
+                         'observed_build': observed_build, 'stock_build': stock_build,
+                         'stock': source_info, 'boot_entries': bootstrap_entries}
+            stock, old_build = source_stock, source_build
         config_marker = 'etc/qa-update-sentinel'
         system_marker = 'usr/lib/qa-update-sentinel'
         (top / name / config_marker).write_text('preserve configuration\n')
         (top / name / system_marker).write_text('discard forced system changes\n')
         before = info(top / name)
-        environment = dict(os.environ, FLIPPER_UPDATE_CACHE=str(root / 'cache'))
         run('update-profile', '-d', device, '--force', build, name, timeout=600, env=environment)
         after = info(top / name)
         updated_origin = origin(top / name)
@@ -300,6 +337,7 @@ def linux_update(build):
                 'updated_origin': updated_origin, 'rollback_origin': rollback_origin,
                 'updated_build': updated_build, 'expected_build': build,
                 'rollback_build': rollback_build, 'old_build': old_build,
+                'installed_origin': installed_stock, 'bootstrap': bootstrap,
                 'target_stock': target_stock,
                 'config': config, 'system_change_dropped': system_change_dropped,
                 'rollback_config': rollback_config, 'rollback_system': rollback_system,
@@ -312,7 +350,7 @@ def main():
         if request['action'] == 'profile-lifecycle':
             observation = profile_lifecycle()
         elif request['action'] == 'linux-update':
-            observation = linux_update(request.get('build'))
+            observation = linux_update(request.get('build'), request.get('source_build'))
         else:
             raise ValueError('Unknown profile scenario')
         result = {'ok': True, 'observation': observation}

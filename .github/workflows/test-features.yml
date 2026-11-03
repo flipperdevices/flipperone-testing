@@ -12,6 +12,10 @@ on:
         description: Newer rootfs build for the update case; empty makes that case report its missing prerequisite
         type: string
         default: ''
+      linux_update_source_build:
+        description: Optional real older rootfs to seed before updating to linux_update_build
+        type: string
+        default: ''
       network_links_json:
         description: Optional one-line reserved-peer topology JSON; never include passwords or private keys
         type: string
@@ -30,6 +34,9 @@ on:
         type: string
         default: all
       linux_update_build:
+        type: string
+        default: ''
+      linux_update_source_build:
         type: string
         default: ''
       network_links_json:
@@ -58,7 +65,7 @@ permissions:
 jobs:
   features:
     runs-on: [fone-lab]
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       FEATURE_REPORT_SUITE: ${{ inputs.scope == 'app-manager-lifecycle' && 'app-manager-lifecycle' || 'functional-features' }}
     container:
@@ -79,34 +86,17 @@ jobs:
         continue-on-error: true
         with:
           key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
-      - name: Save only the explicitly supplied peer topology outside evidence
+      - uses: ./.github/actions/setup-functional
         id: topology
         continue-on-error: true
-        env:
-          NETWORK_LINKS_JSON: ${{ inputs.network_links_json }}
-        run: |
-          python3 - <<'PYTHON'
-          import json, os
-          from pathlib import Path
-          directory = Path(os.environ['RUNNER_TEMP']) / 'fone-functional'
-          directory.mkdir(mode=0o700, exist_ok=True)
-          path = directory / 'network-links.json'
-          raw = os.environ.get('NETWORK_LINKS_JSON', '') or '{}'
-          path.touch(mode=0o600)
-          path.chmod(0o600)
-          path.write_text(raw)
-          with Path(os.environ['GITHUB_ENV']).open('a') as stream:
-              stream.write('FONE_NETWORK_LINKS_CONFIG=' + str(path) + '\n')
-          # Missing entries are diagnosed by their own test fixtures. Invalid
-          # JSON fails preparation visibly while unrelated cases still execute.
-          if not isinstance(json.loads(raw), dict):
-              raise SystemExit('Peer topology must be a JSON object')
-          PYTHON
+        with:
+          network_links_json: ${{ inputs.network_links_json }}
       - name: Exercise selected product scenarios without previous-case gates
         id: features
         if: always() && steps.setup.outcome == 'success'
         env:
           FO_TEST_LINUX_UPDATE_BUILD: ${{ inputs.linux_update_build }}
+          FO_TEST_LINUX_UPDATE_SOURCE_BUILD: ${{ inputs.linux_update_source_build }}
           FEATURE_SCOPE: ${{ inputs.scope }}
         run: |
           case "$FEATURE_SCOPE" in
@@ -124,7 +114,7 @@ jobs:
             --suite "$FEATURE_REPORT_SUITE" --results test-results --no-html --full-profile -- \
             "$@" \
             --network-links-config "$FONE_NETWORK_LINKS_CONFIG" \
-            --system-timeout-seconds 3600 --system-output test-results \
+            --system-timeout-seconds 4800 --system-output test-results \
             --junitxml=test-results/features.xml -v
       - name: Remove temporary topology and restricted Wi-Fi key
         if: always()

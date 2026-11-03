@@ -30,13 +30,17 @@ on:
         description: Features only; explicit newer rootfs build for the independent profile update case
         type: string
         default: ''
+      linux_update_source_build:
+        description: Nightly/features; older rootfs for the profile update scenario
+        type: string
+        default: ''
       feature_scope:
         description: Features only; complete set or focused App Manager lifecycle rerun
         type: choice
         options: [all, app-manager-lifecycle]
         default: all
       network_links_json:
-        description: Features only; optional one-line reserved-peer topology JSON without credentials
+        description: Nightly/features; one-line reserved-peer topology JSON without credentials
         type: string
         default: ''
 
@@ -134,6 +138,8 @@ jobs:
     uses: ./.github/workflows/nightly-linux.yml
     with:
       build_number: ${{ inputs.build_number }}
+      linux_update_source_build: ${{ inputs.linux_update_source_build }}
+      network_links_json: ${{ inputs.network_links_json }}
       ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
       ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
     secrets:
@@ -148,6 +154,7 @@ jobs:
     with:
       scope: ${{ inputs.feature_scope }}
       linux_update_build: ${{ inputs.linux_update_build }}
+      linux_update_source_build: ${{ inputs.linux_update_source_build }}
       network_links_json: ${{ inputs.network_links_json }}
       ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
       ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}

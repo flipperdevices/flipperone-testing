@@ -14,19 +14,29 @@ class Profiles(Component):
         ctx = self.context
         request = {'action': action}
         if action == 'linux-update':
-            request['build'] = os.environ.get('FO_TEST_LINUX_UPDATE_BUILD')
+            candidate = getattr(ctx, 'candidate', None)
+            if isinstance(candidate, dict) and isinstance(candidate.get('linux'), dict):
+                expected = getattr(ctx, 'expected', None)
+                request['build'] = expected.get('BUILD_ID') if isinstance(expected, dict) else None
+                if not request['build']:
+                    raise Failure('Selected Linux candidate has no expected BUILD_ID for its update scenario')
+            else:
+                request['build'] = os.environ.get('FO_TEST_LINUX_UPDATE_BUILD')
             if not request['build']:
                 raise Failure('FO_TEST_LINUX_UPDATE_BUILD must select the real newer rootfs build to test')
-        if ctx.remaining(1100) < 1100:
-            raise Failure('Profile lifecycle needs 1100 seconds remaining; run it alone with --system-timeout-seconds 1200')
+            request['source_build'] = os.environ.get('FO_TEST_LINUX_UPDATE_SOURCE_BUILD') or None
+        remote_budget, ssh_budget, admission = ((1700, 1800, 1900) if action == 'linux-update'
+                                                else (900, 1000, 1100))
+        if ctx.remaining(admission) < admission:
+            raise Failure(f'{action} needs {admission} seconds remaining; increase the test execution budget')
         token = uuid.uuid4().hex[:12]
         remote = ctx.remote + '/profile-features-' + token + '.py'
         ctx.shell.upload(remote, (AGENTS_ROOT / 'profile_features.py').read_bytes(), 'profiles-upload-' + token)
         try:
             response = ctx.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
-                                      'timeout', '--kill-after=75', '900', 'python3', remote],
+                                      'timeout', '--kill-after=75', str(remote_budget), 'python3', remote],
                                      'profiles-' + token, input=json.dumps(request).encode(),
-                                     timeout=1000, check=False)
+                                     timeout=ssh_budget, check=False)
             try:
                 result = json.loads(response.stdout.decode().strip().splitlines()[-1])
             except (ValueError, IndexError):

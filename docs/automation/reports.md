@@ -96,10 +96,19 @@ Results from a TestOps-triggered run return to its existing job run and launch.
 
 | Workflow | Product profile inputs |
 | --- | --- |
-| `test-linux.yml` | `suite=smoke`, `wifi` or `nightly`; optional `build_number` for nightly |
+| `test-linux.yml` | `suite=smoke`, `baseline`, `wifi`, `features` or `nightly`; nightly accepts candidate/resource inputs below |
 | `test-mcu.yml` | `mcu_state=mcu` or `mcu-standalone` |
-| `nightly-linux.yml` | Optional `build_number` |
-| `test-integration.yml` | Optional `build_number`; calls nightly qualification |
+| `nightly-linux.yml` | Optional `build_number`, `linux_update_source_build`, `network_links_json` |
+| `test-integration.yml` | The same candidate/resource inputs; calls nightly qualification |
+| `test-features.yml` | Standalone `scope`, target `linux_update_build`, optional older `linux_update_source_build`, `network_links_json` |
+
+Nightly qualification includes the mandatory 11-case `functional-features` tail
+in its 244 executions, without a separate feature lease or result scope. Each
+new case verifies the current Linux and MCU identity against the selected
+candidate. Scheduled runs and empty resource inputs use repository variables
+`FONE_LINUX_UPDATE_SOURCE_BUILD` and `FONE_NETWORK_LINKS_JSON`. Missing resources
+produce visible case failures or setup errors; they do not narrow the profile.
+The update target is the selected candidate's rootfs build, not the bundle number.
 
 These jobs run the complete selected profile. TestOps case selection and rerun
 selection do not narrow execution. The wrapper's `--full-profile` removes

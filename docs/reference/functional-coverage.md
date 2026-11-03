@@ -15,6 +15,7 @@ flowchart LR
     Q --> I[Inventory and identity]
     Q --> W[Integrity and sustained workloads]
     Q --> R[Boot and MCU transitions]
+    Q --> F
     F --> N[Network traffic and client identity]
     F --> A[FlipCTL and application lifecycle]
     F --> P[Profiles and Linux update transaction]
@@ -31,13 +32,20 @@ Product tests own the action and expected outcome. A test must acquire and
 verify its own needed resource state, restore its changes even on assertion
 failure, and report its own result. A previous testcase verdict must not decide
 whether this testcase executes. An absent peer or service fails the selected
-case's setup; it does not create a success or a cascade of skips.
+case's setup or action; it does not create a success or a cascade of skips.
 
-Qualification remains an ordered assessment of one candidate. Feature scenarios
-with additional peers, graphical sessions or update artifacts are selected
-explicitly under their documented runtime contracts. Collection of those cases
-must work without hardware. They are not implicitly qualified by being present
-in the source tree or by passing framework tests with fake devices.
+Qualification is an ordered assessment of one candidate, including all 11 new
+feature cases as a mandatory final phase in the same lease. Each new case checks
+live Linux and MCU identity before its operation, independently of earlier test
+verdicts. The selection has 244 executions covering 105 unique product variants
+plus preparation checks; five existing read-only baseline-only variants remain
+outside it. Thus qualification and the separate baseline complement select all
+110 product variants without treating repeated checkpoints as new coverage.
+
+Peers, graphical sessions and real older update artifacts still require their
+documented resource contracts. Missing requirements fail visibly. Collection
+must work without hardware, and selection or passing framework tests alone does
+not establish successful behavior on the device.
 
 ## What existing checks establish
 
@@ -49,7 +57,7 @@ in the source tree or by passing framework tests with fake devices.
 | Compute and storage | Verified computation, memory/file integrity, health and continuity | Product performance budgets and prolonged operation |
 | Wi-Fi STA | Band/security combinations, addressing, bound-interface traffic, roaming and credential changes | Additional peers, loss/recovery and concurrent STA/AP |
 | Ethernet | Bidirectional workload and runtime health | Routed/bridged client traffic, DHCP/DNS, isolation and transparency |
-| USB | Composite enumeration, link descriptions and reboot recovery | Actual gadget data transfer and the declared adapter uplink path |
+| USB | Composite enumeration, link descriptions, own reboot recovery and finite NCM traffic with a configured peer | The declared adapter uplink/forwarding path and reconnect addressing |
 
 ## Interpreting added feature scenarios
 
@@ -77,11 +85,12 @@ independent management path. Check cleanup against initial state, not only the
 exit code of a delete command. Restore the original state in a finalizer and
 report cleanup failure even when the main action already failed.
 
-Bring additional functional scenarios into a mandatory profile after validating
-their actual hardware, artifact and topology contracts. Keep a small fast runtime
-smoke, independent functional scenarios, and long integrity/load qualification
-as distinct selections. Test fault isolation with real pytest execution against
-fake resources; test physical effects and transport paths on a real DUT.
+Keep runtime smoke and standalone feature selections available for focused work;
+the complete qualification also includes those new functional scenarios in its
+mandatory tail. Validate hardware, artifact and topology contracts before
+interpreting a pass as evidence of the complete user action. Test fault isolation
+with real pytest execution against fake resources; test physical effects and
+transport paths on a real DUT.
 
 ## Documentation lifecycle
 
