@@ -1,4 +1,4 @@
-# Workload tool preparation
+# Workload Tool Preparation
 
 Job images belong to
 [fo-lab](https://github.com/flipperdevices/flipperone-github-runner/blob/dev/docs/job-images.md).
@@ -23,7 +23,8 @@ installed package-list SHA-256, workload manifest/checksum-list hashes and every
 runtime file hash. Missing or incompatible dependencies stop preparation before
 source download. Package installation belongs to the image build.
 
-The step fetches only the selected kernel sources and rebuilds four selftests
+The step fetches only the selected kernel sources and rebuilds the selftests
+selected by the [builder](../../src/fone_testing/infrastructure/builds/workloads.py)
 with that commit's UAPI headers. It copies stress-ng, memtester, fio, iperf3 and
 their ARM64 loader/libraries from `/opt/fo-lab/workloads`. fo-lab prepares this
 runtime from signed Debian snapshot packages when it builds the builder image.
@@ -64,11 +65,8 @@ requires the identical runtime.
 ## Bundle layout and validation
 
 ```text
-selftests/pidfd/pidfd_open_test
-selftests/membarrier/membarrier_test_single_thread
-selftests/membarrier/membarrier_test_multi_thread
-selftests/rseq/basic_test
-bin/{stress-ng,memtester,fio,iperf3}
+selftests/
+bin/
 libexec/
 lib/
 packages/
@@ -79,16 +77,16 @@ toolchain-provenance.json
 licenses/
 ```
 
-Selftests are statically linked AArch64 ELF files. `rseq/basic_test` links the
-unmodified `basic_test.c` and `rseq.c` together. Workload entry points use the
+Use `manifest.json` and `SHA256SUMS` for the bundle file inventory and hashes.
+Selftests are statically linked AArch64 ELF files. Workload entry points use the
 staged loader and libraries, preserving the target's libc. Build validation
 checks architecture, direct/transitive dependencies, executable modes and file
 hashes. Product tests verify runtime behavior under the
-[workload profile](SUITES.md#workload-profile).
+[workload profile](runs.md#workload-profile).
 
 ## MCU converter
 
 fo-lab supplies `/opt/fo-lab-tools.pyz`, containing the offline MCU converter.
 `FONE_LAB_TOOLS` can select a separately packaged archive for local checks.
 Candidate selection records its SHA-256 and conversion policy; conversion
-requires the same archive. See [MCU.md](MCU.md).
+requires the same archive. See [MCU firmware and runtime checks](mcu.md).

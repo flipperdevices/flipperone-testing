@@ -1,9 +1,13 @@
-# Product test metadata
+# Pytest and Allure Metadata
+
+[Cases and results in TestOps](testops.md) defines case content and views.
+This page defines declarations in code and their export mappings.
 
 Engineering View groups cases by `Component → Suite → Test Level`. Declare these
 fields with `pytest.mark.fone_metadata`. The marker describes a test; it does not
 create a case or a suite. A Suite is a stable category such as Hardware or
-Connectivity. Smoke and Nightly are execution profiles.
+Connectivity. Smoke selects a small execution set; Nightly names the scheduled
+workflow that runs candidate qualification.
 
 ## Declaration
 
@@ -48,7 +52,7 @@ storage, kernel and MCU checks without a product requirement association.
 
 Name `test_*` functions with `allure.title`; do not wrap the entire test in
 `@step`. Shared operations and assertion helpers may use `@step`: their calls
-appear as steps within the executing case. See [COMPONENTS.md](COMPONENTS.md).
+appear as steps within the executing case. See [DUT API and fixtures](dut-api.md).
 
 ## Validation and inheritance
 
@@ -74,9 +78,9 @@ The adapter validates declarations during collection, before DUT preparation.
 | `criticality` | `Core`, `High`, `Medium`, `Low` |
 
 Component, Suite, system and interface names are readable strings. Use the
-project's TestOps values; confirm the label mappings when configuring an upload.
-Numerical TestOps case IDs are not required in code. Matching labels group
-results; they do not merge cases or bind automation to an existing manual case.
+project's TestOps values and the mappings below.
+Matching labels group results; they do not merge cases or bind automation
+to an existing manual case. See [case links and maintenance](testops.md#links-and-maintenance).
 
 ## TestOps field mappings
 
@@ -125,4 +129,4 @@ named `suite` scopes test history; the label named `suite` groups Engineering Vi
 The same domain test keeps its Allure `fullName` and `testCaseId` in smoke and
 qualification. Checkpoint and report suite distinguish its execution history.
 Versions, DUT identity, lab equipment and measurements are run context and
-evidence. See [REPORTING.md](REPORTING.md#identity-and-history).
+evidence. See [result contract](result-contract.md#identity-and-history).
