@@ -1,42 +1,67 @@
-# fone-system-testing
+# Flipper One System Testing
 
-Flipper One product tests and their execution framework. Tests are grouped by
-product domain in `tests/product`; their bodies, assertions and case metadata
-live there. `src/fone_testing` provides Linux/MCU adapters, lab access, execution
-and reporting. `tests/profiles` selects domain tests, phases and checkpoints;
-`tests/support` contains preparation checks.
+Tests, tools, and testing documentation for Flipper One. Use this repository
+for repeatable test runs, candidate assessment, and focused checks,
+diagnostics, and measurements on a selected device or build.
 
-## Setup
+## Repository contents
 
-Use Linux and Python 3.11 or newer for framework validation and managed runs.
-Windows also supports the local device baseline. Install the package in an isolated environment
-so pytest, subprocesses and command-line tools use the same source revision.
+- `tests/product` — product checks grouped by capability.
+- `src/fone_testing` — device and lab adapters, execution, and reporting.
+- `tests/framework` — unit and integration tests of the framework, using fake devices.
+- `tools` — command-line utilities and standalone scripts.
+- [Documentation](docs/README.md) — strategy, product test goals, workflows, and technical instructions.
 
-```sh
+## Developing tests
+
+Use Linux with Python 3.11 or newer. Run commands from the repository root:
+
+~~~sh
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install -r requirements-test.txt
 python3 -m pytest
 python3 -m pytest --collect-only tests/product
-```
+~~~
 
-Default pytest execution runs the framework's unit and integration tests without
-hardware. The [local baseline](docs/SUITES.md#local-device-baseline) can check an
-explicitly addressed device over SSH with USB connected to the same computer.
-Managed smoke and qualification require an existing
-[fo-lab](https://github.com/flipperdevices/flipperone-github-runner) lease. fo-lab
-owns device preparation and restoration; tests use the leased resources.
+Default pytest execution validates the framework without hardware.
+Product collection lists tests without preparing a device.
+See [environment setup](docs/automation/setup.md) for Windows baseline access
+and report dependencies.
 
-## Documentation
+Create a branch from current `main`. Keep product test bodies and assertions
+in `tests/product`; add reusable device operations to their owning domain
+or adapter. Follow the [architecture](docs/reference/architecture.md) and
+[metadata rules](docs/reference/pytest-metadata.md).
+Validate affected framework behavior and collect the changed product tests
+before review.
 
-| Document | Contents |
-| --- | --- |
-| [Architecture](docs/ARCHITECTURE.md) | Source layout, dependencies and helper ownership |
-| [Execution profiles](docs/SUITES.md) | Test selection, commands and workload budgets |
-| [Product metadata](docs/TAXONOMY.md) | Allure decorators, `fone_metadata` and TestOps mapping |
-| [Components and steps](docs/COMPONENTS.md) | DUT API, fixtures and report steps |
-| [Wi-Fi](docs/WIFI.md) | Temporary APs, router setup and cleanup |
-| [Tool preparation](docs/TOOLS.md) | Builder environment and verified workload bundles |
-| [MCU](docs/MCU.md) | Firmware conversion and runtime checks |
-| [Allure](docs/ALLURE.md) | Reports, publication and profile execution from TestOps |
-| [Result contract](docs/REPORTING.md) | Completion gates, history and evidence rules |
+## Standalone checks and utilities
+
+Use `tools/` for focused checks, diagnostic scripts, measurement tools,
+and other testing utilities. A script may run on the host or directly on the DUT,
+using its own dependencies and output format.
+
+Document its purpose, runtime requirements, command, and expected output.
+Reuse shared device operations where useful. Keep generated data outside `tools/`.
+When a check becomes part of regular product acceptance, put its criteria
+in `tests/product` and select it through an execution profile.
+
+## Device runs and results
+
+Choose an [execution profile](docs/automation/runs.md):
+
+- The local device baseline observes the current device over SSH,
+  with USB connected to the same host.
+- Managed smoke, Wi-Fi, MCU, and qualification use an existing
+  [fo-lab](https://github.com/flipperdevices/flipperone-github-runner) lease.
+  fo-lab owns device preparation and baseline restoration.
+
+[Reports and TestOps](docs/automation/reports.md) covers HTML reports,
+publication, and starting a profile from TestOps.
+The [result contract](docs/reference/result-contract.md) defines completion,
+history, and evidence rules.
+
+Use the [strategy](docs/strategy/overview.md) to select scope,
+the [task workflow](docs/process/workflow.md) to track work,
+and the [release cycle](docs/release/cycle.md) to assess a candidate for release.

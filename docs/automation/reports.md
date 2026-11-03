@@ -1,13 +1,16 @@
-# Allure reports and publication
+# Allure Reports and Publication
 
-`allure-pytest==2.16.2` writes native pytest results. Allure Report 3.20.1 renders
-a standalone English HTML file. Pytest supplies case outcomes and timing;
+Allure Pytest writes native results; Allure Report renders a standalone
+English HTML file. Dependency versions are pinned in [pyproject.toml](../../pyproject.toml)
+and the [report package lock](../../src/fone_testing/reporting/allure/assets/package-lock.json).
+Pytest supplies case outcomes and timing;
 qualification phases and measurements are recorded as supporting data.
 
 ## Local execution
 
 Install the Python package and locked report dependencies. Node must satisfy
-`assets/package.json`; CI uses Node 24.
+the [report runtime requirements](../../src/fone_testing/reporting/allure/assets/package.json).
+The [report action](../../.github/actions/allure-report/action.yml) defines CI setup.
 
 ```sh
 python3 -m pip install -r requirements-test.txt
@@ -24,8 +27,9 @@ Use a fresh results directory for each execution. The wrapper writes:
 | `allure-results/fone-run.json` | Execution boundaries, pytest exit status and result UUIDs |
 | `allure-report/report/index.html` | Standalone report |
 
-The framework command uses no hardware. Product execution requires an existing
-lease; commands are listed in [SUITES.md](SUITES.md). `--no-html` collects native
+The framework command uses no hardware. Managed product runs require an existing
+lease; the local device baseline uses explicit SSH access. Commands and limits
+are listed in [execution profiles](runs.md). `--no-html` collects native
 records for later rendering. Rendering preserves a failed or interrupted pytest
 exit status.
 
@@ -35,27 +39,28 @@ Use `@allure.title` for case names, native Epic/Feature/Story decorators for
 requirement associations, and `fone_metadata` for Engineering View. Use the
 `reporting` fixture to attach selected JSON, text, CSV or inactive SVG evidence.
 Shared operations and assertion helpers use `fone_testing.runtime.steps.step` or
-`reporting.step` inside the case. See [TAXONOMY.md](TAXONOMY.md) and
-[COMPONENTS.md](COMPONENTS.md#report-steps).
+`reporting.step` inside the case. See [pytest metadata](../reference/pytest-metadata.md) and
+[DUT API and fixtures](../reference/dut-api.md#report-steps).
 
 History includes the full test name and stable parameters for suite, checkpoint
 and workload profile. Run IDs and source versions are provenance. See the
-[identity rules](REPORTING.md#identity-and-history) before changing test paths,
+[identity rules](../reference/result-contract.md#identity-and-history) before changing test paths,
 function names or comparison parameters.
 
 ## CI reporting
 
 Workflows collect with `--no-html`. The
-[allure-report action](../.github/actions/allure-report/action.yml) runs with
+[allure-report action](../../.github/actions/allure-report/action.yml) runs with
 `if: always()` in the same local `fone-lab` job. It restores history, validates
 and sanitizes native sessions, renders HTML, exports product results, publishes
 and saves artifacts. It uses the job's existing resources. Runner loss or job
 timeout can prevent final reporting.
 
-`pipeline.json` records execution, dependency installation, history, rendering,
-TestOps export/upload and S3 publication outcomes separately. Publication errors
-fail the publication step while preserving the test records. Artifact collection
-runs after ordinary reporting errors.
+`pipeline.json` records source execution status, dependency installation,
+history, rendering, and TestOps export/upload outcomes. S3 publication is recorded
+in `publication.json`; the GitHub job summary links to the report and shows
+reporting step outcomes. Publication errors fail the publication step while
+preserving the test records. Artifact collection runs after ordinary reporting errors.
 
 | Artifact | Retention / contents |
 | --- | --- |
@@ -72,7 +77,8 @@ attachments. The complete HTML report retains preparation and framework outcomes
 `framework-check` sets `upload_testops=false`.
 
 Upload targets [TestOps project 397](https://flipper.testops.cloud/project/397/)
-and uses the SHA-256-verified `allurectl` 2.23.1 Linux amd64 binary. Reusable
+and uses the SHA-256-verified `allurectl` Linux amd64 binary pinned in the
+[report action](../../.github/actions/allure-report/action.yml). Reusable
 workflows pass the `ALLURE_TOKEN` repository secret explicitly. The token is
 scoped to the operations that require TestOps access.
 
@@ -97,10 +103,10 @@ Results from a TestOps-triggered run return to its existing job run and launch.
 
 These jobs run the complete selected profile. TestOps case selection and rerun
 selection do not narrow execution. The wrapper's `--full-profile` removes
-`ALLURE_TESTPLAN_PATH` from the child pytest environment. Qualification requires
-all mandatory product and preparation items; a partial run cannot qualify a
-candidate. `framework-check` publishes its HTML and artifacts without TestOps
-upload and is outside these product jobs.
+`ALLURE_TESTPLAN_PATH` from the child pytest environment.
+The [result contract](../reference/result-contract.md#qualification-completion)
+defines profile completion. `framework-check` publishes HTML and artifacts
+without TestOps upload and is outside these product jobs.
 
 The report action queries the GitHub run API for the caller's `workflow_id` and
 sets `ALLURE_JOB_UID` to `<owner>/<repo>/actions/workflows/<workflow_id>`. This
@@ -126,8 +132,8 @@ GitHub:
 5. Start the Job from TestOps and verify that the GitHub run and returned results
    belong to the originating launch.
 
-TestOps supplies the service parameters. Numerical test-case IDs are not required
-in code. See the [GitHub Actions integration contract](https://docs.qameta.io/reference/integrations/ci-systems/github/).
+TestOps supplies the service parameters.
+See the [GitHub Actions integration contract](https://docs.qameta.io/reference/integrations/ci-systems/github/).
 
 ## TestOps measurement attachments
 
@@ -148,7 +154,7 @@ measurements. Replay uses the attempt saved in `audit.json`, independent of the
 publishing workflow's attempt. Older saved reports retain their original names.
 
 To publish measurements from an existing sanitized artifact, dispatch
-[testops-metrics.yml](../.github/workflows/testops-metrics.yml) with the source
+[testops-metrics.yml](../../.github/workflows/testops-metrics.yml) with the source
 GitHub run ID and attempt. It uploads attachments and the HTML link to the
 original launch without rerunning hardware or uploading test results again.
 
@@ -161,7 +167,7 @@ The publisher uploads the standalone HTML to bucket
 runner-logs/flipperone-system-tests/allure/<suite>/<run_id>/<attempt>/index.html
 ```
 
-[config.py](../src/fone_testing/reporting/allure/config.py) defines the defaults.
+[config.py](../../src/fone_testing/reporting/allure/config.py) defines the defaults.
 `FONE_REPORT_S3_PREFIX` overrides the root prefix; suite, run ID and attempt are
 appended. The publisher's explicit `--prefix` overrides the complete prefix.
 Different-content overwrites fail. `report_url` is emitted after anonymous HTTPS
@@ -171,4 +177,4 @@ retrieval matches the uploaded bytes. `publication.json` and
 `QA_AWS_ACCESS_KEY_ID` and `QA_AWS_SECRET_ACCESS_KEY` are scoped to publication.
 S3 contains the HTML with embedded evidence; native records are also retained in
 the report artifact. Evidence selection and redaction rules are defined in
-[REPORTING.md](REPORTING.md#evidence).
+[result contract](../reference/result-contract.md#evidence).

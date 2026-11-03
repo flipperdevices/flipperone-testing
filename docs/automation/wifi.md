@@ -1,4 +1,4 @@
-# Wi-Fi test access points
+# Wi-Fi Test Access Points
 
 `wifi_aps` is a function-scoped, exclusive MikroTik controller. `dut.wifi` uses
 the prepared DUT's Ethernet SSH connection to configure NetworkManager. Both use
@@ -6,9 +6,11 @@ the existing test lease.
 
 ## Scenarios and acceptance
 
-The eight connectivity cases cover open, WPA2 and WPA3 on 2.4 and 5 GHz, switching
-A → B → A across bands, and reconnecting after SSID/password rotation with a
-hidden SSID. Each connection must:
+The [connectivity tests](../../tests/product/networking/wifi/test_connectivity.py)
+define selected scenarios and parametrization.
+Use [collection and run results](runs.md#inspect-selected-tests) to inspect
+the security modes, bands, and actions selected for the revision.
+Each requested connection must:
 
 - Match the requested SSID, BSSID, band and security mode.
 - Obtain an address in the test DHCP subnet.
@@ -24,8 +26,9 @@ wait time, scan request count and poll count. Activation failures are not retrie
 
 The checks run in qualification or independently through `test-linux.yml` with
 `suite=wifi`. For local execution, configure the router identity below and use
-the command in [SUITES.md](SUITES.md#smoke-execution). Missing credentials, skipped
-mandatory checks, connection failures and failed fixture cleanup fail qualification.
+the command in [execution profiles](runs.md#smoke-execution).
+The [completion rules](../reference/result-contract.md#qualification-completion)
+define handling of unavailable preparation and failed checks.
 
 ## Fixture API
 
@@ -44,9 +47,9 @@ def test_network_change(wifi_aps, dut):
 ```
 
 This excerpt shows AP operations; product tests also declare the metadata in
-[TAXONOMY.md](TAXONOMY.md). `dut.wifi.connect(ap)` returns a `WifiConnection`;
+[pytest metadata](../reference/pytest-metadata.md). `dut.wifi.connect(ap)` returns a `WifiConnection`;
 `dut.wifi.switch(a, b, a)` returns observations for the sequence. Operations,
-shared comparisons and cleanup emit steps through the [reporting facade](COMPONENTS.md).
+shared comparisons and cleanup emit steps through the [reporting facade](../reference/dut-api.md).
 
 The controller accepts:
 
@@ -69,7 +72,7 @@ handler checks available radio capacity before creating or moving an AP.
 
 ## Permanent router resources
 
-[provision.py](../src/fone_testing/infrastructure/equipment/mikrotik/provision.py)
+[provision.py](../../src/fone_testing/infrastructure/equipment/mikrotik/provision.py)
 defines the dedicated infrastructure. It requires enabled physical `wifi1` and
 `wifi2` interfaces and refuses conflicting resource names or the test subnet.
 The infrastructure ownership comment is `fo-system-testing/wifi-infrastructure`;
@@ -126,8 +129,8 @@ outside Git and report artifacts.
 
 Before application, save a private `/export terse` baseline through a trusted
 administrator connection. Review the generated block and the checked-in
-[control.rsc](../src/fone_testing/infrastructure/equipment/mikrotik/routeros/control.rsc)
-and [watchdog.rsc](../src/fone_testing/infrastructure/equipment/mikrotik/routeros/watchdog.rsc).
+[control.rsc](../../src/fone_testing/infrastructure/equipment/mikrotik/routeros/control.rsc)
+and [watchdog.rsc](../../src/fone_testing/infrastructure/equipment/mikrotik/routeros/watchdog.rsc).
 The renderer works locally; application is a separate administrator operation.
 
 For SSH application, use `provision.ssh_command(rendered_source)` as one remote
@@ -159,7 +162,7 @@ association, DHCP, effective privileges and watchdog execution.
 
 Store the dedicated private key as the single-line base64 repository secret
 `FO_WIFI_SSH_KEY_B64`. Base64 transports the bytes; the secret store controls
-access. The [setup-wifi action](../.github/actions/setup-wifi/action.yml) writes a
+access. The [setup-wifi action](../../.github/actions/setup-wifi/action.yml) writes a
 mode-0600 key under `$RUNNER_TEMP/fone-wifi`, configures the host/user and pins the
 checked-in host key. Workflow cleanup removes the private key in an always step.
 
@@ -173,7 +176,7 @@ export FONE_WIFI_KNOWN_HOSTS="$PWD/src/fone_testing/infrastructure/equipment/mik
 
 The transport requires `StrictHostKeyChecking=yes`. A host-key change requires
 administrator verification and an explicit
-[known_hosts](../src/fone_testing/infrastructure/equipment/mikrotik/routeros/known_hosts)
+[known_hosts](../../src/fone_testing/infrastructure/equipment/mikrotik/routeros/known_hosts)
 update. Keep administrator credentials separate from the CI identity. Remove
 temporary developer source addresses after verification.
 
@@ -196,5 +199,5 @@ under `/run`, autoconnect off and no default-route or DNS changes. An independen
 connection, radio and device autoconnect flag.
 
 Permanent infrastructure removal is administrator-only.
-[uninstall.rsc](../src/fone_testing/infrastructure/equipment/mikrotik/routeros/uninstall.rsc)
+[uninstall.rsc](../../src/fone_testing/infrastructure/equipment/mikrotik/routeros/uninstall.rsc)
 refuses an active lease or ownership drift and removes the dedicated resources.

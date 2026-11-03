@@ -1,8 +1,8 @@
-# DUT API, fixtures and report steps
+# DUT API, Fixtures, and Report Steps
 
-Tests use one DUT API over a fo-lab lease or an explicit local SSH connection. Domain operations
-share the run context's transport and return structured observations. Code
-ownership is defined in [ARCHITECTURE.md](ARCHITECTURE.md).
+Tests use one DUT API over a fo-lab lease or an explicit local SSH connection.
+Domain operations share the run context's transport and return structured
+observations. Code ownership is defined in [project architecture](architecture.md).
 
 ## DUT API
 
@@ -35,7 +35,7 @@ ownership is defined in [ARCHITECTURE.md](ARCHITECTURE.md).
 Smoke preparation validates that one platform is selected, then prepares that
 state once per session. With `--fone-profile qualification`, `suite` uses the
 qualification controller; its guard enforces the selected phase and prerequisites.
-Both expose the shared DUT API. `wifi_aps` owns temporary router
+Each controller exposes the shared DUT API. `wifi_aps` owns temporary router
 resources; DUT connection cleanup belongs to the Wi-Fi client. fo-lab owns final
 device baseline restoration for managed runs. Direct baseline access reads the
 current runtime without installing or restoring an image.

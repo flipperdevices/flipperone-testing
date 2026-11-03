@@ -1,15 +1,15 @@
-# Result and evidence rules
+# Result and Evidence Rules
 
 Native pytest records supply test outcomes and timing. The reporting wrapper
 preserves the execution status; rendering or upload success cannot change a
-failed test invocation into a pass. See [ALLURE.md](ALLURE.md) for commands and
-publication destinations.
+failed test invocation into a pass.
+See [Allure reports and publication](../automation/reports.md) for commands
+and publication destinations.
 
 ## Execution status
 
 Assertions produce failed tests. Setup and execution errors produce broken
-tests. Skips require a reason. A mandatory qualification item that fails, skips
-or has no result prevents qualification from passing.
+tests. Skips require a reason.
 
 The wrapper requires a fresh native results directory and records UTC execution
 boundaries, exit status and result UUIDs in `fone-run.json`. The finalizer validates
@@ -23,43 +23,42 @@ Use steps for distinct operations inside a test. Keep independent device checks
 and kernel binaries as separate cases. Measurements, controller phases,
 attachments and the overall verdict do not create additional passing cases.
 
+## Selection and execution records
+
+Use records from the same source revision and run.
+
+| Source | Information |
+| --- | --- |
+| [Profile descriptor](../../tests/profiles/qualification.py) and test markers | Selected checks, parametrization, checkpoints, and prerequisites |
+| [Pytest collection](../automation/runs.md#inspect-selected-tests) | Resolved items for the requested selection, before execution |
+| `fone-run.json` and native Allure results | Execution boundaries, item results, parameters, and evidence |
+| `native-checks.json` for qualification | Expected phase counts, recorded checks, dependencies, and blocking reasons |
+| `summary.json` and `nightly.xml` for qualification | Phase completion; the JSON also records workload parameters and budgets |
+
+Compare selection with actual execution when assessing a run.
+A collected item has no execution result until it runs.
+
 ## Qualification completion
 
-[qualification.py](../tests/profiles/qualification.py) selects original domain
-tests and support checks in the required order:
+The completion gate evaluates this execution profile. The release owner makes
+release decisions under the [release cycle](../release/cycle.md), including
+accepted limitations during hardware stabilization. A release exception preserves
+the failed or incomplete profile result.
 
-| Items | Coverage |
-| --- | --- |
-| 177 | 59 device assertions before load, after load and after reboot |
-| 4 | pidfd, membarrier single/multi and rseq selftests |
-| 2 | Forward and reverse Ethernet transfers |
-| 8 | Wi-Fi security/band combinations, switching and AP reconfiguration |
-| 42 | Installation, identities, MCU runtime/embedded tests including standalone mode, preparation, workloads, health, reboot and USB return |
-
-[qualification_state.py](../src/fone_testing/execution/qualification_state.py)
-declares expected counts for fourteen ordered phases. The pytest adapter records
-each execution in `native-checks.json` and collects bounded evidence in teardown.
-`summary.json` and `nightly.xml` retain phase completion records.
-Completion is checked when each phase closes and at the final gate. Filtering,
-missing items, mandatory skips, failed prerequisites and interruption fail the
-gate.
+The [profile descriptor](../../tests/profiles/qualification.py) selects domain
+and preparation checks. [Completion policy](../../src/fone_testing/execution/qualification_state.py)
+defines expected phase completion.
+The adapter records execution in `native-checks.json`; the controller
+retains phase outcomes in `summary.json` and `nightly.xml`.
+All mandatory items must complete successfully.
+Filtering, missing items, mandatory skips, failed prerequisites,
+and interruption fail the completion gate.
 
 Profile selections declare `requires` and `provides`; the adapter attaches
 `nightly_requires(*names)` and `nightly_provides(*names)` to the selected items.
 A provider becomes available after both its call and teardown pass. Missing, failed or
 skipped providers block dependent checks with a recorded reason. Independent
 checks remain runnable after a local failure.
-
-| Prerequisite | Dependent checks |
-| --- | --- |
-| Verified installation, MCU write/readback and runtime identity | Candidate qualification |
-| Verified standalone transition | MCU checks with Linux stopped |
-| Linux restart after standalone checks | Linux-dependent checks and the MCU checks with Linux running |
-| Initial Linux identity | Device checks, Wi-Fi and workload preparation |
-| Verified tool bundle and workload baseline | CPU, RAM, UFS, Ethernet, selftests and kernel health |
-| Initial MCU uptime | Final MCU uptime comparison |
-| Verified planned reboot | After-reboot Linux/MCU checks and DUT USB return |
-| Wi-Fi controller setup | Wi-Fi scenarios |
 
 SSH exit 255 marks Linux access unavailable; MCU CLI and probe USB checks remain
 independent. A boot/thermal monitoring failure stops further workloads while
@@ -76,13 +75,14 @@ starts.
 
 GitHub reruns use the creation time of the requested `GITHUB_RUN_ATTEMPT`
 from the workflow-attempt API. Each attempt has a fresh budget; queueing and
-preparation within that attempt still consume the 80-minute global window.
-The attempt number and origin are retained in `run-origin.json`.
+preparation within that attempt consume its overall window.
+[Workflow timing policy](../../src/fone_testing/execution/workflow_start.py)
+calculates the budget. `run-origin.json` retains the attempt, origin, and cutoff.
 
-The three `fone_support` preparation items remain mandatory but are excluded from
+Selected `fone_support` preparation items remain mandatory but are excluded from
 product TestOps coverage. The exporter selects `test_scope=product` results and
 their referenced evidence. Full HTML retains every scope. See
-[TAXONOMY.md](TAXONOMY.md#preparation-framework-tests-and-run-context).
+[pytest metadata](pytest-metadata.md#preparation-framework-tests-and-run-context).
 
 ## Identity and history
 
@@ -123,15 +123,15 @@ recorded separately. Local rendering accepts `--history`.
 
 ## Measurements
 
-The [workload agent](../src/fone_testing/agents/linux/workloads.py) saves stage
-JSON/logs, fio/iperf JSON and five-second temperature/frequency CSV. Integrity
+The [workload agent](../../src/fone_testing/agents/linux/workloads.py) saves stage
+JSON/logs, fio/iperf JSON and sampled temperature/frequency CSV. Integrity
 mismatches, incomplete required work, unexpected reboot and critical kernel
 signatures fail checks. The selftest parser rejects TAP failures and all-skipped
 output; full general KTAP nesting/plan validation is outside its implementation.
-The [probe reader](../src/fone_testing/reporting/evidence/probe.py) checks
+The [probe reader](../../src/fone_testing/reporting/evidence/probe.py) checks
 lease-matched console sessions and sanitized critical fault events, including
 installation faults. Workload budgets are defined in
-[SUITES.md](SUITES.md#workload-profile).
+[execution profiles](../automation/runs.md#workload-profile).
 
 CPU rate, peak temperature, duration, throughput, retransmits, drops and diagnostic
 I²C/battery findings are observations without performance thresholds. Functional
