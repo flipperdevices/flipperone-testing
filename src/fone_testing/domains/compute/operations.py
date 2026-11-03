@@ -18,6 +18,10 @@ class Compute(Component):
         self.attach('Selected kernel selftest', {'binary': binary})
         return self.context.dut.workloads._stage('selftests', '--selftest-dir', self.context.remote + '/tools/selftests', '--test', binary, timeout=160)
 
+    @step("Read MCU thread stacks")
+    def threads(self, checkpoint="before"):
+        return self.context.dut.mcu._check("top 0", parsers.threads, checkpoint=checkpoint, timeout=30)
+
     @step("Read MCU heap accounting")
     def heap(self, checkpoint="before"):
         return self.context.dut.mcu._check("free", parsers.heap, checkpoint=checkpoint)

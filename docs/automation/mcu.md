@@ -46,6 +46,11 @@ for the current selection and actual outcomes.
 
 Qualification enters `mcu-standalone` with Linux and the CPU app stopped.
 The desktop must report `no app is running`.
+The [standalone power-bus check](../../tests/product/power/test_mcu_standalone.py)
+scans the MCU `main` I2C bus for the GPIO expander, USB-PD controller,
+USB-C mux, fuel gauge, and charger. It runs only with Linux stopped,
+when the MCU alone drives the shared bus.
+
 A required transition returns to `linux` and refreshes SSH connection data,
 including after a standalone check fails.
 A failed Linux return blocks dependent checks.
@@ -56,10 +61,25 @@ Missing output, timeout, incomplete embedded tests, or `FAILED` fail
 the corresponding check.
 `charger.enabled` must be `0` or `1`.
 
+Runtime diagnostics check thread stack headroom (`top 0`), battery and
+charger readings (`power info`), and registration of the CPU control apps
+(`desktop list_apps`). The runtime tests and
+[board expectations](../../tests/product/board_expectations.py) define the limits.
+
+The [haptic check](../../tests/product/controls/test_mcu_haptic.py) runs only in
+qualification because the lab baseline firmware predates `hmi_test`.
+`RET: 0` means the service accepted the request into its queue.
+The check does not verify completion of the asynchronous I2C operation
+or physical vibration.
+
 The firmware's aggregate `unit_tests` command reports executed case names
 and a final status. Retain both in the run evidence.
 NVM tests write and remove `ut_*` keys;
 fo-lab restores the baseline NVM snapshot after the job.
+
+The runtime checks collect `dmesg` once per MCU checkpoint as diagnostic evidence.
+Log messages and collection failures are attached without a separate log-health
+result.
 
 Allure retains firmware provenance, bounded command responses, parsed results,
 and sanitized logs and probe transcripts.

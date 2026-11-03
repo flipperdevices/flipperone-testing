@@ -37,6 +37,81 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
 
 
+def empty_passed_container(record):
+    """Omit only fixture bookkeeping with an explicit successful outcome.
+
+    Unknown fields/statuses stay visible, including interrupted finalizers from
+    older adapters. Never remove test results or fixtures carrying evidence.
+    """
+    if set(record) - {'uuid', 'children', 'befores', 'afters', 'start', 'stop'}:
+        return False
+    fixtures = []
+    for phase in ('befores', 'afters'):
+        values = record.get(phase, [])
+        if not isinstance(values, list):
+            return False
+        fixtures.extend(values)
+    return bool(fixtures) and all(
+        isinstance(fixture, dict) and fixture.get('status') == 'passed'
+        and not (set(fixture) - {'name', 'status', 'start', 'stop', 'steps', 'attachments'})
+        and fixture.get('steps', []) == [] and fixture.get('attachments', []) == []
+        for fixture in fixtures)
+
+
+def coalesce_bookkeeping_containers(directory, result_ids):
+    """Keep unfinished finalizers, grouping only evidence-free fixture scopes.
+
+    Some adapters emit one status-less finalizer per fixture. These cannot be
+    omitted as successful. Containers with identical children can instead share
+    a file without changing any fixture, result or attachment.
+    """
+    groups = {}
+    for path in sorted(directory.glob('*-container.json')):
+        record = read_json(path)
+        children = record.get('children', [])
+        if (set(record) - {'uuid', 'children', 'befores', 'afters', 'start', 'stop'}
+                or not isinstance(record.get('uuid'), str)
+                or not isinstance(children, list)
+                or not all(isinstance(child, str) for child in children)
+                or len(set(children)) != len(children) or not set(children) <= result_ids):
+            continue
+        fixtures = [record.get(phase, []) for phase in ('befores', 'afters')]
+        if not all(isinstance(values, list) for values in fixtures):
+            continue
+        if not all(isinstance(fixture, dict)
+                   and not set(fixture) - {'name', 'status', 'start', 'stop', 'steps', 'attachments'}
+                   and fixture.get('status') in (None, 'passed')
+                   and fixture.get('steps', []) == [] and fixture.get('attachments', []) == []
+                   and isinstance(fixture.get('start'), (int, float))
+                   and not isinstance(fixture['start'], bool) and math.isfinite(fixture['start'])
+                   for values in fixtures for fixture in values):
+            continue
+        if not all(isinstance(record.get(key), (int, float))
+                   and not isinstance(record[key], bool) and math.isfinite(record[key])
+                   for key in ('start', 'stop')):
+            continue
+        groups.setdefault(tuple(sorted(children)), []).append((path, record))
+    merged = []
+    for children, members in groups.items():
+        if len(members) < 2:
+            continue
+        path, first = members[0]
+        combined = {'uuid': first['uuid'], 'children': list(children),
+                    'start': min(record['start'] for _, record in members),
+                    'stop': max(record['stop'] for _, record in members)}
+        for phase in ('befores', 'afters'):
+            combined[phase] = sorted(
+                [fixture for _, record in members for fixture in record.get(phase, [])],
+                key=lambda fixture: fixture['start'])
+        write_json(path, combined)
+        for redundant, _ in members[1:]:
+            redundant.unlink()
+        merged.append({'output_uuid': first['uuid'],
+                       'sources': [{key: record[key] for key in ('uuid', 'start', 'stop')}
+                                   for _, record in members]})
+    return {'files_removed': sum(len(group['sources']) - 1 for group in merged), 'groups': merged}
+
+
 def https_url(value):
     if not value:
         return None
@@ -171,6 +246,7 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
     native.mkdir()
     sanitizer = Sanitizer.from_environment()
     metadata, records, metrics, profiles, copied, total = [], [], [], set(), 0, 0
+    omitted_containers = {'files': 0, 'bytes': 0}
     reasons = []
     now = int(time.time() * 1000)
     try:
@@ -205,6 +281,10 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                 reasons.append('A pytest session has missing or inconsistent native result inventory.')
             for path in sorted(staging.iterdir()):
                 if path.name.startswith('fone-'):
+                    continue
+                if path.name.endswith('-container.json') and empty_passed_container(read_json(path)):
+                    omitted_containers['files'] += 1
+                    omitted_containers['bytes'] += path.stat().st_size
                     continue
                 if path.name.endswith('-result.json'):
                     records.append(read_json(path))
@@ -260,6 +340,8 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
             if not isinstance(metric, dict) or not any(str(metric.get('key', '')).startswith(profile + '.') for profile in profiles):
                 raise ValueError('A metric does not belong to a recorded workload profile')
         write_json(native / 'native-metrics-perf.json', metrics)
+        coalesced = coalesce_bookkeeping_containers(
+            native, {record['uuid'] for record in records if isinstance(record.get('uuid'), str)})
         audit = {'schema': 1, 'source': 'native-pytest', 'suite': suite,
                  'profile_id': next(iter(profiles)) if len(profiles) == 1 else 'multiple',
                  'profile_ids': sorted(profiles), 'report_name': f'Flipper One · {suite} · run {run_id}',
@@ -268,6 +350,8 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                          'timing_source': timing_source},
                  'source_status': source_status, 'source_jobs': source_jobs,
                  'expected_results': len(records),
+                 'omitted_empty_passed_fixture_containers': omitted_containers,
+                 'coalesced_bookkeeping_containers': coalesced,
                  'sessions': metadata, 'counts': dict(Counter(r.get('status', 'unknown') for r in records)),
                  'infrastructure_findings': reasons, 'metrics': metrics,
                  'test_results_source': 'Native allure-pytest results; no JUnit reconstruction or phase duplication.'}

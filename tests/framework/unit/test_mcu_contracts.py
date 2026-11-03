@@ -11,6 +11,7 @@ from fone_testing.domains.power import parsers as mcu_power
 from fone_testing.domains.compute import parsers as mcu_compute
 from fone_testing.domains.boot import parsers as mcu_boot
 from tests.product.boot.assertions import continuous_uptime
+from tests.framework.fakes.mcu import REPLIES
 from fone_testing.domains.firmware import parsers as mcu_firmware
 from fone_testing.runtime.errors import Failure
 from fone_testing.execution.qualification import Suite
@@ -52,6 +53,33 @@ def test_finite_runtime_outputs_are_parsed_without_invented_passes():
     (mcu_firmware.unit_tests, UNITS.replace('Consumed: 123 ms', 'Timeout')),
 ])
 def test_bad_or_partial_mcu_output_cannot_pass(parser, text):
+    with pytest.raises(ValueError):
+        parser(text)
+
+
+def test_mcu_diagnostics_follow_the_firmware_formats():
+    threads = mcu_compute.threads('\x1b[2J' + REPLIES['top 0'] + '\x1b[0J')['threads']
+    assert [(row['thread'], row['state'], row['stack_min_free']) for row in threads] == [
+        ('cli_uart Cli Uart Shell', 'Running', 2048), ('IDLE', 'Ready', 256)]
+    log = mcu_firmware.log('dmesg\r\n120 \x1b[31m[E][Pd] \x1b[0mtimeout\r\n' + REPLIES['dmesg'])
+    assert log['levels']['E'] == 1 and log['errors'] == ['[Pd] timeout'] and log['warnings']
+    assert mcu_firmware.i2c_devices(REPLIES['i2c search main'], 'main') == ['0x20', '0x22', '0x45', '0x47', '0x55', '0x6b']
+    assert set(mcu_firmware.apps(REPLIES['desktop list_apps'])) == {'cpu_app_start', 'cpu_app_maskrom'}
+    assert mcu_firmware.verdict(REPLIES['hmi_test haptic 47 300']) == {'status': 0}
+    assert mcu_firmware.verdict('Haptic playback failed\r\nRET: 1\r\n') == {'status': 1}
+
+
+@pytest.mark.parametrize('parser,text', [
+    (mcu_compute.threads, REPLIES['top 0'].replace('Threads: 2', 'Threads: 3')),
+    (mcu_compute.threads, REPLIES['top 0'].replace('2048', '8192')),
+    (mcu_compute.threads, 'top 0\r\n'),
+    (mcu_firmware.log, 'dmesg\r\n'),
+    (lambda text: mcu_firmware.i2c_devices(text, 'main'), REPLIES['i2c search main'].rsplit('70 |', 1)[0]),
+    (lambda text: mcu_firmware.i2c_devices(text, 'control'), REPLIES['i2c search main']),
+    (mcu_firmware.apps, REPLIES['desktop list_apps'].replace('Available apps:', '')),
+    (mcu_firmware.verdict, 'Haptic effect played.\r\n'),
+])
+def test_partial_mcu_diagnostics_cannot_pass(parser, text):
     with pytest.raises(ValueError):
         parser(text)
 

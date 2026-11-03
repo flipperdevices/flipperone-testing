@@ -9,11 +9,18 @@ DEVICES = (
     'tests/product/networking/bluetooth/test_initialization.py::TestBluetoothInitialization',
     'tests/product/display/test_initialization.py::TestDisplayInitialization',
     'tests/product/compute/test_initialization.py::TestComputeInitialization',
+    'tests/product/compute/test_initialization.py::TestProcessorInitialization',
     'tests/product/controls/test_initialization.py::TestControlsInitialization',
     'tests/product/boot/test_initialization.py::TestClockInitialization',
     'tests/product/storage/test_initialization.py::TestStorageInitialization',
+    'tests/product/power/test_initialization.py::TestPowerInitialization',
+    'tests/product/system/test_initialization.py::TestUsbInitialization',
 )
 MCU = 'tests/product/system/test_mcu_runtime.py::TestMcuRuntime::'
+# hmi_test is newer than the lab's baseline MCU firmware, so only candidate runs select it.
+MCU_DIAGNOSTICS = tuple(MCU + name for name in (
+    'test_thread_stack_headroom', 'test_power_readings_within_limits', 'test_cpu_control_apps_registered',
+)) + ('tests/product/controls/test_mcu_haptic.py::TestMcuHaptic',)
 INSTALL = 'tests/product/firmware/test_installation.py::'
 COMPUTE = 'tests/product/compute/'
 BOOT = 'tests/product/boot/test_recovery.py::'
@@ -37,6 +44,10 @@ QUALIFICATION = (
               requires=('mcu-standalone-ready',)),
     Selection('mcu-standalone', (MCU + 'test_uptime_continuity',), 'mcu-standalone',
               requires=('mcu-standalone-ready',)),
+    Selection('mcu-standalone', MCU_DIAGNOSTICS, 'mcu-standalone', requires=('mcu-standalone-ready',)),
+    # Linux is stopped, so the MCU alone drives the shared power bus.
+    Selection('mcu-standalone', ('tests/product/power/test_mcu_standalone.py::TestMcuPowerBus',), 'mcu-standalone',
+              requires=('mcu-standalone-ready',)),
     # Restart Linux even when standalone preparation or an MCU check failed.
     Selection('mcu-standalone', (RUNTIME + 'test_linux_returns_after_mcu_standalone',),
               requires=('candidate-installed',), provides=('linux-online',)),
@@ -48,6 +59,7 @@ QUALIFICATION = (
               requires=('candidate-ready',), provides=('mcu-uptime',)),
     Selection('mcu-runtime', (MCU + 'test_embedded_unit_tests',), 'mcu-before',
               requires=('candidate-ready',)),
+    Selection('mcu-runtime', MCU_DIAGNOSTICS, 'mcu-before', requires=('candidate-ready',)),
     Selection('smoke-and-tools', ('tests/product/firmware/test_identity.py::test_prepared_linux_identity',), 'before',
               requires=('candidate-ready', 'linux-online'), provides=('linux-baseline',)),
     Selection('smoke-and-tools', DEVICES, 'before', requires=('linux-baseline', 'linux-online')),
@@ -84,4 +96,6 @@ QUALIFICATION = (
               requires=('candidate-ready', 'linux-rebooted')),
     Selection('mcu-after-reboot', (MCU + 'test_uptime_continuity',), 'mcu-after-reboot',
               requires=('candidate-ready', 'linux-rebooted', 'mcu-uptime')),
+    Selection('mcu-after-reboot', MCU_DIAGNOSTICS, 'mcu-after-reboot',
+              requires=('candidate-ready', 'linux-rebooted')),
 )

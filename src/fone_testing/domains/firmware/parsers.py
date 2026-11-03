@@ -24,3 +24,42 @@ def unit_tests(text):
     consumed = re.findall(r'Consumed: (\d+) ms', text)
     require(len(consumed) == 1, 'MCU unit_tests completion timing missing')
     return {'status': 'passed', 'executed_cases': cases, 'duration_ms': int(consumed[0])}
+
+
+LOG_LINE = re.compile(r'^\d+ \[([EWIDT])\]\[([^\]]*)\] (.*)$', re.M)
+I2C_ROW = re.compile(r'^([0-7])0 \| ((?:[@.]  ){15}[@.])$', re.M)
+APP = re.compile(r'^\t(.+) \(([a-z0-9_]+)\)$', re.M)
+
+
+def log(text):
+    # dmesg replays the furi log ring buffer: "<tick> [<level>][<tag>] <message>".
+    entries = LOG_LINE.findall(clean(text))
+    require(entries, 'MCU log contains no log lines')
+    levels = {level: sum(entry[0] == level for entry in entries) for level in 'EWIDT'}
+    lines = {level: [f'[{tag}] {message}' for found, tag, message in entries if found == level][-50:]
+             for level in 'EW'}
+    return {'levels': levels, 'errors': lines['E'], 'warnings': lines['W']}
+
+
+def i2c_devices(text, bus):
+    text = clean(text)
+    require(re.search(rf'^Scanning {re.escape(bus)} bus \(', text, re.M) is not None, 'MCU I2C scan header missing')
+    rows = I2C_ROW.findall(text)
+    require([int(row) for row, _ in rows] == list(range(8)), 'Incomplete MCU I2C scan')
+    return sorted(f'0x{int(row) * 16 + index:02x}' for row, cells in rows
+                  for index, cell in enumerate(cells.split('  ')) if cell == '@')
+
+
+def apps(text):
+    text = clean(text)
+    require(re.search(r'^Available apps:$', text, re.M) is not None, 'MCU application list header missing')
+    found = APP.findall(text)
+    require(found and len({appid for _, appid in found}) == len(found), 'Invalid MCU application list')
+    return {appid: name for name, appid in found}
+
+
+def verdict(text):
+    # Test commands end with the CLI status line from lib/cli/cli_status.h.
+    statuses = re.findall(r'^RET: (\d+)$', clean(text), re.M)
+    require(len(statuses) == 1, 'MCU command verdict missing')
+    return {'status': int(statuses[0])}

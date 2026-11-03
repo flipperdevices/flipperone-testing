@@ -32,7 +32,7 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 58), ('qualification', 109)])
+@pytest.mark.parametrize('profile,count', [('product', 99), ('qualification', 233)])
 def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
     destination = tmp_path / 'collection.json'
     proc = subprocess.run([sys.executable, '-c', COLLECT, str(destination), profile], cwd=ROOT,
@@ -43,8 +43,8 @@ def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
     assert all(row['title'] for row in rows)
     if profile == 'product':
         assert not any(row['support'] for row in rows)
-        assert sum(row['baseline'] for row in rows) == 28
-        assert sum(row['linux_smoke'] for row in rows) == 22
+        assert sum(row['baseline'] for row in rows) == 65
+        assert sum(row['linux_smoke'] for row in rows) == 60
         paths = {row['nodeid'].split('/')[2] for row in rows if row['baseline']}
         assert paths == {'audio', 'boot', 'compute', 'controls', 'display', 'firmware',
                          'networking', 'power', 'storage', 'system'}

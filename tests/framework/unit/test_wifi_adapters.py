@@ -190,7 +190,7 @@ class WifiControllerTests(unittest.TestCase):
         self.assertEqual(result['status'], 'visible')
         self.assertEqual(called.call_count, 3)
         self.assertEqual(called.call_args_list[:2], [mock.call(
-            'device', 'wifi', 'rescan', 'ifname', 'wlan0', 'ssid', ap['ssid'])] * 2)
+            'device', 'wifi', 'rescan', 'ifname', 'wlan0', 'ssid', ap['ssid'], timeout=15)] * 2)
 
     def test_directed_scan_waits_for_exact_ssid_bssid_and_band(self):
         ap = {'ssid': 'new:SSID\\\nТест', 'bssid': '02:00:00:00:00:01', 'band': '5ghz'}
@@ -221,9 +221,36 @@ class WifiControllerTests(unittest.TestCase):
                 dut_client.directed_scan('wlan0', ap)
         self.assertLessEqual(clock[0], 20)
         self.assertEqual(failure.exception.diagnostics['scan']['status'], 'not-visible')
+        self.assertEqual(failure.exception.diagnostics['scan']['requests'], 2)
         evidence = str(failure.exception) + json.dumps(failure.exception.diagnostics)
         self.assertNotIn('never report this password', evidence)
         self.assertNotIn('private-neighbor', evidence)
+
+    def test_late_hidden_ap_requires_a_fresh_scan_within_original_deadline(self):
+        ap = {'ssid': 'renamed hidden SSID', 'bssid': '02:00:00:00:00:01', 'band': '2ghz'}
+        clock = [0.0]
+        requests = []
+
+        def nm(*args, **kwargs):
+            if args[:3] == ('device', 'wifi', 'rescan'):
+                requests.append(clock[0])
+                return ''
+            # The AP started after scan 1: polling its cache cannot discover it.
+            if len(requests) < 2:
+                return '6f6c64:' + ap['bssid'] + ':13'
+            return ap['ssid'].encode().hex() + ':' + ap['bssid'] + ':13'
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        with mock.patch.object(dut_client, 'nm', side_effect=nm), \
+                mock.patch.object(dut_client.time, 'monotonic', side_effect=lambda: clock[0]), \
+                mock.patch.object(dut_client.time, 'sleep', side_effect=sleep):
+            result = dut_client.directed_scan('wlan0', ap)
+        self.assertEqual(result['status'], 'visible')
+        self.assertEqual(requests, [0, 10])
+        self.assertEqual(result['requests'], 2)
+        self.assertLess(clock[0], 20)
 
     def test_directed_scan_does_not_retry_unrelated_errors(self):
         ap = {'ssid': 'expected', 'bssid': '02:00:00:00:00:01', 'band': '2ghz'}

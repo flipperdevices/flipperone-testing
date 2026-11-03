@@ -46,6 +46,25 @@ python3 -m pytest tests/framework/integration
 Default execution selects `tests/framework` and uses fake devices.
 It requires no hardware. Product collection does not prepare a DUT.
 
+## Linux inventory
+
+Linux smoke, the local device baseline, and qualification share initialization
+checks. Qualification repeats the selected inventory checks before workloads,
+after workloads, and after the planned reboot.
+
+Board-specific checks use the
+[F0B1C2 engineering board contract](../../tests/product/board_expectations.py)
+for the lab device with 8 GiB RAM. Those checks fail if Linux reports a different
+board model. The inventory checks cover power ICs and rail monitors on I2C,
+on-board USB link speeds and Type-C ports, MCU functions, CPU topology and
+frequency limits, installed RAM, thermal readings, UFS readiness and health,
+and RTC readiness and agreement with the system clock.
+For the MCU power, regulator, and thermal functions, the checks verify
+registration without requiring Linux drivers.
+
+Inventory checks assess software-visible readiness. Computation and memory
+integrity are checked separately in the [workload profile](#workload-profile).
+
 ## Local device baseline
 
 `device_baseline` observes software-visible state on the current Linux image.

@@ -21,7 +21,11 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
     criticality='Core',
 )
 class TestClockInitialization:
-    @allure.title('Verify the RTC driver and readable date')
+    @allure.title('Verify the RTC is initialized and agrees with the system clock')
     def test_rtc_initialized(self, devices, reporting):
         rtc = require(devices['rtc'], 'HYM8563 RTC', driver='rtc-hym8563', reporting=reporting)
         assert rtc['devnode'] and rtc['date'], f'RTC device/date unavailable: {rtc}'
+
+        assert rtc['since_epoch'] is not None, f'RTC time unreadable: {rtc}'
+        drift = rtc['since_epoch'] - rtc['system_epoch']
+        assert abs(drift) <= 300, f'RTC differs from the system clock by {drift} s'

@@ -1,7 +1,8 @@
 """Linux initialization tests for firmware."""
 import allure
 import pytest
-from tests.product.linux_assertions import require_i2c
+from tests.product.linux_assertions import require, require_i2c
+from tests.product import board_expectations as board
 
 
 pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
@@ -20,7 +21,22 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
     release_lanes=('Smoke', 'RC', 'Regression', 'Nightly'),
     criticality='Core',
 )
+@pytest.mark.usefixtures('engineering_board')
 class TestFirmwareInitialization:
     @allure.title('Verify the Linux MCU driver is initialized')
     def test_mcu_initialized(self, devices, reporting):
         require_i2c(devices, 'flipper,one-mcu', 'flipper-one-mcu', reporting=reporting)
+
+    @pytest.mark.parametrize('name,expected_driver', board.MCU_FUNCTION_DRIVERS,
+                             ids=['haptic', 'input', 'leds', 'typec'])
+    @allure.title('MCU function initialization: {name}')
+    def test_mcu_function_initialized(self, devices, name, expected_driver, reporting):
+        function = require(devices['mcu_functions'], name, name=name, reporting=reporting)
+        assert function['driver'] == expected_driver, f'{name} is not bound to {expected_driver}: {function}'
+
+    @allure.title('Verify the MCU registers the remaining MFD cells')
+    def test_mcu_cells_registered(self, devices, reporting):
+        functions = devices['mcu_functions']
+        reporting.attach_json('MCU MFD cells', functions)
+        missing = set(board.MCU_REGISTERED_FUNCTIONS) - {function['name'] for function in functions}
+        assert not missing, f'MCU MFD cells not registered: {sorted(missing)}'

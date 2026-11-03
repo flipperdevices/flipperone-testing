@@ -5,7 +5,9 @@ from unittest.mock import patch
 
 import pytest
 
-from fone_testing.reporting.allure.finish import CONTEXT_BYTES, context_boundaries, finish
+from fone_testing.reporting.allure.finish import (
+    CONTEXT_BYTES, coalesce_bookkeeping_containers, context_boundaries, empty_passed_container, finish,
+)
 
 
 def native(root, *, status='passed', exit_code=0):
@@ -94,6 +96,137 @@ def test_nightly_packages_evidence_after_failure_without_extra_test_results(tmp_
     with zipfile.ZipFile(tmp_path / 'output/evidence/run-evidence.zip') as archive:
         assert archive.read('runner/mcu-after-reboot-power-info.log') == b'BAT.level: 165%'
         assert json.loads(archive.read('native/one-result.json'))['status'] == 'failed'
+
+
+@pytest.mark.parametrize('fixture', [
+    {'status': 'failed'}, {'status': 'broken'}, {'status': 'skipped'}, {},
+    {'status': 'passed', 'statusDetails': {'message': 'Setup warning'}},
+    {'status': 'passed', 'steps': [{'name': 'Check board', 'status': 'passed'}]},
+    {'status': 'passed', 'attachments': [{'source': 'evidence-attachment.txt'}]},
+    {'status': 'passed', 'description': 'Diagnostic context'},
+    {'status': 'passed', 'futureField': 'Keep new adapter evidence'},
+])
+def test_compaction_keeps_diagnostic_and_incomplete_fixtures(fixture):
+    assert not empty_passed_container({'befores': [{'name': 'setup', **fixture}]})
+    assert not empty_passed_container({'befores': [{'status': 'passed'}], 'afters': [fixture]})
+
+
+def test_compaction_preserves_unknown_container_metadata_and_empty_groups():
+    assert not empty_passed_container({'befores': [{'status': 'passed'}], 'description': 'Group context'})
+    assert not empty_passed_container({'uuid': 'group', 'children': ['one']})
+
+
+def test_full_nightly_evidence_fits_without_removing_results_or_diagnostics(tmp_path):
+    import zipfile
+    from fone_testing.reporting.evidence.archive import MAX_ENTRIES
+    from fone_testing.reporting.evidence.sanitize import Sanitizer
+
+    source = tmp_path / 'source'
+    directory = native(source, status='failed', exit_code=1)
+    fixture = {'name': 'dut', 'status': 'passed', 'start': 1000, 'stop': 2000}
+    for index in range(MAX_ENTRIES):
+        body = json.dumps({'uuid': str(index), 'children': ['one'], 'befores': [fixture]})
+        (directory / f'{index}-container.json').write_text(body)
+    retained = {'uuid': 'diagnostics', 'children': ['one'], 'befores': [
+        {**fixture, 'attachments': [{'name': 'Health', 'source': 'health-attachment.txt', 'type': 'text/plain'}]}],
+        'afters': [{'name': 'cleanup', 'status': 'broken', 'statusDetails': {'message': 'Cleanup failed'}}]}
+    (directory / 'diagnostics-container.json').write_text(json.dumps(retained))
+    (directory / 'health-attachment.txt').write_text('Keep hardware diagnostics')
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+        result = finish(source, tmp_path / 'output', suite='nightly-linux', source_status='failure')
+
+    assert result['audit']['counts'] == {'failed': 1}
+    omitted = result['audit']['omitted_empty_passed_fixture_containers']
+    assert omitted['files'] == MAX_ENTRIES and omitted['bytes'] > 0
+    exported = tmp_path / 'output/allure-results'
+    assert [path.name for path in exported.glob('*-container.json')] == ['diagnostics-container.json']
+    expected = Sanitizer().clean_result(json.loads(before['one-result.json']))
+    assert json.loads((exported / 'one-result.json').read_text()) == expected
+    assert json.loads((exported / 'diagnostics-container.json').read_text()) == retained
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+    with zipfile.ZipFile(tmp_path / 'output/evidence/run-evidence.zip') as archive:
+        assert archive.read('native/health-attachment.txt') == b'Keep hardware diagnostics'
+        assert json.loads(archive.read('native/one-result.json'))['status'] == 'failed'
+        assert json.loads(archive.read('native/diagnostics-container.json')) == retained
+
+
+def test_unfinished_finalizers_fit_without_losing_fixture_records_or_test_scope(tmp_path):
+    from collections import Counter
+    import zipfile
+    from fone_testing.reporting.evidence.archive import MAX_ENTRIES
+    from fone_testing.reporting.evidence.sanitize import Sanitizer
+
+    source = tmp_path / 'source'
+    directory = native(source, status='failed', exit_code=1)
+    second = json.loads((directory / 'one-result.json').read_text())
+    second.update(uuid='two', name='Other check', fullName='test_native.two',
+                  historyId='two', testCaseId='two', status='passed')
+    (directory / 'two-result.json').write_text(json.dumps(second))
+    info = json.loads((directory / 'fone-run.json').read_text())
+    info.update(result_count=2, result_ids=['one', 'two'])
+    (directory / 'fone-run.json').write_text(json.dumps(info))
+    for child, count in [('one', MAX_ENTRIES), ('two', 2)]:
+        for index in range(count):
+            uid = f'{child}-{index:04}'
+            (directory / f'{uid}-container.json').write_text(json.dumps({
+                'uuid': uid, 'children': [child], 'start': 1000, 'stop': 2000,
+                'befores': [{'name': uid, 'status': 'passed', 'start': 1000, 'stop': 1001}],
+                'afters': [{'name': uid + '::<lambda>', 'start': 2000}]}))
+    diagnostics = {'uuid': 'diagnostics', 'children': ['one'], 'start': 1000, 'stop': 2000,
+                   'befores': [{'name': 'setup', 'status': 'passed', 'start': 1000,
+                                'attachments': [{'name': 'Health', 'source': 'health-attachment.txt',
+                                                 'type': 'text/plain'}]}],
+                   'afters': [{'name': 'cleanup', 'status': 'broken', 'start': 2000,
+                               'statusDetails': {'message': 'Cleanup failed'}}]}
+    (directory / 'diagnostics-container.json').write_text(json.dumps(diagnostics))
+    (directory / 'health-attachment.txt').write_text('Diagnostic evidence')
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+
+    def fixture_records(root):
+        return Counter((tuple(sorted(record.get('children', []))), phase,
+                        json.dumps(fixture, sort_keys=True))
+                       for path in root.glob('*-container.json')
+                       for record in [json.loads(path.read_text())]
+                       for phase in ('befores', 'afters') for fixture in record.get(phase, []))
+
+    original_fixtures = fixture_records(directory)
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+        result = finish(source, tmp_path / 'output', suite='nightly-linux', source_status='failure')
+    exported = tmp_path / 'output/allure-results'
+    assert result['audit']['counts'] == {'failed': 1, 'passed': 1}
+    assert result['audit']['omitted_empty_passed_fixture_containers']['files'] == 0
+    merged = result['audit']['coalesced_bookkeeping_containers']
+    assert merged['files_removed'] == MAX_ENTRIES and len(merged['groups']) == 2
+    assert sum(len(group['sources']) for group in merged['groups']) == MAX_ENTRIES + 2
+    assert fixture_records(exported) == original_fixtures
+    assert json.loads((exported / 'diagnostics-container.json').read_text()) == diagnostics
+    for uid in ('one', 'two'):
+        assert json.loads((exported / f'{uid}-result.json').read_text()) == (
+            Sanitizer().clean_result(json.loads(before[f'{uid}-result.json'])))
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+    with zipfile.ZipFile(tmp_path / 'output/evidence/run-evidence.zip') as archive:
+        assert archive.read('native/health-attachment.txt') == b'Diagnostic evidence'
+
+
+def test_coalescing_keeps_unknown_metadata_and_unresolved_children_separate(tmp_path):
+    base = {'children': ['one'], 'start': 1000, 'stop': 2000,
+            'afters': [{'name': 'finalizer', 'start': 2000}]}
+    records = {
+        'first': base, 'second': base,
+        'future-container': {**base, 'futureField': 'diagnostic context'},
+        'future-fixture': {**base, 'afters': [{'name': 'finalizer', 'start': 2000, 'futureField': True}]},
+        'unknown-child': {**base, 'children': ['not-a-collected-test']},
+        'skipped': {**base, 'afters': [{'name': 'finalizer', 'status': 'skipped', 'start': 2000}]},
+    }
+    for uid, value in records.items():
+        (tmp_path / f'{uid}-container.json').write_text(json.dumps({'uuid': uid, **value}))
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    assert coalesce_bookkeeping_containers(tmp_path, {'one'})['files_removed'] == 1
+    for uid in ('future-container', 'future-fixture', 'unknown-child', 'skipped'):
+        path = tmp_path / f'{uid}-container.json'
+        assert path.read_bytes() == before[path.name]
 
 
 def test_empty_early_failure_still_has_explicit_broken_report(tmp_path):

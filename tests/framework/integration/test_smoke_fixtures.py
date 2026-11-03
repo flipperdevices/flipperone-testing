@@ -17,11 +17,12 @@ import fone_testing.domains.firmware.mcu as mcu
 import fone_testing.pytest_plugin.fixtures.runtime as fixtures
 from fone_testing.runtime.prepared import PreparedDut
 from tests.framework.fakes.device import inventory
+from tests.framework.fakes.mcu import REPLIES
 
 mode, output = sys.argv[1], Path(sys.argv[2])
 output.mkdir()
 os.environ['FO_LEASE'] = str(output / 'lease.json')
-component = 'linux' if mode in ('linux', 'missing-linux', 'prepare-fail') else 'mcu'
+component = 'linux' if mode in ('linux', 'missing-linux', 'wrong-board', 'prepare-fail') else 'mcu'
 state = 'mcu-standalone' if mode in ('mcu-standalone', 'bad-desktop') else component
 os.environ['FONE_REPORT_SUITE'] = component + '-smoke-' + state
 versions = {'linux': {'BUILD_ID': 'fake-linux', 'kernel': 'fake-kernel', 'profile': 'Desktop'},
@@ -52,13 +53,16 @@ class FakePrepared(PreparedDut):
             'desktop get_run_app': ('no app is running\n' if state == 'mcu-standalone' and mode != 'bad-desktop'
                                     else 'running app: cpu_app_start\n'),
             'uptime': 'Uptime: 0h0m10s\n',
-            'unit_tests': 'test_test_basic()\ncb_basic()\nnvm_basic()\nclay_basic()\nConsumed: 1 ms\nStatus: PASSED\n'}
+            'unit_tests': 'test_test_basic()\ncb_basic()\nnvm_basic()\nclay_basic()\nConsumed: 1 ms\nStatus: PASSED\n',
+            **REPLIES}
+        if mode == 'missing-mcu-log' and command == 'dmesg': replies[command] = 'log unavailable\n'
         return SimpleNamespace(returncode=0, stdout=replies[command].encode())
     def ssh(self, command, label, **kwargs):
         if label.endswith('-inventory'):
             with (output / 'inventories.txt').open('a') as trace: trace.write(label + '\n')
             value = {'devices': inventory(), 'diagnostics': {}}
             if mode == 'missing-linux': value['devices']['ufs'] = []
+            if mode == 'wrong-board': value['devices']['model'] = 'Flipper One rev. other'
         elif label.endswith('-udev'): return SimpleNamespace(stdout=b'')
         else: value = {**versions['linux'], 'arch': 'aarch64', 'boot_id': 'synthetic-boot'}
         return SimpleNamespace(stdout=json.dumps(value).encode())
@@ -70,9 +74,9 @@ raise SystemExit(pytest.main((['tests/product', '-m', 'linux_smoke'] if componen
 '''
 
 
-@pytest.mark.parametrize('mode,count,status', [('linux',22,'passed'), ('mcu',6,'passed'),
-    ('mcu-standalone',6,'passed'), ('bad-desktop',6,'failed'),
-    ('missing-linux',22,'failed'), ('prepare-fail',22,'broken')])
+@pytest.mark.parametrize('mode,count,status', [('linux',60,'passed'), ('mcu',8,'passed'),
+    ('mcu-standalone',8,'passed'), ('bad-desktop',8,'failed'), ('missing-mcu-log',8,'passed'),
+    ('missing-linux',60,'failed'), ('wrong-board',60,'failed'), ('prepare-fail',60,'broken')])
 def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode, count, status):
     output = tmp_path / mode
     proc = subprocess.run([sys.executable, '-c', SMOKE, mode, str(output)], cwd=ROOT,
@@ -86,7 +90,7 @@ def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode
         assert all(row['status'] == 'passed' for row in records)
     if mode in ('linux', 'missing-linux'):
         assert len((output / 'inventories.txt').read_text().splitlines()) == 1
-        assert sum('.Test' in row['fullName'] for row in records) == 21
+        assert sum('.Test' in row['fullName'] for row in records) == 59
     assert not any(row['status'] == 'skipped' for row in records)
     if status == 'passed':
         assert all(not row['name'].startswith('test_') for row in records)
@@ -99,3 +103,9 @@ def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode
     calls = [json.loads(line) for line in (output / 'calls.txt').read_text().splitlines()]
     assert sum(call[:2] == ['fo','state'] for call in calls) == 1
     if mode == 'prepare-fail': assert len(calls) == 1
+
+    if mode in ('mcu', 'mcu-standalone', 'bad-desktop', 'missing-mcu-log'):
+        assert sum(call[4] == 'power info' for call in calls if call[1] == 'uart') == 1
+        assert sum(call[4] == 'dmesg' for call in calls if call[1] == 'uart') == 1
+    if mode == 'missing-mcu-log':
+        assert any('MCU log unavailable' in path.read_text() for path in native.glob('*-container.json'))
