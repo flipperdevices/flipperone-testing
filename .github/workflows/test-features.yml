@@ -1,0 +1,131 @@
+name: test-features
+
+on:
+  workflow_dispatch:
+    inputs:
+      linux_update_build:
+        description: Newer rootfs build for the update case; empty makes that case report its missing prerequisite
+        type: string
+        default: ''
+      network_links_json:
+        description: Optional one-line reserved-peer topology JSON; never include passwords or private keys
+        type: string
+        default: ''
+      ALLURE_JOB_RUN_ID:
+        description: Allure TestOps service parameter
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        description: Allure TestOps service parameter
+        type: string
+        default: ''
+  workflow_call:
+    inputs:
+      linux_update_build:
+        type: string
+        default: ''
+      network_links_json:
+        type: string
+        default: ''
+      ALLURE_JOB_RUN_ID:
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        type: string
+        default: ''
+    secrets:
+      FO_WIFI_SSH_KEY_B64:
+        required: false
+      ALLURE_TOKEN:
+        required: true
+      QA_AWS_ACCESS_KEY_ID:
+        required: true
+      QA_AWS_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  features:
+    runs-on: [fone-lab]
+    timeout-minutes: 90
+    container:
+      image: fo-test:runtime
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_USB: probe,dut
+        FO_SUITE: linux
+        FO_STATE: linux
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
+        id: setup
+      - uses: ./.github/actions/setup-wifi
+        id: wifi
+        continue-on-error: true
+        with:
+          key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+      - name: Save only the explicitly supplied peer topology outside evidence
+        id: topology
+        continue-on-error: true
+        env:
+          NETWORK_LINKS_JSON: ${{ inputs.network_links_json }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          directory = Path(os.environ['RUNNER_TEMP']) / 'fone-functional'
+          directory.mkdir(mode=0o700, exist_ok=True)
+          path = directory / 'network-links.json'
+          raw = os.environ.get('NETWORK_LINKS_JSON', '') or '{}'
+          path.touch(mode=0o600)
+          path.chmod(0o600)
+          path.write_text(raw)
+          with Path(os.environ['GITHUB_ENV']).open('a') as stream:
+              stream.write('FONE_NETWORK_LINKS_CONFIG=' + str(path) + '\n')
+          # Missing entries are diagnosed by their own test fixtures. Invalid
+          # JSON fails preparation visibly while unrelated cases still execute.
+          if not isinstance(json.loads(raw), dict):
+              raise SystemExit('Peer topology must be a JSON object')
+          PYTHON
+      - name: Exercise every added product feature without previous-case gates
+        id: features
+        if: always() && steps.setup.outcome == 'success'
+        env:
+          FO_TEST_LINUX_UPDATE_BUILD: ${{ inputs.linux_update_build }}
+        run: |
+          python3 -m fone_testing.reporting.allure.run \
+            --suite functional-features --results test-results --no-html --full-profile -- \
+            tests/product/applications tests/product/profiles \
+            tests/product/networking/links \
+            tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity \
+            --network-links-config "$FONE_NETWORK_LINKS_CONFIG" \
+            --system-timeout-seconds 3600 --system-output test-results \
+            --junitxml=test-results/features.xml -v
+      - name: Remove temporary topology and restricted Wi-Fi key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json" "$RUNNER_TEMP/fone-wifi/id_ed25519"
+      - name: Save native results and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: functional-features-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        timeout-minutes: 12
+        uses: ./.github/actions/allure-report
+        with:
+          suite: functional-features
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          testops_token: ${{ secrets.ALLURE_TOKEN }}
+          testops_job_run_id: ${{ inputs.ALLURE_JOB_RUN_ID }}
+          testops_username: ${{ inputs.ALLURE_USERNAME }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

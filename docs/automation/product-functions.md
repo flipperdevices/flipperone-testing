@@ -6,6 +6,21 @@ its own observations and temporary state; it neither consumes the result of a
 previous case nor skips after another case fails. Missing software, equipment,
 artifact selection or execution budget fails that case's prerequisite.
 
+For a complete feature attempt in Actions, select `suite=features` in
+`test-linux.yml`. It calls the reusable `test-features.yml`, which also supports
+manual dispatch, and selects applications, profiles, network links and hidden
+Wi-Fi together. `linux_update_build` supplies the newer rootfs build;
+`network_links_json` supplies the optional reserved-peer topology. Peer keys and
+known-host files must already be available at the declared paths in the job;
+the workflow does not invent clients, credentials or device software. Empty
+inputs leave the affected cases to report their own missing prerequisites while
+unrelated cases continue. Native Allure/JUnit evidence is retained on failure.
+
+The workflow uses the Linux runtime already prepared by fo-lab and requests
+Linux restoration at lease teardown. It neither installs a Slint/legacy backend
+to make a case pass nor changes the selected OS profile. Runtime applicability
+and equipment requirements below therefore still apply.
+
 ## Runtime contracts
 
 The Slint implementation provides desktop IPC, grayscale frame streaming and
