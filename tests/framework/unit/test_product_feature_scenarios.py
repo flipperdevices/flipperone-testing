@@ -160,7 +160,7 @@ def test_isolated_panel_ownership_includes_other_process_groups_and_detached_hom
         (proc / 'environ').write_bytes(('HOME=' + home).encode() + b'\0')
     real_path = apps.Path
     monkeypatch.setattr(apps, 'Path', lambda *args: procroot if args == ('/proc',) else real_path(*args))
-    assert apps.owned_session_processes(50, os.getuid(), private) == [50, 51, 52]
+    assert sorted(apps.owned_session_processes(50, os.getuid(), private)) == [50, 51, 52]
 
 
 def test_timed_out_install_stops_panel_session_before_removing_partial_download(monkeypatch, tmp_path):
