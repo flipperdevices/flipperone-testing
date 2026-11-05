@@ -20,7 +20,7 @@ on:
       suite:
         description: Execution profile
         type: choice
-        options: [smoke, baseline, wifi, nightly, features, framework-check]
+        options: [smoke, baseline, wifi, nightly, features]
         default: smoke
       build_number:
         description: Nightly only; selects once before tool preparation, empty uses latest successful dev
@@ -160,14 +160,6 @@ jobs:
       ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
     secrets:
       FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
-      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
-      QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
-      QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
-
-  framework-check:
-    if: inputs.suite == 'framework-check'
-    uses: ./.github/workflows/framework-check.yml
-    secrets:
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
       QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

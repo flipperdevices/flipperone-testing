@@ -20,11 +20,14 @@ Use Linux with Python 3.11 or newer. Run commands from the repository root:
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install -r requirements-test.txt
+git config core.hooksPath .githooks
 python3 -m pytest
 python3 -m pytest --collect-only tests/product
 ~~~
 
 Default pytest execution validates the framework without hardware.
+The pre-commit hook in `.githooks` runs the framework unit tests before each
+commit; CI runs only hardware workflows.
 Product collection lists tests without preparing a device.
 See [environment setup](docs/automation/setup.md) for Windows baseline access
 and report dependencies.
@@ -35,10 +38,6 @@ or adapter. Follow the [architecture](docs/reference/architecture.md) and
 [metadata rules](docs/reference/pytest-metadata.md).
 Validate affected framework behavior and collect the changed product tests
 before review.
-
-`framework-validation.yml` runs framework checks and product collection on
-pushes and pull requests using a hosted runner, without a DUT or report-service
-credentials. Hardware qualification is a separate workflow.
 
 ## Standalone checks and utilities
 

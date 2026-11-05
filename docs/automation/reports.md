@@ -74,7 +74,6 @@ The action exports product records into
 `$RUNNER_TEMP/allure-report/testops-results`. The exporter selects
 `test_scope=product` results and copies their referenced fixture containers and
 attachments. The complete HTML report retains preparation and framework outcomes.
-`framework-check` sets `upload_testops=false`.
 
 Upload targets [TestOps project 397](https://flipper.testops.cloud/project/397/)
 and uses the SHA-256-verified `allurectl` Linux amd64 binary pinned in the
@@ -114,8 +113,7 @@ These jobs run the complete selected profile. TestOps case selection and rerun
 selection do not narrow execution. The wrapper's `--full-profile` removes
 `ALLURE_TESTPLAN_PATH` from the child pytest environment.
 The [result contract](../reference/result-contract.md#qualification-completion)
-defines profile completion. `framework-check` publishes HTML and artifacts
-without TestOps upload and is outside these product jobs.
+defines profile completion.
 
 The report action queries the GitHub run API for the caller's `workflow_id` and
 sets `ALLURE_JOB_UID` to `<owner>/<repo>/actions/workflows/<workflow_id>`. This
@@ -161,11 +159,6 @@ New reports suffix these attachment names with `-<run_id>-attempt-<attempt>`
 before the extension. Reruns can share a launch without overwriting previous
 measurements. Replay uses the attempt saved in `audit.json`, independent of the
 publishing workflow's attempt. Older saved reports retain their original names.
-
-To publish measurements from an existing sanitized artifact, dispatch
-[testops-metrics.yml](../../.github/workflows/testops-metrics.yml) with the source
-GitHub run ID and attempt. It uploads attachments and the HTML link to the
-original launch without rerunning hardware or uploading test results again.
 
 ## S3 publication
 

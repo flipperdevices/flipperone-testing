@@ -4,13 +4,14 @@ import hashlib
 import json
 import socket
 import threading
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from fone_testing.agents.linux import network_link as agent
-from fone_testing.domains.networking.links.client import load_topology, last_json
-from fone_testing.runtime.errors import Failure
+from fone_testing.domains.networking.links.client import NetworkLinks, load_topology, last_json
+from fone_testing.runtime.errors import ConnectionLost, Failure
 
 
 def topology(tmp_path):
@@ -73,6 +74,27 @@ def test_malformed_remote_output_is_not_success():
         last_json(b'warning: no output')
 
 
+def peer_links(tmp_path, run):
+    context = SimpleNamespace(commands=SimpleNamespace(run=run))
+    return NetworkLinks(context, topology(tmp_path))
+
+
+def test_peer_ssh_loss_is_not_reported_as_dut_transport_loss(tmp_path):
+    def run(argv, label, timeout, check):
+        raise ConnectionLost('DUT SSH connection failed (exit 255)')
+    with pytest.raises(Failure, match='peer SSH') as raised:
+        peer_links(tmp_path, run).peer('observe', {}, 'peer-observe')
+    assert not isinstance(raised.value, ConnectionLost)
+
+
+def test_peer_helper_failure_reports_its_structured_error(tmp_path):
+    output = json.dumps({'status': 'failed', 'error': 'RuntimeError: Data link has no carrier'}).encode()
+    run = mock.Mock(return_value=SimpleNamespace(returncode=1, stdout=output))
+    with pytest.raises(Failure, match='no carrier'):
+        peer_links(tmp_path, run).peer('observe', {}, 'peer-observe')
+    assert run.call_args.kwargs['check'] is False
+
+
 def test_finite_exchange_checks_both_direction_hashes_and_fresh_nonce(monkeypatch):
     """Exercise actual TCP framing, substituting only Linux-specific NIC binding."""
     listening = threading.Event()
@@ -124,12 +146,21 @@ def test_wrong_nonce_upload_is_rejected_by_actual_receiver(monkeypatch):
                 future.result(timeout=3)
 
 
-@pytest.mark.parametrize('dhcp_server,accepted', [('192.168.50.1', True), ('192.168.50.99', False)])
-def test_ap_client_requires_its_lease_from_the_actual_dut(dhcp_server, accepted):
+@pytest.mark.parametrize('options,accepted', [
+    ('dhcp_server_identifier = 192.168.50.1', True),
+    ('dhcp_server_identifier = 192.168.50.99', False),
+    # Real `nmcli -g DHCP4.OPTION` output: one line, sorted, " | "-separated.
+    ('broadcast_address = 192.168.50.255 | dhcp_lease_time = 3600 | '
+     'dhcp_server_identifier = 192.168.50.1 | ip_address = 192.168.50.2', True),
+    ('broadcast_address = 192.168.50.255 | dhcp_server_identifier = 192.168.50.99 | '
+     'ip_address = 192.168.50.2', False),
+    ('broadcast_address = 192.168.50.255 | ip_address = 192.168.50.2', False),
+])
+def test_ap_client_requires_its_lease_from_the_actual_dut(options, accepted):
     outputs = [json.dumps([{'addr_info': [{'local': '192.168.50.2'}]}]),
                json.dumps([{'dev': 'wlan0'}]), 'type managed',
                'Connected to 02:11:22:33:44:55 (on wlan0)\n\tfreq: 5180',
-               'connection-uuid', 'auto', 'dhcp_server_identifier = ' + dhcp_server]
+               'connection-uuid', 'auto', options]
     request = {'interface': 'wlan0', 'wifi_interface': 'wlan0', 'role': 'peer', 'kind': 'ap',
                'address': '192.168.50.2', 'remote_address': '192.168.50.1'}
     with mock.patch.object(agent, 'command', side_effect=outputs), mock.patch.object(agent, 'read_text', return_value='1'):

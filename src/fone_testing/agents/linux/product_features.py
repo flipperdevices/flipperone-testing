@@ -24,6 +24,21 @@ def command(*argv, timeout=15):
     return subprocess.check_output(argv, timeout=timeout, stderr=subprocess.STDOUT).decode().strip()
 
 
+def finish_cleanup(pending, cleanup):
+    """Run cleanup from ``finally`` without replacing the scenario's own failure.
+
+    With no scenario failure a cleanup error is the verdict. Otherwise it is kept
+    as diagnostics of the original exception, which continues to propagate.
+    """
+    try:
+        cleanup()
+    except Exception as error:
+        if pending is None:
+            raise
+        pending.fone_diagnostics = {**(getattr(pending, 'fone_diagnostics', None) or {}),
+                                    'cleanup_error': type(error).__name__ + ': ' + str(error)}
+
+
 class Panel:
     def __init__(self, port=8899):
         if not isinstance(port, int) or not 1 <= port <= 65535:
@@ -230,8 +245,9 @@ def app_lifecycle_in(panel, uid, home, env):
         raise RuntimeError('App catalogue exceeds bounded input size')
     offers = [item for item in tomllib.loads(catalogue.decode()).get('app', []) if item.get('path') == path]
     if (len(offers) != 1 or not isinstance(offers[0].get('sha256'), str) or len(offers[0]['sha256']) != 64
+            or type(offers[0].get('size')) is not int or offers[0]['size'] <= 0
             or offers[0].get('runtime') or offers[0].get('provides')):
-        raise RuntimeError('Catalogue does not publish one SHA-256-pinned Hello World bundle')
+        raise RuntimeError('Catalogue does not publish one SHA-256- and size-pinned Hello World bundle')
     offer = offers[0]
     bundle = home / 'Apps' / path
     data = Path(env.get('XDG_DATA_HOME', str(home / '.local/share'))) / 'flipctl/apps' / key
@@ -262,7 +278,23 @@ def app_lifecycle_in(panel, uid, home, env):
                 pass
         return result
 
+    def cleanup():
+        for pid in processes():
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        # Give the panel time to forget a terminated app before uninstalling.
+        for _ in range(15):
+            response = panel.request('/apps/remove', {'key': key})
+            if response.get('ok') or response.get('said') == 'no such app':
+                break
+            time.sleep(0.2)
+        if any(p.exists() for p in (bundle, data, cache)):
+            raise RuntimeError('App lifecycle cleanup did not remove all test-owned files')
+
     attempted = False
+    pending = None
     try:
         attempted = True
         install = panel.request('/apps/install', {'path': path})
@@ -318,22 +350,11 @@ def app_lifecycle_in(panel, uid, home, env):
     except Exception as error:
         error.fone_diagnostics = {'owned_hosted_pids': processes(),
                                   'input_ready_window': locals().get('ready_window')}
+        pending = error
         raise
     finally:
         if attempted:
-            for pid in processes():
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            # Give the panel time to forget a terminated app before uninstalling.
-            for _ in range(15):
-                response = panel.request('/apps/remove', {'key': key})
-                if response.get('ok') or response.get('said') == 'no such app':
-                    break
-                time.sleep(0.2)
-            if any(p.exists() for p in (bundle, data, cache)):
-                raise RuntimeError('App lifecycle cleanup did not remove all test-owned files')
+            finish_cleanup(pending, cleanup)
 
 
 def owned_session_processes(session_id, uid, home):
@@ -448,6 +469,16 @@ def app_lifecycle(panel):
         port = reservation.getsockname()[1]
     process = None
     stopped = False
+    pending = None
+
+    def cleanup():
+        nonlocal stopped
+        if process is not None:
+            stop_owned_session(process, uid, directory)
+        stopped = True
+        # No curl handler, compositor or app can rename a .part after this removal.
+        shutil.rmtree(directory)
+
     try:
         with (directory / 'panel.log').open('wb') as log:
             process = subprocess.Popen(['/usr/bin/flipctl', '--headless', '--remote', '127.0.0.1:' + str(port)],
@@ -472,13 +503,11 @@ def app_lifecycle(panel):
     except Exception as error:
         error.fone_diagnostics = {**getattr(error, 'fone_diagnostics', {}),
                                   'panel_lifecycle': panel_lifecycle_evidence(directory / 'panel.log')}
+        pending = error
         raise
     finally:
-        if process is not None:
-            stop_owned_session(process, uid, directory)
-        stopped = True
-        # No curl handler, compositor or app can rename a .part after this removal.
-        shutil.rmtree(directory)
+        # A failed stop skips removal, preserving the private root for recovery.
+        finish_cleanup(pending, cleanup)
     result['isolated_instance_stopped'] = stopped
     return result
 
@@ -496,6 +525,20 @@ def mediabox(panel):
     if not Path('/run/user/1000/wayland-0').is_socket():
         raise RuntimeError('MediaBox Kodi preset requires the shipped user Wayland session')
     started = False
+    pending = None
+    stop = stopped = None
+
+    def cleanup():
+        nonlocal stop, stopped
+        stop = panel.request('/api/tvmb/stop', {})
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            stopped = panel.request('/api/tvmb/status')
+            if stopped.get('running') is False and stopped.get('kodiRunning') is False:
+                return
+            time.sleep(0.5)
+        raise RuntimeError('MediaBox stop left a preset/Kodi process running')
+
     try:
         launch = panel.request('/api/tvmb/start', {'preset': 'Kodi TV'})
         started = launch.get('success') is True
@@ -515,17 +558,12 @@ def mediabox(panel):
             time.sleep(1)
         if len(samples) != 3:
             raise RuntimeError('Kodi did not stay alive after MediaBox reported a successful spawn')
+    except Exception as error:
+        pending = error
+        raise
     finally:
         # API may have spawned before an HTTP timeout: cleanup on every attempted start.
-        stop = panel.request('/api/tvmb/stop', {})
-        deadline = time.monotonic() + 12
-        while time.monotonic() < deadline:
-            stopped = panel.request('/api/tvmb/status')
-            if stopped.get('running') is False and stopped.get('kodiRunning') is False:
-                break
-            time.sleep(0.5)
-        else:
-            raise RuntimeError('MediaBox stop left a preset/Kodi process running')
+        finish_cleanup(pending, cleanup)
     return {'launch': launch, 'alive_samples': samples, 'stop': stop, 'stopped': stopped,
             'hdmi_connectors': connected}
 

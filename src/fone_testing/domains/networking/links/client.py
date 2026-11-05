@@ -10,7 +10,7 @@ import time
 import uuid
 
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
@@ -80,7 +80,16 @@ class NetworkLinks(Component):
                 '-o', 'UserKnownHostsFile=' + settings['known_hosts'], '-o', 'ConnectTimeout=5',
                 '-o', 'ServerAliveInterval=3', '-o', 'ServerAliveCountMax=2',
                 '-i', settings['identity'], settings['user'] + '@' + settings['host'], command]
-        return last_json(self.context.commands.run(argv, label, timeout=40).stdout)
+        try:
+            response = self.context.commands.run(argv, label, timeout=40, check=False)
+        except ConnectionLost as error:
+            # Exit 255 here is the reserved peer's SSH, not the DUT transport:
+            # it must not invalidate DUT readiness for the following cases.
+            raise Failure('Reserved network peer SSH connection failed (exit 255)') from error
+        result = last_json(response.stdout)
+        if response.returncode or result.get('status') == 'failed':
+            raise Failure('Network peer helper failed: ' + str(result.get('error', 'exit ' + str(response.returncode))))
+        return result
 
     @step('Verify fresh physical link identity and exchange finite payloads in both directions')
     def verify(self, kind):

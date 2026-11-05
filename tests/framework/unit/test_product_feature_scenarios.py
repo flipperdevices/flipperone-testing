@@ -193,7 +193,62 @@ def test_isolated_panel_ownership_includes_other_process_groups_and_detached_hom
     assert sorted(apps.owned_session_processes(50, os.getuid(), private)) == [50, 51, 52]
 
 
-def test_timed_out_install_stops_panel_session_before_removing_partial_download(monkeypatch, tmp_path):
+def test_cleanup_failure_is_the_verdict_only_without_a_scenario_failure():
+    def cleanup():
+        raise RuntimeError('cleanup left files')
+    with pytest.raises(RuntimeError, match='cleanup left files'):
+        apps.finish_cleanup(None, cleanup)
+    pending = RuntimeError('scenario failed')
+    pending.fone_diagnostics = {'owned_hosted_pids': [7]}
+    apps.finish_cleanup(pending, cleanup)
+    assert pending.fone_diagnostics == {'owned_hosted_pids': [7],
+                                        'cleanup_error': 'RuntimeError: cleanup left files'}
+
+
+def test_mediabox_launch_failure_survives_a_failed_stop(monkeypatch, tmp_path):
+    status = tmp_path / 'card0-HDMI-A-1' / 'status'
+    status.parent.mkdir()
+    status.write_text('connected\n')
+    real_path = apps.Path
+    def path(value, *rest):
+        if str(value) == '/sys/class/drm':
+            return real_path(tmp_path)
+        if str(value) == '/run/user/1000/wayland-0':
+            return SimpleNamespace(is_socket=lambda: True)
+        return real_path(value, *rest)
+    monkeypatch.setattr(apps, 'Path', path)
+    clock = iter(range(0, 1000))
+    monkeypatch.setattr(apps.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(apps.time, 'sleep', lambda seconds: None)
+    answers = {'/api/tvmb/start': {'success': False}, '/api/tvmb/stop': {'success': True}}
+    statuses = iter([{'running': False, 'kodiRunning': False}])
+    def request(path, body=None):
+        if path == '/api/tvmb/status':
+            return next(statuses, {'running': True, 'kodiRunning': True})
+        return answers[path]
+    with pytest.raises(RuntimeError, match='refused Kodi TV launch') as raised:
+        apps.mediabox(SimpleNamespace(request=request))
+    assert 'stop left a preset/Kodi process running' in raised.value.fone_diagnostics['cleanup_error']
+
+
+def test_hello_catalogue_without_pinned_size_is_rejected_before_install(monkeypatch, tmp_path):
+    catalogue = b'[[app]]\npath = "hello-aarch64.fap.AppImage"\nsha256 = "' + b'a' * 64 + b'"\n'
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+    monkeypatch.setattr(apps.urllib.request, 'urlopen', lambda url, timeout: Response(catalogue))
+    calls = []
+    def request(path, body=None):
+        calls.append(path)
+        return {'installed': []}
+    with pytest.raises(RuntimeError, match='size-pinned'):
+        apps.app_lifecycle_in(SimpleNamespace(request=request), os.getuid(), tmp_path, {})
+    assert calls == ['/apps.json']
+
+
+def isolated_panel(monkeypatch, tmp_path):
     directory = tmp_path / 'app-private'
     directory.mkdir()
     monkeypatch.setattr(apps.tempfile, 'mkdtemp', lambda **kwargs: str(directory))
@@ -222,6 +277,25 @@ def test_timed_out_install_stops_panel_session_before_removing_partial_download(
     monkeypatch.setattr(apps.subprocess, 'Popen', start)
     monkeypatch.setattr(apps, 'verify_isolated_privileges', lambda *args: None)
     monkeypatch.setattr(apps, 'Panel', lambda port: SimpleNamespace(request=lambda *args: {'installed': []}))
+    return directory, process
+
+
+def test_failed_panel_stop_keeps_the_scenario_error_and_private_root(monkeypatch, tmp_path):
+    directory, _ = isolated_panel(monkeypatch, tmp_path)
+    def timeout(*args):
+        raise subprocess.TimeoutExpired('install HTTP', 90)
+    monkeypatch.setattr(apps, 'app_lifecycle_in', timeout)
+    def stop(*args):
+        raise RuntimeError('Isolated panel/downloader/app processes did not terminate; preserving private root')
+    monkeypatch.setattr(apps, 'stop_owned_session', stop)
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        apps.app_lifecycle(None)
+    assert 'did not terminate' in raised.value.fone_diagnostics['cleanup_error']
+    assert directory.exists()
+
+
+def test_timed_out_install_stops_panel_session_before_removing_partial_download(monkeypatch, tmp_path):
+    directory, process = isolated_panel(monkeypatch, tmp_path)
     stopped = []
     def timeout(*args):
         (directory / 'hello-aarch64.fap.part').write_bytes(b'in-progress download')

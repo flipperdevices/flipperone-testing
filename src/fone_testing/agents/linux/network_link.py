@@ -110,8 +110,11 @@ def observe(request):
             uuid = command(['nmcli', '-g', 'GENERAL.CON-UUID', 'device', 'show', wifi])
             method = command(['nmcli', '-g', 'ipv4.method', 'connection', 'show', uuid])
             options = command(['nmcli', '-g', 'DHCP4.OPTION', 'device', 'show', wifi])
-            server = re.search(r'(?:^|\n)dhcp_server_identifier\s*=\s*(\S+)', options)
-            result['dhcp_auto'] = method == 'auto' and server is not None and server[1] == remote
+            # `nmcli -g` joins a multi-valued field into one line with " | ".
+            servers = [value.strip() for name, separator, value in
+                       (item.partition('=') for item in re.split(r'\s*[|\n]\s*', options))
+                       if separator and name.strip() == 'dhcp_server_identifier']
+            result['dhcp_auto'] = method == 'auto' and servers == [remote]
             if not result['dhcp_auto']:
                 raise RuntimeError('External peer has no active automatic IPv4 DHCP lease')
     else:
