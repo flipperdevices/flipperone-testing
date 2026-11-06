@@ -10,21 +10,22 @@ from fone_testing.execution.workflow_start import qualification_budget
 from fone_testing.execution import workflow_start
 
 
-def test_preparation_does_not_consume_the_45_minute_qualification_window():
-    assert qualification_budget(1000, 1000 + 30 * 60) == 45 * 60
+def test_preparation_does_not_consume_the_two_hour_qualification_window():
+    assert qualification_budget(1000, 1000 + 30 * 60) == 120 * 60
 
 
 def test_long_queue_reduces_window_to_global_cutoff():
-    assert qualification_budget(1000, 1000 + 45 * 60) == 35 * 60
+    assert qualification_budget(1000, 1000 + 35 * 60) == 115 * 60
+    assert qualification_budget(1000, 1000 + 40 * 60) == 110 * 60
 
 
-@pytest.mark.parametrize("now", [1000 - 61, 1000 + 51 * 60])
+@pytest.mark.parametrize("now", [1000 - 61, 1000 + 41 * 60])
 def test_rejects_invalid_clock_or_insufficient_budget_before_install(now):
     with pytest.raises(ValueError):
         qualification_budget(1000, now)
 
 
-@pytest.mark.parametrize('elapsed,accepted', [(5 * 60, True), (51 * 60, False)])
+@pytest.mark.parametrize('elapsed,accepted', [(5 * 60, True), (41 * 60, False)])
 def test_delayed_rerun_uses_its_own_attempt_but_still_counts_queue_time(
         tmp_path, monkeypatch, elapsed, accepted):
     monkeypatch.chdir(tmp_path)
@@ -43,16 +44,16 @@ def test_delayed_rerun_uses_its_own_attempt_but_still_counts_queue_time(
     monkeypatch.setattr(workflow_start.time, 'time', lambda: started + elapsed)
     if accepted:
         workflow_start.main()
-        assert (tmp_path / 'nightly-timeout').read_text() == '2700'
+        assert (tmp_path / 'nightly-timeout').read_text() == '7200'
     else:
-        with pytest.raises(SystemExit, match='Less than 30 minutes'):
+        with pytest.raises(SystemExit, match='Less than 110 minutes'):
             workflow_start.main()
         assert not (tmp_path / 'nightly-timeout').exists()
     assert opener.call_args.args[0].full_url.endswith('/actions/runs/100/attempts/2')
     origin = json.loads((tmp_path / 'test-results/run-origin.json').read_text())
     assert origin['attempt'] == 2
     assert origin['created_at'] == created
-    assert origin['qualification_cutoff'] == started + 80 * 60
+    assert origin['qualification_cutoff'] == started + 150 * 60
 
 
 def test_wrong_attempt_response_is_rejected(monkeypatch):

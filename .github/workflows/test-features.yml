@@ -1,0 +1,141 @@
+name: test-features
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Complete new feature set or a focused App Manager lifecycle rerun
+        type: choice
+        options: [all, app-manager-lifecycle]
+        default: all
+      linux_update_build:
+        description: Newer rootfs build for the update case; empty makes that case report its missing prerequisite
+        type: string
+        default: ''
+      linux_update_source_build:
+        description: Optional real older rootfs to seed before updating to linux_update_build
+        type: string
+        default: ''
+      network_links_json:
+        description: Optional one-line reserved-peer topology JSON; never include passwords or private keys
+        type: string
+        default: ''
+      ALLURE_JOB_RUN_ID:
+        description: Allure TestOps service parameter
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        description: Allure TestOps service parameter
+        type: string
+        default: ''
+  workflow_call:
+    inputs:
+      scope:
+        type: string
+        default: all
+      linux_update_build:
+        type: string
+        default: ''
+      linux_update_source_build:
+        type: string
+        default: ''
+      network_links_json:
+        type: string
+        default: ''
+      ALLURE_JOB_RUN_ID:
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        type: string
+        default: ''
+    secrets:
+      FO_WIFI_SSH_KEY_B64:
+        required: false
+      ALLURE_TOKEN:
+        required: true
+      QA_AWS_ACCESS_KEY_ID:
+        required: true
+      QA_AWS_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  features:
+    runs-on: [fone-lab]
+    timeout-minutes: 120
+    env:
+      FEATURE_REPORT_SUITE: ${{ inputs.scope == 'app-manager-lifecycle' && 'app-manager-lifecycle' || 'functional-features' }}
+    container:
+      image: fo-test:runtime
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_USB: probe,dut
+        FO_SUITE: linux
+        FO_STATE: linux
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
+        id: setup
+      - uses: ./.github/actions/setup-wifi
+        id: wifi
+        continue-on-error: true
+        with:
+          key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+      - uses: ./.github/actions/setup-functional
+        id: topology
+        continue-on-error: true
+        with:
+          network_links_json: ${{ inputs.network_links_json }}
+      - name: Exercise selected product scenarios without previous-case gates
+        id: features
+        if: always() && steps.setup.outcome == 'success'
+        env:
+          FO_TEST_LINUX_UPDATE_BUILD: ${{ inputs.linux_update_build }}
+          FO_TEST_LINUX_UPDATE_SOURCE_BUILD: ${{ inputs.linux_update_source_build }}
+          FEATURE_SCOPE: ${{ inputs.scope }}
+        run: |
+          case "$FEATURE_SCOPE" in
+            all)
+              set -- tests/product/applications tests/product/profiles \
+                tests/product/networking/links \
+                tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity
+              ;;
+            app-manager-lifecycle)
+              set -- tests/product/applications/test_flipctl.py::test_app_manager_install_run_close_uninstall
+              ;;
+            *) echo 'Unknown feature scope' >&2; exit 2 ;;
+          esac
+          python3 -m fone_testing.reporting.allure.run \
+            --suite "$FEATURE_REPORT_SUITE" --results test-results --no-html --full-profile -- \
+            "$@" \
+            --network-links-config "$FONE_NETWORK_LINKS_CONFIG" \
+            --system-timeout-seconds 4800 --system-output test-results \
+            --junitxml=test-results/features.xml -v
+      - name: Remove temporary topology and restricted Wi-Fi key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json" "$RUNNER_TEMP/fone-wifi/id_ed25519"
+      - name: Save native results and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.FEATURE_REPORT_SUITE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/
+          if-no-files-found: warn
+      - name: Finish Allure report
+        if: always()
+        timeout-minutes: 12
+        uses: ./.github/actions/allure-report
+        with:
+          suite: ${{ env.FEATURE_REPORT_SUITE }}
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          testops_token: ${{ secrets.ALLURE_TOKEN }}
+          testops_job_run_id: ${{ inputs.ALLURE_JOB_RUN_ID }}
+          testops_username: ${{ inputs.ALLURE_USERNAME }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

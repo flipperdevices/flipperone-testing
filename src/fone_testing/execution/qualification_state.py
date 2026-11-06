@@ -1,10 +1,12 @@
-"""Existing ordered qualification and prerequisite completion policy."""
+"""Ordered qualification reporting, independent of earlier testcase verdicts."""
 import os
 import time
 import pytest
 from fone_testing.runtime.errors import Failure, ConnectionLost, LoadMonitoringFailed
 from fone_testing.runtime.artifacts import write_json
 from fone_testing.execution.profiles import REQUIRED_PHASES
+from fone_testing.domains.boot import parsers as boot_parsers
+from fone_testing.domains.boot.contracts import require_identity
 
 
 EXPECTED_COUNTS = {
@@ -12,6 +14,7 @@ EXPECTED_COUNTS = {
     'smoke-and-tools': 61, 'cpu-stress': 1, 'memory-integrity': 1, 'ufs-file-integrity': 1,
     'ethernet-bidirectional': 2, 'wifi-connectivity': 8, 'kernel-selftests': 4,
     'post-stress-health': 61, 'planned-reboot': 62, 'mcu-after-reboot': 8,
+    'functional-features': 11,
 }
 
 PREREQUISITES = {
@@ -52,14 +55,60 @@ class NightlyState:
             self.halted = 'Overall qualification deadline reached'
         if self.halted:
             self.blocked_cases[item.nodeid] = {'run': self.halted}
-            pytest.skip('Not run: ' + self.halted)
-        missing = {name: self.prerequisites.get(name, {'status': 'not-run', 'reason': 'provider did not run'})
-                   for name in prerequisites(item, 'nightly_requires')
-                   if self.prerequisites.get(name, {}).get('status') != 'passed'}
-        if missing:
-            self.blocked_cases[item.nodeid] = missing
-            reasons = '; '.join(name + ': ' + value['reason'] for name, value in missing.items())
-            pytest.skip('Not run: prerequisite unavailable: ' + reasons)
+            pytest.fail('Qualification cannot execute this case: ' + self.halted)
+        # Markers describe the execution plan and remain in evidence, but a
+        # testcase verdict is never proof of the current resource state. In
+        # particular an identity assertion, cleanup failure or disconnected SSH
+        # must not suppress unrelated device checks. Operations verify their own
+        # inputs (including workload baseline, boot and thermal admission).
+        if phase not in ('tools-preflight', 'install-candidate'):
+            self.ensure_runtime(item)
+        if phase == 'functional-features':
+            # A successful earlier install is not evidence for this operation.
+            # Re-read both identities before each feature, including after a
+            # failed install or a previous helper's cleanup/transport failure.
+            label = 'functional-' + item.originalname
+            observed = self.suite.dut.linux.identity(label)
+            require_identity(self.suite.expected, observed.as_dict())
+            self.suite.dut.firmware.identity(checkpoint=label)
+
+    def ensure_runtime(self, item):
+        """Retry bounded state-only readiness when this case lacks its runtime.
+
+        This never reflashes a candidate, resets workload evidence, or reboots a
+        healthy runtime to manufacture continuity. A failed transition fails this
+        case's setup; the next case gets its own opportunity to acquire readiness.
+        """
+        checkpoint = item.get_closest_marker('fone_checkpoint')
+        standalone = checkpoint is not None and checkpoint.args[0] == 'mcu-standalone'
+        # The explicit transition checks perform and report their own operation.
+        name = getattr(item, 'originalname', '')
+        if name in ('test_mcu_standalone_is_ready', 'test_linux_returns_after_mcu_standalone'):
+            return
+        ctx = self.suite
+        platform = item.get_closest_marker('fone_platform')
+        if not standalone and (platform is not None and platform.args == ('mcu',)):
+            # MCU UART remains usable when Linux/SSH is unavailable. Its desktop
+            # assertion still checks the expected CPU-running product behavior.
+            ctx.desktop_parser = boot_parsers.desktop
+            return
+        if not standalone and 'linux-online' not in prerequisites(item, 'nightly_requires'):
+            # Host USB/probe observations and MCU baseline acquisition have no
+            # Linux transport dependency.
+            return
+        if standalone:
+            ready = (ctx.network is None
+                     and getattr(ctx, 'desktop_parser', None) is boot_parsers.standalone_desktop)
+            state = 'mcu-standalone'
+        else:
+            ready = ctx.network is not None
+            state = 'linux'
+        if not ready:
+            try:
+                ctx.dut.lab.switch_runtime(state)
+            except Exception as error:
+                self.blocked_cases[item.nodeid] = {'runtime': str(error)}
+                raise Failure('Current case could not acquire ' + state + ' runtime: ' + str(error)) from error
 
     def close_phase(self, error=None):
         if self.context is not None:
@@ -104,6 +153,10 @@ class NightlyState:
         if isinstance(error, (ConnectionLost, LoadMonitoringFailed)):
             name = 'linux-online' if isinstance(error, ConnectionLost) else 'workloads-safe'
             self.prerequisites[name] = {'status': 'failed', 'source': item.nodeid, 'reason': str(error)}
+            if isinstance(error, ConnectionLost):
+                # A later testcase resolves the lease again rather than trusting
+                # the address or failure verdict left by this transport attempt.
+                self.suite.network = None
         if report.when == 'teardown':
             for name in row['provides']:
                 self.prerequisites[name] = {'status': row['status'], 'source': item.nodeid,

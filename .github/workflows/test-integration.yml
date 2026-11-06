@@ -17,6 +17,14 @@ on:
         description: Successful bundle build number; empty selects the latest coherent nightly
         type: string
         default: ''
+      linux_update_source_build:
+        description: Older rootfs for nightly update; empty uses repository configuration
+        type: string
+        default: ''
+      network_links_json:
+        description: One-line reserved USB/AP peer topology without credentials
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -27,6 +35,8 @@ jobs:
     uses: ./.github/workflows/nightly-linux.yml
     with:
       build_number: ${{ inputs.build_number }}
+      linux_update_source_build: ${{ inputs.linux_update_source_build }}
+      network_links_json: ${{ inputs.network_links_json }}
       ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
       ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
     secrets:

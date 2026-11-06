@@ -20,11 +20,14 @@ Use Linux with Python 3.11 or newer. Run commands from the repository root:
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install -r requirements-test.txt
+git config core.hooksPath .githooks
 python3 -m pytest
 python3 -m pytest --collect-only tests/product
 ~~~
 
 Default pytest execution validates the framework without hardware.
+The pre-commit hook in `.githooks` runs the framework unit tests before each
+commit; CI runs only hardware workflows.
 Product collection lists tests without preparing a device.
 See [environment setup](docs/automation/setup.md) for Windows baseline access
 and report dependencies.
@@ -56,6 +59,15 @@ Choose an [execution profile](docs/automation/runs.md):
 - Managed smoke, Wi-Fi, MCU, and qualification use an existing
   [fo-lab](https://github.com/flipperdevices/flipperone-github-runner) lease.
   fo-lab owns device preparation and baseline restoration.
+
+Nightly qualification includes all 11 functional feature cases in the same lease
+as candidate installation, workloads and reboot checks. It selects 244 executions
+representing 105 unique product variants plus preparation checks. The five
+existing baseline-only variants remain a separate read-only selection. See
+[functional coverage](docs/reference/functional-coverage.md) and
+[qualification inputs](docs/automation/runs.md#candidate-qualification) for the
+older update source, reserved network peers and runtime requirements. Missing
+resources fail their cases; an earlier testcase verdict does not skip them.
 
 [Reports and TestOps](docs/automation/reports.md) covers HTML reports,
 publication, and starting a profile from TestOps.

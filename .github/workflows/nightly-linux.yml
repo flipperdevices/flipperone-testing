@@ -19,6 +19,14 @@ on:
         description: Optional successful update-bundle build number; empty selects latest dev
         type: string
         default: ''
+      linux_update_source_build:
+        description: Older rootfs for the update scenario; defaults to FONE_LINUX_UPDATE_SOURCE_BUILD repository variable
+        type: string
+        default: ''
+      network_links_json:
+        description: Reserved USB/AP peer topology; defaults to FONE_NETWORK_LINKS_JSON repository variable
+        type: string
+        default: ''
     secrets:
       FO_WIFI_SSH_KEY_B64:
         required: true
@@ -48,6 +56,14 @@ on:
         description: Optional successful update-bundle build number; empty selects latest dev
         type: string
         default: ''
+      linux_update_source_build:
+        description: Older rootfs for the update scenario; defaults to FONE_LINUX_UPDATE_SOURCE_BUILD repository variable
+        type: string
+        default: ''
+      network_links_json:
+        description: One-line reserved USB/AP peer topology without credentials; defaults to FONE_NETWORK_LINKS_JSON
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -61,8 +77,8 @@ jobs:
   linux-nightly:
     runs-on: [fone-lab]
     # Preparation, qualification and the final report share one real lease.
-    # Qualification has its own 45-minute window and a dispatch deadline.
-    timeout-minutes: 100
+    # Qualification includes independent functional cases and a dispatch deadline.
+    timeout-minutes: 180
     outputs:
       report_url: ${{ steps.allure.outputs.report_url }}
     container:
@@ -93,6 +109,11 @@ jobs:
         continue-on-error: true
         with:
           key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+      - uses: ./.github/actions/setup-functional
+        id: topology
+        continue-on-error: true
+        with:
+          network_links_json: ${{ inputs.network_links_json || vars.FONE_NETWORK_LINKS_JSON }}
       - name: Select the successful dev build once, without downloading firmware
         id: selection
         env:
@@ -125,10 +146,12 @@ jobs:
         env:
           FONE_NIGHTLY_WIFI_OUTCOME: ${{ steps.wifi.outcome }}
           FONE_NIGHTLY_TOOLS_OUTCOME: ${{ steps.tools.outcome }}
+          FO_TEST_LINUX_UPDATE_SOURCE_BUILD: ${{ inputs.linux_update_source_build || vars.FONE_LINUX_UPDATE_SOURCE_BUILD }}
         run: |
           python3 tools/run_nightly.py --no-html \
             --candidate-dir "$RUNNER_TEMP/nightly-candidate" \
             --tools-dir "$RUNNER_TEMP/nightly-tools" \
+            --network-links-config "$FONE_NETWORK_LINKS_CONFIG" \
             --started-at "$(cat "$RUNNER_TEMP/nightly-started")" \
             --timeout-seconds "$(cat "$RUNNER_TEMP/nightly-timeout")"
       - name: Preserve selection metadata on early failure
@@ -142,15 +165,16 @@ jobs:
               fi
             done
           done
-      - name: Remove the Wi-Fi controller private key
+      - name: Remove temporary peer topology and Wi-Fi controller private key
         if: always()
-        run: rm -f "$RUNNER_TEMP/fone-wifi/id_ed25519"
+        run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json" "$RUNNER_TEMP/fone-wifi/id_ed25519"
       - name: Record workflow status
         if: always()
         env:
           START_OUTCOME: ${{ steps.start.outcome }}
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
           WIFI_OUTCOME: ${{ steps.wifi.outcome }}
+          TOPOLOGY_OUTCOME: ${{ steps.topology.outcome }}
           SELECTION_OUTCOME: ${{ steps.selection.outcome }}
           TOOLS_OUTCOME: ${{ steps.tools.outcome }}
           ORIGIN_OUTCOME: ${{ steps.origin.outcome }}
@@ -173,7 +197,7 @@ jobs:
               'started_at': started.read_text() if started.is_file() else None,
               'finished_at': datetime.now(timezone.utc).isoformat(),
               'steps': {k: e[k.upper() + '_OUTCOME'] for k in
-                        ('start', 'setup', 'wifi', 'selection', 'tools', 'origin', 'download', 'qualify')},
+                        ('start', 'setup', 'wifi', 'topology', 'selection', 'tools', 'origin', 'download', 'qualify')},
           }, indent=2) + '\n')
           PYTHON
       - name: Save results and diagnostics

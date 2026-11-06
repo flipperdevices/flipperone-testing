@@ -5,7 +5,7 @@ import signal
 from types import SimpleNamespace
 import pytest
 from fone_testing.execution.qualification import Suite, complete
-from fone_testing.execution.profiles import REQUIRED_PHASES
+from fone_testing.execution.profiles import REQUIRED_PHASES, QUALIFICATION_SECONDS
 from fone_testing.execution.qualification_state import PREREQUISITES, NightlyState, prerequisites
 from fone_testing.runtime.errors import Failure
 
@@ -16,13 +16,13 @@ def pytest_addoption(parser):
     group.addoption('--nightly-tools-dir', default='workload-tools')
     group.addoption('--nightly-output', default='test-results')
     group.addoption('--nightly-started-at', type=float)
-    group.addoption('--nightly-timeout-seconds', type=int, default=2700)
+    group.addoption('--nightly-timeout-seconds', type=int, default=QUALIFICATION_SECONDS)
 
 
 def pytest_configure(config):
     config.addinivalue_line('markers', 'nightly_phase(name): ordered controller completion group')
-    config.addinivalue_line('markers', 'nightly_requires(*names): prerequisites needed by this check')
-    config.addinivalue_line('markers', 'nightly_provides(*names): prerequisites published after successful teardown')
+    config.addinivalue_line('markers', 'nightly_requires(*names): declared resource relationships, not testcase verdict gates')
+    config.addinivalue_line('markers', 'nightly_provides(*names): preparation outcomes retained for diagnostics')
 
 
 @pytest.hookimpl(trylast=True)

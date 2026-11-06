@@ -24,7 +24,7 @@ observations. Code ownership is defined in [project architecture](architecture.m
 
 | Fixture | Provides |
 | --- | --- |
-| `suite` | Session controller: local baseline, prepared smoke state or qualification |
+| `suite` | Per-case access to the shared controller, retrying failed managed preparation |
 | `dut` | Domain and platform adapters from that controller |
 | `checkpoint` | Observation stage from the selected profile or `--fone-checkpoint` |
 | `devices` | One cached Linux inventory per controller/checkpoint |
@@ -32,9 +32,12 @@ observations. Code ownership is defined in [project architecture](architecture.m
 | `wifi_aps` | Function-scoped exclusive AP controller and cleanup |
 | `wifi_client` | Alias for `dut.wifi` |
 
-Smoke preparation validates that one platform is selected, then prepares that
-state once per session. With `--fone-profile qualification`, `suite` uses the
-qualification controller; its guard enforces the selected phase and prerequisites.
+Smoke preparation validates that one platform is selected and caches successful
+readiness in the session controller. Failed preparation is retried by the next
+case, within the explicit run budget. With `--fone-profile qualification`, `suite`
+uses the qualification controller; its guard preserves phase order and acquires
+the runtime actually needed by each case. Earlier testcase outcomes never gate
+the next case.
 Each controller exposes the shared DUT API. `wifi_aps` owns temporary router
 resources; DUT connection cleanup belongs to the Wi-Fi client. fo-lab owns final
 device baseline restoration for managed runs. Direct baseline access reads the
@@ -75,4 +78,6 @@ and attach only the observations needed to diagnose the check. `attach_json`,
 
 Pytest owns case timing and status. Measurements, controller phases and the final
 qualification verdict are recorded as evidence and completion state. Keep cleanup
-errors visible; a case provides a prerequisite only after its teardown succeeds.
+errors visible. Recorded provider outcomes describe what happened; resource
+readiness must be established by operations, not inferred from another case's
+pass/fail result.

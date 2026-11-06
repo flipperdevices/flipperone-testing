@@ -120,8 +120,7 @@ neither product metadata nor `fone_support`.
 
 The adapter emits `test_scope=product`, `support` or `framework`. The HTML report
 retains all outcomes; the TestOps exporter selects product results and their
-referenced fixtures and attachments. The framework-check workflow disables
-TestOps upload.
+referenced fixtures and attachments.
 
 `fone_platform('linux')` or `fone_platform('mcu')` selects smoke preparation independently
 of Component. `run_profile` records the execution profile. The Allure parameter

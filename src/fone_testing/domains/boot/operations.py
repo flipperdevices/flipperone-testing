@@ -1,6 +1,7 @@
 """Product boot operations over an existing Linux platform connection."""
 import subprocess
 import time
+import uuid
 
 from . import parsers
 from fone_testing.runtime.component import Component
@@ -13,7 +14,8 @@ class Boot(Component):
     @step('Restart Linux and wait for the selected image')
     def reboot(self, expected, old_boot):
         ctx = self.context
-        ctx.shell.run(['sudo', '-n', 'systemd-run', '--unit=fone-nightly-reboot-' + ctx.run_id,
+        unit = 'fone-nightly-reboot-' + ctx.run_id + '-' + uuid.uuid4().hex[:10]
+        ctx.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit,
                             '--on-active=2s', 'systemctl', 'reboot'], 'request-reboot')
         deadline = min(ctx.deadline, time.time() + 240)
         while time.time() < deadline:

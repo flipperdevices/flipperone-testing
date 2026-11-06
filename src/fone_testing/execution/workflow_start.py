@@ -7,6 +7,9 @@ import re
 from pathlib import Path
 import time
 from urllib.request import Request, urlopen
+from fone_testing.execution.profiles import (
+    DISPATCH_CUTOFF_SECONDS, MIN_QUALIFICATION_SECONDS, QUALIFICATION_SECONDS,
+)
 
 
 def qualification_budget(dispatched, now):
@@ -15,9 +18,9 @@ def qualification_budget(dispatched, now):
         raise ValueError('Workflow dispatch time is in the future')
     # Preparation and queueing consume the overall budget, not the entire
     # qualification window. Leave time after this cutoff for reports and restore.
-    seconds = min(45 * 60, int(dispatched + 80 * 60 - now))
-    if seconds < 30 * 60:
-        raise ValueError('Less than 30 minutes remain for qualification; start a new workflow attempt')
+    seconds = min(QUALIFICATION_SECONDS, int(dispatched + DISPATCH_CUTOFF_SECONDS - now))
+    if seconds < MIN_QUALIFICATION_SECONDS:
+        raise ValueError('Less than 110 minutes remain for full qualification; start a new workflow attempt')
     return seconds
 
 
@@ -44,7 +47,7 @@ def main():
     (output / 'run-origin.json').write_text(json.dumps({
         'run_id': run['id'], 'attempt': int(attempt),
         'created_at': run['created_at'], 'url': run['html_url'],
-        'qualification_started_at': now, 'qualification_cutoff': started + 80 * 60,
+        'qualification_started_at': now, 'qualification_cutoff': started + DISPATCH_CUTOFF_SECONDS,
         'seconds_before_qualification': round(elapsed, 3)}, indent=2) + '\n')
     try:
         budget = qualification_budget(started, now)

@@ -32,10 +32,12 @@ Selected kernel sources, compiled selftests and test scripts come from the job.
 
 The bundle records the source archive, compiler, toolchain metadata, preparation
 script, Debian snapshot, package versions and package/file hashes. Verification
-precedes atomic publication to the output directory. The downloaded firmware's
-kernel identity must match the tools before installation. A tool-build failure
-is reported by qualification's bundle-preflight item and blocks tool-dependent
-checks; final reporting still runs.
+precedes atomic publication to the output directory. The tools' recorded kernel
+revision must match the selected candidate's kernel source revision. A tool-build
+failure is reported by the mandatory bundle-preflight item. That verdict does
+not gate other cases: installation revalidates the actual bundle, and each load
+operation requires a successful on-device baseline and its own runtime checks.
+Missing tools or baseline fail the affected operations; final reporting still runs.
 
 ## Local build
 

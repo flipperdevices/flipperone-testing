@@ -20,3 +20,11 @@ class NativeNightly(unittest.TestCase):
                 self.assertIn('qualification', passed)
                 self.assertIn(str(ROOT / 'pyproject.toml'), passed)
                 self.assertIn('cpu120-c56f23067d78', passed)
+
+    def test_cli_forwards_private_peer_topology_and_full_qualification_budget(self):
+        with mock.patch('fone_testing.reporting.allure.run.main', return_value=0) as main:
+            nightly_main(['--candidate-dir', '/tmp/candidate',
+                          '--network-links-config', '/tmp/private/peers.json'])
+        options = main.call_args.args[0]
+        self.assertEqual(options[options.index('--network-links-config') + 1], str(Path('/tmp/private/peers.json').resolve()))
+        self.assertEqual(options[options.index('--nightly-timeout-seconds') + 1], '7200')

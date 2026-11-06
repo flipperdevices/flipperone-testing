@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from fone_testing.runtime.paths import PROJECT_ROOT
-from fone_testing.execution.profiles import WORKLOAD_PARAMETERS
+from fone_testing.execution.profiles import WORKLOAD_PARAMETERS, QUALIFICATION_SECONDS
 
 
 def main(argv=None):
@@ -15,7 +15,8 @@ def main(argv=None):
     parser.add_argument('--tools-dir', default='workload-tools')
     parser.add_argument('--output', default='test-results')
     parser.add_argument('--started-at', type=float)
-    parser.add_argument('--timeout-seconds', type=int, default=2700)
+    parser.add_argument('--timeout-seconds', type=int, default=QUALIFICATION_SECONDS)
+    parser.add_argument('--network-links-config', help='Private JSON topology for reserved USB/AP peers')
     parser.add_argument('--no-html', action='store_true',
                         help='CI: render the report in the workflow final reporting step')
     args = parser.parse_args(argv)
@@ -38,6 +39,8 @@ def main(argv=None):
                '--fone-workload-profile', profile]
     if args.started_at is not None:
         options += ['--nightly-started-at', str(args.started_at)]
+    if args.network_links_config:
+        options += ['--network-links-config', str(Path(args.network_links_config).resolve())]
     return pytest_main(options)
 
 if __name__ == "__main__":

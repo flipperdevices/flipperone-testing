@@ -20,16 +20,33 @@ on:
       suite:
         description: Execution profile
         type: choice
-        options: [smoke, wifi, nightly, framework-check]
+        options: [smoke, baseline, wifi, nightly, features]
         default: smoke
       build_number:
         description: Nightly only; selects once before tool preparation, empty uses latest successful dev
         type: string
         default: ''
+      linux_update_build:
+        description: Features only; explicit newer rootfs build for the independent profile update case
+        type: string
+        default: ''
+      linux_update_source_build:
+        description: Nightly/features; older rootfs for the profile update scenario
+        type: string
+        default: ''
+      feature_scope:
+        description: Features only; complete set or focused App Manager lifecycle rerun
+        type: choice
+        options: [all, app-manager-lifecycle]
+        default: all
+      network_links_json:
+        description: Nightly/features; one-line reserved-peer topology JSON without credentials
+        type: string
+        default: ''
 
 jobs:
   linux:
-    if: inputs.suite == 'smoke'
+    if: inputs.suite == 'smoke' || inputs.suite == 'baseline'
     runs-on: [fone-lab]
     timeout-minutes: 15
     container:
@@ -45,8 +62,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-tests
-      - name: Run the Linux product smoke suite
-        run: python3 -m fone_testing.reporting.allure.run --suite linux-smoke --results test-results --no-html --full-profile -- tests/product -m linux_smoke -v -s --system-output test-results --junitxml=test-results/linux.xml
+      - name: Run the selected Linux product checks
+        env:
+          LINUX_SELECTION: ${{ inputs.suite == 'baseline' && 'device_baseline and not linux_smoke' || 'linux_smoke' }}
+          REPORT_SUITE: ${{ inputs.suite == 'baseline' && 'baseline-complement' || 'linux-smoke' }}
+        run: python3 -m fone_testing.reporting.allure.run --suite "$REPORT_SUITE" --results test-results --no-html --full-profile -- tests/product -m "$LINUX_SELECTION" -v -s --system-output test-results --junitxml=test-results/linux.xml
       - name: Save readiness and test results
         if: always()
         uses: actions/upload-artifact@v7
@@ -59,7 +79,7 @@ jobs:
         if: always()
         uses: ./.github/actions/allure-report
         with:
-          suite: linux-smoke
+          suite: ${{ inputs.suite == 'baseline' && 'baseline-complement' || 'linux-smoke' }}
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}
@@ -118,6 +138,8 @@ jobs:
     uses: ./.github/workflows/nightly-linux.yml
     with:
       build_number: ${{ inputs.build_number }}
+      linux_update_source_build: ${{ inputs.linux_update_source_build }}
+      network_links_json: ${{ inputs.network_links_json }}
       ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
       ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
     secrets:
@@ -126,10 +148,18 @@ jobs:
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
       QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
-  framework-check:
-    if: inputs.suite == 'framework-check'
-    uses: ./.github/workflows/framework-check.yml
+  features:
+    if: inputs.suite == 'features'
+    uses: ./.github/workflows/test-features.yml
+    with:
+      scope: ${{ inputs.feature_scope }}
+      linux_update_build: ${{ inputs.linux_update_build }}
+      linux_update_source_build: ${{ inputs.linux_update_source_build }}
+      network_links_json: ${{ inputs.network_links_json }}
+      ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
+      ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
     secrets:
+      FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
       QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

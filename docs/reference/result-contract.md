@@ -51,25 +51,47 @@ defines expected phase completion.
 The adapter records execution in `native-checks.json`; the controller
 retains phase outcomes in `summary.json` and `nightly.xml`.
 All mandatory items must complete successfully.
-Filtering, missing items, mandatory skips, failed prerequisites,
+Filtering, missing items, mandatory skips, preparation failures,
 and interruption fail the completion gate.
+
+The mandatory selection has 244 executions: the existing qualification and all
+11 feature cases in a final `functional-features` phase. It represents 105
+unique product variants, with repeated checkpoints and five preparation items.
+The five baseline-only read-only variants are selected separately. Every new
+feature case re-reads live Linux build/kernel/profile and MCU identity before
+its action; only the selected candidate is applicable to that qualification
+result. A mismatched image fails that case's setup even when SSH is available.
+No earlier install verdict substitutes for the current identity observation.
 
 Profile selections declare `requires` and `provides`; the adapter attaches
 `nightly_requires(*names)` and `nightly_provides(*names)` to the selected items.
-A provider becomes available after both its call and teardown pass. Missing, failed or
-skipped providers block dependent checks with a recorded reason. Independent
-checks remain runnable after a local failure.
+These markers document the execution plan. Provider call and teardown outcomes
+are recorded as diagnostics; they never gate another testcase. Each operation
+validates the inputs and resources it actually needs. An identity assertion or a
+provider cleanup failure therefore cannot suppress unrelated feature checks.
 
-SSH exit 255 marks Linux access unavailable; MCU CLI and probe USB checks remain
-independent. A boot/thermal monitoring failure stops further workloads while
-read-only checks, Wi-Fi and planned reboot remain runnable. Cancellation and the
-overall deadline stop remaining checks. Evidence collection has its own grace
+SSH exit 255 discards the cached Linux address. The next Linux case attempts
+bounded state-only readiness and reloads the lease. Standalone MCU cases likewise
+require verified CPU-off readiness. A failed acquisition fails that case's setup;
+later cases retry instead of inheriting its outcome. No readiness retry flashes
+firmware or resets workload baselines.
+
+Each workload requires its own successful on-device baseline, matching boot ID,
+and readable thermal sensors. A previous monitoring failure does not itself veto
+another stage; unavailable monitoring fails that stage before load starts.
+The workload agent enforces an upper temperature only when an explicit
+`--max-temp-mc` limit is supplied; the qualification profile does not currently
+supply one. Temperature measurements alone are not a thermal safety verdict.
+Cancellation and the overall deadline prohibit further
+operations; deadline exhaustion is a setup failure, not a skip. Evidence collection has its own grace
 period. Planned reboot records the current boot ID immediately before restart
 so an earlier unexpected reboot cannot satisfy the check.
 
 The workflow passes Wi-Fi setup and tool-build outcomes to qualification. Failed
-Wi-Fi setup blocks its scenarios; a failed tool build fails bundle preflight and
-blocks tool-dependent checks. Both fail completion. Selection, firmware
+Wi-Fi setup and tool-build outcomes remain diagnostics; each Wi-Fi scenario
+acquires its own controller resources and tool installation validates the actual
+bundle. Missing resources fail their own cases rather than producing cascade
+skips. A failed bundle preflight remains a mandatory failure. Selection, firmware
 download/verification and the test environment must succeed before qualification
 starts.
 
@@ -78,6 +100,19 @@ from the workflow-attempt API. Each attempt has a fresh budget; queueing and
 preparation within that attempt consume its overall window.
 [Workflow timing policy](../../src/fone_testing/execution/workflow_start.py)
 calculates the budget. `run-origin.json` retains the attempt, origin, and cutoff.
+The default window is 120 minutes, the admission minimum is 110 minutes, and
+the dispatch cutoff is 150 minutes. The job's 180-minute timeout leaves report
+finalization headroom. CPU admission reserves 5,940 seconds, including 80 minutes
+for the functional tail. These bounds do not promise simultaneous completion of
+every per-operation maximum timeout.
+
+The nightly update target comes from the candidate rootfs `BUILD_ID`. The
+explicit older source and reserved USB/AP topology come from workflow inputs or
+the corresponding repository variables for scheduled execution. Missing resource
+inputs produce case-local failures or setup errors and cannot be converted into
+skips or a successful qualification. Rootfs transaction results do not establish
+that the updated root boots; the running candidate and the temporary older/newer
+roots remain separate identities in evidence.
 
 Selected `fone_support` preparation items remain mandatory but are excluded from
 product TestOps coverage. The exporter selects `test_scope=product` results and

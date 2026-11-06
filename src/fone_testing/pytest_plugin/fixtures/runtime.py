@@ -3,10 +3,11 @@ from types import SimpleNamespace
 import pytest
 from fone_testing.runtime.prepared import PreparedDut, smoke_state
 from fone_testing.runtime.local import LocalDut
+from fone_testing.runtime.errors import ConnectionLost
 
 
 @pytest.fixture(scope='session')
-def suite(request, reporting):
+def _suite_controller(request, reporting):
     if getattr(request.config, '_fone_profile', None):
         yield request.getfixturevalue('nightly').suite
         return
@@ -23,7 +24,7 @@ def suite(request, reporting):
                                       for item in request.session.items):
             pytest.fail('Direct DUT access supports only -m device_baseline; qualification requires fo-lab')
         controller = LocalDut(SimpleNamespace(output=request.config.getoption('--system-output'),
-                                              started_at=None, timeout_seconds=600))
+                                              started_at=None, timeout_seconds=request.config.getoption('--system-timeout-seconds')))
         controller.reporting = reporting
         try:
             with reporting.step('Connect to the current Linux runtime over SSH'):
@@ -35,12 +36,38 @@ def suite(request, reporting):
             controller.close()
         return
     controller = PreparedDut(SimpleNamespace(output=request.config.getoption('--system-output'),
-                                             started_at=None, timeout_seconds=600))
+                                             started_at=None, timeout_seconds=request.config.getoption('--system-timeout-seconds')))
     controller.reporting = reporting
     state = smoke_state(platform, request.config.getoption('--mcu-state'))
-    with reporting.step('Prepare ' + platform + ' smoke state: ' + state):
-        controller.prepare(platform, state)
+    controller._smoke_preparation = (platform, state)
     yield controller
+
+
+@pytest.fixture
+def suite(_suite_controller, reporting):
+    """Share successful preparation, never pytest's cached setup exception."""
+    controller = _suite_controller
+    preparation = getattr(controller, '_smoke_preparation', None)
+    if preparation is not None and not getattr(controller, '_smoke_prepared', False):
+        platform, state = preparation
+        with reporting.step('Prepare ' + platform + ' smoke state: ' + state):
+            controller.prepare(platform, state)
+        controller._smoke_prepared = True
+    return controller
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    yield
+    controller = item.funcargs.get('_suite_controller')
+    if (call.excinfo is not None and isinstance(call.excinfo.value, ConnectionLost)
+            and controller is not None and hasattr(controller, '_smoke_preparation')):
+        # A successful earlier preparation cannot vouch for a disconnected
+        # transport or its old DHCP address. The next case acquires readiness
+        # again; it never inherits this case's failed verdict or stale inventory.
+        controller._smoke_prepared = False
+        controller.network = None
+        controller._device_inventories = {}
 
 
 @pytest.fixture
