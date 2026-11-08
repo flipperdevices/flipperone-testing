@@ -74,6 +74,25 @@ def test_malformed_remote_output_is_not_success():
         last_json(b'warning: no output')
 
 
+def test_ssh_banner_does_not_hide_the_listener_status(tmp_path):
+    banner = b'Welcome to Flipper One\n'
+    shell = mock.MagicMock()
+    shell.background.return_value.__enter__.return_value.poll.return_value = 0
+    outcome = {'status': 'passed', 'nonce': 'a' * 32, 'upload_bytes': agent.SIZE,
+               'download_bytes': agent.SIZE, 'upload_sha256': 'up', 'download_sha256': 'down'}
+    shell.run.side_effect = [SimpleNamespace(stdout=b'{}'),
+                             SimpleNamespace(stdout=banner + b'{"status":"listening","port":58073}\n'),
+                             SimpleNamespace(stdout=banner + json.dumps(outcome).encode()),
+                             SimpleNamespace(stdout=b'')]
+    links = NetworkLinks(SimpleNamespace(network=None, remote='/tmp/dut', shell=shell, reporting=None),
+                         topology(tmp_path))
+    with mock.patch.object(links, 'peer', side_effect=[{}, outcome]) as peer, \
+            mock.patch('fone_testing.domains.networking.links.client.uuid.uuid4',
+                       return_value=SimpleNamespace(hex=outcome['nonce'])):
+        assert links.verify('usb')['server'] == outcome
+    assert peer.call_args.args[1]['port'] == 58073
+
+
 def peer_links(tmp_path, run):
     context = SimpleNamespace(commands=SimpleNamespace(run=run))
     return NetworkLinks(context, topology(tmp_path))

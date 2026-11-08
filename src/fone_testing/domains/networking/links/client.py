@@ -131,8 +131,8 @@ class NetworkLinks(Component):
                     output = ctx.shell.run(['cat', result_path], 'network-link-listener-' + token,
                                            check=False).stdout
                     try:
-                        status = json.loads(output.decode().splitlines()[0])
-                    except (ValueError, IndexError):
+                        status = last_json(output)
+                    except Failure:
                         status = {}
                     if status.get('status') == 'listening':
                         break
