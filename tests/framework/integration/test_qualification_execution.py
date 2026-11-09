@@ -252,6 +252,8 @@ class FakeSuite(run.Suite):
     def command(self, argv, label, **kwargs):
         if argv[:2] == ['fo', 'state']:
             state = argv[3]
+            if profile == 'qualification-mcu' and state == 'mcu-standalone':
+                assert self.runtime_state == 'linux'
             self.event('state-' + state)
             self.runtime_state = state
             if mode == 'standalone-prepare-failed' and state == 'mcu-standalone':
@@ -273,7 +275,11 @@ class FakeSuite(run.Suite):
         elif profile == 'qualification-mcu' and argv[:2] == ['fo', 'prepare']:
             manifest = run.read_json(Path(argv[argv.index('--manifest') + 1]))
             assert manifest == self.candidate and 'linux' not in manifest
-            assert argv[argv.index('--state') + 1] == 'mcu'
+            assert argv[argv.index('--state') + 1] == 'linux'
+            self.runtime_state = 'linux'
+            lease = run.read_json(Path(os.environ['FO_LEASE']))
+            lease['duts'][0]['state'] = self.runtime_state
+            run.write_json(Path(os.environ['FO_LEASE']), lease)
             run.write_json(Path(argv[argv.index('--report') + 1]), {'ok': True, 'report': {
                 'ok': True, 'manifest': manifest, 'versions': {'mcu': manifest['mcu']['expect']},
                 'steps': [{'name': 'flash-mcu', 'result': {'verified': True, 'sha256': manifest['mcu']['sha256']}}],

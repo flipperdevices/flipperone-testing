@@ -49,8 +49,8 @@ class Firmware(Component):
         ctx = self.context
         candidate_dir = Path(ctx.args.candidate_dir)
         includes_linux = 'linux' in ctx.candidate
-        state = 'linux' if includes_linux else 'mcu'
-        ctx.commands.run(['fo', 'state', 'dut0', state, '--report', str(ctx.output / 'initial.json')],
+        initial_state = 'linux' if includes_linux else 'mcu'
+        ctx.commands.run(['fo', 'state', 'dut0', initial_state, '--report', str(ctx.output / 'initial.json')],
                      'initial-state', timeout=240)
         ctx.initial = read_json(ctx.output / 'initial.json')
         write_json(ctx.output / 'initial.json', redact(ctx.initial))
@@ -64,8 +64,10 @@ class Firmware(Component):
         ctx.commands.run(['fo', 'upload', str(mcu_path)], 'upload-mcu', timeout=60)
         if includes_linux:
             ctx.commands.run(['fo', 'upload', str(candidate_dir / 'bundle.tar.zst')], 'upload', timeout=300)
+        # Start the existing Linux runtime after an MCU-only flash so the
+        # standalone phase can stop Linux and the CPU app from a known state.
         ctx.commands.run(['fo', 'prepare', 'dut0', '--manifest', str(candidate_dir / 'candidate.json'),
-                      '--state', state, '--report', str(ctx.output / 'prepared.json')],
+                      '--state', 'linux', '--report', str(ctx.output / 'prepared.json')],
                      'prepare', timeout=1500)
         prepared = read_json(ctx.output / 'prepared.json')
         write_json(ctx.output / 'prepared.json', redact(prepared))
@@ -81,9 +83,8 @@ class Firmware(Component):
                         'sha256': item.get('result', {}).get('sha256')}
                        for item in prepared['report']['steps'] if item['name'] in ('flash-linux', 'flash-mcu')],
         })
-        if includes_linux:
-            lease, ctx.network = network_from_lease(os.environ.get('FO_LEASE', '/run/fo/lease.json'))
-            write_json(ctx.output / 'lease-summary.json', {k: lease[k] for k in ('lease', 'slot') if k in lease})
+        lease, ctx.network = network_from_lease(os.environ.get('FO_LEASE', '/run/fo/lease.json'))
+        write_json(ctx.output / 'lease-summary.json', {k: lease[k] for k in ('lease', 'slot') if k in lease})
 
     @step('Verify MCU flash readback and installed identity')
     def verify_mcu_installation(self):
