@@ -358,6 +358,19 @@ def load_selection(directory, *, now=None, max_age_hours=MAX_AGE_HOURS):
     return candidate, provenance
 
 
+def write_selection_summary(path, provenance, *, mcu_only):
+    lines = ['### Selected firmware', f"- Nightly bundle build: `{provenance['build']['number']}`"]
+    if not mcu_only:
+        lines += [f"- Linux rootfs build: `{provenance['rootfs']['build_id']}`",
+                  f"- Linux kernel: `{provenance['kernel']['release']}`"]
+    if 'mcu' in provenance:
+        mcu = provenance['mcu']
+        lines += [f"- MCU build: `{mcu['build']['number']}`",
+                  f"- MCU revision: `{mcu['revision']}` (target `{mcu['target']}`)"]
+    with Path(path).open('a', encoding='utf-8') as stream:
+        stream.write('\n'.join(lines) + '\n\n')
+
+
 def main(argv=None):
     if not __package__:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -369,29 +382,45 @@ def main(argv=None):
                            help="Use candidate/provenance from the preparation job; never reselect latest")
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--with-mcu", action="store_true", help="Select and install the coherent dev MCU image too")
+    parser.add_argument("--mcu-only", action="store_true", help="Download only the MCU from the selected bundle")
+    parser.add_argument("--github-summary", type=Path, help="Append the selected firmware versions to this job summary")
     parser.add_argument("--max-age-hours", type=float, default=MAX_AGE_HOURS, help="Maximum bundle age; default: 48 hours")
     args = parser.parse_args(argv)
+    if args.mcu_only and not args.download:
+        parser.error("--mcu-only requires --download")
+    with_mcu = args.with_mcu or args.mcu_only
     try:
         require(0 < args.max_age_hours <= 168, "Maximum age must be between 0 and 168 hours")
         if args.from_selection:
             candidate, provenance = load_selection(args.from_selection, max_age_hours=args.max_age_hours)
         else:
             candidate, provenance = resolve(Client(), args.build_number, max_age_hours=args.max_age_hours,
-                                            with_mcu=args.with_mcu)
-        require(not args.with_mcu or 'mcu' in provenance, 'Prepared selection has no MCU firmware')
+                                            with_mcu=with_mcu)
+        require(not with_mcu or 'mcu' in provenance, 'Prepared selection has no MCU firmware')
         args.output.mkdir(parents=True, exist_ok=True)
-        write_json(args.output / "candidate.json", candidate)
+        if args.mcu_only:
+            candidate = {key: candidate[key] for key in ('schema', 'hardware')}
+            (args.output / 'candidate.json').unlink(missing_ok=True)
+        else:
+            write_json(args.output / "candidate.json", candidate)
         write_json(args.output / "provenance.json", provenance)
+        if args.github_summary:
+            write_selection_summary(args.github_summary, provenance, mcu_only=args.mcu_only)
         if args.download:
-            download_archive(provenance["archive"], args.output)
-            provenance["archive"]["verified_local"] = True
+            if not args.mcu_only:
+                download_archive(provenance["archive"], args.output)
+                provenance["archive"]["verified_local"] = True
             if 'mcu' in provenance:
                 from fone_testing.domains.firmware.mcu import download_image
                 candidate['mcu'] = download_image(provenance['mcu'], args.output, open_url=request)
                 write_json(args.output / 'candidate.json', candidate)
             write_json(args.output / "provenance.json", provenance)
-        print(json.dumps({"candidate": str(args.output / "candidate.json"), "build_number": provenance["build"]["number"],
-                          "archive": provenance["archive"], "expect": candidate["linux"]["expect"]}, indent=2))
+        result = {"candidate": str(args.output / "candidate.json"), "build_number": provenance["build"]["number"]}
+        if args.mcu_only:
+            result.update(mcu=provenance['mcu']['image'], expect=candidate['mcu']['expect'])
+        else:
+            result.update(archive=provenance["archive"], expect=candidate["linux"]["expect"])
+        print(json.dumps(result, indent=2))
         return 0
     except (ResolveError, KeyError, TypeError, ValueError, OSError, HTTPError, URLError) as exc:
         print(f"Nightly resolution failed: {exc}", file=sys.stderr)

@@ -34,13 +34,11 @@ failure, and report its own result. A previous testcase verdict must not decide
 whether this testcase executes. An absent peer or service fails the selected
 case's setup or action; it does not create a success or a cascade of skips.
 
-Qualification is an ordered assessment of one candidate, including all 11 new
-feature cases as a mandatory final phase in the same lease. Each new case checks
-live Linux and MCU identity before its operation, independently of earlier test
-verdicts. The selection has 244 executions covering 105 unique product variants
-plus preparation checks; five existing read-only baseline-only variants remain
-outside it. Thus qualification and the separate baseline complement select all
-110 product variants without treating repeated checkpoints as new coverage.
+Nightly qualifies one candidate with separate Linux and MCU leases. The Linux
+profile includes all 11 feature cases in its final phase. Each feature case
+checks live Linux and MCU identity before its operation. Together the two
+profiles cover 105 unique product variants. The separate baseline complement
+adds the remaining five read-only variants.
 
 Peers, graphical sessions and real older update artifacts still require their
 documented resource contracts. Missing requirements fail visibly. Collection

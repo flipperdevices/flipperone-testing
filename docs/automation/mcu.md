@@ -44,7 +44,8 @@ define property assertions, comparison tolerances, and command completion criter
 Use [collection and run results](runs.md#inspect-selected-tests)
 for the current selection and actual outcomes.
 
-Qualification enters `mcu-standalone` with Linux and the CPU app stopped.
+MCU qualification flashes and verifies the selected MCU image, then enters
+`mcu-standalone` with Linux and the CPU app stopped.
 The desktop must report `no app is running`.
 The [standalone power-bus check](../../tests/product/power/test_mcu_standalone.py)
 scans the MCU `main` I2C bus for the GPIO expander, USB-PD controller,
@@ -52,8 +53,9 @@ USB-C mux, fuel gauge, and charger. It runs only with Linux stopped,
 when the MCU alone drives the shared bus.
 
 A required transition returns to `linux` and refreshes SSH connection data,
-including after a standalone check fails.
-A failed Linux return blocks dependent checks.
+including after a standalone check fails. The MCU job uses the lab's existing
+Linux image for checks with the CPU app running. Linux qualification checks
+MCU continuity across reboots of the selected Linux image.
 
 Runtime identity must match the selected firmware and original hardware UID.
 Continuity comparisons use observations from the checkpoints selected by the profile.

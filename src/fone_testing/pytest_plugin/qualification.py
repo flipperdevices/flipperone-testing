@@ -1,11 +1,11 @@
-"""Pytest lifecycle adapter for the combined qualification controller."""
+"""Pytest lifecycle adapter for the qualification controller."""
 from __future__ import annotations
 from pathlib import Path
 import signal
 from types import SimpleNamespace
 import pytest
-from fone_testing.execution.qualification import Suite, complete
-from fone_testing.execution.profiles import REQUIRED_PHASES, QUALIFICATION_SECONDS
+from fone_testing.execution.qualification import Suite
+from fone_testing.execution.profiles import PROFILE_COUNTS, QUALIFICATION_SECONDS
 from fone_testing.execution.qualification_state import PREREQUISITES, NightlyState, prerequisites
 from fone_testing.runtime.errors import Failure
 
@@ -29,15 +29,16 @@ def pytest_configure(config):
 def pytest_collection_modifyitems(config, items):
     if not getattr(config, '_fone_profile', None):
         return
+    phases = tuple(PROFILE_COUNTS[config.getoption('--fone-profile')])
     providers = {}
     previous = -1
     for item in items:
         phase = item.get_closest_marker('nightly_phase')
         if phase is None:
             continue
-        if len(phase.args) != 1 or phase.args[0] not in REQUIRED_PHASES:
+        if len(phase.args) != 1 or phase.args[0] not in phases:
             raise pytest.UsageError('Unknown nightly phase: ' + item.nodeid)
-        position = REQUIRED_PHASES.index(phase.args[0])
+        position = phases.index(phase.args[0])
         if position < previous:
             raise pytest.UsageError('Nightly phases must remain in their declared order')
         previous = position
@@ -73,7 +74,7 @@ def nightly(request, reporting):
     candidate = request.config.getoption('--nightly-candidate-dir')
     if not candidate:
         pytest.fail('--nightly-candidate-dir is required; nightly tests never select or install an implicit image')
-    args = SimpleNamespace(candidate_dir=candidate,
+    args = SimpleNamespace(candidate_dir=candidate, profile=request.config.getoption('--fone-profile'),
         tools_dir=request.config.getoption('--nightly-tools-dir'),
         output=request.config.getoption('--nightly-output'),
         started_at=request.config.getoption('--nightly-started-at'),
@@ -97,13 +98,13 @@ def nightly(request, reporting):
                 suite.collect()
             from fone_testing.reporting.allure.workload_metrics import collect_measurements
             native_dir = getattr(request.config.option, 'allure_report_dir', None)
-            if native_dir:
+            if native_dir and suite.profile != 'qualification-mcu':
                 measured = collect_measurements(suite.output, Path(native_dir))
                 reporting.attach_json('Measurements and diagnostics', {
                     key: measured[key] for key in ('metrics', 'diagnostics', 'missing') if key in measured})
                 for name, content, mime in measured.get('attachments', []):
                     reporting.attach(name, content, mime)
-            if (not complete(suite.results) and not state.interrupted
+            if (not suite.complete() and not state.interrupted
                     and request.session.testsfailed == 0):
                 pytest.fail('Nightly completion/evidence gate failed; see summary.json and native-checks.json')
         finally:

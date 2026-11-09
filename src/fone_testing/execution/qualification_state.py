@@ -4,19 +4,9 @@ import time
 import pytest
 from fone_testing.runtime.errors import Failure, ConnectionLost, LoadMonitoringFailed
 from fone_testing.runtime.artifacts import write_json
-from fone_testing.execution.profiles import REQUIRED_PHASES
+from fone_testing.execution.profiles import EXPECTED_COUNTS
 from fone_testing.domains.boot import parsers as boot_parsers
 from fone_testing.domains.boot.contracts import require_identity
-
-
-EXPECTED_COUNTS = {
-    'tools-preflight': 1, 'install-candidate': 2, 'mcu-standalone': 12, 'mcu-runtime': 9,
-    'smoke-and-tools': 61, 'cpu-stress': 1, 'memory-integrity': 1, 'ufs-file-integrity': 1,
-    'ethernet-bidirectional': 2, 'wifi-connectivity': 8, 'kernel-selftests': 4,
-    'post-stress-health': 61, 'planned-reboot': 62, 'mcu-after-reboot': 8,
-    'functional-features': 11,
-}
-
 PREREQUISITES = {
     'candidate-installed', 'mcu-written', 'candidate-ready', 'linux-online',
     'linux-baseline', 'workload-bundle', 'workload-baseline', 'workloads-safe',
@@ -30,6 +20,7 @@ def prerequisites(item, marker):
 class NightlyState:
     def __init__(self, suite):
         self.suite = suite
+        self.expected_counts = getattr(suite, 'expected_counts', EXPECTED_COUNTS)
         self.active = None
         self.context = None
         self.halted = None
@@ -114,8 +105,9 @@ class NightlyState:
         if self.context is not None:
             passed = sum(row['phase'] == self.active and row['status'] == 'passed'
                          for row in self.checks.values())
-            if not error and passed != EXPECTED_COUNTS[self.active]:
-                error = f'{self.active}: mandatory native checks did not complete ({passed}/{EXPECTED_COUNTS[self.active]})'
+            expected = self.expected_counts[self.active]
+            if not error and passed != expected:
+                error = f'{self.active}: mandatory native checks did not complete ({passed}/{expected})'
             context, self.context = self.context, None
             self.active = None
             if error:
@@ -165,17 +157,17 @@ class NightlyState:
 
     def save_checks(self):
         write_json(self.suite.output / 'native-checks.json', {
-            'schema': 1, 'expected_cases': sum(EXPECTED_COUNTS.values()),
-            'expected_phase_counts': EXPECTED_COUNTS, 'checks': list(self.checks.values()),
+            'schema': 1, 'expected_cases': sum(self.expected_counts.values()),
+            'expected_phase_counts': self.expected_counts, 'checks': list(self.checks.values()),
             'prerequisites': self.prerequisites})
 
     def finish(self):
         self.close_phase(self.halted)
         self.suite.results[:] = [row for row in self.suite.results if row['name'] != 'native-coverage']
         counts = {name: sum(row['phase'] == name and row['status'] == 'passed'
-                            for row in self.checks.values()) for name in REQUIRED_PHASES}
-        if counts != EXPECTED_COUNTS or any(row['status'] != 'passed' for row in self.checks.values()):
+                            for row in self.checks.values()) for name in self.expected_counts}
+        if counts != self.expected_counts or any(row['status'] != 'passed' for row in self.checks.values()):
             self.suite.results.append({'name': 'native-coverage', 'status': 'failed', 'seconds': 0,
                 'error': 'Mandatory native checks were failed, skipped, interrupted, or filtered',
-                'expected': EXPECTED_COUNTS, 'passed': counts})
+                'expected': self.expected_counts, 'passed': counts})
         self.save_checks()

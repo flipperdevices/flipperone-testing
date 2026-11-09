@@ -1,4 +1,4 @@
-"""Lifecycle and evidence completion for the combined system qualification."""
+"""Lifecycle and evidence completion for system qualification profiles."""
 import contextlib
 import os
 from pathlib import Path
@@ -12,34 +12,43 @@ from fone_testing.runtime.errors import Failure
 from fone_testing.infrastructure.transports.commands import redact
 from fone_testing.reporting.evidence.probe import export_probe_events
 from fone_testing.reporting.evidence.sanitize import sanitize_artifact
-from fone_testing.execution.profiles import REQUIRED_PHASES, WORKLOAD_PROFILE, WORKLOAD_PARAMETERS, CPU_ADMISSION_SECONDS
+from fone_testing.execution.profiles import (
+    CPU_ADMISSION_SECONDS, PROFILE_COUNTS, REPORT_SUITES, REQUIRED_PHASES,
+    WORKLOAD_PARAMETERS, WORKLOAD_PROFILE,
+)
 
 
-def complete(results):
-    return ([item['name'] for item in results] == list(REQUIRED_PHASES)
+def complete(results, phases=REQUIRED_PHASES):
+    return ([item['name'] for item in results] == list(phases)
             and all(item['status'] == 'passed' for item in results))
 
 
 class Suite(RunContext):
     def __init__(self, args):
         super().__init__(args)
+        self.profile = getattr(args, 'profile', 'qualification')
+        self.expected_counts = PROFILE_COUNTS[self.profile]
         self.results = []
         self.finalized = False
 
+    def complete(self):
+        return complete(self.results, self.expected_counts)
+
     def save_summary(self):
-        status = ('passed' if complete(self.results) else 'failed' if self.finalized
+        status = ('passed' if self.complete() else 'failed' if self.finalized
                   or any(r['status'] == 'failed' for r in self.results) else 'running')
         data = {'schema': 1, 'started_at': self.started,
                 'finished_at': time.time() if self.finalized else None, 'updated_at': time.time(),
                 'run_id': self.run_id, 'remote_directory': self.remote,
                 'github_run_id': os.getenv('GITHUB_RUN_ID'),
-                'workload_profile': WORKLOAD_PROFILE, 'workload_parameters': WORKLOAD_PARAMETERS,
-                'budgets': {'controller_seconds': self.args.timeout_seconds,
-                            'required_remaining_before_cpu_seconds': CPU_ADMISSION_SECONDS},
+                'profile': self.profile, 'budgets': {'controller_seconds': self.args.timeout_seconds},
                 'status': status,
                 'restoration': 'pending-external-observer', 'phases': self.results}
+        if self.profile != 'qualification-mcu':
+            data.update(workload_profile=WORKLOAD_PROFILE, workload_parameters=WORKLOAD_PARAMETERS)
+            data['budgets']['required_remaining_before_cpu_seconds'] = CPU_ADMISSION_SECONDS
         write_json(self.output / 'summary.json', data)
-        root = ET.Element('testsuite', name='nightly-linux', tests=str(len(self.results)),
+        root = ET.Element('testsuite', name=REPORT_SUITES[self.profile], tests=str(len(self.results)),
                           failures=str(sum(r['status'] != 'passed' for r in self.results)))
         for result in self.results:
             case = ET.SubElement(root, 'testcase', classname='nightly', name=result['name'],
@@ -69,7 +78,11 @@ class Suite(RunContext):
         candidate_dir = Path(self.args.candidate_dir)
         self.candidate = read_json(candidate_dir / 'candidate.json')
         self.provenance = read_json(candidate_dir / 'provenance.json')
-        self.expected = self.candidate['linux']['expect']
+        if self.profile == 'qualification-mcu':
+            if 'linux' in self.candidate:
+                raise Failure('MCU qualification requires an MCU-only candidate')
+        else:
+            self.expected = self.candidate['linux']['expect']
         if 'mcu' not in self.candidate:
             raise Failure('Nightly requires an explicitly selected MCU candidate')
         for name in ('candidate.json', 'provenance.json'):

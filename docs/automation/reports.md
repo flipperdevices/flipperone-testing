@@ -97,14 +97,17 @@ Results from a TestOps-triggered run return to its existing job run and launch.
 | --- | --- |
 | `test-linux.yml` | `suite=smoke`, `baseline`, `wifi`, `features` or `nightly`; nightly accepts candidate/resource inputs below |
 | `test-mcu.yml` | `mcu_state=mcu` or `mcu-standalone` |
-| `nightly-linux.yml` | Optional `build_number`, `linux_update_source_build`, `network_links_json` |
-| `test-integration.yml` | The same candidate/resource inputs; calls nightly qualification |
+| Linux tests (`nightly-linux.yml`) | Optional `build_number`, `linux_update_source_build`, `network_links_json` |
+| MCU tests (`nightly-mcu.yml`) | Optional `build_number` |
+| `test-integration.yml` | The Linux candidate/resource inputs; calls Linux tests |
 | `test-features.yml` | Standalone `scope`, target `linux_update_build`, optional older `linux_update_source_build`, `network_links_json` |
 
-Nightly qualification includes the mandatory 11-case `functional-features` tail
-in its 244 executions, without a separate feature lease or result scope. Each
-new case verifies the current Linux and MCU identity against the selected
-candidate. Scheduled runs and empty resource inputs use repository variables
+Nightly runs both workflows for one pinned bundle. The Linux and MCU jobs
+publish separate Allure reports and retain separate artifacts. Each reports
+its selected firmware in the GitHub job summary and its verified installation
+in the native Allure results. The Linux job includes the mandatory 11-case
+`functional-features` tail. Each feature case verifies the current Linux and
+MCU identities against the selected candidate. Scheduled runs and empty resource inputs use repository variables
 `FONE_LINUX_UPDATE_SOURCE_BUILD` and `FONE_NETWORK_LINKS_JSON`. Missing resources
 produce visible case failures or setup errors; they do not narrow the profile.
 The update target is the selected candidate's rootfs build, not the bundle number.

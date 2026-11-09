@@ -298,3 +298,33 @@ def test_mcu_bundle_and_component_checksum_must_agree(fixture):
     file=mcu_fixture(fixture);file['sha256']='d'*64
     with pytest.raises(ValueError, match='checksum'):
         resolver.resolve(fixture['client'], now=NOW, with_mcu=True)
+
+
+def test_mcu_only_candidate_download_preserves_provenance_without_a_linux_archive(fixture, tmp_path, monkeypatch):
+    from fone_testing.domains.firmware import mcu
+    mcu_fixture(fixture)
+    monkeypatch.setattr(resolver, 'Client', lambda: fixture['client'])
+    monkeypatch.setattr(resolver.time, 'time', lambda: NOW)
+    monkeypatch.setattr(mcu, 'converter', lambda: {'sha256': 'e' * 64, 'policy': {
+        'partition_table_sha256': 'f' * 64}})
+    monkeypatch.setattr(resolver, 'download_archive', lambda *_: pytest.fail('MCU-only run downloaded Linux'))
+
+    def download(metadata, output, *, open_url):
+        assert metadata['build']['number'] == 240
+        assert output == tmp_path
+        metadata['image'] = {'verified_local': True}
+        return {'format': 'uf2', 'expect': {'rp2350_firmware_commit': metadata['revision'][:8]}}
+
+    monkeypatch.setattr(mcu, 'download_image', download)
+    summary = tmp_path / 'summary.md'
+    assert resolver.main(['--mcu-only', '--download', '--output', str(tmp_path),
+                          '--github-summary', str(summary), '--build-number', '97']) == 0
+    manifest = json.loads((tmp_path / 'candidate.json').read_text())
+    provenance = json.loads((tmp_path / 'provenance.json').read_text())
+    assert manifest == {'schema': 1, 'hardware': 'flipper-one', 'mcu': {
+        'format': 'uf2', 'expect': {'rp2350_firmware_commit': provenance['mcu']['revision'][:8]},
+    }}
+    assert not provenance['archive']['verified_local']
+    assert provenance['mcu']['image']['verified_local']
+    assert 'MCU build: `240`' in summary.read_text()
+    assert provenance['mcu']['revision'] in summary.read_text()

@@ -1,9 +1,31 @@
 """Qualification selection records, phases and workload parameters."""
 from dataclasses import dataclass
-REQUIRED_PHASES = ('tools-preflight', 'install-candidate', 'mcu-standalone', 'mcu-runtime', 'smoke-and-tools', 'cpu-stress',
-                   'memory-integrity', 'ufs-file-integrity', 'ethernet-bidirectional', 'wifi-connectivity',
-                   'kernel-selftests', 'post-stress-health', 'planned-reboot', 'mcu-after-reboot',
-                   'functional-features')
+
+
+EXPECTED_COUNTS = {
+    'tools-preflight': 1, 'install-candidate': 2, 'mcu-standalone': 12, 'mcu-runtime': 9,
+    'smoke-and-tools': 61, 'cpu-stress': 1, 'memory-integrity': 1, 'ufs-file-integrity': 1,
+    'ethernet-bidirectional': 2, 'wifi-connectivity': 8, 'kernel-selftests': 4,
+    'post-stress-health': 61, 'planned-reboot': 62, 'mcu-after-reboot': 8,
+    'functional-features': 11,
+}
+REQUIRED_PHASES = tuple(EXPECTED_COUNTS)
+PROFILE_COUNTS = {
+    'qualification': EXPECTED_COUNTS,
+    'qualification-linux': {
+        phase: 2 if phase == 'mcu-runtime' else count
+        for phase, count in EXPECTED_COUNTS.items() if phase != 'mcu-standalone'
+    },
+    'qualification-mcu': {
+        phase: EXPECTED_COUNTS[phase] for phase in ('install-candidate', 'mcu-standalone', 'mcu-runtime')
+    },
+}
+REPORT_SUITES = {
+    'qualification': 'nightly-linux',
+    'qualification-linux': 'nightly-linux',
+    'qualification-mcu': 'nightly-mcu',
+}
+MCU_QUALIFICATION_SECONDS = 45 * 60
 WORKLOAD_PROFILE = 'peak-smoke'
 # Keep time for the independent app, profile, USB/AP and hidden-Wi-Fi cases
 # after the original workload/recovery allowance. Each operation remains bounded.

@@ -10,7 +10,9 @@ Profiles select tests and define device preparation.
 | Wi-Fi | Check connectivity using controlled access points | State-only `linux` and temporary AP controller | `test-linux.yml`, `suite=wifi` |
 | MCU smoke | Check MCU runtime in the selected mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
 | Device baseline | Observe the current device runtime | Existing Linux runtime, associated Wi-Fi, USB to the test host | Local execution |
-| Linux + MCU qualification | Assess a selected candidate through a managed profile | Install the selected Linux + MCU bundle | `nightly-linux.yml` or `test-integration.yml` |
+| Nightly | Run Linux tests and MCU tests for one bundle | Separate managed leases | `nightly.yml` |
+| Linux tests | Qualify Linux, workloads, reboot and functional features | Install the selected Linux image and paired MCU | `nightly-linux.yml` or `test-integration.yml` |
+| MCU tests | Qualify the selected MCU with Linux stopped and running | Install only the selected MCU image | `nightly-mcu.yml` |
 
 ## Inspect selected tests
 
@@ -36,10 +38,10 @@ Repeated checkpoints count as executions of the same case.
 Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
-Qualification includes all 11 new feature cases as a mandatory final phase in
-the same lease and candidate. Its 244 executions cover 105 unique product
-variants and five preparation checks; repeated checkpoints are separate
-executions, not additional source variants. The complete product collection
+Linux qualification includes all 11 feature cases as a mandatory final phase
+in the same lease as Linux workloads and reboot checks. Together the Linux and
+MCU profiles cover the same 105 unique product variants as the combined local
+profile. Repeated checkpoints are separate executions of the same case. The complete product collection
 contains 110 variants. To attempt the remaining five read-only variants, use
 `suite=baseline` in `test-linux.yml`. That separate selection uses
 `device_baseline and not linux_smoke`: the baseline-only RAM, Wi-Fi, battery,
@@ -160,9 +162,9 @@ Wi-Fi also needs the [restricted router identity](wifi.md#ci-identity).
 The [profile descriptor](../../tests/profiles/qualification.py) defines selection
 and resource relationships; [completion rules](../reference/result-contract.md#qualification-completion)
 define success. The controller coordinates installation, state transitions,
-and execution within one lease.
+and execution within each suite's lease.
 
-The profile changes MCU/Linux state and performs workloads and two Linux reboots.
+The Linux profile performs workloads and two Linux reboots.
 Candidate reboot recovery checks the selected candidate. USB recovery then reads
 the current runtime identity and initiates its own reboot, verifies a fresh boot
 ID, and waits for the DUT USB device. It cannot pass solely because USB remained
@@ -182,18 +184,24 @@ timeout can fit simultaneously. Missing remaining time fails that case visibly.
 The `after-reboot` inventory observes hardware after candidate recovery's attempt.
 Its checkpoint name does not prove that the preceding transition succeeded;
 the reboot testcase owns that verdict. USB recovery proves its separate transition afterward.
-See [MCU state transitions](mcu.md#runtime-checks) for standalone operation
-and the required return to Linux before Linux operations. A case without the
-required runtime attempts bounded state-only readiness itself; a failed earlier
-transition does not skip later checks. Workloads verify boot continuity and
+The MCU profile checks the selected MCU with Linux stopped, then restarts
+the baseline Linux to check MCU behavior with the CPU app running. See
+[MCU state transitions](mcu.md#runtime-checks). A case without the required
+runtime attempts bounded state-only readiness itself. Workloads verify boot continuity and
 readable thermal sensors before starting their own load; qualification does not
 currently set the agent's optional upper-temperature limit.
 
-[nightly-linux.yml](../../.github/workflows/nightly-linux.yml) provides scheduled,
-manual, and reusable execution.
-[test-integration.yml](../../.github/workflows/test-integration.yml) calls it manually.
-An optional build number selects a successful build; an empty value selects
-the latest successful dev bundle containing Linux and MCU.
+[Nightly](../../.github/workflows/nightly.yml) runs daily at 03:00 UTC and also
+accepts manual dispatch. It pins one successful dev bundle, runs
+[Linux tests](../../.github/workflows/nightly-linux.yml) first, then runs
+[MCU tests](../../.github/workflows/nightly-mcu.yml) even if Linux tests fail.
+The jobs use separate leases on the single real DUT.
+
+Both suites also accept manual dispatch with an optional `build_number`.
+An empty value selects the latest successful dev bundle. Each job shows the
+selected versions in its GitHub summary and includes the verified installation
+in its Allure results. Linux tests run with the paired MCU and retain its
+identity and continuity checks around Linux reboot.
 
 The final `functional-features` phase runs applications, MediaBox, profiles,
 Linux profile update, USB/AP peer traffic and hidden Wi-Fi without using earlier
@@ -214,8 +222,8 @@ Configure these explicit resource inputs:
   `FONE_NETWORK_LINKS_JSON`. Peer key and known-host files must already be
   available inside the job at the declared paths.
 
-These inputs are forwarded by `test-integration.yml` and `test-linux.yml` with
-`suite=nightly`. Missing inputs fail the affected cases independently. The five
+Nightly, `test-integration.yml`, and `test-linux.yml` with `suite=nightly`
+forward these inputs to Linux tests. Missing inputs fail the affected cases independently. The five
 baseline-only read-only cases are deliberately outside qualification, since an
 existing Wi-Fi association is a separate prerequisite of that selection.
 See [product functional checks](product-functions.md) and
@@ -226,6 +234,7 @@ See [TestOps execution scope](reports.md#start-a-profile-from-testops).
 
 ~~~sh
 python3 tools/resolve_candidate.py --with-mcu --output selection
+python3 tools/resolve_candidate.py --mcu-only --download --output mcu-candidate
 python3 tools/build_workloads.py --help
 python3 tools/run_nightly.py --help
 ~~~
@@ -241,6 +250,9 @@ python3 -m pytest -c pyproject.toml . --fone-profile qualification \
 ~~~
 
 Use `tools/run_nightly.py` for managed execution with report finalization.
+Select `--profile qualification-linux` or `--profile qualification-mcu` to
+match the individual workflows. The default `qualification` profile combines
+both sets on one lease and requires both candidate images.
 Replace `OLDER_ROOTFS_BUILD` with an actual older numeric source build.
 The profile owns test paths; use the checkout root as the collection anchor.
 Use saved selection metadata when downloading the candidate.

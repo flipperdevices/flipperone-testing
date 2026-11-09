@@ -54,10 +54,12 @@ All mandatory items must complete successfully.
 Filtering, missing items, mandatory skips, preparation failures,
 and interruption fail the completion gate.
 
-The mandatory selection has 244 executions: the existing qualification and all
-11 feature cases in a final `functional-features` phase. It represents 105
-unique product variants, with repeated checkpoints and five preparation items.
-The five baseline-only read-only variants are selected separately. Every new
+Linux tests require 225 executions, including all 11 feature cases in the
+final `functional-features` phase. MCU tests require 23 executions. Each job
+records its own phase counts and must satisfy its own completion gate. The
+combined local profile retains 244 executions. Across the split profiles,
+some installation and continuity checks repeat because the jobs use separate
+leases. The five baseline-only read-only variants are selected separately. Every new
 feature case re-reads live Linux build/kernel/profile and MCU identity before
 its action; only the selected candidate is applicable to that qualification
 result. A mismatched image fails that case's setup even when SSH is available.
@@ -95,7 +97,7 @@ skips. A failed bundle preflight remains a mandatory failure. Selection, firmwar
 download/verification and the test environment must succeed before qualification
 starts.
 
-GitHub reruns use the creation time of the requested `GITHUB_RUN_ATTEMPT`
+Linux workflow reruns use the creation time of the requested `GITHUB_RUN_ATTEMPT`
 from the workflow-attempt API. Each attempt has a fresh budget; queueing and
 preparation within that attempt consume its overall window.
 [Workflow timing policy](../../src/fone_testing/execution/workflow_start.py)

@@ -1,0 +1,73 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: '0 3 * * *' # Daily at 03:00 UTC.
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: Optional successful update-bundle build number; empty selects latest dev
+        type: string
+        default: ''
+      linux_update_source_build:
+        description: Older rootfs for the Linux update scenario; defaults to FONE_LINUX_UPDATE_SOURCE_BUILD
+        type: string
+        default: ''
+      network_links_json:
+        description: One-line reserved USB/AP peer topology without credentials; defaults to FONE_NETWORK_LINKS_JSON
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build_number: ${{ steps.candidate.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Pin one bundle for both suites
+        id: candidate
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -- --output "$RUNNER_TEMP/nightly-selection"
+          if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
+          timeout 180 python3 tools/resolve_candidate.py "$@"
+          python3 - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          provenance = json.loads(Path(os.environ['RUNNER_TEMP'], 'nightly-selection/provenance.json').read_text())
+          number = provenance['build']['number']
+          with Path(os.environ['GITHUB_OUTPUT']).open('a') as stream:
+              stream.write(f'build_number={number}\n')
+          PYTHON
+
+  linux:
+    needs: select
+    uses: ./.github/workflows/nightly-linux.yml
+    with:
+      build_number: ${{ needs.select.outputs.build_number }}
+      linux_update_source_build: ${{ inputs.linux_update_source_build }}
+      network_links_json: ${{ inputs.network_links_json }}
+    secrets:
+      FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
+      QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+      QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+
+  mcu:
+    # The lab has one real DUT. Keep its queue out of the Linux admission budget.
+    needs: [select, linux]
+    if: ${{ !cancelled() && needs.select.result == 'success' }}
+    uses: ./.github/workflows/nightly-mcu.yml
+    with:
+      build_number: ${{ needs.select.outputs.build_number }}
+    secrets:
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
+      QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+      QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

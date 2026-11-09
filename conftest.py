@@ -1,6 +1,6 @@
 """Register adapters; the selected profile supplies collection data only."""
 import pytest
-from tests.profiles.qualification import QUALIFICATION
+from tests.profiles.qualification import LINUX_QUALIFICATION, MCU_QUALIFICATION, QUALIFICATION
 
 pytest_plugins = (
     "fone_testing.pytest_plugin.reporting",
@@ -12,4 +12,9 @@ pytest_plugins = (
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
-    config._fone_profile = QUALIFICATION if config.getoption('--fone-profile') == 'qualification' else None
+    profiles = {
+        'qualification': QUALIFICATION,
+        'qualification-linux': LINUX_QUALIFICATION,
+        'qualification-mcu': MCU_QUALIFICATION,
+    }
+    config._fone_profile = profiles.get(config.getoption('--fone-profile'))

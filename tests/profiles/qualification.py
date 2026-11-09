@@ -27,13 +27,17 @@ BOOT = 'tests/product/boot/test_recovery.py::'
 TOOLS = 'tests/support/test_workloads.py::'
 RUNTIME = 'tests/support/test_runtime_state.py::'
 
-QUALIFICATION = (
+TOOLS_PREFLIGHT = (
     Selection('tools-preflight', (TOOLS + 'test_tool_bundle_matches_selected_kernel',),
               provides=('workload-bundle',)),
+)
+INSTALL_CANDIDATE = (
     Selection('install-candidate', (INSTALL + 'TestCandidateInstallation',),
               provides=('candidate-installed',)),
     Selection('install-candidate', (INSTALL + 'TestMcuImageWrite',),
               requires=('candidate-installed',), provides=('mcu-written',)),
+)
+MCU_STANDALONE = (
     Selection('mcu-standalone', (RUNTIME + 'test_mcu_standalone_is_ready',), 'mcu-standalone',
               requires=('mcu-written',), provides=('mcu-standalone-ready',)),
     Selection('mcu-standalone', (MCU + 'test_prepared_mcu_identity',), 'mcu-standalone',
@@ -51,15 +55,21 @@ QUALIFICATION = (
     # Restart Linux even when standalone preparation or an MCU check failed.
     Selection('mcu-standalone', (RUNTIME + 'test_linux_returns_after_mcu_standalone',),
               requires=('candidate-installed',), provides=('linux-online',)),
-    Selection('mcu-runtime', (MCU + 'test_prepared_mcu_identity',), 'mcu-before',
-              requires=('mcu-written', 'linux-online'), provides=('candidate-ready',)),
+)
+MCU_IDENTITY = Selection('mcu-runtime', (MCU + 'test_prepared_mcu_identity',), 'mcu-before',
+                         requires=('mcu-written', 'linux-online'), provides=('candidate-ready',))
+MCU_UPTIME = Selection('mcu-runtime', ('tests/support/test_mcu.py::test_mcu_uptime_baseline',), 'mcu-before',
+                       requires=('candidate-ready',), provides=('mcu-uptime',))
+MCU_RUNTIME = (
+    MCU_IDENTITY,
     Selection('mcu-runtime', (MCU + 'test_mcu_runtime',), 'mcu-before',
               requires=('candidate-ready',)),
-    Selection('mcu-runtime', ('tests/support/test_mcu.py::test_mcu_uptime_baseline',), 'mcu-before',
-              requires=('candidate-ready',), provides=('mcu-uptime',)),
+    MCU_UPTIME,
     Selection('mcu-runtime', (MCU + 'test_embedded_unit_tests',), 'mcu-before',
               requires=('candidate-ready',)),
     Selection('mcu-runtime', MCU_DIAGNOSTICS, 'mcu-before', requires=('candidate-ready',)),
+)
+LINUX_RUNTIME = (
     Selection('smoke-and-tools', ('tests/product/firmware/test_identity.py::test_prepared_linux_identity',), 'before',
               requires=('candidate-ready', 'linux-online'), provides=('linux-baseline',)),
     Selection('smoke-and-tools', DEVICES, 'before', requires=('linux-baseline', 'linux-online')),
@@ -110,3 +120,13 @@ QUALIFICATION = (
         'tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity',
     ), requires=('linux-online', 'wifi-control')),
 )
+
+# The Linux job retains the paired MCU observations needed for reboot recovery.
+LINUX_INSTALL = (
+    Selection('install-candidate', (INSTALL + 'TestCandidateInstallation',),
+              provides=('candidate-installed', 'linux-online')),
+    INSTALL_CANDIDATE[1],
+)
+LINUX_QUALIFICATION = TOOLS_PREFLIGHT + LINUX_INSTALL + (MCU_IDENTITY, MCU_UPTIME) + LINUX_RUNTIME
+MCU_QUALIFICATION = INSTALL_CANDIDATE + MCU_STANDALONE + MCU_RUNTIME
+QUALIFICATION = TOOLS_PREFLIGHT + MCU_QUALIFICATION + LINUX_RUNTIME

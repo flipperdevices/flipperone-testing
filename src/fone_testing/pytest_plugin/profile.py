@@ -1,13 +1,13 @@
 """Apply an explicit profile with native pytest parametrization."""
 import pytest
 
-from fone_testing.execution.profiles import REQUIRED_PHASES
+from fone_testing.execution.profiles import PROFILE_COUNTS
 from fone_testing.runtime.paths import PROJECT_ROOT
 
 
 def pytest_addoption(parser):
     parser.getgroup('execution-profile').addoption(
-        '--fone-profile', choices=('qualification',),
+        '--fone-profile', choices=tuple(PROFILE_COUNTS),
         help='Select the complete qualification profile using the checkout root as the collection anchor')
 
 
@@ -21,12 +21,13 @@ def pytest_configure(config):
         raise pytest.UsageError('--fone-profile selects test paths; use the checkout root as the collection anchor')
     if config.getoption('--dut-host'):
         raise pytest.UsageError('Qualification uses fo-lab; direct DUT access is baseline-only')
+    phases = tuple(PROFILE_COUNTS[config.getoption('--fone-profile')])
     paths = []
     previous = -1
     for selection in selections:
-        if selection.phase not in REQUIRED_PHASES:
+        if selection.phase not in phases:
             raise pytest.UsageError('Unknown profile phase: ' + selection.phase)
-        position = REQUIRED_PHASES.index(selection.phase)
+        position = phases.index(selection.phase)
         if position < previous or not selection.tests:
             raise pytest.UsageError('Profile selections must follow the declared phase order')
         previous = position

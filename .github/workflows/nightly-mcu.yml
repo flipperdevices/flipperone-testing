@@ -1,0 +1,115 @@
+name: MCU tests
+
+on:
+  workflow_call:
+    inputs:
+      ALLURE_JOB_RUN_ID:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
+      build_number:
+        description: Optional successful update-bundle build number; empty selects latest dev
+        type: string
+        default: ''
+    secrets:
+      ALLURE_TOKEN:
+        required: true
+      QA_AWS_ACCESS_KEY_ID:
+        required: true
+      QA_AWS_SECRET_ACCESS_KEY:
+        required: true
+    outputs:
+      report_url:
+        description: Verified HTML report in the BSB S3 bucket
+        value: ${{ jobs.mcu-nightly.outputs.report_url }}
+  workflow_dispatch:
+    inputs:
+      ALLURE_JOB_RUN_ID:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        required: false
+        type: string
+        default: ''
+      build_number:
+        description: Optional successful update-bundle build number; empty selects latest dev
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: fone-mcu-nightly
+  cancel-in-progress: false
+
+jobs:
+  mcu-nightly:
+    runs-on: [fone-lab]
+    timeout-minutes: 65
+    outputs:
+      report_url: ${{ steps.allure.outputs.report_url }}
+    container:
+      image: fo-test:runtime
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_USB: probe,dut
+        FO_SUITE: mcu
+        FO_STATE: mcu
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-tests
+      - name: Select, download and verify the MCU image
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -- --mcu-only --download --output "$RUNNER_TEMP/nightly-candidate"
+          if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
+          timeout 180 python3 tools/resolve_candidate.py "$@" --github-summary "$GITHUB_STEP_SUMMARY"
+      - name: Qualify the MCU in standalone mode and with Linux running
+        run: |
+          python3 tools/run_nightly.py --profile qualification-mcu --no-html \
+            --candidate-dir "$RUNNER_TEMP/nightly-candidate"
+      - name: Preserve candidate metadata on early failure
+        if: always()
+        run: |
+          mkdir -p test-results
+          for name in candidate.json provenance.json; do
+            source="$RUNNER_TEMP/nightly-candidate/$name"
+            if [ -f "$source" ]; then cp "$source" test-results/; fi
+          done
+      - name: Save results and diagnostics
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-mcu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Finish Allure report
+        id: allure
+        if: always()
+        timeout-minutes: 12
+        uses: ./.github/actions/allure-report
+        with:
+          suite: nightly-mcu
+          source_status: ${{ job.status }}
+          github_token: ${{ github.token }}
+          testops_token: ${{ secrets.ALLURE_TOKEN }}
+          testops_job_run_id: ${{ inputs.ALLURE_JOB_RUN_ID }}
+          testops_username: ${{ inputs.ALLURE_USERNAME }}
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
