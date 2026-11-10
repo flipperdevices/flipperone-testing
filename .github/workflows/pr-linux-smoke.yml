@@ -55,56 +55,14 @@ jobs:
           BUILD_ID: ${{ inputs.build_id }}
           KERNEL_RELEASE: ${{ inputs.kernel_release }}
         run: |
-          mkdir -p "$RUNNER_TEMP/pr-linux-bundle" test-results
-          python3 - <<'PYTHON'
-          from os import environ
-          import re
-          from pathlib import Path
-          from urllib.request import HTTPRedirectHandler, build_opener
-
-          from fone_testing.domains.firmware.candidates import download_archive, write_json
-
-          class NoRedirect(HTTPRedirectHandler):
-              def redirect_request(self, *args):
-                  return None
-
-          url = environ['BUNDLE_URL']
-          bundle_url = r'https://(dl-linux-images|update\.flipper\.net)\.flipp\.dev/[A-Za-z0-9_./-]+\.tar\.zst'
-          if not re.fullmatch(bundle_url, url):
-              raise SystemExit('Expected a direct .tar.zst URL on a Flipper artifact host')
-
-          archive = {'url': url, 'size_bytes': int(environ['BUNDLE_SIZE']), 'sha256': environ['BUNDLE_SHA256']}
-          write_json(Path('test-results/provenance.json'), {'archive': archive})
-          write_json(Path('test-results/candidate.json'), {'schema': 1, 'hardware': 'flipper-one', 'linux': {
-              'format': 'bundle-tar-zst', 'sha256': archive['sha256'], 'data_policy': 'reset',
-              'expect': {'BUILD_ID': environ['BUILD_ID'], 'kernel': environ['KERNEL_RELEASE'], 'profile': 'Desktop'},
-          }})
-          opener = build_opener(NoRedirect())
-          output = Path(environ['RUNNER_TEMP']) / 'pr-linux-bundle'
-          download_archive(archive, output, open_url=lambda url: opener.open(url, timeout=60))
-          PYTHON
+          python3 tools/pr_linux_smoke.py download --output "$RUNNER_TEMP/pr-linux-bundle" \
+            --bundle-url="$BUNDLE_URL" --bundle-size="$BUNDLE_SIZE" --bundle-sha256="$BUNDLE_SHA256" \
+            --build-id="$BUILD_ID" --kernel-release="$KERNEL_RELEASE"
       - name: Install the bundle and verify the running Linux version
         timeout-minutes: 35
         run: |
           fo upload "$RUNNER_TEMP/pr-linux-bundle/bundle.tar.zst"
-          report=$(mktemp "$RUNNER_TEMP/pr-linux-prepare.XXXXXX")
-          trap 'rm -f "$report"' EXIT
-          status=0
-          fo prepare dut0 --manifest test-results/candidate.json --state linux >"$report" || status=$?
-          if [ -s "$report" ]; then
-            python3 - "$report" <<'PYTHON'
-          import sys
-          from pathlib import Path
-
-          from fone_testing.reporting.evidence.probe import scrub_json
-          from fone_testing.runtime.artifacts import read_json, write_json
-
-          response = read_json(Path(sys.argv[1]))
-          response.pop('lease', None)
-          write_json(Path('test-results/prepared.json'), scrub_json(response))
-          PYTHON
-          fi
-          exit "$status"
+          python3 tools/pr_linux_smoke.py prepare
       - name: Run Linux smoke
         timeout-minutes: 10
         run: |
