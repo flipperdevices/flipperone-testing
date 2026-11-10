@@ -86,14 +86,16 @@ class Commands:
             try:
                 yield process
             finally:
-                if process.poll() is None:
+                status = process.poll()
+                if status is None:
                     process.terminate()
                     try:
                         process.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait(timeout=5)
-                check_connection(argv, process.poll())
+                else:
+                    check_connection(argv, status)
 
 
 def check_ssh_target(address, username):

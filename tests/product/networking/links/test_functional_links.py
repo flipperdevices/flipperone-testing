@@ -11,6 +11,8 @@ pytestmark = pytest.mark.fone_platform('linux')
 def network_link(request, dut):
     kind = request.param
     topology = load_topology(request.config.getoption('--network-links-config'), kind)
+    if topology.get('peer', {}).get('type') == 'mikrotik':
+        return NetworkLinks(dut.wifi.context, topology, router=request.getfixturevalue('wifi_aps'))
     return NetworkLinks(dut.wifi.context, topology)
 
 

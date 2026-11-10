@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -29,6 +30,21 @@ def load_topology(path, kind):
     if not isinstance(peer, dict):
         raise ValueError('Network topology needs an independent peer')
     peer = row['peer'] = dict(peer)
+    if peer.get('type') == 'mikrotik':
+        if (kind != 'ap' or row.get('band') not in ('2ghz', '5ghz')
+                or not isinstance(row.get('ssid'), str) or not row['ssid']):
+            raise ValueError('MikroTik peer requires a 2.4 or 5 GHz DUT access point')
+        for key in ('interface', 'wifi_interface'):
+            if not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,15}', row.get(key, '')):
+                raise ValueError('Invalid DUT access point interface')
+        row['address'] = str(ipaddress.IPv4Address(row['address']))
+        if ipaddress.IPv4Address(row['address']) not in ipaddress.IPv4Network(row['subnet']):
+            raise ValueError('DUT AP address must belong to the expected product subnet')
+        if not re.fullmatch(r'(?:FONE_TEST_AP_PSK(?:_[A-Z0-9_]{1,40})?)?', peer.get('psk_env', '')):
+            raise ValueError('Invalid MikroTik passphrase environment variable')
+        if 'passphrase' in peer:
+            raise ValueError('Keep the access point passphrase outside the topology')
+        return row
     for section in (row, peer):
         if not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,15}', section.get('interface', '')):
             raise ValueError('Invalid data interface')
@@ -62,10 +78,17 @@ def load_topology(path, kind):
     return row
 
 
+def frequency_band(frequency):
+    if frequency < 3000:
+        return '2ghz'
+    return '5ghz' if frequency < 5925 else '6ghz'
+
+
 class NetworkLinks(Component):
-    def __init__(self, context, topology):
+    def __init__(self, context, topology, *, router=None):
         super().__init__(context)
         self.topology = topology
+        self.router = router
 
     @step('Run the link helper on the reserved network peer in {mode} mode')
     def peer(self, mode, request, label):
@@ -87,43 +110,70 @@ class NetworkLinks(Component):
             raise Failure('Network peer helper failed: ' + str(result.get('error', 'exit ' + str(response.returncode))))
         return result
 
+    def associate_station(self, script, request):
+        row = self.topology
+        ap = json_reply(self.context.shell.run(['sudo', '-n', 'python3', script, 'ap-identity',
+                                                json.dumps(request)], 'network-link-ap-identity').stdout,
+                        'network-link-ap-identity')
+        if frequency_band(ap['frequency']) != row['band']:
+            raise Failure('DUT AP is operating in another frequency band')
+        settings = row['peer']
+        name = settings.get('psk_env')
+        if name and not os.environ.get(name):
+            raise Failure('MikroTik AP passphrase environment variable is missing')
+        station = self.router.connect_station(row['ssid'], band=row['band'], bssid=ap['bssid'],
+                                              dhcp_server=row['address'],
+                                              security=settings.get('security', 'wpa2'),
+                                              passphrase=os.environ[name] if name else '')
+        peer_address = ipaddress.IPv4Interface(station['address'])
+        if peer_address.network != ipaddress.IPv4Network(row['subnet']) or str(peer_address.ip) == row['address']:
+            raise Failure('MikroTik DHCP address does not match the DUT AP subnet')
+        return station, str(peer_address.ip)
+
     @step('Verify fresh physical link identity and exchange finite payloads in both directions')
     def verify(self, kind):
         ctx, row = self.context, self.topology
         if ctx.network and ctx.network.get('address') == row['address']:
             raise Failure('Use a separate DUT management path for network-link checks')
         token = uuid.uuid4().hex
-        requests = []
-        for role, local, remote in (('dut', row, row['peer']), ('peer', row['peer'], row)):
+        def endpoint(role, local):
             request = {'kind': kind, 'role': role, 'nonce': token,
-                       'interface': local['interface'], 'address': local['address'],
-                       'remote_address': remote['address']}
+                       'interface': local['interface'], 'address': local['address']}
             if kind == 'usb':
                 request['usb_serial'] = row['usb_serial']
             else:
                 request['wifi_interface'] = local['wifi_interface']
                 request['ssid'] = row['ssid']
-            requests.append(request)
+            return request
+        dut_request = endpoint('dut', row)
         script = ctx.remote + '/network-link-' + token + '.py'
         result_path = ctx.remote + '/network-link-' + token + '.jsonl'
         try:
             with self.step('Upload the link helper to the DUT'):
                 ctx.shell.upload(script, (AGENTS_ROOT / 'network_link.py').read_bytes(), 'network-link-upload-' + token)
+            if self.router:
+                self.router.require_station_fetch()
+                peer, dut_request['remote_address'] = self.associate_station(script, dut_request)
+            else:
+                dut_request['remote_address'] = row['peer']['address']
+                peer_request = endpoint('peer', row['peer'])
+                peer_request['remote_address'] = row['address']
             with self.step('Read the current link identity on the DUT'):
                 label = 'network-link-dut-' + token
-                observed = json_reply(ctx.shell.run(['sudo', '-n', 'python3', script, 'observe',
-                                                     json.dumps(requests[0])], label).stdout, label)
-            observations = [observed, self.peer('observe', requests[1], 'network-link-peer-' + token)]
-            self.attach('Current physical product link', {'kind': kind, 'dut': observations[0], 'peer': observations[1]})
+                dut = json_reply(ctx.shell.run(['sudo', '-n', 'python3', script, 'observe',
+                                                json.dumps(dut_request)], label).stdout, label)
+            if not self.router:
+                peer = self.peer('observe', peer_request, 'network-link-peer-' + token)
+            observations = [dut, peer]
+            self.attach('Current physical product link', {'kind': kind, 'dut': dut, 'peer': peer})
             if kind == 'ap':
                 with self.step('Verify the peer uses the DUT access point on the expected band'):
-                    dut, peer = observations
                     if dut['bssid'] != peer['bssid']:
                         raise Failure('Peer is associated with another AP')
-                    band = '2ghz' if peer['frequency'] < 3000 else '5ghz' if peer['frequency'] < 5925 else '6ghz'
-                    if band != row['band']:
+                    if not self.router and frequency_band(peer['frequency']) != row['band']:
                         raise Failure('AP is operating on another frequency band')
-            command = shlex.join(['sudo', '-n', 'python3', script, 'server', json.dumps(requests[0])])
+            server_mode = 'http-server' if self.router else 'server'
+            command = shlex.join(['sudo', '-n', 'python3', script, server_mode, json.dumps(dut_request)])
             command += ' > ' + shlex.quote(result_path)
             with ExitStack() as stack:
                 with self.step('Start a finite TCP listener on the DUT and wait until it accepts connections'):
@@ -142,13 +192,20 @@ class NetworkLinks(Component):
                         if process.poll() is not None or time.monotonic() >= deadline:
                             raise Failure('DUT finite TCP listener did not become ready')
                         time.sleep(0.2)
-                client = self.peer('client', {**requests[1], 'port': status['port']}, 'network-link-transfer-' + token)
+                expected = ('upload_bytes', 'download_bytes', 'nonce')
+                if self.router:
+                    client = self.router.station_exchange(port=status['port'], nonce=token)
+                    if any(client.get(key) != peer.get(key) for key in ('bssid', 'dhcp_server', 'address')):
+                        raise Failure('MikroTik station changed association or lease during transfer')
+                else:
+                    client = self.peer('client', {**peer_request, 'port': status['port']},
+                                       'network-link-transfer-' + token)
+                    expected += ('upload_sha256', 'download_sha256')
                 with self.step('Read the listener result on the DUT'):
                     process.wait(timeout=8)
                     label = 'network-link-result-' + token
                     server = json_reply(ctx.shell.run(['cat', result_path], label).stdout, label)
                 with self.step('Verify both endpoints confirm the same complete 256 KiB exchange in each direction'):
-                    expected = ('upload_bytes', 'download_bytes', 'upload_sha256', 'download_sha256', 'nonce')
                     if (client.get('status') != 'passed' or server.get('status') != 'passed'
                             or any(client.get(key) != server.get(key) for key in expected)
                             or client.get('nonce') != token or client.get('upload_bytes') != 256 * 1024

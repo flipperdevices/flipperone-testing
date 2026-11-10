@@ -1,12 +1,12 @@
 # Functional network links
 
 `tests/product/networking/links/test_functional_links.py` exercises an existing
-USB NCM link and an existing Router-profile Wi-Fi AP through an independent Linux
+USB NCM link and an existing Router-profile Wi-Fi AP through an independent
 peer. Each case acquires fresh observations and exchanges 256 KiB in each
-direction, comparing different nonce-derived payloads and SHA-256 at both ends.
-The TCP sockets bind to the declared interface and address on both endpoints;
-management connectivity alone cannot pass a case. A failed preceding testcase is
-never used as an oracle or a reason to skip these scenarios.
+direction, comparing distinct nonce-derived payloads. Linux peers also compare
+SHA-256 at both ends. The DUT socket and peer connection use the declared data
+paths. A failed preceding testcase is never used as an oracle or a reason to
+skip these scenarios.
 
 These equipment cases are mandatory in qualification's `functional-features`
 phase and also run independently. Qualification uses the same candidate and lease
@@ -35,6 +35,20 @@ Prepare the topology before running a case:
   must be in AP mode and, when a bridge is used, attached to the declared bridge.
   The peer's current BSSID must match that DUT radio, the SSID and band must match
   the topology, and DHCP's server identifier must match the declared DUT address.
+
+The MikroTik broker can supply the AP peer. Use an upgraded broker and
+select `"peer":{"type":"mikrotik","security":"open"}` in the `ap` entry. Keep
+`interface`, `wifi_interface`, `address`, `subnet`, `ssid` and `band` for
+the DUT. If the AP uses a PSK, select its security mode and set `psk_env` to
+`FONE_TEST_AP_PSK` or a variable beginning with `FONE_TEST_AP_PSK_`. The broker
+uses its existing wired SSH connection and joins the AP from an owned virtual station in a
+separate VRF. The AP must use the channel of the selected MikroTik radio. The
+station verifies the DUT BSSID and DHCP server, then exchanges 256 KiB in each
+direction in validated 16 KiB HTTP chunks. Release or lease expiry removes the
+station, DHCP client, VRF and its firewall rules.
+The payload check requires `fetch=yes` in RouterOS Device Mode. On a router
+with Fetch disabled, the station association and DHCP check still work, and
+`station_ping()` checks reachability through the isolated interface.
 
 The helpers create only a bounded TCP listener and temporary files under the
 run's DUT workspace. The listener expires after at most 35 seconds even if the

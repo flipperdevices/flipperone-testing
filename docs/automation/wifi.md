@@ -142,8 +142,10 @@ establish successful RouterOS execution.
 
 Installation can leave partial dedicated resources after interruption. Inspect
 those resources before retrying. The installer refuses an existing scaffold;
-upgrades require an explicit delta. Preserve physical radios, existing SSIDs,
-uplink, management interfaces, VLANs, routes and services.
+render a script-only upgrade with
+`python3 -m fone_testing.infrastructure.equipment.mikrotik.provision --upgrade --output upgrade.rsc`.
+Apply it with the same SSH helper and require `FO_WIFI_UPGRADED`. It refuses an
+active lease and updates the control and cleanup scripts together.
 
 The Netwatch probe uses `host=127.0.0.1`, `type=simple`, `interval=15s`, `timeout=1s`,
 `start-delay=1s` and `startup-delay=15s`. Its test script invokes

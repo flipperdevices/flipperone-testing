@@ -1,6 +1,7 @@
 """Link identity, topology rejection and finite payload protocol regressions."""
 import concurrent.futures
 import hashlib
+from http.client import HTTPConnection
 import json
 import socket
 import threading
@@ -11,6 +12,7 @@ import pytest
 
 from fone_testing.agents.linux import network_link as agent
 from fone_testing.domains.networking.links.client import NetworkLinks, load_topology
+from fone_testing.infrastructure.transports.commands import Commands
 from fone_testing.runtime.errors import ConnectionLost, Failure
 
 
@@ -92,6 +94,67 @@ def test_ssh_banner_does_not_hide_the_listener_status(tmp_path):
                        return_value=SimpleNamespace(hex=outcome['nonce'])):
         assert links.verify('usb')['server'] == outcome
     assert peer.call_args.args[1]['port'] == 58073
+
+
+def test_station_topology_reuses_broker_credentials(tmp_path):
+    ap = {'interface': 'br-lan', 'wifi_interface': 'wlan0', 'address': '192.168.88.1',
+          'subnet': '192.168.88.0/24', 'band': '2ghz', 'ssid': 'DUT',
+          'peer': {'type': 'mikrotik', 'security': 'wpa2', 'psk_env': 'FONE_TEST_AP_PSK'}}
+    path = tmp_path / 'topology.json'
+    path.write_text(json.dumps({'ap': ap}))
+    assert load_topology(path, 'ap') == ap
+    ap['peer']['psk_env'] = 'GITHUB_TOKEN'
+    path.write_text(json.dumps({'ap': ap}))
+    with pytest.raises(ValueError, match='passphrase environment variable'):
+        load_topology(path, 'ap')
+
+
+def test_terminating_background_ssh_preserves_the_actual_transfer_error(tmp_path):
+    process = mock.Mock()
+    process.poll.side_effect = [None, 255]
+    commands = Commands(SimpleNamespace(output=tmp_path, reporting=None, env={}))
+    with mock.patch('subprocess.Popen', return_value=process):
+        with pytest.raises(Failure, match='Payload mismatch') as raised:
+            with commands.background(['ssh'], 'listener', 35):
+                raise Failure('Payload mismatch')
+    assert not isinstance(raised.value, ConnectionLost)
+    process.terminate.assert_called_once()
+
+
+@pytest.mark.parametrize('corrupt', [False, True])
+def test_station_http_exchange_validates_every_chunk(monkeypatch, corrupt):
+    listening = threading.Event()
+    port = []
+    nonce = 'a' * 32
+    request = {'interface': 'lo', 'address': '127.0.0.1',
+               'remote_address': '127.0.0.1', 'nonce': nonce}
+
+    def print_status(text, **kwargs):
+        port.append(json.loads(text)['port'])
+        listening.set()
+
+    monkeypatch.setattr(agent, 'bind_interface', lambda *_: None)
+    with mock.patch('builtins.print', side_effect=print_status), \
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(agent.serve_http, request)
+        assert listening.wait(3)
+        for index in range(agent.SIZE // agent.HTTP_CHUNK):
+            upload = (f'{nonce}u{index}:'.encode() * 512)[:agent.HTTP_CHUNK]
+            download = (f'{nonce}d{index}:'.encode() * 512)[:agent.HTTP_CHUNK]
+            conn = HTTPConnection('127.0.0.1', port[0], timeout=3)
+            try:
+                conn.request('POST', f'/{nonce}/{index}', b'x' + upload[1:] if corrupt else upload)
+                response = conn.getresponse()
+                if corrupt:
+                    assert response.status == 422
+                    with pytest.raises(RuntimeError, match='invalid station HTTP chunk'):
+                        future.result(timeout=3)
+                    return
+                assert response.status == 200 and response.read() == download
+            finally:
+                conn.close()
+        result = future.result(timeout=3)
+        assert result['upload_bytes'] == result['download_bytes'] == agent.SIZE
 
 
 def peer_links(tmp_path, run):

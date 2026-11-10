@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import ipaddress
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ import subprocess
 import sys
 
 SIZE = 256 * 1024
+HTTP_CHUNK = 16 * 1024
 
 
 def command(argv):
@@ -34,6 +36,25 @@ def interface(value):
 
 def read_text(path):
     return Path(path).read_text().strip()
+
+
+def ap_identity(request):
+    name = interface(request['interface'])
+    wifi = interface(request['wifi_interface'])
+    info = command(['iw', 'dev', wifi, 'info'])
+    if not re.search(r'^\s*type AP\s*$', info, re.M):
+        raise RuntimeError('DUT radio is not in AP mode')
+    mac = re.search(r'^\s*addr ([0-9a-f:]{17})\s*$', info, re.M | re.I)
+    channel = re.search(r'^\s*channel (\d+) \((\d+) MHz\)', info, re.M)
+    ssid = re.search(r'^\s*ssid (.*)$', info, re.M)
+    if mac is None or channel is None:
+        raise RuntimeError('Could not read DUT AP BSSID/channel')
+    if ssid is None or ssid[1] != request['ssid']:
+        raise RuntimeError('DUT AP advertises another SSID')
+    if wifi != name and Path('/sys/class/net/' + wifi + '/master').resolve(strict=True).name != name:
+        raise RuntimeError('DUT AP is not attached to the data bridge')
+    return {'bssid': mac[1].lower(), 'channel': int(channel[1]),
+            'frequency': int(channel[2]), 'ssid': ssid[1]}
 
 
 def observe(request):
@@ -84,23 +105,12 @@ def observe(request):
         result.update(usb_serial=request['usb_serial'])
     elif kind == 'ap':
         wifi = interface(request['wifi_interface'])
-        info = command(['iw', 'dev', wifi, 'info'])
         if role == 'dut':
-            if not re.search(r'^\s*type AP\s*$', info, re.M):
-                raise RuntimeError('DUT radio is not in AP mode')
-            mac = re.search(r'^\s*addr ([0-9a-f:]{17})\s*$', info, re.M | re.I)
-            channel = re.search(r'^\s*channel (\d+)\b', info, re.M)
-            if mac is None or channel is None:
-                raise RuntimeError('Could not read DUT AP BSSID/channel')
-            ssid = re.search(r'^\s*ssid (.*)$', info, re.M)
-            if ssid is None or ssid[1] != request['ssid']:
-                raise RuntimeError('DUT AP advertises another SSID')
-            result.update(bssid=mac[1].lower(), channel=int(channel[1]), ssid=ssid[1])
-            if wifi != name and Path('/sys/class/net/' + wifi + '/master').resolve(strict=True).name != name:
-                raise RuntimeError('DUT AP is not attached to the data bridge')
+            result.update(ap_identity(request))
         else:
             if wifi != name:
                 raise RuntimeError('Peer data interface must be the associated Wi-Fi radio')
+            command(['iw', 'dev', wifi, 'info'])
             link = command(['iw', 'dev', wifi, 'link'])
             connected = re.search(r'^Connected to ([0-9a-f:]{17})\b', link, re.M | re.I)
             frequency = re.search(r'^\s*freq: (\d+)\s*$', link, re.M)
@@ -138,8 +148,12 @@ def receive(stream, count):
     return b''.join(chunks)
 
 
-def bind_socket(stream, name, local):
+def bind_interface(stream, name):
     stream.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface(name).encode() + b'\0')
+
+
+def bind_socket(stream, name, local):
+    bind_interface(stream, name)
     stream.bind((address(local), 0))
     stream.settimeout(5)
 
@@ -184,6 +198,58 @@ def exchange(request):
                 'download_sha256': digest, 'nonce': request['nonce']}
 
 
+def serve_http(request):
+    """RouterOS fetch transports each bounded chunk over its station VRF."""
+    nonce = request['nonce']
+    remote = address(request['remote_address'])
+    upload_hash, download_hash = hashlib.sha256(), hashlib.sha256()
+    index = 0
+
+    def chunk(direction):
+        seed = f'{nonce}{direction}{index}:'.encode()
+        return (seed * 512)[:HTTP_CHUNK]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            nonlocal index
+            if (self.client_address[0] != remote or self.path != f'/{nonce}/{index}'
+                    or self.headers.get_all('Content-Length') != [str(HTTP_CHUNK)]
+                    or self.headers.get('Transfer-Encoding')):
+                self.send_error(400)
+                return
+            self.connection.settimeout(2)
+            body = self.rfile.read(HTTP_CHUNK)
+            if body != chunk('u'):
+                self.send_error(422)
+                return
+            reply = chunk('d')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+            upload_hash.update(body)
+            download_hash.update(reply)
+            index += 1
+
+    with HTTPServer((address(request['address']), 0), Handler, bind_and_activate=False) as server:
+        bind_interface(server.socket, request['interface'])
+        server.server_bind()
+        server.server_activate()
+        server.timeout = 4
+        print(json.dumps({'status': 'listening', 'port': server.server_port}), flush=True)
+        while index < SIZE // HTTP_CHUNK:
+            previous = index
+            server.handle_request()
+            if previous == index:
+                raise RuntimeError('Missing or invalid station HTTP chunk')
+    return {'status': 'passed', 'nonce': nonce, 'upload_bytes': SIZE, 'download_bytes': SIZE,
+            'upload_sha256': upload_hash.hexdigest(), 'download_sha256': download_hash.hexdigest()}
+
+
 def main():
     # A lost SSH controller cannot leave an indefinitely live server.
     signal.alarm(35)
@@ -191,7 +257,8 @@ def main():
         request = json.loads(sys.argv[2])
         if not re.fullmatch(r'[a-f0-9]{32}', request.get('nonce', '')):
             raise ValueError('Invalid scenario nonce')
-        result = {'observe': observe, 'server': serve, 'client': exchange}[sys.argv[1]](request)
+        result = {'observe': observe, 'server': serve, 'client': exchange,
+                  'http-server': serve_http, 'ap-identity': ap_identity}[sys.argv[1]](request)
         print(json.dumps(result), flush=True)
         return 0
     except Exception as error:
