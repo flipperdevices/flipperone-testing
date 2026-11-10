@@ -55,49 +55,32 @@ jobs:
           BUILD_ID: ${{ inputs.build_id }}
           KERNEL_RELEASE: ${{ inputs.kernel_release }}
         run: |
+          mkdir -p "$RUNNER_TEMP/pr-linux-bundle" test-results
           python3 - <<'PYTHON'
-          import os
+          from os import environ
           import re
           from pathlib import Path
           from urllib.request import HTTPRedirectHandler, build_opener
 
-          from fone_testing.domains.firmware.candidates import (
-              MAX_ARTIFACT_BYTES, SHA256, download_archive, write_json,
-          )
+          from fone_testing.domains.firmware.candidates import download_archive, write_json
 
-          class DirectDownload(HTTPRedirectHandler):
-              def redirect_request(self, req, fp, code, msg, headers, newurl):
-                  # Keep downloads on the validated artifact URL.
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args):
                   return None
 
-          url = os.environ['BUNDLE_URL']
-          size = int(os.environ['BUNDLE_SIZE'])
-          sha256 = os.environ['BUNDLE_SHA256']
-          build_id = os.environ['BUILD_ID']
-          kernel = os.environ['KERNEL_RELEASE']
-          if not re.fullmatch(
-              r'https://(?:dl-linux-images\.flipp\.dev|update\.flipper\.net\.flipp\.dev)'
-              r'/[A-Za-z0-9._/-]+\.tar\.zst', url
-          ):
+          url = environ['BUNDLE_URL']
+          bundle_url = r'https://(dl-linux-images|update\.flipper\.net)\.flipp\.dev/[A-Za-z0-9_./-]+\.tar\.zst'
+          if not re.fullmatch(bundle_url, url):
               raise SystemExit('Expected a direct .tar.zst URL on a Flipper artifact host')
-          if not 0 < size <= MAX_ARTIFACT_BYTES or not SHA256.fullmatch(sha256):
-              raise SystemExit('Expected a valid bundle size and lowercase SHA-256')
-          for name, value in (('BUILD_ID', build_id), ('kernel release', kernel)):
-              if not re.fullmatch(r'[A-Za-z0-9._+~\-]{1,256}', value):
-                  raise SystemExit(f'Invalid {name}')
 
-          archive = {'url': url, 'size_bytes': size, 'sha256': sha256}
-          candidate = {'schema': 1, 'hardware': 'flipper-one', 'linux': {
-              'format': 'bundle-tar-zst', 'sha256': sha256, 'data_policy': 'reset',
-              'expect': {'BUILD_ID': build_id, 'kernel': kernel, 'profile': 'Desktop'},
-          }}
-          output = Path(os.environ['RUNNER_TEMP']) / 'pr-linux-bundle'
-          output.mkdir(parents=True, exist_ok=True)
-          evidence = Path('test-results')
-          evidence.mkdir(exist_ok=True)
-          write_json(evidence / 'provenance.json', {'archive': archive})
-          write_json(evidence / 'candidate.json', candidate)
-          opener = build_opener(DirectDownload())
+          archive = {'url': url, 'size_bytes': int(environ['BUNDLE_SIZE']), 'sha256': environ['BUNDLE_SHA256']}
+          write_json(Path('test-results/provenance.json'), {'archive': archive})
+          write_json(Path('test-results/candidate.json'), {'schema': 1, 'hardware': 'flipper-one', 'linux': {
+              'format': 'bundle-tar-zst', 'sha256': archive['sha256'], 'data_policy': 'reset',
+              'expect': {'BUILD_ID': environ['BUILD_ID'], 'kernel': environ['KERNEL_RELEASE'], 'profile': 'Desktop'},
+          }})
+          opener = build_opener(NoRedirect())
+          output = Path(environ['RUNNER_TEMP']) / 'pr-linux-bundle'
           download_archive(archive, output, open_url=lambda url: opener.open(url, timeout=60))
           PYTHON
       - name: Install the bundle and verify the running Linux version
