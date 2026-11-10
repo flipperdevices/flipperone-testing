@@ -89,7 +89,8 @@ def nightly(request, reporting):
         raise Failure(state.halted)
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        suite.load_candidate()
+        with reporting.step('Load the selected candidate and its provenance'):
+            suite.load_candidate()
         yield state
     finally:
         try:

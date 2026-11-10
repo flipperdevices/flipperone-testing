@@ -59,16 +59,17 @@ class WifiClient(Component):
         label = f'wifi-{self.id}-{self.sequence}'
         request = {'gateway': router.info['gateway'], 'subnet': router.info['subnet'],
                    'aps': [asdict(ap) for ap in aps]}
-        response = ctx.shell.run(['sudo', '-n', 'python3', ctx.remote + '/wifi_client.py'],
-            label, input=json.dumps(request).encode(), timeout=240, check=False)
-        try:
-            result = json.loads(response.stdout.decode().strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            raise Failure('DUT did not return a structured Wi-Fi result; cleanup watchdogs remain armed') from None
-        write_json(ctx.output / (label + '.json'), result)
-        self.attach('Wi-Fi connections and restoration', result)
-        if response.returncode or result.get('status') != 'passed':
-            raise Failure('Wi-Fi scenario failed: ' + result.get('error', 'DUT helper failed'))
+        with self.step('Join each requested network on the DUT, ping its gateway and restore the Wi-Fi settings'):
+            response = ctx.shell.run(['sudo', '-n', 'python3', ctx.remote + '/wifi_client.py'],
+                label, input=json.dumps(request).encode(), timeout=240, check=False)
+            try:
+                result = json.loads(response.stdout.decode().strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                raise Failure('DUT did not return a structured Wi-Fi result; cleanup watchdogs remain armed') from None
+            write_json(ctx.output / (label + '.json'), result)
+            self.attach('Wi-Fi connections and restoration', result)
+            if response.returncode or result.get('status') != 'passed':
+                raise Failure('Wi-Fi scenario failed: ' + result.get('error', 'DUT helper failed'))
         with self.step('Verify reported restoration of the DUT Wi-Fi settings'):
             restoration = result.get('restoration')
             if (not isinstance(restoration, dict)

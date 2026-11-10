@@ -27,14 +27,17 @@ class TestControlsInitialization:
                              ids=['buttons', 'touchpad', 'headset-detection', 'software-buttons', 'haptic', 'power-key'])
     @allure.title('Input device initialization: {name}')
     def test_input_device_initialized(self, devices, name, expected_driver, reporting):
-        device = require(devices['input'], name, name=name, driver=expected_driver, reporting=reporting)
-        assert device['events'], f'No evdev character device for {name}: {device}'
+        device = require(devices['input'], f'input device {name}', name=name, driver=expected_driver,
+                         reporting=reporting)
+        with reporting.step(f'Verify {name} has an evdev character device'):
+            assert device['events'], f'No evdev character device for {name}: {device}'
 
     @pytest.mark.parametrize('name', board.RGB_LEDS)
     @allure.title('RGB LED initialization: {name}')
     def test_rgb_led_initialized(self, devices, name, reporting):
         led = require(devices['leds'], f'{name} RGB LED', name=f'flipper-one:rgb:{name}', driver='flipper-one-leds', reporting=reporting)
-        assert set(led['colors']) == {'red', 'green', 'blue'}, led
+        with reporting.step(f'Verify the {name} LED has red, green and blue channels'):
+            assert set(led['colors']) == {'red', 'green', 'blue'}, led
 
     @pytest.mark.parametrize('name', board.STATUS_LEDS)
     @allure.title('Status LED initialization: {name}')

@@ -24,5 +24,6 @@ class TestDisplayInitialization:
     @allure.title('Verify the display driver and connected panel mode')
     def test_display_initialized(self, devices, reporting):
         card = require(devices['drm'], 'Built-in SPI display', driver='flipper_one_display', reporting=reporting)
-        assert card['devnode'], f'DRM device node missing: {card}'
-        assert any(c['status'] == 'connected' and '256x144' in c['modes'] for c in card['connectors']), card
+        with reporting.step('Verify the DRM device node exists and a connected panel offers the 256x144 mode'):
+            assert card['devnode'], f'DRM device node missing: {card}'
+            assert any(c['status'] == 'connected' and '256x144' in c['modes'] for c in card['connectors']), card

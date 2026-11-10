@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Bounded on-device probes for the shipped panel and MediaBox APIs (stdlib only)."""
+from contextlib import contextmanager
 import ctypes
 import hashlib
 import http.client
@@ -18,6 +19,26 @@ import time
 import uuid
 import tomllib
 import urllib.request
+
+
+# Actions of the running scenario, returned to the host as its report steps.
+JOURNAL = []
+
+
+@contextmanager
+def step(title):
+    """Record one action and its outcome; the scenario's control flow is unchanged."""
+    row = {'title': title, 'status': 'passed'}
+    JOURNAL.append(row)
+    began = time.monotonic()
+    try:
+        yield
+    except BaseException as error:
+        row['status'] = 'failed'
+        row['error'] = (type(error).__name__ + ': ' + str(error))[:300]
+        raise
+    finally:
+        row['seconds'] = round(time.monotonic() - began, 3)
 
 
 def command(*argv, timeout=15):
@@ -104,14 +125,22 @@ def service_environment():
 
 
 def ipc_ping():
-    uid, _, env = service_environment()
-    path = str(Path(env.get('XDG_RUNTIME_DIR', '/run/user/' + str(uid))) / 'flipctl.sock')
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(5)
-        client.connect(path)
-        client.sendall(b'ping\n')
-        answer = client.recv(256).decode().strip()
-    return {'reply': answer, 'service_active': command('systemctl', 'is-active', 'flipctl.service')}
+    with step('Send ping to the FlipCTL desktop IPC socket and read the reply'):
+        uid, _, env = service_environment()
+        path = str(Path(env.get('XDG_RUNTIME_DIR', '/run/user/' + str(uid))) / 'flipctl.sock')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(5)
+            client.connect(path)
+            client.sendall(b'ping\n')
+            answer = client.recv(256).decode().strip()
+    with step('Read the flipctl.service activity state'):
+        active = command('systemctl', 'is-active', 'flipctl.service')
+    return {'reply': answer, 'service_active': active}
+
+
+def remote_frame(panel):
+    with step('Read one rendered frame from the remote panel stream'):
+        return panel.frame()
 
 
 def app_remove(panel):
@@ -130,50 +159,58 @@ def app_remove(panel):
     if any(path.exists() for path in owned):
         raise RuntimeError('Unique app fixture already exists')
     try:
-        for path in owned:
-            missing = []
-            parent = path
-            while not parent.exists():
-                missing.append(parent)
-                parent = parent.parent
-            for parent in reversed(missing):
-                parent.mkdir(mode=0o755)
-                os.chown(parent, uid, pwd.getpwuid(uid).pw_gid)
-                created_parents.append(parent)
-        script.write_text('# /// flipctl\n# name = "QA discovery fixture"\n# ///\n'
-                          'from pathlib import Path\nPath(' + repr(str(sentinel)) + ').touch()\n')
-        neighbor.write_bytes(b'preserve unrelated app folder content\n')
-        for path in (script, neighbor):
-            os.chown(path, uid, -1)
-        for path in (data, cache):
-            (path / 'owned-marker').write_bytes(b'owned app state')
-        before = panel.request('/apps.json')
-        found = [item for item in before['installed'] if item['key'] == key]
-        removed = panel.request('/apps/remove', {'key': key})
-        after = panel.request('/apps.json')
-        return {'discovered': found, 'remove': removed,
-                'listed_after': any(item['key'] == key for item in after['installed']),
-                'file_removed': not script.exists(), 'data_removed': not data.exists(),
-                'cache_removed': not cache.exists(), 'executed_during_discovery': sentinel.exists(),
-                'neighbor_preserved': neighbor.read_bytes() == b'preserve unrelated app folder content\n'}
+        with step('Create a test-owned user app with its data, cache and an adjacent file'):
+            for path in owned:
+                missing = []
+                parent = path
+                while not parent.exists():
+                    missing.append(parent)
+                    parent = parent.parent
+                for parent in reversed(missing):
+                    parent.mkdir(mode=0o755)
+                    os.chown(parent, uid, pwd.getpwuid(uid).pw_gid)
+                    created_parents.append(parent)
+            script.write_text('# /// flipctl\n# name = "QA discovery fixture"\n# ///\n'
+                              'from pathlib import Path\nPath(' + repr(str(sentinel)) + ').touch()\n')
+            neighbor.write_bytes(b'preserve unrelated app folder content\n')
+            for path in (script, neighbor):
+                os.chown(path, uid, -1)
+            for path in (data, cache):
+                (path / 'owned-marker').write_bytes(b'owned app state')
+        with step('List the installed apps through the app manager'):
+            before = panel.request('/apps.json')
+            found = [item for item in before['installed'] if item['key'] == key]
+        with step('Remove the app through the app manager'):
+            removed = panel.request('/apps/remove', {'key': key})
+        with step('List the installed apps again and inspect the app, data, cache and adjacent files'):
+            after = panel.request('/apps.json')
+            return {'discovered': found, 'remove': removed,
+                    'listed_after': any(item['key'] == key for item in after['installed']),
+                    'file_removed': not script.exists(), 'data_removed': not data.exists(),
+                    'cache_removed': not cache.exists(), 'executed_during_discovery': sentinel.exists(),
+                    'neighbor_preserved': neighbor.read_bytes() == b'preserve unrelated app folder content\n'}
     finally:
-        for path in reversed(owned):
-            if path.exists():
-                shutil.rmtree(path)
-        for path in reversed(created_parents):
-            if path.exists():
-                try:
-                    path.rmdir()
-                except OSError:
-                    pass  # Preserve a parent another actor has populated.
+        with step('Delete the remaining fixture files'):
+            for path in reversed(owned):
+                if path.exists():
+                    shutil.rmtree(path)
+            for path in reversed(created_parents):
+                if path.exists():
+                    try:
+                        path.rmdir()
+                    except OSError:
+                        pass  # Preserve a parent another actor has populated.
 
 
 def app_unknown(panel):
     key = 'qa-missing-' + uuid.uuid4().hex
-    before = app_inventory(panel.request('/apps.json')['installed'])
-    answers = {action: panel.request('/apps/' + action, {'key': key})
-               for action in ('run', 'remove')}
-    after = app_inventory(panel.request('/apps.json')['installed'])
+    with step('List the installed apps through the app manager'):
+        before = app_inventory(panel.request('/apps.json')['installed'])
+    with step('Request run and uninstall of an app key that does not exist'):
+        answers = {action: panel.request('/apps/' + action, {'key': key})
+                   for action in ('run', 'remove')}
+    with step('List the installed apps again'):
+        after = app_inventory(panel.request('/apps.json')['installed'])
     return {'answers': answers, 'inventory_unchanged': before == after}
 
 
@@ -234,26 +271,27 @@ def app_lifecycle_in(panel, uid, home, env):
     """Use the published Hello app; never overwrite an already installed user copy."""
     path = 'hello-aarch64.fap.AppImage'
     key = 'hello-aarch64'
-    installed = app_inventory(panel.request('/apps.json')['installed'])
-    if any(item['key'] == key for item in installed):
-        raise RuntimeError('App lifecycle needs Hello World absent from the dedicated test image')
-    url = env.get('FLIPCTL_APPS_URL',
-                  'https://raw.githubusercontent.com/flipperdevices/flipctl-apps/dev/apps.toml')
-    with urllib.request.urlopen(url, timeout=12) as response:
-        catalogue = response.read(2 * 1024 * 1024 + 1)
-    if len(catalogue) > 2 * 1024 * 1024:
-        raise RuntimeError('App catalogue exceeds bounded input size')
-    offers = [item for item in tomllib.loads(catalogue.decode()).get('app', []) if item.get('path') == path]
-    if (len(offers) != 1 or not isinstance(offers[0].get('sha256'), str) or len(offers[0]['sha256']) != 64
-            or type(offers[0].get('size')) is not int or offers[0]['size'] <= 0
-            or offers[0].get('runtime') or offers[0].get('provides')):
-        raise RuntimeError('Catalogue does not publish one SHA-256- and size-pinned Hello World bundle')
-    offer = offers[0]
-    bundle = home / 'Apps' / path
-    data = Path(env.get('XDG_DATA_HOME', str(home / '.local/share'))) / 'flipctl/apps' / key
-    cache = Path(env.get('XDG_CACHE_HOME', str(home / '.cache'))) / 'flipctl/bundles' / key
-    if any(p.exists() for p in (bundle, data, cache)):
-        raise RuntimeError('Hello World has preexisting files or app state; use a clean dedicated fixture')
+    with step('Verify Hello World is not installed and read its pinned catalogue entry'):
+        installed = app_inventory(panel.request('/apps.json')['installed'])
+        if any(item['key'] == key for item in installed):
+            raise RuntimeError('App lifecycle needs Hello World absent from the dedicated test image')
+        url = env.get('FLIPCTL_APPS_URL',
+                      'https://raw.githubusercontent.com/flipperdevices/flipctl-apps/dev/apps.toml')
+        with urllib.request.urlopen(url, timeout=12) as response:
+            catalogue = response.read(2 * 1024 * 1024 + 1)
+        if len(catalogue) > 2 * 1024 * 1024:
+            raise RuntimeError('App catalogue exceeds bounded input size')
+        offers = [item for item in tomllib.loads(catalogue.decode()).get('app', []) if item.get('path') == path]
+        if (len(offers) != 1 or not isinstance(offers[0].get('sha256'), str) or len(offers[0]['sha256']) != 64
+                or type(offers[0].get('size')) is not int or offers[0]['size'] <= 0
+                or offers[0].get('runtime') or offers[0].get('provides')):
+            raise RuntimeError('Catalogue does not publish one SHA-256- and size-pinned Hello World bundle')
+        offer = offers[0]
+        bundle = home / 'Apps' / path
+        data = Path(env.get('XDG_DATA_HOME', str(home / '.local/share'))) / 'flipctl/apps' / key
+        cache = Path(env.get('XDG_CACHE_HOME', str(home / '.cache'))) / 'flipctl/bundles' / key
+        if any(p.exists() for p in (bundle, data, cache)):
+            raise RuntimeError('Hello World has preexisting files or app state; use a clean dedicated fixture')
 
     def processes():
         owned = []
@@ -279,68 +317,75 @@ def app_lifecycle_in(panel, uid, home, env):
         return result
 
     def cleanup():
-        for pid in processes():
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-        # Give the panel time to forget a terminated app before uninstalling.
-        for _ in range(15):
-            response = panel.request('/apps/remove', {'key': key})
-            if response.get('ok') or response.get('said') == 'no such app':
-                break
-            time.sleep(0.2)
-        if any(p.exists() for p in (bundle, data, cache)):
-            raise RuntimeError('App lifecycle cleanup did not remove all test-owned files')
+        with step('Stop leftover app processes and confirm the app files are gone'):
+            for pid in processes():
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            # Give the panel time to forget a terminated app before uninstalling.
+            for _ in range(15):
+                response = panel.request('/apps/remove', {'key': key})
+                if response.get('ok') or response.get('said') == 'no such app':
+                    break
+                time.sleep(0.2)
+            if any(p.exists() for p in (bundle, data, cache)):
+                raise RuntimeError('App lifecycle cleanup did not remove all test-owned files')
 
     attempted = False
     pending = None
     try:
         attempted = True
-        install = panel.request('/apps/install', {'path': path})
-        if install.get('ok') is not True:
-            raise RuntimeError('App Manager failed to install Hello World: ' + str(install))
-        digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
-        if digest != offer['sha256'] or bundle.stat().st_size != offer['size']:
-            raise RuntimeError('Installed app bytes do not match the catalogue SHA-256 and size')
-        launch = panel.request('/apps/run', {'key': key})
-        if launch.get('ok') is not True:
-            raise RuntimeError('App Manager rejected Hello World launch')
-        deadline = time.monotonic() + 20
-        previous_window = None
-        while time.monotonic() < deadline:
-            pids = hello_processes()
-            if pids:
-                ready_window = focused_app_window(Path(env['XDG_RUNTIME_DIR']), pids)
-                if ready_window is not None and ready_window == previous_window:
-                    break
-                previous_window = ready_window
+        with step('Install Hello World through the app manager and verify its SHA-256 and size'):
+            install = panel.request('/apps/install', {'path': path})
+            if install.get('ok') is not True:
+                raise RuntimeError('App Manager failed to install Hello World: ' + str(install))
+            digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+            if digest != offer['sha256'] or bundle.stat().st_size != offer['size']:
+                raise RuntimeError('Installed app bytes do not match the catalogue SHA-256 and size')
+        with step('Launch Hello World and wait for its focused window'):
+            launch = panel.request('/apps/run', {'key': key})
+            if launch.get('ok') is not True:
+                raise RuntimeError('App Manager rejected Hello World launch')
+            deadline = time.monotonic() + 20
+            previous_window = None
+            while time.monotonic() < deadline:
+                pids = hello_processes()
+                if pids:
+                    ready_window = focused_app_window(Path(env['XDG_RUNTIME_DIR']), pids)
+                    if ready_window is not None and ready_window == previous_window:
+                        break
+                    previous_window = ready_window
+                else:
+                    previous_window = None
+                time.sleep(0.2)
             else:
-                previous_window = None
-            time.sleep(0.2)
-        else:
-            raise RuntimeError('Accepted app launch never produced a mapped focused Hello World window')
-        frame = panel.frame()
-        refused = panel.request('/apps/remove', {'key': key})
-        if refused.get('ok') is not False or 'running' not in refused.get('said', ''):
-            raise RuntimeError('App Manager did not protect the running app from uninstall')
+                raise RuntimeError('Accepted app launch never produced a mapped focused Hello World window')
+        with step('Read the panel frame while the app is running'):
+            frame = panel.frame()
+        with step('Verify the app manager refuses to uninstall the running app'):
+            refused = panel.request('/apps/remove', {'key': key})
+            if refused.get('ok') is not False or 'running' not in refused.get('said', ''):
+                raise RuntimeError('App Manager did not protect the running app from uninstall')
         # The app's Close soft key travels through FlipCTL's actual input endpoint.
-        try:
-            panel.request('/input', {'key': 'esc', 'down': True}, json_response=False)
-        finally:
-            panel.request('/input', {'key': 'esc', 'down': False}, json_response=False)
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and processes():
-            time.sleep(0.1)
-        closed = not processes()
-        if not closed:
-            raise RuntimeError('Close input did not terminate the hosted Hello World app')
-        deadline = time.monotonic() + 5
-        while True:
-            removal = panel.request('/apps/remove', {'key': key})
-            if removal.get('ok') or time.monotonic() >= deadline:
-                break
-            time.sleep(0.2)
+        with step('Close the app with the Esc soft key through the panel input endpoint'):
+            try:
+                panel.request('/input', {'key': 'esc', 'down': True}, json_response=False)
+            finally:
+                panel.request('/input', {'key': 'esc', 'down': False}, json_response=False)
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and processes():
+                time.sleep(0.1)
+            closed = not processes()
+            if not closed:
+                raise RuntimeError('Close input did not terminate the hosted Hello World app')
+        with step('Uninstall Hello World through the app manager'):
+            deadline = time.monotonic() + 5
+            while True:
+                removal = panel.request('/apps/remove', {'key': key})
+                if removal.get('ok') or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.2)
         return {'install': install, 'sha256': digest, 'launch': launch, 'hosted_pids': pids,
                 'frame': frame, 'closed_via_input': closed, 'remove': removal,
                 'running_uninstall_refused': refused,
@@ -447,57 +492,61 @@ def app_lifecycle(panel):
     headless instance uses a private HOME and XDG state so it can be stopped before
     deleting files, even if its install HTTP connection times out mid-download.
     """
-    uid, _, service_env = service_environment()
-    if uid == 0:
-        raise RuntimeError('The isolated app fixture requires a non-root FlipCTL service user')
-    account = pwd.getpwuid(uid)
-    directory = Path(tempfile.mkdtemp(prefix='fone-app-manager-qa-', dir='/var/tmp'))
-    os.chown(directory, uid, account.pw_gid)
-    environment = dict(os.environ, HOME=str(directory), XDG_RUNTIME_DIR=str(directory / 'run'),
-                       XDG_DATA_HOME=str(directory / 'data'), XDG_CACHE_HOME=str(directory / 'cache'),
-                       XDG_CONFIG_HOME=str(directory / 'config'), XDG_STATE_HOME=str(directory / 'state'),
-                       TMPDIR=str(directory / 'tmp'), APPIMAGE_EXTRACT_AND_RUN='1', FLIPCTL_KEYLOG='1')
-    for name in ('run', 'data', 'cache', 'config', 'state', 'tmp'):
-        (directory / name).mkdir(mode=0o700)
-        os.chown(directory / name, uid, account.pw_gid)
-    if 'FLIPCTL_APPS_URL' in service_env:
-        environment['FLIPCTL_APPS_URL'] = service_env['FLIPCTL_APPS_URL']
-    else:
-        environment.pop('FLIPCTL_APPS_URL', None)
-    with socket.socket() as reservation:
-        reservation.bind(('127.0.0.1', 0))
-        port = reservation.getsockname()[1]
+    with step('Prepare a private home and a free local port for an isolated FlipCTL instance'):
+        uid, _, service_env = service_environment()
+        if uid == 0:
+            raise RuntimeError('The isolated app fixture requires a non-root FlipCTL service user')
+        account = pwd.getpwuid(uid)
+        directory = Path(tempfile.mkdtemp(prefix='fone-app-manager-qa-', dir='/var/tmp'))
+        os.chown(directory, uid, account.pw_gid)
+        environment = dict(os.environ, HOME=str(directory), XDG_RUNTIME_DIR=str(directory / 'run'),
+                           XDG_DATA_HOME=str(directory / 'data'), XDG_CACHE_HOME=str(directory / 'cache'),
+                           XDG_CONFIG_HOME=str(directory / 'config'), XDG_STATE_HOME=str(directory / 'state'),
+                           TMPDIR=str(directory / 'tmp'), APPIMAGE_EXTRACT_AND_RUN='1', FLIPCTL_KEYLOG='1')
+        for name in ('run', 'data', 'cache', 'config', 'state', 'tmp'):
+            (directory / name).mkdir(mode=0o700)
+            os.chown(directory / name, uid, account.pw_gid)
+        if 'FLIPCTL_APPS_URL' in service_env:
+            environment['FLIPCTL_APPS_URL'] = service_env['FLIPCTL_APPS_URL']
+        else:
+            environment.pop('FLIPCTL_APPS_URL', None)
+        with socket.socket() as reservation:
+            reservation.bind(('127.0.0.1', 0))
+            port = reservation.getsockname()[1]
     process = None
     stopped = False
     pending = None
 
     def cleanup():
         nonlocal stopped
-        if process is not None:
-            stop_owned_session(process, uid, directory)
-        stopped = True
-        # No curl handler, compositor or app can rename a .part after this removal.
-        shutil.rmtree(directory)
+        with step('Stop the isolated FlipCTL session and delete its private home'):
+            if process is not None:
+                stop_owned_session(process, uid, directory)
+            stopped = True
+            # No curl handler, compositor or app can rename a .part after this removal.
+            shutil.rmtree(directory)
 
     try:
         with (directory / 'panel.log').open('wb') as log:
-            process = subprocess.Popen(['/usr/bin/flipctl', '--headless', '--remote', '127.0.0.1:' + str(port)],
-                env=environment, stdout=log, stderr=log, start_new_session=True,
-                user=uid, group=account.pw_gid, extra_groups=os.getgrouplist(account.pw_name, account.pw_gid),
-                preexec_fn=deny_new_privileges)
-            verify_isolated_privileges(process, uid)
+            with step('Start the installed FlipCTL binary headless as the unprivileged service user'):
+                process = subprocess.Popen(['/usr/bin/flipctl', '--headless', '--remote', '127.0.0.1:' + str(port)],
+                    env=environment, stdout=log, stderr=log, start_new_session=True,
+                    user=uid, group=account.pw_gid, extra_groups=os.getgrouplist(account.pw_name, account.pw_gid),
+                    preexec_fn=deny_new_privileges)
+                verify_isolated_privileges(process, uid)
             isolated = Panel(port)
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                if process.poll() is not None:
-                    raise RuntimeError('The installed FlipCTL binary could not run the isolated headless app fixture')
-                try:
-                    isolated.request('/apps.json')
-                    break
-                except (OSError, http.client.HTTPException):
-                    time.sleep(0.2)
-            else:
-                raise RuntimeError('The isolated installed FlipCTL did not expose its app manager')
+            with step('Wait for the isolated app manager API to answer'):
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        raise RuntimeError('The installed FlipCTL binary could not run the isolated headless app fixture')
+                    try:
+                        isolated.request('/apps.json')
+                        break
+                    except (OSError, http.client.HTTPException):
+                        time.sleep(0.2)
+                else:
+                    raise RuntimeError('The isolated installed FlipCTL did not expose its app manager')
             result = app_lifecycle_in(isolated, uid, directory, environment)
             result['panel_lifecycle'] = panel_lifecycle_evidence(directory / 'panel.log')
     except Exception as error:
@@ -514,50 +563,54 @@ def app_lifecycle(panel):
 
 def mediabox(panel):
     """Exercise the legacy backend without treating successful spawn as playback."""
-    before = panel.request('/api/tvmb/status')
-    if before.get('running') or before.get('kodiRunning'):
-        raise RuntimeError('MediaBox scenario needs an idle dedicated display; another session is active')
-    # Refuse to launch on a disconnected display or into a missing compositor.
-    connected = [str(path.parent) for path in Path('/sys/class/drm').glob('*HDMI-A-*/status')
-                 if path.read_text().strip() == 'connected']
-    if not connected:
-        raise RuntimeError('MediaBox scenario requires a connected HDMI display')
-    if not Path('/run/user/1000/wayland-0').is_socket():
-        raise RuntimeError('MediaBox Kodi preset requires the shipped user Wayland session')
+    with step('Verify MediaBox is idle, an HDMI display is connected and the user Wayland session exists'):
+        before = panel.request('/api/tvmb/status')
+        if before.get('running') or before.get('kodiRunning'):
+            raise RuntimeError('MediaBox scenario needs an idle dedicated display; another session is active')
+        # Refuse to launch on a disconnected display or into a missing compositor.
+        connected = [str(path.parent) for path in Path('/sys/class/drm').glob('*HDMI-A-*/status')
+                     if path.read_text().strip() == 'connected']
+        if not connected:
+            raise RuntimeError('MediaBox scenario requires a connected HDMI display')
+        if not Path('/run/user/1000/wayland-0').is_socket():
+            raise RuntimeError('MediaBox Kodi preset requires the shipped user Wayland session')
     started = False
     pending = None
     stop = stopped = None
 
     def cleanup():
         nonlocal stop, stopped
-        stop = panel.request('/api/tvmb/stop', {})
-        deadline = time.monotonic() + 12
-        while time.monotonic() < deadline:
-            stopped = panel.request('/api/tvmb/status')
-            if stopped.get('running') is False and stopped.get('kodiRunning') is False:
-                return
-            time.sleep(0.5)
-        raise RuntimeError('MediaBox stop left a preset/Kodi process running')
+        with step('Stop MediaBox and wait for the preset and Kodi to exit'):
+            stop = panel.request('/api/tvmb/stop', {})
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                stopped = panel.request('/api/tvmb/status')
+                if stopped.get('running') is False and stopped.get('kodiRunning') is False:
+                    return
+                time.sleep(0.5)
+            raise RuntimeError('MediaBox stop left a preset/Kodi process running')
 
     try:
-        launch = panel.request('/api/tvmb/start', {'preset': 'Kodi TV'})
-        started = launch.get('success') is True
-        if not started:
-            raise RuntimeError('MediaBox refused Kodi TV launch')
-        deadline = time.monotonic() + 25
-        samples = []
-        while time.monotonic() < deadline:
-            status = panel.request('/api/tvmb/status')
-            alive = subprocess.run(['pgrep', '-x', 'kodi.bin'], capture_output=True, timeout=3).returncode == 0
-            if alive and status.get('kodiRunning') is True:
-                samples.append(status)
-                if len(samples) == 3:
-                    break
-            else:
-                samples.clear()
-            time.sleep(1)
-        if len(samples) != 3:
-            raise RuntimeError('Kodi did not stay alive after MediaBox reported a successful spawn')
+        with step('Start the Kodi TV preset through MediaBox'):
+            launch = panel.request('/api/tvmb/start', {'preset': 'Kodi TV'})
+            started = launch.get('success') is True
+            if not started:
+                raise RuntimeError('MediaBox refused Kodi TV launch')
+        with step('Observe Kodi alive in three consecutive status samples'):
+            deadline = time.monotonic() + 25
+            samples = []
+            while time.monotonic() < deadline:
+                status = panel.request('/api/tvmb/status')
+                alive = subprocess.run(['pgrep', '-x', 'kodi.bin'], capture_output=True, timeout=3).returncode == 0
+                if alive and status.get('kodiRunning') is True:
+                    samples.append(status)
+                    if len(samples) == 3:
+                        break
+                else:
+                    samples.clear()
+                time.sleep(1)
+            if len(samples) != 3:
+                raise RuntimeError('Kodi did not stay alive after MediaBox reported a successful spawn')
     except Exception as error:
         pending = error
         raise
@@ -569,9 +622,10 @@ def mediabox(panel):
 
 
 def main():
+    JOURNAL.clear()
     request = json.load(sys.stdin)
     panel = Panel(request.get('port', 8899))
-    actions = {'ipc': ipc_ping, 'frame': panel.frame, 'apps-remove': lambda: app_remove(panel),
+    actions = {'ipc': ipc_ping, 'frame': lambda: remote_frame(panel), 'apps-remove': lambda: app_remove(panel),
                'apps-lifecycle': lambda: app_lifecycle(panel),
                'apps-unknown': lambda: app_unknown(panel), 'mediabox': lambda: mediabox(panel)}
     try:
@@ -580,6 +634,7 @@ def main():
         result = {'ok': False, 'error': str(error)}
         if getattr(error, 'fone_diagnostics', None):
             result['diagnostics'] = error.fone_diagnostics
+    result['steps'] = JOURNAL
     print(json.dumps(result))
     return 0 if result['ok'] else 1
 

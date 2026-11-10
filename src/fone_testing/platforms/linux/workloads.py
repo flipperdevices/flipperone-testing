@@ -31,16 +31,20 @@ class Workloads(Component):
         tools_dir = self.validate_bundle(revision)
         archive = Path(os.getenv('RUNNER_TEMP', '/tmp')) / ('nightly-tools-' + ctx.run_id + '.tar.gz')
         try:
-            with tarfile.open(archive, 'w:gz') as tar:
-                tar.add(tools_dir, arcname='tools')
-                tar.add(AGENTS_ROOT / 'workloads.py', arcname='dut_runner.py')
+            with self.step('Pack the workload tools and the DUT runner'):
+                with tarfile.open(archive, 'w:gz') as tar:
+                    tar.add(tools_dir, arcname='tools')
+                    tar.add(AGENTS_ROOT / 'workloads.py', arcname='dut_runner.py')
             ctx.remote_created = True
-            ctx.shell.extract(archive, ctx.remote, 'upload-tools', timeout=240)
-            ctx.shell.run(['sudo', '-n', 'true'], 'sudo-preflight')
-            ctx.shell.script('cd ' + shlex.quote(ctx.remote + '/tools')
-                     + ' && sha256sum -c --quiet SHA256SUMS'
-                     + ' && bin/stress-ng --version && bin/fio --version && bin/iperf3 --version',
-                     'dut-tools-preflight', timeout=120)
+            with self.step('Upload and extract the tools on the DUT'):
+                ctx.shell.extract(archive, ctx.remote, 'upload-tools', timeout=240)
+            with self.step('Verify passwordless sudo on the DUT'):
+                ctx.shell.run(['sudo', '-n', 'true'], 'sudo-preflight')
+            with self.step('Verify tool checksums and versions on the DUT'):
+                ctx.shell.script('cd ' + shlex.quote(ctx.remote + '/tools')
+                         + ' && sha256sum -c --quiet SHA256SUMS'
+                         + ' && bin/stress-ng --version && bin/fio --version && bin/iperf3 --version',
+                         'dut-tools-preflight', timeout=120)
         finally:
             archive.unlink(missing_ok=True)
 

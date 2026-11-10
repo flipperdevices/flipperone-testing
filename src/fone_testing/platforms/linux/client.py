@@ -53,14 +53,16 @@ class Linux(Component):
         return LinuxIdentity.from_dict(observed)
 
 class Hardware(Component):
-    @step('Read the Linux hardware inventory')
+    @step('Read the Linux hardware inventory at checkpoint {checkpoint}')
     def snapshot(self, checkpoint):
         """Collect once per checkpoint; existing device assertions run in pytest."""
         ctx = self.context
-        ctx.shell.run(['udevadm', 'settle', '--timeout=30'], checkpoint + '-udev', timeout=35)
-        script = (AGENTS_ROOT / 'inventory.py').read_text()
-        result = ctx.shell.run(['sudo', '-n', 'python3', '-c', script], checkpoint + '-inventory', timeout=45)
-        snapshot = json.loads(result.stdout.decode().strip().splitlines()[-1])
+        with self.step('Wait for udev to finish device registration'):
+            ctx.shell.run(['udevadm', 'settle', '--timeout=30'], checkpoint + '-udev', timeout=35)
+        with self.step('Collect devices, drivers and sysfs readings on the DUT'):
+            script = (AGENTS_ROOT / 'inventory.py').read_text()
+            result = ctx.shell.run(['sudo', '-n', 'python3', '-c', script], checkpoint + '-inventory', timeout=45)
+            snapshot = json.loads(result.stdout.decode().strip().splitlines()[-1])
         write_json(ctx.output / f'{checkpoint}-linux-devices.json', snapshot)
         for name in ('dmesg', 'devices_deferred'):
             value = snapshot.get('diagnostics', {}).get(name, {})

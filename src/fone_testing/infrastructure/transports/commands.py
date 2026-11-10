@@ -61,7 +61,7 @@ class Commands:
                     stderr=subprocess.STDOUT, env=ctx.env, cwd=cwd, timeout=ctx.remaining(timeout))
                 log.write(safe_output(proc.stdout, ctx.secrets))
             if ctx.reporting is not None:
-                ctx.reporting.attach_json('Command outcome', {'returncode': proc.returncode})
+                ctx.reporting.attach_json(label + ': command outcome', {'returncode': proc.returncode})
             check_connection(argv, proc.returncode)
             if check and proc.returncode:
                 tail = ('See sanitized controller evidence' if label in {'initial-state', 'prepare', 'mcu-identity'}

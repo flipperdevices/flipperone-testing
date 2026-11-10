@@ -11,11 +11,11 @@ from fone_testing.runtime.steps import step
 
 
 class Lab(Component):
-    @step('Prepare the requested runtime state through fo-lab')
+    @step('Prepare the {state} runtime state through fo-lab')
     def ready(self, state, report):
         return self.context.commands.run(['fo', 'state', 'dut0', state, '--report', str(report)], 'initial-state', timeout=240)
 
-    @step('Switch the leased DUT runtime through fo-lab')
+    @step('Switch the leased DUT runtime to {state} through fo-lab')
     def switch_runtime(self, state):
         if state not in ('mcu-standalone', 'linux'):
             raise Failure('Unsupported qualification runtime state')
@@ -43,6 +43,6 @@ class Lab(Component):
             ctx.desktop_parser = boot_parsers.standalone_desktop
         self.attach('Verified runtime state', {'state': state})
 
-    @step('Wait for the leased DUT USB device')
+    @step('Wait for the host to enumerate the leased DUT USB device')
     def wait_usb(self):
         return self.context.commands.run(['fo', 'wait', 'dut0', 'dut-usb', '--timeout', '30'], 'usb-after-reboot', timeout=35)

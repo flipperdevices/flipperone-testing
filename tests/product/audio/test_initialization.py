@@ -25,12 +25,14 @@ class TestAudioInitialization:
     def test_analog_audio_initialized(self, devices, reporting):
         require_i2c(devices, 'nuvoton,nau8822', 'nau8822', reporting=reporting)
         card = require(devices['sound'], 'On-board analog audio', id='NAU8822', driver='asoc-simple-card', reporting=reporting)
-        assert card['control'], f'NAU8822 ALSA control node missing: {card}'
-        assert card['playback'], f'NAU8822 playback PCM missing: {card}'
-        assert card['capture'], f'NAU8822 capture PCM missing: {card}'
+        with reporting.step('Verify the NAU8822 card exposes ALSA control, playback and capture nodes'):
+            assert card['control'], f'NAU8822 ALSA control node missing: {card}'
+            assert card['playback'], f'NAU8822 playback PCM missing: {card}'
+            assert card['capture'], f'NAU8822 capture PCM missing: {card}'
 
     @pytest.mark.parametrize('card_id', ['HDMI', 'DP0'], ids=['hdmi', 'displayport'])
     @allure.title('Digital audio initialization: {card_id}')
     def test_digital_audio_initialized(self, devices, card_id, reporting):
         card = require(devices['sound'], f'{card_id} audio', id=card_id, driver='asoc-simple-card', reporting=reporting)
-        assert card['control'] and card['playback'], f'ALSA nodes missing: {card}'
+        with reporting.step(f'Verify the {card_id} card exposes ALSA control and playback nodes'):
+            assert card['control'] and card['playback'], f'ALSA nodes missing: {card}'

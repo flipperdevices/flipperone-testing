@@ -14,14 +14,16 @@ def require_number(device, field, *, integer=False):
     return value
 
 
-def require(items, description, reporting=None, **fields):
-    found = [item for item in items if all(item.get(key) == value for key, value in fields.items())]
-    if reporting is not None:
+def require(items, description, *, reporting, **fields):
+    """Find the inventory entry a check is about; the lookup is its own report step."""
+    expected = ', '.join(f'{key}={value}' for key, value in fields.items())
+    with reporting.step(f'Verify Linux registered {description}' + (f': {expected}' if expected else '')):
+        found = [item for item in items if all(item.get(key) == value for key, value in fields.items())]
         reporting.attach_json(description, {'expected': fields, 'observed': found or items})
-    assert found, f'{description} missing; expected {fields}; observed: {items}'
-    return found[0]
+        assert found, f'{description} missing; expected {fields}; observed: {items}'
+        return found[0]
 
 
-def require_i2c(devices, compatible, expected_driver, reporting=None):
+def require_i2c(devices, compatible, expected_driver, *, reporting):
     nodes = [d for d in devices['i2c'] if compatible in d['compatible']]
-    return require(nodes, compatible, driver=expected_driver, reporting=reporting)
+    return require(nodes, f'I2C device {compatible}', driver=expected_driver, reporting=reporting)

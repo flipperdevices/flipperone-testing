@@ -1,6 +1,5 @@
 """Wi-Fi connection, network switching and reconfiguration tests."""
 import allure
-from fone_testing.runtime.steps import step
 import secrets
 from dataclasses import asdict
 import ipaddress
@@ -8,16 +7,17 @@ import ipaddress
 import pytest
 
 
-@step('Verify Wi-Fi identity, addressing, gateway traffic and management route')
 def assert_wifi_connection(connection, ap, subnet, reporting):
-    expected = {name: getattr(ap, name) for name in ('ssid', 'bssid', 'band', 'security')}
-    reporting.attach_json('Wi-Fi connection comparison', {'expected': expected, 'observed': asdict(connection)})
-    for name, value in expected.items():
-        assert getattr(connection, name) == value, f'Unexpected Wi-Fi {name}'
-    assert ipaddress.ip_address(connection.address) in ipaddress.ip_network(subnet), 'Wrong DHCP subnet'
-    assert (connection.channel > 14) == (ap.band == '5ghz'), 'Wrong Wi-Fi channel band'
-    assert connection.gateway_ping == 'passed', 'Wi-Fi gateway traffic failed'
-    assert connection.default_route_unchanged, 'Wi-Fi changed the management route'
+    with reporting.step(f'Verify the connection to {ap.ssid}: identity, addressing, gateway traffic '
+                        'and management route'):
+        expected = {name: getattr(ap, name) for name in ('ssid', 'bssid', 'band', 'security')}
+        reporting.attach_json('Wi-Fi connection comparison', {'expected': expected, 'observed': asdict(connection)})
+        for name, value in expected.items():
+            assert getattr(connection, name) == value, f'Unexpected Wi-Fi {name}'
+        assert ipaddress.ip_address(connection.address) in ipaddress.ip_network(subnet), 'Wrong DHCP subnet'
+        assert (connection.channel > 14) == (ap.band == '5ghz'), 'Wrong Wi-Fi channel band'
+        assert connection.gateway_ping == 'passed', 'Wi-Fi gateway traffic failed'
+        assert connection.default_route_unchanged, 'Wi-Fi changed the management route'
 
 
 pytestmark = pytest.mark.fone_platform('linux')
@@ -54,7 +54,8 @@ class TestWifiConnectivity:
         second = wifi_aps.create('FONE-' + wifi_aps.token[:8] + '-second', band='5ghz',
                                  passphrase=secrets.token_urlsafe(18))
         result = dut.wifi.switch(first, second, first)
-        assert [row.bssid for row in result] == [first.bssid, second.bssid, first.bssid]
+        with reporting.step('Verify the DUT joined the first, the second and again the first network'):
+            assert [row.bssid for row in result] == [first.bssid, second.bssid, first.bssid]
         for connection, ap in zip(result, (first, second, first)):
             assert_wifi_connection(connection, ap, wifi_aps.info['subnet'], reporting)
 

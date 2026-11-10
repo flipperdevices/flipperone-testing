@@ -165,7 +165,9 @@ cleanup watchdogs.
 Use native Allure decorators for case names and requirement associations, and
 `fone_metadata` for Engineering View fields. The generic step facade in
 `runtime/steps.py` reports operations inside a case. Its reporting adapter handles
-sanitization without capturing operation arguments automatically.
+sanitization without capturing operation arguments automatically; a step title
+shows only the parameters it names. Helpers delivered to the DUT return the
+actions they performed, and `Component.replay` reports them as steps.
 
 The HTML report includes product, framework and preparation outcomes. TestOps
 receives product results and their referenced evidence. See

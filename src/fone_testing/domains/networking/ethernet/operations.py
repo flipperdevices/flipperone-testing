@@ -1,4 +1,5 @@
 """Ethernet transfer operations on the prepared DUT."""
+from contextlib import ExitStack
 import json
 import time
 from fone_testing.runtime.component import Component
@@ -21,18 +22,23 @@ class Ethernet(Component):
                 'python3', ctx.remote + '/dut_runner.py', '--output',
                 ctx.remote + '/results', 'network-server',
                 '--bind', ctx.network['address'], '--port', '5207', '--timeout', '100']
-            with ctx.shell.background(command, 'network-server-' + direction, 100) as server:
-                time.sleep(2)
-                if server.poll() is not None:
-                    raise Failure('iperf3 server exited before the test')
-                args = ['iperf3', '-c', ctx.network['address'], '-p', '5207', '-t', '60',
-                        '-J', '--connect-timeout', '10000', '-P', '2']
-                if direction == 'reverse':
-                    args += ['-R']
-                proc = ctx.commands.run(args, 'iperf-' + direction, timeout=85)
-                data = json.loads(proc.stdout)
-                write_json(ctx.output / f'iperf-{direction}.json', data)
-                self.attach('Ethernet transfer measurements', {'direction': direction, 'measurements': data})
-                check_iperf(data, minimum_seconds=59)
-                if server.wait(timeout=ctx.remaining(20)):
-                    raise Failure('iperf3 server did not complete successfully')
+            with ExitStack() as stack:
+                with self.step('Start the iperf3 server on the DUT'):
+                    server = stack.enter_context(ctx.shell.background(command, 'network-server-' + direction, 100))
+                    time.sleep(2)
+                    if server.poll() is not None:
+                        raise Failure('iperf3 server exited before the test')
+                with self.step('Run a 60 s two-stream iperf3 transfer from the host: ' + direction):
+                    args = ['iperf3', '-c', ctx.network['address'], '-p', '5207', '-t', '60',
+                            '-J', '--connect-timeout', '10000', '-P', '2']
+                    if direction == 'reverse':
+                        args += ['-R']
+                    proc = ctx.commands.run(args, 'iperf-' + direction, timeout=85)
+                    data = json.loads(proc.stdout)
+                    write_json(ctx.output / f'iperf-{direction}.json', data)
+                    self.attach('Ethernet transfer measurements', {'direction': direction, 'measurements': data})
+                with self.step('Verify both ends counted traffic over the complete interval'):
+                    check_iperf(data, minimum_seconds=59)
+                with self.step('Wait for the iperf3 server on the DUT to finish successfully'):
+                    if server.wait(timeout=ctx.remaining(20)):
+                        raise Failure('iperf3 server did not complete successfully')

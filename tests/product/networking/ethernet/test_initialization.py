@@ -24,7 +24,10 @@ class TestEthernetInitialization:
     @pytest.mark.parametrize('alias', ['ethernet0', 'ethernet1'])
     @allure.title('Ethernet initialization: {alias}')
     def test_ethernet_initialized(self, devices, alias, reporting):
-        of_path = devices['ethernet_aliases'][alias]
-        assert of_path, f'Device-tree alias {alias} missing'
-        interface = require(devices['net'], alias, of_path=of_path, driver='rk_gmac-dwmac', reporting=reporting)
-        assert interface['phy_driver'], f'{alias}: Ethernet PHY driver not bound: {interface}'
+        with reporting.step(f'Verify the device tree defines the {alias} alias'):
+            of_path = devices['ethernet_aliases'][alias]
+            assert of_path, f'Device-tree alias {alias} missing'
+        interface = require(devices['net'], f'Ethernet interface {alias}', of_path=of_path, driver='rk_gmac-dwmac',
+                            reporting=reporting)
+        with reporting.step(f'Verify {alias} has a bound PHY driver'):
+            assert interface['phy_driver'], f'{alias}: Ethernet PHY driver not bound: {interface}'

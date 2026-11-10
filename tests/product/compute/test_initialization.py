@@ -26,7 +26,8 @@ class TestComputeInitialization:
     def test_gpu_initialized(self, devices, reporting):
         render_nodes = [d for d in devices['drm'] if d['name'].startswith('renderD')]
         gpu = require(render_nodes, 'GPU render node', driver='panfrost', reporting=reporting)
-        assert gpu['devnode'], f'GPU character device missing: {gpu}'
+        with reporting.step('Verify the GPU render node has a character device'):
+            assert gpu['devnode'], f'GPU character device missing: {gpu}'
 
 
 @allure.epic('Platform')
@@ -46,28 +47,32 @@ class TestComputeInitialization:
 class TestProcessorInitialization:
     @allure.title('Verify all eight CPU cores are online')
     def test_cpu_cores_online(self, devices, reporting):
-        reporting.attach_json('CPU online mask', {'online': devices['cpu_online'], 'cpus': devices['cpu']})
-        assert devices['cpu_online'] == board.CPU_ONLINE, f'Online CPUs: {devices["cpu_online"]}'
-        assert len(devices['cpu']) == board.CPU_COUNT and all(cpu['online'] for cpu in devices['cpu']), devices['cpu']
-        assert {cpu['name'] for cpu in devices['cpu']} == {f'cpu{i}' for i in range(board.CPU_COUNT)}, devices['cpu']
+        with reporting.step(f'Verify CPU cores {board.CPU_ONLINE} are present and online'):
+            reporting.attach_json('CPU online mask', {'online': devices['cpu_online'], 'cpus': devices['cpu']})
+            assert devices['cpu_online'] == board.CPU_ONLINE, f'Online CPUs: {devices["cpu_online"]}'
+            assert len(devices['cpu']) == board.CPU_COUNT and all(cpu['online'] for cpu in devices['cpu']), devices['cpu']
+            assert {cpu['name'] for cpu in devices['cpu']} == {f'cpu{i}' for i in range(board.CPU_COUNT)}, devices['cpu']
 
     @pytest.mark.parametrize('name,cpus,max_khz', board.CPU_POLICIES, ids=['little-cores', 'big-cores'])
     @allure.title('CPU frequency policy initialization: {name}')
     def test_cpu_frequency_policy(self, devices, name, cpus, max_khz, reporting):
         policy = require(devices['cpufreq'], f'cpufreq {name}', name=name, cpus=cpus, driver='cpufreq-dt',
                          reporting=reporting)
-        assert policy['max_khz'] == max_khz, f'{name}: maximum {policy["max_khz"]} kHz, expected {max_khz}'
+        with reporting.step(f'Verify {name} allows a maximum of {max_khz} kHz'):
+            assert policy['max_khz'] == max_khz, f'{name}: maximum {policy["max_khz"]} kHz, expected {max_khz}'
 
     @allure.title('Verify Linux sees the installed RAM')
     @pytest.mark.fone_metadata(component='RAM')
     def test_ram_size(self, devices, reporting):
-        total, unit = devices['meminfo']['MemTotal'].split()
-        reporting.attach_json('Memory size', {'MemTotal': devices['meminfo']['MemTotal']})
-        assert unit == 'kB' and int(total) >= board.MIN_RAM_KB, f'MemTotal {total} {unit}'
+        with reporting.step(f'Verify MemTotal is at least {board.MIN_RAM_KB} kB'):
+            total, unit = devices['meminfo']['MemTotal'].split()
+            reporting.attach_json('Memory size', {'MemTotal': devices['meminfo']['MemTotal']})
+            assert unit == 'kB' and int(total) >= board.MIN_RAM_KB, f'MemTotal {total} {unit}'
 
     @pytest.mark.parametrize('zone', board.THERMAL_ZONES)
     @allure.title('Thermal zone initialization: {zone}')
     @pytest.mark.fone_metadata(component='Thermal')
     def test_thermal_zone_initialized(self, devices, zone, reporting):
-        sensor = require(devices['thermal'], zone, type=zone, reporting=reporting)
-        assert sensor['temp'] is not None and board.THERMAL_MC[0] <= sensor['temp'] <= board.THERMAL_MC[1], sensor
+        sensor = require(devices['thermal'], f'thermal zone {zone}', type=zone, reporting=reporting)
+        with reporting.step(f'Verify {zone} reads between {board.THERMAL_MC[0] // 1000} and {board.THERMAL_MC[1] // 1000} C'):
+            assert sensor['temp'] is not None and board.THERMAL_MC[0] <= sensor['temp'] <= board.THERMAL_MC[1], sensor

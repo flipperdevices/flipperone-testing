@@ -61,9 +61,22 @@ def structured_reply(stdout):
     return value
 
 
+# Both scenarios use the shipped tools on a disposable filesystem seeded with the real stock root.
+SCENARIOS = {
+    'profile-lifecycle': 'Create, snapshot, rename, restore and delete a profile on a disposable filesystem',
+    'linux-update': 'Update a profile to the selected Linux build and roll it back on a disposable filesystem',
+}
+
+
 class Profiles(Component):
-    @step('Exercise shipped profile tools against an isolated filesystem containing the real stock root')
     def observe(self, action):
+        """Run one shipped profile-tool scenario on the DUT and return its observation."""
+        if action not in SCENARIOS:
+            raise ValueError('Unknown profile scenario')
+        with self.step(SCENARIOS[action]):
+            return self._observe(action)
+
+    def _observe(self, action):
         ctx = self.context
         request = {'action': action}
         if action == 'linux-update':
@@ -84,22 +97,26 @@ class Profiles(Component):
             raise Failure(f'{action} needs {admission} seconds remaining; increase the test execution budget')
         token = uuid.uuid4().hex[:12]
         remote = ctx.remote + '/profile-features-' + token + '.py'
-        ctx.shell.upload(remote, (AGENTS_ROOT / 'profile_features.py').read_bytes(), 'profiles-upload-' + token)
+        with self.step('Upload the scenario helper to the DUT'):
+            ctx.shell.upload(remote, (AGENTS_ROOT / 'profile_features.py').read_bytes(), 'profiles-upload-' + token)
         try:
-            response = ctx.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
-                                      'timeout', '--kill-after=75', str(remote_budget), 'python3', remote],
-                                     'profiles-' + token, input=json.dumps(request).encode(),
-                                     timeout=ssh_budget, check=False)
-            try:
-                result = json.loads(response.stdout.decode().strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                raise Failure('Profile scenario did not return a structured observation; inspect helper cleanup') from None
-            self.attach('Profile scenario: ' + action, result)
-            if response.returncode or result.get('ok') is not True:
-                raise Failure('Profile scenario failed: ' + str(result.get('error', 'unknown error')))
+            with self.step('Run the scenario on the DUT in a private mount namespace'):
+                response = ctx.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
+                                          'timeout', '--kill-after=75', str(remote_budget), 'python3', remote],
+                                         'profiles-' + token, input=json.dumps(request).encode(),
+                                         timeout=ssh_budget, check=False)
+                try:
+                    result = json.loads(response.stdout.decode().strip().splitlines()[-1])
+                except (ValueError, IndexError):
+                    raise Failure('Profile scenario did not return a structured observation; inspect helper cleanup') from None
+                self.attach('Profile scenario: ' + action, result)
+                self.replay(result.get('steps'))
+                if response.returncode or result.get('ok') is not True:
+                    raise Failure('Profile scenario failed: ' + str(result.get('error', 'unknown error')))
             return result['observation']
         finally:
-            ctx.shell.run(['rm', '-f', remote], 'profiles-remove-helper-' + token, timeout=10)
+            with self.step('Remove the scenario helper from the DUT'):
+                ctx.shell.run(['rm', '-f', remote], 'profiles-remove-helper-' + token, timeout=10)
 
     @step('Read the booted product profile, catalog and boot entries')
     def snapshot(self):

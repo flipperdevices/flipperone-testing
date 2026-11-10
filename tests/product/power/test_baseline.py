@@ -21,9 +21,11 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
 )
 def test_battery_status_is_available(devices, reporting):
     batteries = [item for item in devices['power_supply'] if item['type'] == 'Battery']
-    reporting.attach_json('Battery power supplies', batteries)
-    assert batteries, 'Battery power-supply interface is missing'
-    for battery in batteries:
-        assert battery['capacity'] is not None and battery['voltage_now'] is not None, battery
-        assert 0 <= int(battery['capacity']) <= 100, 'Invalid battery percentage'
-        assert int(battery['voltage_now']) > 0, 'Battery voltage is not positive'
+    with reporting.step('Verify Linux exposes a battery power supply'):
+        reporting.attach_json('Battery power supplies', batteries)
+        assert batteries, 'Battery power-supply interface is missing'
+    with reporting.step('Verify the battery reports a capacity of 0..100 % and a positive voltage'):
+        for battery in batteries:
+            assert battery['capacity'] is not None and battery['voltage_now'] is not None, battery
+            assert 0 <= int(battery['capacity']) <= 100, 'Invalid battery percentage'
+            assert int(battery['voltage_now']) > 0, 'Battery voltage is not positive'

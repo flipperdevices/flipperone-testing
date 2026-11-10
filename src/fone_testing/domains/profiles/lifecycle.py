@@ -72,7 +72,7 @@ class ProfileScenario(Component):
         self.request['target_uuid'] = value['subvolume']['UUID']
         return value
 
-    @step('Boot the selected product profile and rediscover the leased DUT through its CPU console')
+    @step('Boot product profile {name} and rediscover the leased DUT through its CPU console')
     def boot(self, name, subvolume):
         if not re.fullmatch(r'@[A-Za-z0-9_-]+', name):
             raise ValueError('Invalid profile boot target')
@@ -80,20 +80,23 @@ class ProfileScenario(Component):
             raise ValueError('Boot target is outside this profile scenario')
         prior = self.last or self._probe('runtime')
         unit = 'fone-profile-' + uuid.uuid4().hex[:16]
-        self.context.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit, '--on-active=2s',
-                                'boot-profile', name], 'request-profile-boot', timeout=15)
-        time.sleep(20)
+        with self.step('Request the profile boot and give the handover 20 s to start'):
+            self.context.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit, '--on-active=2s',
+                                    'boot-profile', name], 'request-profile-boot', timeout=15)
+            time.sleep(20)
         # This state-only call uses MCU/probe/CPU UART independently of the old
         # SSH address. It neither installs a profile nor restores a baseline.
         self.context.dut.lab.switch_runtime('linux')
         self.context.known_hosts = self.hosts.setdefault(subvolume['UUID'],
             self.context.output / ('.known_hosts-profile-' + subvolume['UUID']))
-        observed = self._probe('runtime')
-        self.last = observed
-        if observed['fsroot'] != '/' + name or observed['profile']['subvolume'] != subvolume:
-            raise Failure('Profile handover did not mount the requested subvolume identity')
-        if observed['boot_id'] == prior['boot_id'] and observed['ssh_invocation'] == prior['ssh_invocation']:
-            raise Failure('Profile handover did not produce a new kernel boot or SSH service invocation')
+        with self.step('Read the running root, kernel and services over SSH'):
+            observed = self._probe('runtime')
+            self.last = observed
+        with self.step('Verify the requested subvolume is mounted after a new boot'):
+            if observed['fsroot'] != '/' + name or observed['profile']['subvolume'] != subvolume:
+                raise Failure('Profile handover did not mount the requested subvolume identity')
+            if observed['boot_id'] == prior['boot_id'] and observed['ssh_invocation'] == prior['ssh_invocation']:
+                raise Failure('Profile handover did not produce a new kernel boot or SSH service invocation')
         return observed
 
     @step('Return to the exact original root and verify protected profiles, boot catalog and cleanup')
