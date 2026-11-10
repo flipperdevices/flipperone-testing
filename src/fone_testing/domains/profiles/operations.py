@@ -1,11 +1,64 @@
 import json
 import os
+import re
 import uuid
 
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
+
+
+def parse_listing(text):
+    # Contract used by flipctl-slint a8efa4a boot::parse_listing. Unlike UI's
+    # best-effort listing, a test rejects a malformed profile row explicitly.
+    started = False
+    profiles = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not started:
+            started = line.startswith('NAME')
+            continue
+        if not line:
+            continue
+        columns = re.split(r'\s{2,}', line)
+        booted = len(columns) > 1 and columns[1] == '<- booted'
+        base = 2 if booted else 1
+        if len(columns) <= base or columns[base] != 'profile':
+            if re.search(r'(?:^|\s)profile(?:\s|$)', line):
+                raise ValueError('Malformed product profile row')
+            continue  # Stocks/snapshots are not bootable product profiles.
+        if len(columns) <= base + 3 or not columns[0].startswith('@') or not columns[base + 1].isdigit():
+            raise ValueError('Malformed product profile row')
+        profiles.append({'name': columns[0], 'booted': booted, 'id': columns[base + 1]})
+    if not started or not profiles or len({p['name'] for p in profiles}) != len(profiles):
+        raise ValueError('Missing or ambiguous product profile catalog')
+    if sum(p['booted'] for p in profiles) != 1:
+        raise ValueError('Expected exactly one booted product profile')
+    return profiles
+
+
+def entry_profile(entry):
+    options = entry.get('fields', {}).get('options', [])
+    if len(options) != 1:
+        return None
+    found = re.findall(r'(?:^|\s)rootflags=([^\s]+)', options[0])
+    if len(found) != 1:
+        return None
+    roots = re.findall(r'(?:^|,)subvol=/?(@[^,\s]+)', found[0])
+    return roots[0] if len(roots) == 1 else None
+
+
+def structured_reply(stdout):
+    # The deployed SSH shell prints its device banner before command output.
+    # Require the final complete line to be an object, never default to empty data.
+    try:
+        value = json.loads(stdout.decode().strip().splitlines()[-1])
+    except (UnicodeError, ValueError, IndexError):
+        raise ValueError('Profile probe did not return a structured JSON object') from None
+    if not isinstance(value, dict):
+        raise ValueError('Profile probe did not return a structured JSON object')
+    return value
 
 
 class Profiles(Component):
@@ -47,3 +100,18 @@ class Profiles(Component):
             return result['observation']
         finally:
             ctx.shell.run(['rm', '-f', remote], 'profiles-remove-helper-' + token, timeout=10)
+
+    @step('Read the booted product profile, catalog and boot entries')
+    def snapshot(self):
+        source = (AGENTS_ROOT / 'profiles.py').read_text()
+        response = self.context.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
+                                           'python3', '-c', source], 'product-profiles', timeout=60)
+        value = structured_reply(response.stdout)
+        value['profiles'] = parse_listing(value['listing'])
+        self.attach('Product profile catalog and boot entries', value)
+        return value
+
+
+    def scenario(self, kind):
+        from .lifecycle import profile_scenario
+        return profile_scenario(self.context, kind)

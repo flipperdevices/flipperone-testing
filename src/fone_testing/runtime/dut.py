@@ -10,6 +10,8 @@ from fone_testing.domains.power.operations import Power
 from fone_testing.domains.firmware.operations import Firmware
 from fone_testing.domains.networking.ethernet.operations import Ethernet
 from fone_testing.domains.networking.wifi.client import WifiClient
+from fone_testing.domains.networking.forwarding.operations import Forwarding
+from fone_testing.domains.profiles.operations import Profiles
 
 
 class Dut:
@@ -26,3 +28,5 @@ class Dut:
         self.firmware = Firmware(context)
         self.ethernet = Ethernet(context)
         self.wifi = WifiClient(context)
+        self.forwarding = Forwarding(context)
+        self.profiles = Profiles(context)

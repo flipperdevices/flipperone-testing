@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "mode": "lan-bridge",
+  "dut": {"ethernet": "end1", "wifi": "wlx_REPLACE_WITH_DUT_AP_INTERFACE"},
+  "wired": {
+    "address": "192.168.50.10",
+    "interface": "eth1",
+    "ssh": {
+      "address": "192.0.2.10",
+      "username": "qa",
+      "identity": "/run/fo-forwarding/id_ed25519",
+      "known_hosts": "/run/fo-forwarding/known_hosts"
+    }
+  },
+  "wireless": {
+    "address": "192.168.50.20",
+    "interface": "wlan0",
+    "ssh": {
+      "address": "192.0.2.20",
+      "username": "qa",
+      "identity": "/run/fo-forwarding/id_ed25519",
+      "known_hosts": "/run/fo-forwarding/known_hosts"
+    }
+  }
+}

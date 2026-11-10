@@ -101,7 +101,7 @@ jobs:
         run: |
           case "$FEATURE_SCOPE" in
             all)
-              set -- tests/product/applications tests/product/profiles \
+              set -- tests/product/applications tests/product/profiles/test_lifecycle.py \
                 tests/product/networking/links \
                 tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity
               ;;

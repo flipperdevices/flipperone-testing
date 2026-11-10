@@ -1,0 +1,32 @@
+name: Set up restricted VLAN control
+description: Load the dedicated stand-switch CI identity outside report artifacts
+inputs:
+  key_b64:
+    description: Base64 encoding of the dedicated fo-vlan-ci SSH private key
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Load the restricted switch controller identity
+      shell: bash
+      env:
+        FO_SWITCH_SSH_KEY_B64: ${{ inputs.key_b64 }}
+      run: |
+        python3 - <<'PYTHON'
+        import base64, os
+        from pathlib import Path
+        value = os.environ.get('FO_SWITCH_SSH_KEY_B64', '')
+        if not value:
+            raise SystemExit('FO_SWITCH_SSH_KEY_B64 is required for switch-backed forwarding')
+        directory = Path(os.environ['RUNNER_TEMP']) / 'fone-switch'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        directory.chmod(0o700)
+        key = directory / 'id_ed25519'
+        key.touch(mode=0o600)
+        key.chmod(0o600)
+        key.write_bytes(base64.b64decode(value, validate=True))
+        with open(os.environ['GITHUB_ENV'], 'a') as output:
+            output.write('FONE_SWITCH_HOST=10.46.20.16\nFONE_SWITCH_USER=fo-vlan-ci\n')
+            output.write(f'FONE_SWITCH_IDENTITY={key}\n')
+            output.write('FONE_SWITCH_KNOWN_HOSTS=' + os.environ['GITHUB_WORKSPACE'] + '/src/fone_testing/infrastructure/equipment/mikrotik_switch/routeros/known_hosts\n')
+        PYTHON
