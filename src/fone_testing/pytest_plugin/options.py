@@ -6,6 +6,7 @@ def pytest_addoption(parser):
     group.addoption('--system-output', default='test-results')
     group.addoption('--system-timeout-seconds', type=int, default=600,
                     help='Total managed smoke/feature run budget; profile/update scenarios need an explicit larger budget')
+    group.addoption('--expected-product-profile', help='Expected booted profile name, such as Desktop')
     group.addoption('--network-links-config', help='JSON topology for reserved USB NCM / Router AP data peers')
     group.addoption('--mcu-state', choices=('mcu', 'mcu-standalone'), default='mcu')
     group.addoption('--dut-host', help='Direct SSH IPv4/IPv6 address for the device baseline')
@@ -25,3 +26,8 @@ def pytest_configure(config):
 def pytest_collection_modifyitems(config, items):
     if config.getoption('--dut-host') and any(not item.get_closest_marker('device_baseline') for item in items):
         raise pytest.UsageError('Direct DUT access requires -m device_baseline; other profiles use fo-lab')
+    if not config.option.collectonly and not config.getoption('--expected-product-profile'):
+        for item in items:
+            if (item.nodeid.startswith('tests/product/profiles/test_catalog.py::')
+                    and item.originalname == 'test_booted_profile_matches_root'):
+                raise pytest.UsageError(f'{item.nodeid}: Profile behavior requires --expected-product-profile')

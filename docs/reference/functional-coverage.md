@@ -38,7 +38,9 @@ Nightly qualifies one candidate with separate Linux and MCU leases. The Linux
 profile includes all 11 feature cases in its final phase. Each feature case
 checks live Linux and MCU identity before its operation. Together the two
 profiles cover 105 unique product variants. The separate baseline complement
-adds the remaining five read-only variants.
+adds five read-only variants. Another four
+[opt-in profile checks](../automation/linux-profile-tests.md) cover the boot catalog,
+clone isolation and rollback.
 
 Peers, graphical sessions and real older update artifacts still require their
 documented resource contracts. Missing requirements fail visibly. Collection
