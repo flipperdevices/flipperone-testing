@@ -1,0 +1,138 @@
+name: PR Linux smoke
+run-name: PR Linux smoke · rootfs ${{ inputs.build_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_url:
+        description: Direct HTTPS URL of the published Flipper One installer bundle (.tar.zst)
+        required: true
+        type: string
+      bundle_size:
+        description: Bundle size in bytes
+        required: true
+        type: string
+      bundle_sha256:
+        description: Bundle SHA-256 in lowercase hex
+        required: true
+        type: string
+      build_id:
+        description: Expected rootfs BUILD_ID from /etc/os-release
+        required: true
+        type: string
+      kernel_release:
+        description: Expected kernel release (uname -r)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: [fone-lab]
+    timeout-minutes: 60
+    container:
+      image: fo-test:runtime
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,probe-cli
+        FO_USB: dut
+        FO_SUITE: linux
+        FO_STATE: linux
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tests
+      - name: Download and verify the published bundle
+        timeout-minutes: 12
+        env:
+          BUNDLE_URL: ${{ inputs.bundle_url }}
+          BUNDLE_SIZE: ${{ inputs.bundle_size }}
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+          BUILD_ID: ${{ inputs.build_id }}
+          KERNEL_RELEASE: ${{ inputs.kernel_release }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import re
+          from pathlib import Path
+          from urllib.request import HTTPRedirectHandler, build_opener
+
+          from fone_testing.domains.firmware.candidates import (
+              MAX_ARTIFACT_BYTES, SHA256, download_archive, write_json,
+          )
+
+          class DirectDownload(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  # Keep downloads on the validated artifact URL.
+                  return None
+
+          url = os.environ['BUNDLE_URL']
+          size = int(os.environ['BUNDLE_SIZE'])
+          sha256 = os.environ['BUNDLE_SHA256']
+          build_id = os.environ['BUILD_ID']
+          kernel = os.environ['KERNEL_RELEASE']
+          if not re.fullmatch(
+              r'https://(?:dl-linux-images\.flipp\.dev|update\.flipper\.net\.flipp\.dev)'
+              r'/[A-Za-z0-9._/-]+\.tar\.zst', url
+          ):
+              raise SystemExit('Expected a direct .tar.zst URL on a Flipper artifact host')
+          if not 0 < size <= MAX_ARTIFACT_BYTES or not SHA256.fullmatch(sha256):
+              raise SystemExit('Expected a valid bundle size and lowercase SHA-256')
+          for name, value in (('BUILD_ID', build_id), ('kernel release', kernel)):
+              if not re.fullmatch(r'[A-Za-z0-9._+~\-]{1,256}', value):
+                  raise SystemExit(f'Invalid {name}')
+
+          archive = {'url': url, 'size_bytes': size, 'sha256': sha256}
+          candidate = {'schema': 1, 'hardware': 'flipper-one', 'linux': {
+              'format': 'bundle-tar-zst', 'sha256': sha256, 'data_policy': 'reset',
+              'expect': {'BUILD_ID': build_id, 'kernel': kernel, 'profile': 'Desktop'},
+          }}
+          output = Path(os.environ['RUNNER_TEMP']) / 'pr-linux-bundle'
+          output.mkdir(parents=True, exist_ok=True)
+          evidence = Path('test-results')
+          evidence.mkdir(exist_ok=True)
+          write_json(evidence / 'provenance.json', {'archive': archive})
+          write_json(evidence / 'candidate.json', candidate)
+          opener = build_opener(DirectDownload())
+          download_archive(archive, output, open_url=lambda url: opener.open(url, timeout=60))
+          PYTHON
+      - name: Install the bundle and verify the running Linux version
+        timeout-minutes: 35
+        run: |
+          fo upload "$RUNNER_TEMP/pr-linux-bundle/bundle.tar.zst"
+          report=$(mktemp "$RUNNER_TEMP/pr-linux-prepare.XXXXXX")
+          trap 'rm -f "$report"' EXIT
+          status=0
+          fo prepare dut0 --manifest test-results/candidate.json --state linux >"$report" || status=$?
+          if [ -s "$report" ]; then
+            python3 - "$report" <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          from fone_testing.reporting.evidence.probe import scrub_json
+          from fone_testing.runtime.artifacts import read_json, write_json
+
+          response = read_json(Path(sys.argv[1]))
+          response.pop('lease', None)
+          write_json(Path('test-results/prepared.json'), scrub_json(response))
+          PYTHON
+          fi
+          exit "$status"
+      - name: Run Linux smoke
+        timeout-minutes: 10
+        run: |
+          python3 -m fone_testing.reporting.allure.run --suite pr-linux-smoke \
+            --results test-results --no-html --full-profile -- tests/product \
+            -m linux_smoke -v -s --system-output test-results --junitxml=test-results/linux.xml
+      - name: Save firmware evidence and test results
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-linux-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/
+          if-no-files-found: warn
