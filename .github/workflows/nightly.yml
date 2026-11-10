@@ -24,8 +24,13 @@ permissions:
 
 jobs:
   select:
-    runs-on: ubuntu-latest
+    runs-on: [fone-lab]
     timeout-minutes: 5
+    container:
+      image: fo-test:runtime
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: fake
     outputs:
       build_number: ${{ steps.candidate.outputs.build_number }}
     steps:
@@ -35,13 +40,15 @@ jobs:
         env:
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
-          set -- --output "$RUNNER_TEMP/nightly-selection"
+          selection_dir=$(mktemp -d "$RUNNER_TEMP/nightly-selection.XXXXXX")
+          trap 'rm -rf -- "$selection_dir"' EXIT
+          set -- --output "$selection_dir"
           if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
           timeout 180 python3 tools/resolve_candidate.py "$@"
-          python3 - <<'PYTHON'
-          import json, os
+          python3 - "$selection_dir" <<'PYTHON'
+          import json, os, sys
           from pathlib import Path
-          provenance = json.loads(Path(os.environ['RUNNER_TEMP'], 'nightly-selection/provenance.json').read_text())
+          provenance = json.loads(Path(sys.argv[1], 'provenance.json').read_text())
           number = provenance['build']['number']
           with Path(os.environ['GITHUB_OUTPUT']).open('a') as stream:
               stream.write(f'build_number={number}\n')
