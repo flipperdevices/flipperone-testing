@@ -94,8 +94,7 @@ checks one configured band per run; separate runs can qualify 2.4, 5 and 6 GHz
 without pretending one active radio demonstrates all bands.
 
 For nightly execution, pass the same JSON through `network_links_json` to
-`nightly-linux.yml`, `test-integration.yml`, or `test-linux.yml` with
-`suite=nightly`. An empty input, including a scheduled run, uses repository
+Nightly or Linux tests. An empty input, including a scheduled run, uses repository
 variable `FONE_NETWORK_LINKS_JSON`. The workflow writes the topology outside
 the evidence directory with restricted permissions and removes it afterward.
 Peer identities and known-host files must already exist at the configured paths

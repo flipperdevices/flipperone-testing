@@ -11,7 +11,7 @@ Profiles select tests and define device preparation.
 | MCU smoke | Check MCU runtime in the selected mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
 | Device baseline | Observe the current device runtime | Existing Linux runtime, associated Wi-Fi, USB to the test host | Local execution |
 | Nightly | Run Linux tests and MCU tests for one bundle | Separate managed leases | `nightly.yml` |
-| Linux tests | Qualify Linux, workloads, reboot and functional features | Install the selected Linux image and paired MCU | `nightly-linux.yml` or `test-integration.yml` |
+| Linux tests | Qualify Linux, workloads, reboot and functional features | Install the selected Linux image and paired MCU | `nightly-linux.yml` |
 | MCU tests | Qualify the selected MCU with Linux stopped and running | Install only the selected MCU image | `nightly-mcu.yml` |
 
 ## Inspect selected tests
@@ -222,10 +222,10 @@ Configure these explicit resource inputs:
   `FONE_NETWORK_LINKS_JSON`. Peer key and known-host files must already be
   available inside the job at the declared paths.
 
-Nightly, `test-integration.yml`, and `test-linux.yml` with `suite=nightly`
-forward these inputs to Linux tests. Missing inputs fail the affected cases independently. The five
-baseline-only read-only cases are deliberately outside qualification, since an
-existing Wi-Fi association is a separate prerequisite of that selection.
+Nightly forwards these inputs to Linux tests. Missing inputs fail the affected
+cases independently. The five baseline-only read-only cases are deliberately
+outside qualification, since an existing Wi-Fi association is a separate
+prerequisite of that selection.
 See [product functional checks](product-functions.md) and
 [network functional checks](network-functions.md) for runtime and cleanup limits.
 

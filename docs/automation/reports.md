@@ -95,11 +95,10 @@ Results from a TestOps-triggered run return to its existing job run and launch.
 
 | Workflow | Product profile inputs |
 | --- | --- |
-| `test-linux.yml` | `suite=smoke`, `baseline`, `wifi`, `features` or `nightly`; nightly accepts candidate/resource inputs below |
+| `test-linux.yml` | `suite=smoke`, `baseline`, `wifi` or `features` |
 | `test-mcu.yml` | `mcu_state=mcu` or `mcu-standalone` |
 | Linux tests (`nightly-linux.yml`) | Optional `build_number`, `linux_update_source_build`, `network_links_json` |
 | MCU tests (`nightly-mcu.yml`) | Optional `build_number` |
-| `test-integration.yml` | The Linux candidate/resource inputs; calls Linux tests |
 | `test-features.yml` | Standalone `scope`, target `linux_update_build`, optional older `linux_update_source_build`, `network_links_json` |
 
 Nightly runs both workflows for one pinned bundle. The Linux and MCU jobs

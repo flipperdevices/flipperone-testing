@@ -20,18 +20,14 @@ on:
       suite:
         description: Execution profile
         type: choice
-        options: [smoke, baseline, wifi, nightly, features]
+        options: [smoke, baseline, wifi, features]
         default: smoke
-      build_number:
-        description: Nightly only; selects once before tool preparation, empty uses latest successful dev
-        type: string
-        default: ''
       linux_update_build:
         description: Features only; explicit newer rootfs build for the independent profile update case
         type: string
         default: ''
       linux_update_source_build:
-        description: Nightly/features; older rootfs for the profile update scenario
+        description: Features only; older rootfs for the profile update scenario
         type: string
         default: ''
       feature_scope:
@@ -40,7 +36,7 @@ on:
         options: [all, app-manager-lifecycle]
         default: all
       network_links_json:
-        description: Nightly/features; one-line reserved-peer topology JSON without credentials
+        description: Features only; one-line reserved-peer topology JSON without credentials
         type: string
         default: ''
 
@@ -132,21 +128,6 @@ jobs:
           testops_username: ${{ inputs.ALLURE_USERNAME }}
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
-
-  nightly:
-    if: inputs.suite == 'nightly'
-    uses: ./.github/workflows/nightly-linux.yml
-    with:
-      build_number: ${{ inputs.build_number }}
-      linux_update_source_build: ${{ inputs.linux_update_source_build }}
-      network_links_json: ${{ inputs.network_links_json }}
-      ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
-      ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
-    secrets:
-      FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
-      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
-      QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
-      QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
 
   features:
     if: inputs.suite == 'features'
