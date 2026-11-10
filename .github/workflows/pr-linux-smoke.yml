@@ -1,0 +1,79 @@
+name: PR Linux smoke
+run-name: PR Linux smoke · rootfs ${{ inputs.build_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_url:
+        description: Direct HTTPS URL of the published Flipper One installer bundle (.tar.zst)
+        required: true
+        type: string
+      bundle_size:
+        description: Bundle size in bytes
+        required: true
+        type: string
+      bundle_sha256:
+        description: Bundle SHA-256 in lowercase hex
+        required: true
+        type: string
+      build_id:
+        description: Expected rootfs BUILD_ID from /etc/os-release
+        required: true
+        type: string
+      kernel_release:
+        description: Expected kernel release (uname -r)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: [fone-lab]
+    timeout-minutes: 60
+    container:
+      image: fo-test:runtime
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,probe-cli
+        FO_USB: dut
+        FO_SUITE: linux
+        FO_STATE: linux
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tests
+      - name: Download and verify the published bundle
+        timeout-minutes: 12
+        env:
+          BUNDLE_URL: ${{ inputs.bundle_url }}
+          BUNDLE_SIZE: ${{ inputs.bundle_size }}
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+          BUILD_ID: ${{ inputs.build_id }}
+          KERNEL_RELEASE: ${{ inputs.kernel_release }}
+        run: |
+          python3 tools/pr_linux_smoke.py download --output "$RUNNER_TEMP/pr-linux-bundle" \
+            --bundle-url="$BUNDLE_URL" --bundle-size="$BUNDLE_SIZE" --bundle-sha256="$BUNDLE_SHA256" \
+            --build-id="$BUILD_ID" --kernel-release="$KERNEL_RELEASE"
+      - name: Install the bundle and verify the running Linux version
+        timeout-minutes: 35
+        run: |
+          fo upload "$RUNNER_TEMP/pr-linux-bundle/bundle.tar.zst"
+          python3 tools/pr_linux_smoke.py prepare
+      - name: Run Linux smoke
+        timeout-minutes: 10
+        run: |
+          python3 -m fone_testing.reporting.allure.run --suite pr-linux-smoke \
+            --results test-results --no-html --full-profile -- tests/product \
+            -m linux_smoke -v -s --system-output test-results --junitxml=test-results/linux.xml
+      - name: Save firmware evidence and test results
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-linux-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/
+          if-no-files-found: warn
