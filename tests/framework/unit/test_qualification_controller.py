@@ -303,14 +303,10 @@ class RunContracts(unittest.TestCase):
         lease = {'duts': [{'name': 'dut0', 'state': 'linux', 'uarts': dict.fromkeys(
             ['cpu-console', 'mcu-cli', 'mcu-log', 'probe-cli'], {}), 'usb': {'dut': {}},
             'network': {'address': '10.1.1.1', 'username': 'user'}}]}
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'lease.json'
-            run.write_json(path, lease)
-            self.assertEqual(network_from_lease(path)[1]['address'], '10.1.1.1')
-            del lease['duts'][0]['uarts']['probe-cli']
-            run.write_json(path, lease)
-            with self.assertRaises(run.Failure):
-                network_from_lease(path)
+        self.assertEqual(network_from_lease(lease)['address'], '10.1.1.1')
+        del lease['duts'][0]['uarts']['probe-cli']
+        with self.assertRaises(run.Failure):
+            network_from_lease(lease)
 
 
 if __name__ == '__main__':

@@ -5,18 +5,17 @@ import csv
 from datetime import datetime
 import gzip
 import io
-import json
 import math
 import os
 from pathlib import Path, PurePosixPath
 import re
 import tarfile
 
-from fone_testing.reporting.evidence.probe import scrub_text
+from fone_testing.domains.compute.selftests import SELFTESTS
+from fone_testing.reporting.evidence import redaction, strict_json
 from fone_testing.reporting.evidence.files import open_readonly
-
-
-MAX_FILE = 8 * 1024 * 1024
+from fone_testing.reporting.evidence.probe import EvidenceError
+from fone_testing.reporting.evidence.sanitize import MAX_FILE
 
 
 MAX_ARCHIVE = 64 * 1024 * 1024
@@ -26,10 +25,6 @@ MAX_MEMBERS = 512
 
 
 MAX_ROWS = 100_000
-
-
-SELFTESTS = ('pidfd/pidfd_open_test', 'membarrier/membarrier_test_single_thread',
-             'membarrier/membarrier_test_multi_thread', 'rseq/basic_test')
 
 
 DUT_NAMES = {
@@ -46,16 +41,6 @@ ROOT_JSON = ('summary.json', 'provenance.json', 'candidate.json', 'tools-manifes
              'probe-evidence.json', 'run-origin.json', 'workflow-status.json',
              'before.json', 'after-stress.json', 'after-reboot.json',
              'iperf-forward.json', 'iperf-reverse.json')
-
-
-SENSITIVE = re.compile(r'password|passwd|token|secret|authorization|credential', re.I)
-
-
-ASSIGNMENT = re.compile(r'''(?ix)((?:\b[\w-]*(?:password|passwd|token|secret|credential)[\w-]*|\bSSHPASS|\bauthorization)\b["']?\s*(?:[:=]\s*|\s+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)''')
-
-
-class EvidenceError(ValueError):
-    pass
 
 
 class LimitedReader:
@@ -168,39 +153,14 @@ class Evidence:
                                 raise EvidenceError('Expanded evidence exceeds its size limit')
                             self.dut[relative] = data
 
-    def remember_secrets(self, value):
-        if isinstance(value, dict):
-            for key, item in value.items():
-                if SENSITIVE.search(key) and isinstance(item, str) and item and item != '[redacted]':
-                    self.secrets.add(item)
-                else:
-                    self.remember_secrets(item)
-        elif isinstance(value, list):
-            for item in value:
-                self.remember_secrets(item)
-
     def parse_json(self, data):
         if data is None:
             return None
-        def pairs(items):
-            result = {}
-            for key, value in items:
-                if key in result:
-                    raise EvidenceError('Duplicate JSON key in evidence')
-                result[key] = value
-            return result
-        def invalid(_):
-            raise EvidenceError('Non-finite JSON value')
-        def finite_float(text):
-            value = float(text)
-            if not math.isfinite(value):
-                invalid(text)
-            return value
         try:
-            value = json.loads(data, object_pairs_hook=pairs, parse_constant=invalid, parse_float=finite_float)
-        except (ValueError, UnicodeError, RecursionError):
+            value = strict_json.loads(data)
+        except ValueError:
             raise EvidenceError('Invalid JSON evidence') from None
-        self.remember_secrets(value)
+        self.secrets.update(redaction.sensitive_values(value))
         return value
 
     def json(self, relative, dut=False):
@@ -215,12 +175,7 @@ class Evidence:
         return data.decode('utf-8', 'replace') if data is not None else ''
 
     def clean(self, value):
-        text = scrub_text(str(value), self.secrets)
-        text = re.sub(r'(?i)(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]+', r'\1[redacted]', text)
-        text = re.sub(r'''(?i)(\bsshpass\s+-p\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s]+)''', r'\1[redacted]', text)
-        text = ASSIGNMENT.sub(r'\1[redacted]', text)
-        text = re.sub(r'(?i)(https?://)[^/@\s]+:[^/@\s]+@', r'\1[redacted]@', text)
-        return text
+        return redaction.clean_text(str(value), self.secrets)
 
 
 

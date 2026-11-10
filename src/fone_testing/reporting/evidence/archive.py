@@ -1,4 +1,4 @@
-"""Package sanitized run evidence as Allure global attachments and one ZIP."""
+"""Package sanitized run evidence as one ZIP and its index, the report's global attachments."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -13,7 +13,8 @@ import zipfile
 
 from fone_testing.reporting.evidence.probe import event_time, lease_identity, parse_object
 from fone_testing.reporting.allure.inputs import Evidence
-from .sanitize import MAX_FILE, MAX_TOTAL, RAW_CAPTURE, SENSITIVE, SanitizationError, read_file
+from .redaction import REDACTED, is_sensitive_key
+from .sanitize import MAX_FILE, MAX_TOTAL, RAW_CAPTURE, SanitizationError, read_file
 
 TEXT_SUFFIXES = {'.json', '.jsonl', '.log', '.txt', '.csv', '.xml', '.svg'}
 CAPTURE = re.compile(r'^(cpu-console|mcu-cli|mcu-log|probe-cli|programmer-mcu|programmer-linux)\.(rx|tx|stderr)\.bin(?:\.(\d+))?$')
@@ -70,17 +71,18 @@ def clean_body(name, body, sanitizer):
     text = body.decode('utf-8', errors='replace')
     if name.endswith('.json'):
         try:
-            value = json.loads(text)
+            value = sanitizer.clean_json(json.loads(text))
         except ValueError:
-            # Interrupted commands can leave partial JSON. Retain it as text.
+            # An interrupted command leaves partial JSON; a tool may print NaN.
+            # One such diagnostic must not cost the whole report: retain it as text.
             return name + '.txt', sanitizer.clean_text(text).encode()
-        return name, (json.dumps(sanitizer.clean_json(value), ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode()
+        return name, (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode()
     if name.endswith('.jsonl'):
         try:
-            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+            rows = [sanitizer.clean_json(json.loads(line)) for line in text.splitlines() if line.strip()]
         except ValueError:
             return name + '.txt', sanitizer.clean_text(text).encode()
-        return name, ''.join(json.dumps(sanitizer.clean_json(row), ensure_ascii=False, allow_nan=False) + '\n' for row in rows).encode()
+        return name, ''.join(json.dumps(row, ensure_ascii=False, allow_nan=False) + '\n' for row in rows).encode()
     if name.endswith('.svg'):
         return name, sanitizer.clean_svg(text).encode()
     if name.endswith('.xml'):
@@ -91,9 +93,9 @@ def clean_body(name, body, sanitizer):
         except ET.ParseError:
             return name + '.txt', sanitizer.clean_text(text).encode()
         for element in tree.iter():
-            if SENSITIVE.search(element.tag):
+            if is_sensitive_key(element.tag):
                 element.clear()
-                element.text = '[redacted]'
+                element.text = REDACTED
             else:
                 element.text = sanitizer.clean_text(element.text) if element.text else element.text
             element.tail = sanitizer.clean_text(element.tail) if element.tail else element.tail
@@ -157,7 +159,7 @@ def package(results, native, output, sanitizer, *, session_sources=()):
             try:
                 for element in ET.fromstring(body).iter():
                     sanitizer.discover(element.attrib)
-                    if SENSITIVE.search(element.tag) and element.text:
+                    if is_sensitive_key(element.tag) and element.text:
                         sanitizer.register_secret(element.text)
             except ET.ParseError:
                 pass
@@ -181,17 +183,9 @@ def package(results, native, output, sanitizer, *, session_sources=()):
             entry.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(entry, body)
     (output / 'run-evidence.zip').write_bytes(packed.getvalue())
-    # Individual diagnostics are readable from Global Attachments without unzip.
-    used = set()
-    for name, body in sorted(cleaned.items()):
-        if name.startswith('native/'):
-            continue
-        filename = name.replace('/', '__')
-        if filename in used:
-            raise SanitizationError('Global attachment names collide')
-        used.add(filename)
-        (output / filename).write_bytes(body)
+    # The archive holds the only copy of each diagnostic. A second, uncompressed
+    # copy of every file used to take over a quarter of the standalone report.
     return {'files': len(cleaned), 'expanded_bytes': sum(map(len, cleaned.values())),
             'zip_bytes': len(packed.getvalue()), 'zip_sha256': hashlib.sha256(packed.getvalue()).hexdigest(),
-            'global_attachments': len(used) + 2, 'manifest': 'evidence/evidence-index.json',
+            'global_attachments': 2, 'manifest': 'evidence/evidence-index.json',
             'archive': 'evidence/run-evidence.zip'}

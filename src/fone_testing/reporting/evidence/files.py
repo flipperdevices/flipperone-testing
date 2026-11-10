@@ -3,6 +3,7 @@ import errno
 import os
 from pathlib import Path
 import stat
+import tempfile
 
 
 def is_link(path):
@@ -36,3 +37,15 @@ def open_readonly(path):
     except BaseException:
         os.close(descriptor)
         raise
+
+
+def write_atomic(path, text):
+    """Replace a text file in one step; a reader never sees a partial body."""
+    path = Path(path)
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(text)
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)

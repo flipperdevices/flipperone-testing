@@ -5,7 +5,7 @@ import re
 import time
 import uuid
 
-from fone_testing.domains.profiles.operations import structured_reply
+from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
@@ -28,12 +28,12 @@ class ProfileScenario(Component):
 
     def _probe(self, action):
         source = (AGENTS_ROOT / 'profiles.py').read_text()
+        label = 'profile-' + self.request['kind'].lower() + '-' + action
         response = self.context.shell.run(
             ['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
              'python3', '-c', source, 'live', action],
-            'profile-' + self.request['kind'].lower() + '-' + action,
-            timeout=90, input=json.dumps(self.request).encode(), check=False)
-        value = structured_reply(response.stdout)
+            label, timeout=90, input=json.dumps(self.request).encode(), check=False)
+        value = json_reply(response.stdout, label)
         self.attach('Product profile ' + action, value)
         if response.returncode or value.get('status') != 'passed':
             raise Failure('Product profile ' + action + ': ' + str(value.get('error', response.returncode)))

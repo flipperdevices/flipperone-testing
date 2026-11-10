@@ -1,24 +1,24 @@
 """firmware operations on the prepared MCU."""
 import hashlib
-import os
 from pathlib import Path
-from fone_testing.runtime.artifacts import read_json, write_json
-from fone_testing.runtime.errors import Failure
-from fone_testing.infrastructure.transports.commands import redact
+
 from fone_testing.infrastructure.lab.contracts import network_from_lease
-from .contracts import check_prepare, check_mcu_prepare
+from fone_testing.infrastructure.lab.lease import read_lease
+from fone_testing.reporting.evidence.redaction import scrub_json
+from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.component import Component
+from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.steps import step
 from . import parsers
+from .contracts import check_mcu_prepare, check_prepare
 
 
 class Firmware(Component):
     @step('Verify MCU firmware and hardware identity')
     def identity(self, checkpoint='before'):
         ctx = self.context
-        from fone_testing.domains.firmware.parsers import identity
         uid = ctx.initial.get('report', {}).get('versions', {}).get('mcu', {}).get('rp2350_hardware_uid')
-        return self.context.dut.mcu._check('device_info', identity, ctx.candidate['mcu']['expect'], uid,
+        return self.context.dut.mcu._check('device_info', parsers.identity, ctx.candidate['mcu']['expect'], uid,
                               checkpoint=checkpoint)
 
     @step('Run the MCU embedded unit tests')
@@ -51,12 +51,7 @@ class Firmware(Component):
         includes_linux = 'linux' in ctx.candidate
         initial_state = 'linux' if includes_linux else 'mcu'
         with self.step('Bring the DUT to its ' + initial_state + ' baseline state through fo-lab'):
-            ctx.commands.run(['fo', 'state', 'dut0', initial_state, '--report', str(ctx.output / 'initial.json')],
-                         'initial-state', timeout=240)
-            ctx.initial = read_json(ctx.output / 'initial.json')
-            write_json(ctx.output / 'initial.json', redact(ctx.initial))
-            if ctx.initial.get('ok') is not True:
-                raise Failure('initial baseline was not ready')
+            ctx.initial = ctx.dut.lab._ready(initial_state, ctx.output / 'initial.json')
         mcu_path = candidate_dir / 'mcu-swd.uf2'
         with self.step('Verify the selected MCU image against its SHA-256'):
             if (mcu_path.is_symlink() or not mcu_path.is_file()
@@ -75,7 +70,7 @@ class Firmware(Component):
                           '--state', 'linux', '--report', str(ctx.output / 'prepared.json')],
                          'prepare', timeout=1500)
             prepared = read_json(ctx.output / 'prepared.json')
-            write_json(ctx.output / 'prepared.json', redact(prepared))
+            write_json(ctx.output / 'prepared.json', scrub_json(prepared, ctx.secrets))
         with self.step('Verify the installation report against the selected candidate'):
             if includes_linux:
                 check_prepare(ctx.candidate, prepared)
@@ -90,7 +85,8 @@ class Firmware(Component):
                            for item in prepared['report']['steps'] if item['name'] in ('flash-linux', 'flash-mcu')],
             })
         with self.step('Read the Linux SSH connection from the lease'):
-            lease, ctx.network = network_from_lease(os.environ.get('FO_LEASE', '/run/fo/lease.json'))
+            lease = read_lease()
+            ctx.network = network_from_lease(lease)
             write_json(ctx.output / 'lease-summary.json', {k: lease[k] for k in ('lease', 'slot') if k in lease})
 
     @step('Verify MCU flash readback and installed identity')

@@ -1,13 +1,14 @@
 """Wi-Fi component; SSH framing and file transfer belong to the transport."""
 from dataclasses import asdict, dataclass
 import json
-from fone_testing.runtime.paths import AGENTS_ROOT
 import uuid
 
-from fone_testing.runtime.steps import step
+from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.artifacts import write_json
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.paths import AGENTS_ROOT
+from fone_testing.runtime.steps import step
 
 
 @dataclass(frozen=True)
@@ -62,10 +63,8 @@ class WifiClient(Component):
         with self.step('Join each requested network on the DUT, ping its gateway and restore the Wi-Fi settings'):
             response = ctx.shell.run(['sudo', '-n', 'python3', ctx.remote + '/wifi_client.py'],
                 label, input=json.dumps(request).encode(), timeout=240, check=False)
-            try:
-                result = json.loads(response.stdout.decode().strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                raise Failure('DUT did not return a structured Wi-Fi result; cleanup watchdogs remain armed') from None
+            # Without a reply the cleanup watchdogs on the DUT remain armed.
+            result = json_reply(response.stdout, label)
             write_json(ctx.output / (label + '.json'), result)
             self.attach('Wi-Fi connections and restoration', result)
             if response.returncode or result.get('status') != 'passed':

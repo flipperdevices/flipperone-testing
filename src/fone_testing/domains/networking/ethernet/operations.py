@@ -2,10 +2,11 @@
 from contextlib import ExitStack
 import json
 import time
-from fone_testing.runtime.component import Component
-from fone_testing.runtime.steps import step
+
 from fone_testing.runtime.artifacts import write_json
+from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.steps import step
 from .contracts import check_iperf
 
 
@@ -34,7 +35,11 @@ class Ethernet(Component):
                     if direction == 'reverse':
                         args += ['-R']
                     proc = ctx.commands.run(args, 'iperf-' + direction, timeout=85)
-                    data = json.loads(proc.stdout)
+                    # iperf3 -J prints one JSON document, not a single reply line.
+                    try:
+                        data = json.loads(proc.stdout)
+                    except ValueError:
+                        raise Failure(f'iperf-{direction}: the output is not a JSON document') from None
                     write_json(ctx.output / f'iperf-{direction}.json', data)
                     self.attach('Ethernet transfer measurements', {'direction': direction, 'measurements': data})
                 with self.step('Verify both ends counted traffic over the complete interval'):

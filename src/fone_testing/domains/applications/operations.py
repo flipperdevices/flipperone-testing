@@ -2,6 +2,7 @@
 import json
 import uuid
 
+from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
@@ -38,10 +39,7 @@ class Applications(Component):
                                              'applications-' + token,
                                              input=json.dumps({'action': action, 'port': port}).encode(),
                                              timeout=220, check=False)
-                    try:
-                        result = json.loads(response.stdout.decode().strip().splitlines()[-1])
-                    except (ValueError, IndexError):
-                        raise Failure('Application scenario did not return a structured observation') from None
+                    result = json_reply(response.stdout, 'applications-' + token)
                     self.attach('Application scenario: ' + action, result)
                     self.replay(result.get('steps'))
                     if response.returncode or result.get('ok') is not True:

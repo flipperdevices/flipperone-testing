@@ -1,9 +1,8 @@
 """A read-only baseline on an explicitly addressed DUT's current Linux runtime."""
-import ipaddress
 import os
 from pathlib import Path
-import re
 
+from fone_testing.infrastructure.transports.commands import check_ssh_target
 from fone_testing.infrastructure.transports.local_ssh import LocalSsh
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.errors import Failure
@@ -11,9 +10,9 @@ from fone_testing.runtime.errors import Failure
 
 class LocalDut(RunContext):
     def connect(self, host, username, port, identity=None):
-        ipaddress.ip_address(host)
-        if not re.fullmatch(r'[a-z_][a-z0-9_-]*', username) or not 1 <= port <= 65535:
-            raise Failure('Invalid local DUT username or SSH port')
+        check_ssh_target(host, username)
+        if not 1 <= port <= 65535:
+            raise Failure('Invalid local DUT SSH port')
         if identity and not Path(identity).is_file():
             raise Failure('DUT SSH identity file is missing')
         self.network = {'address': host, 'username': username, 'port': port}

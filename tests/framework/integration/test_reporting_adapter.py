@@ -36,7 +36,9 @@ def run_pytest(tmp_path, source, *, run_id='10', checkpoint='before', suite='syn
     else:
         command = [sys.executable, '-m', 'pytest', *pytest_args, '--alluredir', str(directory / 'results')]
         results = directory / 'results'
-    env = {**os.environ, 'PYTHONPATH': str(REPO), 'FO_LEASE': str(lease),
+    # Name this checkout's package explicitly: an editable install of another
+    # checkout would otherwise be the code the child process tests.
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(REPO / 'src'), str(REPO)]), 'FO_LEASE': str(lease),
            'GITHUB_RUN_ID': run_id, 'FO_SUITE': 'linux' if wrapper else suite,
            'FONE_REPORT_SUITE': suite, 'FONE_TEST_STDOUT': 'RAW_UART_MUST_NOT_BE_CAPTURED'}
     if testplan is not None:

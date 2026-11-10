@@ -7,7 +7,7 @@ import subprocess
 from urllib.request import HTTPRedirectHandler, build_opener
 
 from fone_testing.domains.firmware.candidates import download_archive, write_json
-from fone_testing.reporting.evidence.probe import scrub_json
+from fone_testing.reporting.evidence.redaction import scrub_json
 
 
 BUNDLE_URL = re.compile(

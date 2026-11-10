@@ -10,6 +10,7 @@ import shlex
 import time
 import uuid
 
+from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
@@ -61,13 +62,6 @@ def load_topology(path, kind):
     return row
 
 
-def last_json(output):
-    try:
-        return json.loads(output.decode().strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        raise Failure('Network helper returned no valid structured result') from None
-
-
 class NetworkLinks(Component):
     def __init__(self, context, topology):
         super().__init__(context)
@@ -88,7 +82,7 @@ class NetworkLinks(Component):
             # Exit 255 here is the reserved peer's SSH, not the DUT transport:
             # it must not invalidate DUT readiness for the following cases.
             raise Failure('Reserved network peer SSH connection failed (exit 255)') from error
-        result = last_json(response.stdout)
+        result = json_reply(response.stdout, label)
         if response.returncode or result.get('status') == 'failed':
             raise Failure('Network peer helper failed: ' + str(result.get('error', 'exit ' + str(response.returncode))))
         return result
@@ -116,8 +110,9 @@ class NetworkLinks(Component):
             with self.step('Upload the link helper to the DUT'):
                 ctx.shell.upload(script, (AGENTS_ROOT / 'network_link.py').read_bytes(), 'network-link-upload-' + token)
             with self.step('Read the current link identity on the DUT'):
-                observed = last_json(ctx.shell.run(['sudo', '-n', 'python3', script, 'observe',
-                                     json.dumps(requests[0])], 'network-link-dut-' + token).stdout)
+                label = 'network-link-dut-' + token
+                observed = json_reply(ctx.shell.run(['sudo', '-n', 'python3', script, 'observe',
+                                                     json.dumps(requests[0])], label).stdout, label)
             observations = [observed, self.peer('observe', requests[1], 'network-link-peer-' + token)]
             self.attach('Current physical product link', {'kind': kind, 'dut': observations[0], 'peer': observations[1]})
             if kind == 'ap':
@@ -135,11 +130,11 @@ class NetworkLinks(Component):
                     process = stack.enter_context(
                         ctx.shell.background(['sh', '-c', command], 'network-link-server-' + token, timeout=35))
                     deadline = time.monotonic() + 8
+                    label = 'network-link-listener-' + token
                     while True:
-                        output = ctx.shell.run(['cat', result_path], 'network-link-listener-' + token,
-                                               check=False).stdout
+                        output = ctx.shell.run(['cat', result_path], label, check=False).stdout
                         try:
-                            status = last_json(output)
+                            status = json_reply(output, label)
                         except Failure:
                             status = {}
                         if status.get('status') == 'listening':
@@ -150,7 +145,8 @@ class NetworkLinks(Component):
                 client = self.peer('client', {**requests[1], 'port': status['port']}, 'network-link-transfer-' + token)
                 with self.step('Read the listener result on the DUT'):
                     process.wait(timeout=8)
-                    server = last_json(ctx.shell.run(['cat', result_path], 'network-link-result-' + token).stdout)
+                    label = 'network-link-result-' + token
+                    server = json_reply(ctx.shell.run(['cat', result_path], label).stdout, label)
                 with self.step('Verify both endpoints confirm the same complete 256 KiB exchange in each direction'):
                     expected = ('upload_bytes', 'download_bytes', 'upload_sha256', 'download_sha256', 'nonce')
                     if (client.get('status') != 'passed' or server.get('status') != 'passed'

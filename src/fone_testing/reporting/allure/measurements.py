@@ -10,22 +10,16 @@ import re
 from urllib.parse import urlsplit
 import uuid
 
+from fone_testing.reporting.evidence.redaction import REDACTED, is_sensitive_key
 from . import inputs
 from .charts import temperature_svg
+from .metric_definitions import METRICS
 
 
-METRIC_KEYS = (
-    'cpu.bogo_ops_per_second', 'cpu.peak_temperature_c', 'memory.duration_seconds',
-    'ufs.write_mib_s', 'ufs.read_mib_s', 'ethernet.forward_mbit_s', 'ethernet.reverse_mbit_s',
-    'diagnostics.i2c_recoveries', 'diagnostics.battery_errors', 'diagnostics.rx_drops',
-    'diagnostics.tcp_retransmits_forward', 'diagnostics.tcp_retransmits_reverse',
-)
+METRIC_KEYS = tuple(METRICS)
 
 
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
-
-
-SECRET_KEY = re.compile(r'password|passwd|token|secret|credential|authorization|private.?key|access.?key', re.I)
 
 
 MAX_OUTPUT = 96 * 1024 * 1024
@@ -59,7 +53,7 @@ def safe_url(value):
     try:
         parsed = urlsplit(value)
         if (parsed.scheme == 'https' and parsed.netloc and not parsed.username
-                and not parsed.password and not parsed.query and not SECRET_KEY.search(parsed.fragment)):
+                and not parsed.password and not parsed.query and not is_sensitive_key(parsed.fragment)):
             return value
     except ValueError:
         pass
@@ -68,7 +62,7 @@ def safe_url(value):
 
 def clean(value, evidence):
     if isinstance(value, dict):
-        return {str(k): ('[redacted]' if SECRET_KEY.search(str(k)) else
+        return {str(k): (REDACTED if is_sensitive_key(k) else
                 clean(inputs.failure_excerpt(v) if str(k) in ('error', 'trace') and isinstance(v, str) else v, evidence))
                 for k, v in value.items()}
     if isinstance(value, (list, tuple)):

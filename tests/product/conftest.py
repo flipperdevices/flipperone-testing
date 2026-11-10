@@ -1,6 +1,4 @@
 """Product-specific board applicability and optional diagnostic evidence."""
-import subprocess
-
 import pytest
 
 from fone_testing.runtime.errors import Failure
@@ -24,5 +22,5 @@ def mcu_log_evidence(suite, dut, checkpoint, reporting):
         suite._mcu_log_checkpoints.add(checkpoint)
         try:
             dut.firmware.log(checkpoint=checkpoint)
-        except (AssertionError, Failure, subprocess.TimeoutExpired) as error:
+        except (AssertionError, Failure) as error:
             reporting.attach_text('MCU log unavailable at ' + checkpoint, str(error))

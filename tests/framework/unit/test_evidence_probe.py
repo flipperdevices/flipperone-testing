@@ -4,6 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from fone_testing.reporting.evidence import redaction
+
 
 SPEC = importlib.util.spec_from_file_location(
     "nightly_evidence", Path(__file__).parents[3] / "src/fone_testing/reporting/evidence/probe.py")
@@ -31,18 +33,18 @@ class EvidenceExport(unittest.TestCase):
     def test_scrub_json_preserves_keys_even_when_password_is_user(self):
         source = {"username": "user", "user_count": 2, "nested": [{"password": "anything",
                   "description": "logged in as user"}], "ok": True}
-        result = evidence.scrub_json(source, ("user",))
+        result = redaction.scrub_json(source, ("user",))
         self.assertEqual(result, {"username": "[redacted]", "user_count": 2,
             "nested": [{"password": "[redacted]", "description": "logged in as [redacted]"}], "ok": True})
         self.assertEqual(source["username"], "user")
 
     def test_scrub_multiline_literals_overlaps_and_default_credential_notices(self):
         text = "safe\nprefix first\nsecond suffix\nDefault credentials: user / unknown\nDEFAULT CREDENTIALS are hidden\nend"
-        result = evidence.scrub_text(text, ("first\nsecond", "first", "", None))
+        result = redaction.scrub_text(text, ("first\nsecond", "first", "", None))
         self.assertEqual(result, "safe\nprefix [redacted] suffix\n[redacted]\n[redacted]\nend")
-        self.assertEqual(evidence.scrub_text("Default credentials: untouched", ("a",)), "[redacted]")
-        self.assertEqual(evidence.scrub_text("x abc y", "abc"), "x [redacted] y")
-        self.assertEqual(evidence.scrub_text("ordinary stdout", ()), "ordinary stdout")
+        self.assertEqual(redaction.scrub_text("Default credentials: untouched", ("a",)), "[redacted]")
+        self.assertEqual(redaction.scrub_text("x abc y", "abc"), "x [redacted] y")
+        self.assertEqual(redaction.scrub_text("ordinary stdout", ()), "ordinary stdout")
 
     def test_export_allowlist_recursive_redaction_and_raw_rotation_exclusion(self):
         with tempfile.TemporaryDirectory() as directory:

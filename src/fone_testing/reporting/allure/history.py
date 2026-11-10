@@ -16,18 +16,13 @@ from urllib.parse import urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
-from fone_testing.reporting.evidence.probe import scrub_json
+from fone_testing.reporting.evidence.redaction import scrub_json
+from fone_testing.reporting.evidence.strict_json import loads as decode_json
 
 MAX_HISTORY = 16 * 1024 * 1024
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_ROWS = 1000
 MAX_CANDIDATES = 20
-
-
-def decode_json(data):
-    def reject(_):
-        raise ValueError("Non-finite JSON number")
-    return json.loads(data, parse_constant=reject)
 
 
 def validate_history(data, *, cutoff_ms=None):

@@ -1,13 +1,17 @@
 """Bounded command execution and SSH framing, below semantic components."""
 from contextlib import contextmanager
+import ipaddress
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import time
 
-from fone_testing.reporting.evidence.probe import scrub_text
-from fone_testing.runtime.errors import ConnectionLost, Failure
+from fone_testing.reporting.evidence.redaction import scrub_json, scrub_text
+from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure
+
+SSH_USERNAME = re.compile(r'[a-z_][a-z0-9_-]*')
 
 
 def check_connection(argv, returncode):
@@ -15,19 +19,9 @@ def check_connection(argv, returncode):
         raise ConnectionLost('DUT SSH connection failed (exit 255); see sanitized command evidence')
 
 
-def redact(value):
-    if isinstance(value, dict):
-        return {key: ('[redacted]' if any(word in key.lower() for word in
-                    ('password', 'secret', 'token')) else redact(item))
-                for key, item in value.items()}
-    if isinstance(value, list):
-        return [redact(item) for item in value]
-    return value
-
-
 def safe_output(value, secrets=()):
     try:
-        value = (json.dumps(redact(json.loads(value)), indent=2) + '\n').encode()
+        value = (json.dumps(scrub_json(json.loads(value)), indent=2) + '\n').encode()
     except (ValueError, UnicodeDecodeError):
         pass
     return scrub_text(value.decode(errors='replace'), secrets).encode()
@@ -57,8 +51,14 @@ class Commands:
         with self.record(argv, label, timeout):
             with (ctx.output / f'{label}.log').open('ab') as log:
                 log.write(safe_output(('COMMAND ' + shlex.join(argv) + '\n').encode(), ctx.secrets))
-                proc = subprocess.run(argv, input=input, stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, env=ctx.env, cwd=cwd, timeout=ctx.remaining(timeout))
+                try:
+                    proc = subprocess.run(argv, input=input, stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT, env=ctx.env, cwd=cwd, timeout=ctx.remaining(timeout))
+                except subprocess.TimeoutExpired as expired:
+                    # Keep what the command printed before it hung. The message names
+                    # the label only: an argv can carry a whole agent script.
+                    log.write(safe_output(expired.stdout or b'', ctx.secrets))
+                    raise CommandTimeout(f'{label}: no result within {expired.timeout:g} seconds') from None
                 log.write(safe_output(proc.stdout, ctx.secrets))
             if ctx.reporting is not None:
                 ctx.reporting.attach_json(label + ': command outcome', {'returncode': proc.returncode})
@@ -94,6 +94,32 @@ class Commands:
                         process.kill()
                         process.wait(timeout=5)
                 check_connection(argv, process.poll())
+
+
+def check_ssh_target(address, username):
+    """Accept only a literal IP address and a plain account name as an SSH destination."""
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:
+        raise Failure('SSH address is not a literal IP address') from None
+    if not isinstance(username, str) or not SSH_USERNAME.fullmatch(username):
+        raise Failure('Invalid SSH username')
+
+
+def json_reply(stdout, label):
+    """The JSON object a helper prints as the last line of its output.
+
+    The deployed SSH shell prints its device banner before the command output,
+    so only the final line is the reply. Anything else is a failed command,
+    never empty data.
+    """
+    try:
+        reply = json.loads(stdout.decode().strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        reply = None
+    if not isinstance(reply, dict):
+        raise Failure(f'{label}: the last line of output is not a JSON object')
+    return reply
 
 
 class Ssh:
