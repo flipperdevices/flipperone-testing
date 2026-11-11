@@ -48,7 +48,8 @@ def fixture():
               "definition": {"branch": "nightly", "revision": source["update-bundles"]["revision"],
                              "path": "bundle.yaml", "repository": "https://github.com/flipperdevices/flipperone-update-bundles"}}
     profiles = [{"path": name, "size": 123, "sha256": digest}
-                for name in ("Minimal_1228_stock_pack.zst", "Desktop_1228_stock_inc_pack.zst")]
+                for name in ("Minimal_1228_stock_pack.zst", "Desktop_1228_stock_inc_pack.zst",
+                             "Router_1228_stock_inc_pack.zst", "TV-Media-Box_1228_stock_inc_pack.zst")]
     rootfs_sources = [source[name] for name in ("linux-mainline", "buildscripts", "tests", "linux-bsp", "btrfs-tools", "flipctl")]
     item = {"name": "profile-packs", "builder": "rootfs", "artifact_key": "rootfs/tests=pinned", "sourcestamps": rootfs_sources}
     manifest = {"schema": 1, "bundle": bundle, "sourcestamps": sources, "items": [item],
@@ -84,6 +85,7 @@ def test_resolves_exact_candidate_without_download(fixture, number):
     assert candidate == {"schema": 1, "hardware": "flipper-one", "linux": {
         "format": "bundle-tar-zst", "data_policy": "reset", "sha256": "b" * 64,
         "expect": {"BUILD_ID": "1228", "profile": "Desktop", "kernel": fixture["release"]},
+        "profiles": ["Desktop", "Router", "TV-Media-Box"],
     }}
     assert provenance["archive"]["size_bytes"] == 123
     assert provenance["archive"]["verified_local"] is False
@@ -126,6 +128,13 @@ def test_rejects_changed_source_branch(fixture):
 def test_rejects_mixed_profile_versions(fixture):
     fixture["manifest"]["files"][1]["path"] = "profile-packs/Desktop_1229_stock_inc_pack.zst"
     with pytest.raises(resolver.ResolveError, match="Desktop"):
+        resolve(fixture)
+
+
+@pytest.mark.parametrize("profile", ["Router", "TV-Media-Box"])
+def test_rejects_a_bundle_without_a_profile_the_lab_installs(fixture, profile):
+    fixture["manifest"]["files"] = [row for row in fixture["manifest"]["files"] if profile + "_" not in row["path"]]
+    with pytest.raises(resolver.ResolveError, match=profile):
         resolve(fixture)
 
 

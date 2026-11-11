@@ -17,6 +17,9 @@ def check_prepare(candidate, response):
         raise Failure('missing verified Linux write')
     if writes[0]['result'].get('sha256') != candidate['linux']['sha256']:
         raise Failure('written archive digest does not match candidate')
+    profiles = candidate['linux'].get('profiles')
+    if profiles is not None and writes[0]['result'].get('profiles') != profiles:
+        raise Failure('fo-lab did not install the profiles the candidate lists: ' + ', '.join(profiles))
 
 
 def check_mcu_prepare(candidate, response):

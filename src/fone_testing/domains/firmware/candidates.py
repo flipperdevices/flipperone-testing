@@ -25,6 +25,9 @@ from urllib.request import Request, urlopen
 BUILDBOT = "https://linux-images.flipp.dev/api/v2"
 ARTIFACTS = "https://dl-linux-images.flipp.dev/"
 MAX_ARTIFACT_BYTES = 8 * 1024**3
+# Every profile the lab installs. Desktop is the one it boots; the others are
+# booted by the cases that need them, so each must be in the bundle.
+INSTALLED_PROFILES = ("Desktop", "Router", "TV-Media-Box")
 MAX_METADATA_BYTES = 16 * 1024**2
 MAX_AGE_HOURS = 48
 PIN_POLICY = {
@@ -212,7 +215,7 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=MAX_AGE_HOURS,
     rootfs_number = rootfs["build"]["number"]
     successful_build(client, 11, rootfs_number)
     rootfs_files = file_map(rootfs["files"])
-    for profile, suffix in (("Minimal", "stock_pack"), ("Desktop", "stock_inc_pack")):
+    for profile, suffix in (("Minimal", "stock_pack"), *((name, "stock_inc_pack") for name in INSTALLED_PROFILES)):
         name = f"{profile}_{rootfs_number}_{suffix}.zst"
         actual = files.get("profile-packs/" + name)
         expected = rootfs_files.get(name)
@@ -230,6 +233,7 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=MAX_AGE_HOURS,
     candidate = {"schema": 1, "hardware": "flipper-one", "linux": {
         "format": "bundle-tar-zst", "sha256": digest, "data_policy": "reset",
         "expect": {"BUILD_ID": str(rootfs_number), "kernel": release, "profile": "Desktop"},
+        "profiles": list(INSTALLED_PROFILES),
     }}
     provenance = {
         "schema": 1, "resolved_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
@@ -345,6 +349,7 @@ def load_selection(directory, *, now=None, max_age_hours=MAX_AGE_HOURS):
     expected = {"schema": 1, "hardware": "flipper-one", "linux": {
         "format": "bundle-tar-zst", "sha256": archive["sha256"], "data_policy": "reset",
         "expect": {"BUILD_ID": rootfs["build_id"], "kernel": release, "profile": "Desktop"},
+        "profiles": list(INSTALLED_PROFILES),
     }}
     if 'mcu' in provenance:
         from fone_testing.domains.firmware.mcu import candidate_spec, validate_metadata
