@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import socket
 import subprocess
 import time
 
@@ -143,6 +144,17 @@ class Ssh:
                 ctx.reporting.register_secret(network['password'])
             argv = ['sshpass', '-e', *argv]
         return argv
+
+    def accepts_connections(self, timeout=1.0):
+        """Whether the DUT's SSH port takes a TCP connection. Nothing is sent and nobody logs in."""
+        network = self.context.network
+        if not network:
+            raise Failure('no prepared SSH lease')
+        try:
+            socket.create_connection((network['address'], int(network.get('port', 22))), timeout=timeout).close()
+        except OSError:
+            return False
+        return True
 
     def run(self, argv, label, timeout=60, input=None, check=True):
         return self.context.commands.run(self._argv(shlex.join(argv)), label,

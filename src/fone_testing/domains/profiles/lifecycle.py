@@ -11,6 +11,14 @@ from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
+# Measured on the bench: boot-profile announces the reboot 3-15 s after the request (a
+# pivot is quick, a kexec loads its image first) and the next profile is up 11-17 s later.
+# fo-lab resets a CPU whose console stays silent for 5 s, and that cold boot starts the
+# default profile instead of the requested one. So fo-lab is asked only after the handover.
+HANDOVER_START = 60   # the running profile stops answering within this
+HANDOVER_FINISH = 45  # the next profile answers within this when it keeps the address
+HANDOVER_POLL = 0.5
+
 
 class ProfileScenario(Component):
     def __init__(self, context, kind):
@@ -38,6 +46,30 @@ class ProfileScenario(Component):
         if response.returncode or value.get('status') != 'passed':
             raise Failure('Product profile ' + action + ': ' + str(value.get('error', response.returncode)))
         return value['value']
+
+    def _wait(self, condition, seconds):
+        """Poll until the condition holds; False when it did not within the time given."""
+        end = time.monotonic() + self.context.remaining(seconds)
+        while not condition():
+            if time.monotonic() >= end:
+                return False
+            time.sleep(HANDOVER_POLL)
+        return True
+
+    def _await_handover(self):
+        """Return once the running profile is gone and the next one has had its time to start.
+
+        Only the address of the profile that is running now is relied on. The next
+        profile may come up elsewhere, so its answer there merely ends the wait early.
+        """
+        shell = self.context.shell
+        with self.step(f'Wait up to {HANDOVER_START} s for the running profile to stop accepting SSH connections'):
+            if not self._wait(lambda: not shell.accepts_connections(), HANDOVER_START):
+                raise Failure(f'The running profile still accepted SSH connections {HANDOVER_START} seconds '
+                              'after the boot request')
+        with self.step(f'Wait up to {HANDOVER_FINISH} s for the next profile to accept SSH connections'):
+            answered = self._wait(shell.accepts_connections, HANDOVER_FINISH)
+            self.attach('Profile handover', {'next_profile_answers_at_the_previous_address': answered})
 
     @step('Record the original root, shipped golden base, configuration and boot catalog')
     def begin(self):
@@ -80,10 +112,12 @@ class ProfileScenario(Component):
             raise ValueError('Boot target is outside this profile scenario')
         prior = self.last or self._probe('runtime')
         unit = 'fone-profile-' + uuid.uuid4().hex[:16]
-        with self.step('Request the profile boot and give the handover 20 s to start'):
+        with self.step('Request the profile boot'):
+            # A transient timer is allowed to fire up to a minute late unless told otherwise.
             self.context.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit, '--on-active=2s',
-                                    'boot-profile', name], 'request-profile-boot', timeout=15)
-            time.sleep(20)
+                                    '--timer-property=AccuracySec=100ms', 'boot-profile', name],
+                                   'request-profile-boot', timeout=15)
+        self._await_handover()
         # This state-only call uses MCU/probe/CPU UART independently of the old
         # SSH address. It neither installs a profile nor restores a baseline.
         self.context.dut.lab.switch_runtime('linux')

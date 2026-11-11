@@ -74,12 +74,81 @@ def test_finalizer_runs_after_product_assertion_failure(monkeypatch):
     assert context.deadline == 100 and context.known_hosts == 'initial'
 
 
+class Handover:
+    """A DUT whose SSH port follows a script of (seconds since the request, answers) changes."""
+
+    def __init__(self, monkeypatch, tmp_path, receipt, answers):
+        import fone_testing.domains.profiles.lifecycle as module
+        self.now, self.answers, self.events = 0.0, answers, []
+        monkeypatch.setattr(module.time, 'monotonic', lambda: self.now)
+        monkeypatch.setattr(module.time, 'sleep', self.sleep)
+        lab = SimpleNamespace(switch_runtime=lambda state: self.events.append(('fo-lab', self.now)))
+        shell = SimpleNamespace(run=Mock(side_effect=lambda *a, **k: self.events.append(('request', self.now))),
+                                accepts_connections=self.accepts)
+        self.context = SimpleNamespace(reporting=None, known_hosts=tmp_path / 'known', output=tmp_path, shell=shell,
+                                       dut=SimpleNamespace(lab=lab), remaining=lambda cap: cap)
+        self.scenario = ProfileScenario(self.context, 'Desktop')
+        self.scenario.original = receipt['original']
+        self.scenario.last = deepcopy(receipt['original']['runtime'])
+        self.observed = deepcopy(self.scenario.last)
+        self.observed['ssh_invocation'] = 'c' * 32
+        self.scenario._probe = Mock(return_value=self.observed)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def accepts(self):
+        return [answer for since, answer in self.answers if since <= self.now][-1]
+
+    def boot(self):
+        return self.scenario.boot('@Desktop', self.scenario.original['subvolume'])
+
+
+def test_fo_lab_is_asked_only_after_the_next_profile_answers(monkeypatch, tmp_path, receipt):
+    # The reboot is announced 22 s after the request: a fixed 20 s pause asked fo-lab too early.
+    dut = Handover(monkeypatch, tmp_path, receipt, [(0, True), (22, False), (39, True)])
+    assert dut.boot() == dut.observed
+    assert [name for name, _ in dut.events] == ['request', 'fo-lab']
+    assert 39 <= dut.events[1][1] < 40
+
+
+def test_the_boot_request_does_not_let_the_timer_fire_late(monkeypatch, tmp_path, receipt):
+    dut = Handover(monkeypatch, tmp_path, receipt, [(0, True), (4, False), (16, True)])
+    dut.boot()
+    argv = dut.context.shell.run.call_args.args[0]
+    assert argv[:3] == ['sudo', '-n', 'systemd-run'] and argv[-2:] == ['boot-profile', '@Desktop']
+    assert '--on-active=2s' in argv and '--timer-property=AccuracySec=100ms' in argv
+
+
+def test_a_profile_that_never_stops_answering_fails_without_asking_fo_lab(monkeypatch, tmp_path, receipt):
+    dut = Handover(monkeypatch, tmp_path, receipt, [(0, True)])
+    with pytest.raises(Failure, match='still accepted SSH connections 60 seconds after the boot request'):
+        dut.boot()
+    assert [name for name, _ in dut.events] == ['request'], 'fo-lab would reset the CPU it finds busy'
+
+
+def test_a_profile_at_another_address_is_given_a_bounded_time_then_fo_lab_finds_it(monkeypatch, tmp_path, receipt):
+    dut = Handover(monkeypatch, tmp_path, receipt, [(0, True), (5, False)])
+    assert dut.boot() == dut.observed
+    assert 50 <= dut.events[1][1] < 51, 'stopped at 5 s, then the whole 45 s allowance'
+
+
+def test_the_wait_ends_with_the_test_deadline(monkeypatch, tmp_path, receipt):
+    dut = Handover(monkeypatch, tmp_path, receipt, [(0, True)])
+    dut.context.remaining = lambda cap: min(cap, 3)
+    with pytest.raises(Failure, match='still accepted SSH connections'):
+        dut.boot()
+    assert dut.now < 4
+
+
 @pytest.mark.parametrize('changed', [True, False])
 def test_soft_reboot_requires_a_new_service_invocation_even_when_kernel_boot_id_is_unchanged(monkeypatch, receipt, tmp_path, changed):
     import fone_testing.domains.profiles.lifecycle as module
     monkeypatch.setattr(module.time, 'sleep', lambda _: None)
-    context = SimpleNamespace(reporting=None, known_hosts=tmp_path/'known', output=tmp_path,
-        shell=SimpleNamespace(run=Mock()), dut=SimpleNamespace(lab=SimpleNamespace(switch_runtime=Mock())))
+    answers = iter([True, False, True])
+    context = SimpleNamespace(reporting=None, known_hosts=tmp_path/'known', output=tmp_path, remaining=lambda cap: cap,
+        shell=SimpleNamespace(run=Mock(), accepts_connections=lambda: next(answers)),
+        dut=SimpleNamespace(lab=SimpleNamespace(switch_runtime=Mock())))
     scenario = ProfileScenario(context, 'Desktop');scenario.original=receipt['original']
     scenario.last=deepcopy(receipt['original']['runtime'])
     observed=deepcopy(scenario.last)

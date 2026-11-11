@@ -56,7 +56,11 @@ Each case performs this sequence inside one Linux lease:
    product assertion fails.
 
 Profile transitions rediscover the DUT via the leased CPU console through
-state-only `fo state linux`; no old DHCP address is assumed. SSH trust files are
+state-only `fo state linux`; no old DHCP address is assumed. fo-lab resets a CPU
+whose console stays silent, which would cold-boot the default profile, so it is
+asked only after the handover: the test waits for the running profile to stop
+accepting SSH connections, then for the next one to accept them or for a bounded
+time when it comes up at another address. SSH trust files are
 separate per subvolume identity. A soft-reboot can retain the kernel boot ID, so
 handover proof also checks a fresh SSH service invocation and the actual mounted
 root UUID/ID. Reaching an SSH server alone never passes a transition.
