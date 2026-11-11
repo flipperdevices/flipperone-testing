@@ -15,7 +15,7 @@ SCENARIOS = {
     'apps-remove': 'Discover and uninstall a test-owned user app through the app manager',
     'apps-unknown': 'Request run and uninstall of an unknown app through the app manager',
     'apps-lifecycle': 'Install, launch, close and uninstall the Hello app in an isolated FlipCTL instance',
-    'mediabox': 'Launch Kodi through MediaBox, observe it running and stop it',
+    'mediabox': 'Observe Kodi running in the TV Media Box profile, stop its service and start it again',
 }
 
 

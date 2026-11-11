@@ -68,7 +68,7 @@ Keep separate verdicts for:
 
 - USB NCM host-to-device communication and USB Network Adapter forwarding;
 - a client transferring to an already active AP and creating/reconfiguring that AP;
-- Slint FlipCTL and the legacy Node/WebKit MediaBox backend;
+- Slint FlipCTL and the Kodi service of the TV Media Box profile;
 - a Linux update transaction and booting the resulting system;
 - programmatically processed input and the physical buttons/display;
 - launching Kodi and reference media playback with measured video/audio output.

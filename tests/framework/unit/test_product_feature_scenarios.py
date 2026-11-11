@@ -205,30 +205,79 @@ def test_cleanup_failure_is_the_verdict_only_without_a_scenario_failure():
                                         'cleanup_error': 'RuntimeError: cleanup left files'}
 
 
-def test_mediabox_launch_failure_survives_a_failed_stop(monkeypatch, tmp_path):
-    status = tmp_path / 'card0-HDMI-A-1' / 'status'
-    status.parent.mkdir()
-    status.write_text('connected\n')
-    real_path = apps.Path
-    def path(value, *rest):
-        if str(value) == '/sys/class/drm':
-            return real_path(tmp_path)
-        if str(value) == '/run/user/1000/wayland-0':
-            return SimpleNamespace(is_socket=lambda: True)
-        return real_path(value, *rest)
-    monkeypatch.setattr(apps, 'Path', path)
-    clock = iter(range(0, 1000))
-    monkeypatch.setattr(apps.time, 'monotonic', lambda: next(clock))
-    monkeypatch.setattr(apps.time, 'sleep', lambda seconds: None)
-    answers = {'/api/tvmb/start': {'success': False}, '/api/tvmb/stop': {'success': True}}
-    statuses = iter([{'running': False, 'kodiRunning': False}])
-    def request(path, body=None):
-        if path == '/api/tvmb/status':
-            return next(statuses, {'running': True, 'kodiRunning': True})
-        return answers[path]
-    with pytest.raises(RuntimeError, match='refused Kodi TV launch') as raised:
-        apps.mediabox(SimpleNamespace(request=request))
-    assert 'stop left a preset/Kodi process running' in raised.value.fone_diagnostics['cleanup_error']
+class Kodi:
+    """A TV Media Box root: /etc/profile_origin, a DRM connector and a kodi.service that obeys systemctl."""
+
+    def __init__(self, monkeypatch, tmp_path, origin='@TV-Media-Box_1354_stock', display='connected'):
+        self.running, self.stops, self.starts, self.calls = True, True, True, []
+        (tmp_path / 'profile_origin').write_text('origin_stock_name=' + origin + '\n')
+        status = tmp_path / 'drm/card2-HDMI-A-1/status'
+        status.parent.mkdir(parents=True)
+        status.write_text(display + '\n')
+        real_path = apps.Path
+        places = {'/etc/profile_origin': tmp_path / 'profile_origin', '/sys/class/drm': tmp_path / 'drm'}
+        monkeypatch.setattr(apps, 'Path', lambda value, *rest: real_path(places.get(str(value), value), *rest))
+        clock = iter(range(0, 100000))
+        monkeypatch.setattr(apps.time, 'monotonic', lambda: next(clock))
+        monkeypatch.setattr(apps.time, 'sleep', lambda seconds: None)
+        monkeypatch.setattr(apps.subprocess, 'run', self.run)
+
+    def run(self, argv, **kwargs):
+        self.calls.append(argv)
+        if argv[0] == 'pgrep':
+            return SimpleNamespace(returncode=0 if self.running else 1)
+        if argv[1] == 'is-active':
+            return SimpleNamespace(stdout=('active' if self.running else 'inactive') + '\n')
+        if argv[1] == 'stop' and self.stops:
+            self.running = False
+        if argv[1] == 'start' and self.starts:
+            self.running = True
+        return SimpleNamespace(returncode=0, stdout='')
+
+
+def test_mediabox_watches_kodi_then_stops_and_restarts_its_service(monkeypatch, tmp_path):
+    kodi = Kodi(monkeypatch, tmp_path)
+    result = apps.mediabox()
+    assert result['profile_origin'] == '@TV-Media-Box_1354_stock' and result['displays'] == ['card2-HDMI-A-1']
+    assert result['alive_samples'] == result['restarted_samples'] == [{'unit': 'active', 'kodi_running': True}] * 3
+    assert result['stopped'] == {'unit': 'inactive', 'kodi_running': False}
+    changes = [argv[1:] for argv in kodi.calls if argv[0] == 'systemctl' and argv[1] in ('stop', 'start')]
+    assert changes == [['stop', 'kodi.service'], ['start', '--no-block', 'kodi.service']]
+
+
+@pytest.mark.parametrize('settings,reason', [
+    ({'origin': '@Desktop_1354_stock'}, 'must run in the TV Media Box profile, not in @Desktop_1354_stock'),
+    ({'display': 'disconnected'}, 'requires a connected HDMI or DP display'),
+])
+def test_mediabox_refuses_another_profile_or_a_missing_display_without_touching_the_service(
+        monkeypatch, tmp_path, settings, reason):
+    kodi = Kodi(monkeypatch, tmp_path, **settings)
+    with pytest.raises(RuntimeError, match=reason):
+        apps.mediabox()
+    assert not kodi.calls
+
+
+def test_mediabox_that_never_starts_kodi_fails_without_stopping_anything(monkeypatch, tmp_path):
+    kodi = Kodi(monkeypatch, tmp_path)
+    kodi.running = False
+    with pytest.raises(RuntimeError, match='did not stay alive after the TV Media Box profile booted'):
+        apps.mediabox()
+    assert not [argv for argv in kodi.calls if argv[1] in ('stop', 'start')]
+
+
+def test_mediabox_stop_that_leaves_kodi_running_is_a_failure_and_still_restarts_the_service(monkeypatch, tmp_path):
+    kodi = Kodi(monkeypatch, tmp_path)
+    kodi.stops = False
+    with pytest.raises(RuntimeError, match='left Kodi running'):
+        apps.mediabox()
+    assert ['systemctl', 'start', '--no-block', 'kodi.service'] in kodi.calls
+
+
+def test_mediabox_whose_service_does_not_come_back_is_a_failure(monkeypatch, tmp_path):
+    kodi = Kodi(monkeypatch, tmp_path)
+    kodi.starts = False
+    with pytest.raises(RuntimeError, match='did not come back'):
+        apps.mediabox()
 
 
 def test_hello_catalogue_without_pinned_size_is_rejected_before_install(monkeypatch, tmp_path):

@@ -78,8 +78,10 @@ def application_observation(self, action, port=8899):
                            'frame': {'distinct_greys': 3}, 'running_uninstall_refused': {'ok': False},
                            'closed_via_input': True, 'remove': {'ok': True}, 'files_removed': True,
                            'inventory_restored': True, 'isolated_instance_stopped': True},
-        'mediabox': {'launch': {'success': True}, 'alive_samples': [{'kodiRunning': True}] * 3,
-                     'stop': {'success': True}, 'stopped': {'running': False, 'kodiRunning': False}},
+        'mediabox': {'profile_origin': '@TV-Media-Box_101_stock', 'displays': ['card2-HDMI-A-1'],
+                     'alive_samples': [{'unit': 'active', 'kodi_running': True}] * 3,
+                     'stopped': {'unit': 'inactive', 'kodi_running': False},
+                     'restarted_samples': [{'unit': 'active', 'kodi_running': True}] * 3},
     }
     return observations[action]
 
@@ -102,6 +104,32 @@ def profile_observation(self, action):
             'rollback_system': 'discard forced system changes\n',
             'boot_entries': ['updated.conf'], 'rollback_entries': ['original.conf']}
 
+def profile_scenario(self, kind):
+    # A clone of a shipped profile that boots and returns, as the on-device probe reports it.
+    from contextlib import contextmanager
+    self.context.event('functional-boot-' + kind)
+    release = {'BUILD_ID': '101'}
+    def runtime(name, subvolume):
+        return {'fstype': 'btrfs', 'uuid': 'filesystem', 'fsroot': '/' + name, 'kernel': 'kernel',
+                'profile': {'subvolume': subvolume, 'release': release, 'hostname': 'flipper', 'machine_id': 'a' * 32},
+                'hostname': 'flipper', 'running_hostname': 'flipper', 'ssh_active': 'active',
+                'ssh_invocation': 'b' * 32, 'default_target_active': 'active',
+                'default_target': 'multi-user.target', 'failed_units': '', 'system_running': 'running',
+                'origin_sentinel': None}
+    origin = {'UUID': 'origin'}
+    original = {'name': '@Desktop', 'name_new': '@' + kind + '_FoTest', 'filesystem_uuid': 'filesystem',
+                'subvolume': origin, 'stock_subvolume': {'UUID': 'stock'}, 'stock_release': release,
+                'stock_kernels': ['kernel'], 'stock_default_target': 'multi-user.target',
+                'runtime': runtime('@Desktop', origin), 'guard': {}, 'catalog': {}, 'entries': []}
+    created = {'name': original['name_new'], 'subvolume': {'UUID': 'clone', 'Parent UUID': 'stock'},
+               'release': release, 'machine_id': 'uninitialized'}
+    scenario = SimpleNamespace(original=original, create=lambda: created, boot=runtime,
+                               restored={'runtime': original['runtime'], 'guard': {}, 'catalog': {}, 'entries': []})
+    @contextmanager
+    def booted():
+        yield scenario
+    return booted()
+
 def network_topology(path, kind):
     if mode == 'functional-network-setup-failed' and kind == 'usb':
         raise ValueError('Synthetic missing reserved USB peer')
@@ -116,6 +144,7 @@ def network_observation(self, kind):
 # phase guards and reporting still execute; no live application or peer is used.
 Applications.observe = application_observation
 Profiles.observe = profile_observation
+Profiles.scenario = profile_scenario
 link_client.load_topology = network_topology
 link_client.NetworkLinks.verify = network_observation
 
@@ -589,6 +618,7 @@ class NativeNightly(unittest.TestCase):
                     # than replacing verdict-dependent skips with setup errors.
                     self.assertIn('functional-app-apps-lifecycle', calls)
                     self.assertIn('functional-app-mediabox', calls)
+                    self.assertIn('functional-boot-TV-Media-Box', calls)
                     self.assertIn('functional-profile-linux-update', calls)
                     self.assertIn('functional-network-ap', calls)
                     self.assertEqual(calls.count('wifi-acquire'), 9)

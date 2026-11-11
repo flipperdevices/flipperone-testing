@@ -24,7 +24,7 @@ HANDOVER_FINISH = 60  # the next profile shows a console login prompt within thi
 class ProfileScenario(Component):
     def __init__(self, context, kind):
         super().__init__(context)
-        if kind not in ('Desktop', 'Minimal', 'Router'):
+        if kind not in ('Desktop', 'Minimal', 'Router', 'TV-Media-Box'):
             raise ValueError('Unknown shipped product profile')
         self.request = {'token': uuid.uuid4().hex, 'kind': kind}
         self.original = None

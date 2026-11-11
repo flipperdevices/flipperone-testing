@@ -264,7 +264,7 @@ def canonical_entries(top, names):
     return sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
 
 
-KINDS = ('Desktop', 'Minimal', 'Router')
+KINDS = ('Desktop', 'Minimal', 'Router', 'TV-Media-Box')
 PRODUCT_TOOLS = ('create-profile', 'create-snapshot', 'delete-profile', 'delete-snapshot', 'boot-profile')
 # Only these write through the top-level mount (the sentinel in the original profile).
 # Every other change is made by a product tool on its own mount, or through /.
