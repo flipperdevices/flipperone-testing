@@ -12,13 +12,13 @@ from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
 # fo-lab resets a CPU whose console stays silent for 5 s, and that cold boot starts the
-# default profile instead of the requested one. So fo-lab is asked only after the handover.
-# Measured on the bench: boot-profile ends the SSH sessions 3-15 s after the request (a
-# pivot is quick, a kexec loads its image first) and the next profile shows its login
-# prompt 11-17 s later. Its SSH port opens up to 7 s before that prompt, so an open port
-# is not the signal to go by.
+# default profile instead of the requested one. So fo-lab is asked for the state only after
+# the handover, which is watched without touching the DUT. Measured on the bench:
+# boot-profile ends the SSH sessions 3-4 s after the request and the next profile shows its
+# console login prompt 11-17 s later. Its SSH port opens up to 7 s before that prompt, so
+# an open port is not the signal to go by.
 HANDOVER_START = 60   # the running profile ends our SSH session within this
-HANDOVER_FINISH = 25  # from there to the login prompt of the next profile
+HANDOVER_FINISH = 60  # the next profile shows a console login prompt within this
 
 
 class ProfileScenario(Component):
@@ -49,7 +49,7 @@ class ProfileScenario(Component):
         return value['value']
 
     def _await_handover(self):
-        """Return once the running profile is gone and the next one has had its time to start."""
+        """Return once the running profile is gone and the next one shows its console login prompt."""
         shell = self.context.shell
         with self.step(f'Hold an SSH session open until the handover ends it, at most {HANDOVER_START} s'):
             try:
@@ -59,8 +59,7 @@ class ProfileScenario(Component):
                 held = None  # The expected outcome: the profile we were logged in to stopped.
             if held is not None and held.returncode == 0:
                 raise Failure(f'The running profile was still up {HANDOVER_START} seconds after the boot request')
-        with self.step(f'Give the next profile {HANDOVER_FINISH} s to reach its console login prompt'):
-            time.sleep(self.context.remaining(HANDOVER_FINISH))
+        self.context.dut.lab.await_console_login(HANDOVER_FINISH)
 
     @step('Record the original root, shipped golden base, configuration and boot catalog')
     def begin(self):

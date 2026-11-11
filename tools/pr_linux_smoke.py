@@ -7,6 +7,7 @@ import subprocess
 from urllib.request import HTTPRedirectHandler, build_opener
 
 from fone_testing.domains.firmware.candidates import download_archive, write_json
+from fone_testing.infrastructure.lab.client import prepare_command
 from fone_testing.reporting.evidence.redaction import scrub_json
 
 
@@ -45,10 +46,7 @@ def download(args):
 
 
 def prepare(args):
-    result = subprocess.run(
-        ['fo', 'prepare', 'dut0', '--manifest', str(args.results / 'candidate.json'), '--state', 'linux'],
-        stdout=subprocess.PIPE, check=False,
-    )
+    result = subprocess.run(prepare_command(args.results / 'candidate.json'), stdout=subprocess.PIPE, check=False)
     if result.stdout:
         response = json.loads(result.stdout)
         response.pop('lease', None)

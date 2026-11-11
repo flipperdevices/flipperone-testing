@@ -4,7 +4,6 @@ from pathlib import Path
 
 from fone_testing.infrastructure.lab.contracts import network_from_lease
 from fone_testing.infrastructure.lab.lease import read_lease
-from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
@@ -58,19 +57,12 @@ class Firmware(Component):
                     or mcu_path.stat().st_size > 32 * 1024**2
                     or hashlib.sha256(mcu_path.read_bytes()).hexdigest() != ctx.candidate['mcu']['sha256']):
                 raise Failure('Selected MCU image is missing or has a different SHA-256')
-        with self.step('Upload the MCU image to fo-lab'):
-            ctx.commands.run(['fo', 'upload', str(mcu_path)], 'upload-mcu', timeout=60)
+        ctx.dut.lab.upload('the MCU image', mcu_path, 'upload-mcu', timeout=60)
         if includes_linux:
-            with self.step('Upload the Linux bundle to fo-lab'):
-                ctx.commands.run(['fo', 'upload', str(candidate_dir / 'bundle.tar.zst')], 'upload', timeout=300)
+            ctx.dut.lab.upload('the Linux bundle', candidate_dir / 'bundle.tar.zst', 'upload', timeout=300)
         # Start the existing Linux runtime after an MCU-only flash so the
         # standalone phase can stop Linux and the CPU app from a known state.
-        with self.step('Write the candidate and start Linux through fo-lab'):
-            ctx.commands.run(['fo', 'prepare', 'dut0', '--manifest', str(candidate_dir / 'candidate.json'),
-                          '--state', 'linux', '--report', str(ctx.output / 'prepared.json')],
-                         'prepare', timeout=1500)
-            prepared = read_json(ctx.output / 'prepared.json')
-            write_json(ctx.output / 'prepared.json', scrub_json(prepared, ctx.secrets))
+        prepared = ctx.dut.lab.prepare(candidate_dir / 'candidate.json', ctx.output / 'prepared.json')
         with self.step('Verify the installation report against the selected candidate'):
             if includes_linux:
                 check_prepare(ctx.candidate, prepared)

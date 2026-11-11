@@ -57,12 +57,15 @@ Each case performs this sequence inside one Linux lease:
 
 Profile transitions rediscover the DUT via the leased CPU console through
 state-only `fo state linux`; no old DHCP address is assumed. fo-lab resets a CPU
-whose console stays silent, which would cold-boot the default profile, so it is
-asked only after the handover: the test holds an SSH session to the running
-profile until the handover ends it, then gives the next profile a fixed time to
-reach its console login prompt. The next profile opens its SSH port several
-seconds before that prompt, so an open port is not used as the signal. SSH trust files are
-separate per subvolume identity. A soft-reboot can retain the kernel boot ID, so
+whose console stays silent, which would cold-boot the default profile, so the
+state is requested only after the handover, and the handover is watched without
+touching the DUT: the test holds an SSH session to the running profile until the
+handover ends it, then reads the CPU console with `fo uart` until the next
+profile shows a login prompt. The next profile opens its SSH port several
+seconds before that prompt, so an open port is not used as the signal.
+
+SSH trust files are separate per subvolume identity. A soft-reboot can retain
+the kernel boot ID, so
 handover proof also checks a fresh SSH service invocation and the actual mounted
 root UUID/ID. Reaching an SSH server alone never passes a transition.
 

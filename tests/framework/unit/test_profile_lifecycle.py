@@ -75,25 +75,22 @@ def test_finalizer_runs_after_product_assertion_failure(monkeypatch):
 
 
 class Handover:
-    """A DUT that ends the held SSH session ``ends_after`` seconds after the boot request, or never."""
+    """A DUT that ends the held SSH session after ``ends_after`` s and shows a login prompt ``login_after`` s later."""
 
-    def __init__(self, monkeypatch, tmp_path, receipt, ends_after, returncode=None):
-        import fone_testing.domains.profiles.lifecycle as module
-        self.now, self.ends_after, self.returncode, self.events = 0.0, ends_after, returncode, []
-        monkeypatch.setattr(module.time, 'sleep', self.sleep)
-        lab = SimpleNamespace(switch_runtime=lambda state: self.events.append(('fo-lab', self.now)))
+    def __init__(self, monkeypatch, tmp_path, receipt, ends_after, login_after=12, returncode=None):
+        self.now, self.events = 0.0, []
+        self.ends_after, self.login_after, self.returncode = ends_after, login_after, returncode
+        lab = SimpleNamespace(switch_runtime=lambda state: self.events.append(('fo-lab state', self.now)),
+                              await_console_login=self.watch_console)
         self.context = SimpleNamespace(reporting=None, known_hosts=tmp_path / 'known', output=tmp_path,
                                        shell=SimpleNamespace(run=Mock(side_effect=self.run)),
-                                       dut=SimpleNamespace(lab=lab), remaining=lambda cap: cap)
+                                       dut=SimpleNamespace(lab=lab))
         self.scenario = ProfileScenario(self.context, 'Desktop')
         self.scenario.original = receipt['original']
         self.scenario.last = deepcopy(receipt['original']['runtime'])
         self.observed = deepcopy(self.scenario.last)
         self.observed['ssh_invocation'] = 'c' * 32
         self.scenario._probe = Mock(return_value=self.observed)
-
-    def sleep(self, seconds):
-        self.now += seconds
 
     def run(self, argv, label, **options):
         self.events.append((label, self.now))
@@ -108,16 +105,25 @@ class Handover:
             raise ConnectionLost('DUT SSH connection failed (exit 255)')
         return SimpleNamespace(returncode=self.returncode)
 
+    def watch_console(self, timeout):
+        self.events.append(('watch console', self.now))
+        if self.login_after is None or self.login_after > timeout:
+            self.now += timeout
+            raise Failure(f'No login prompt on the CPU console within {timeout} seconds')
+        self.now += self.login_after
+
     def boot(self):
         return self.scenario.boot('@Desktop', self.scenario.original['subvolume'])
 
 
-@pytest.mark.parametrize('ends_after, returncode', [(4, None), (22, None), (9, 143)])
-def test_fo_lab_is_asked_only_after_the_handover_and_the_next_boot(monkeypatch, tmp_path, receipt, ends_after, returncode):
-    # A reboot announced 22 s after the request used to meet fo-lab 20 s after it.
-    dut = Handover(monkeypatch, tmp_path, receipt, ends_after, returncode)
+@pytest.mark.parametrize('ends_after, login_after, returncode', [(4, 11, None), (22, 17, None), (9, 12, 143)])
+def test_fo_lab_is_asked_for_the_state_only_after_the_console_shows_a_login_prompt(
+        monkeypatch, tmp_path, receipt, ends_after, login_after, returncode):
+    # A reboot announced 22 s after the request used to meet a state request 20 s after it.
+    dut = Handover(monkeypatch, tmp_path, receipt, ends_after, login_after, returncode)
     assert dut.boot() == dut.observed
-    assert dut.events == [('request-profile-boot', 0), ('await-profile-handover', 0), ('fo-lab', ends_after + 25)]
+    assert dut.events == [('request-profile-boot', 0), ('await-profile-handover', 0),
+                          ('watch console', ends_after), ('fo-lab state', ends_after + login_after)]
 
 
 def test_the_boot_request_does_not_let_the_timer_fire_late(monkeypatch, tmp_path, receipt):
@@ -128,28 +134,25 @@ def test_the_boot_request_does_not_let_the_timer_fire_late(monkeypatch, tmp_path
     assert '--on-active=2s' in argv and '--timer-property=AccuracySec=100ms' in argv
 
 
-def test_a_profile_that_keeps_running_fails_without_asking_fo_lab(monkeypatch, tmp_path, receipt):
+def test_a_profile_that_keeps_running_fails_without_touching_the_console_or_fo_lab(monkeypatch, tmp_path, receipt):
     dut = Handover(monkeypatch, tmp_path, receipt, None)
     with pytest.raises(Failure, match='still up 60 seconds after the boot request'):
         dut.boot()
-    assert [name for name, _ in dut.events] == ['request-profile-boot', 'await-profile-handover'], \
-        'fo-lab would reset the CPU it finds busy'
+    assert [name for name, _ in dut.events] == ['request-profile-boot', 'await-profile-handover']
 
 
-def test_the_wait_for_the_next_boot_ends_with_the_test_deadline(monkeypatch, tmp_path, receipt):
-    dut = Handover(monkeypatch, tmp_path, receipt, 4)
-    dut.context.remaining = lambda cap: min(cap, 3)
-    dut.boot()
-    assert dut.events[-1] == ('fo-lab', 7)
+def test_a_profile_that_never_reaches_a_login_prompt_fails_without_a_state_request(monkeypatch, tmp_path, receipt):
+    dut = Handover(monkeypatch, tmp_path, receipt, 4, login_after=None)
+    with pytest.raises(Failure, match='No login prompt on the CPU console within 60 seconds'):
+        dut.boot()
+    assert [name for name, _ in dut.events][-1] == 'watch console', 'a state request would reset the booting CPU'
 
 
 @pytest.mark.parametrize('changed', [True, False])
 def test_soft_reboot_requires_a_new_service_invocation_even_when_kernel_boot_id_is_unchanged(monkeypatch, receipt, tmp_path, changed):
-    import fone_testing.domains.profiles.lifecycle as module
-    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
-    context = SimpleNamespace(reporting=None, known_hosts=tmp_path/'known', output=tmp_path, remaining=lambda cap: cap,
+    context = SimpleNamespace(reporting=None, known_hosts=tmp_path/'known', output=tmp_path,
         shell=SimpleNamespace(run=Mock(side_effect=[None, ConnectionLost('closed')])),
-        dut=SimpleNamespace(lab=SimpleNamespace(switch_runtime=Mock())))
+        dut=SimpleNamespace(lab=SimpleNamespace(switch_runtime=Mock(), await_console_login=Mock())))
     scenario = ProfileScenario(context, 'Desktop');scenario.original=receipt['original']
     scenario.last=deepcopy(receipt['original']['runtime'])
     observed=deepcopy(scenario.last)

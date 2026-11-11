@@ -1,4 +1,9 @@
-"""Managed readiness and resource access through the existing fo-lab contract."""
+"""The only place that runs `fo`, the job's client of the fo-lab runner.
+
+fo-lab owns the hardware: it flashes, resets and restores the DUT with privileges a
+job does not have. Everything the framework asks of it is one of the command lines
+below, so this file is the whole contract with the runner.
+"""
 from pathlib import Path
 
 from fone_testing.domains.boot import parsers as boot_parsers
@@ -9,6 +14,40 @@ from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.steps import step
+
+DUT = 'dut0'
+# A getty's prompt, with or without automatic login. fo-lab accepts the same sign of life.
+CONSOLE_LOGIN = 'login: '
+
+
+def state_command(state, report):
+    """Bring the DUT to a state without flashing; fo-lab may reset it to get there."""
+    return ['fo', 'state', DUT, state, '--report', str(report)]
+
+
+def prepare_command(manifest, report=None):
+    """Install the versions a manifest pins and leave the DUT running Linux."""
+    argv = ['fo', 'prepare', DUT, '--manifest', str(manifest), '--state', 'linux']
+    return argv + ['--report', str(report)] if report else argv
+
+
+def upload_command(path):
+    """Hand an artifact to fo-lab, which keeps it by SHA-256 for a later prepare."""
+    return ['fo', 'upload', str(path)]
+
+
+def uart_command(uart, line=None, *, timeout, expect=None):
+    """Read a leased UART until its prompt, a pattern or the timeout.
+
+    With a line, that line is sent first. Without one nothing is written to the UART.
+    """
+    argv = ['fo', 'uart', DUT, uart] + ([line] if line is not None else []) + ['--timeout', str(timeout)]
+    return argv + ['--expect', expect] if expect else argv
+
+
+def wait_command(resource, timeout):
+    """Wait until a leased device node is back after the device re-enumerated."""
+    return ['fo', 'wait', DUT, resource, '--timeout', str(timeout)]
 
 
 class Lab(Component):
@@ -26,8 +65,7 @@ class Lab(Component):
         report = Path(report)
         report.unlink(missing_ok=True)
         try:
-            self.context.commands.run(['fo', 'state', 'dut0', state, '--report', str(report)],
-                                      'initial-state', timeout=240)
+            self.context.commands.run(state_command(state, report), 'initial-state', timeout=240)
             response = read_json(report)
         finally:
             self._scrub(report)
@@ -60,6 +98,39 @@ class Lab(Component):
             ctx.desktop_parser = boot_parsers.standalone_desktop
         self.attach('Verified runtime state', {'state': state})
 
+    @step('Upload {what} to fo-lab')
+    def upload(self, what, path, label, timeout):
+        return self.context.commands.run(upload_command(path), label, timeout=timeout)
+
+    @step('Write the candidate and start Linux through fo-lab')
+    def prepare(self, manifest, report):
+        """Install a candidate and return fo-lab's report of it; only a scrubbed copy stays on disk."""
+        report = Path(report)
+        report.unlink(missing_ok=True)
+        try:
+            self.context.commands.run(prepare_command(manifest, report), 'prepare', timeout=1500)
+            return read_json(report)
+        finally:
+            self._scrub(report)
+
+    @step('Send "{line}" to the MCU console and read its reply')
+    def mcu_cli(self, line, label, timeout):
+        """What the MCU console printed for one command, up to its next prompt."""
+        return self.context.commands.run(uart_command('mcu-cli', line, timeout=timeout), label, timeout=timeout + 10)
+
+    @step('Watch the CPU console for a login prompt, at most {timeout} s')
+    def await_console_login(self, timeout):
+        """Return when the CPU console shows a login prompt; nothing is written to it.
+
+        Unlike a state request this cannot disturb a DUT that is still booting.
+        Only output that arrives after the call started counts.
+        """
+        response = self.context.commands.run(
+            uart_command('cpu-console', timeout=timeout, expect=CONSOLE_LOGIN),
+            'await-console-login', timeout=timeout + 10, check=False)
+        if response.returncode:
+            raise Failure(f'No login prompt on the CPU console within {timeout} seconds')
+
     @step('Wait for the host to enumerate the leased DUT USB device')
     def wait_usb(self):
-        return self.context.commands.run(['fo', 'wait', 'dut0', 'dut-usb', '--timeout', '30'], 'usb-after-reboot', timeout=35)
+        return self.context.commands.run(wait_command('dut-usb', 30), 'usb-after-reboot', timeout=35)

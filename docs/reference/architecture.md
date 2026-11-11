@@ -106,7 +106,7 @@ it hides ownership and makes unrelated code depend on one module.
 | Temporary AP lifecycle and router scripts | `infrastructure/equipment/mikrotik/` |
 | SSH execution, helper replies and command timeouts | `infrastructure/transports/commands.py` |
 | Lease file access and SSH connection validation | `infrastructure/lab/lease.py` |
-| `fo state` readiness and its scrubbed report | `infrastructure/lab/client.py` |
+| Every `fo` command line sent to the fo-lab runner (state, prepare, upload, uart, wait) and their scrubbed reports | `infrastructure/lab/client.py` |
 | Artifact JSON I/O | `runtime/artifacts.py` |
 | Credential rules for every text and JSON output | `reporting/evidence/redaction.py` |
 | Strict JSON loading of evidence | `reporting/evidence/strict_json.py` |

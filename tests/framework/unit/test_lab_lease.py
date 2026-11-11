@@ -103,3 +103,82 @@ def test_ready_removes_a_report_it_cannot_scrub(tmp_path):
     with pytest.raises(ValueError):
         ctx.dut.lab.ready('mcu', path)
     assert not path.exists()
+
+
+def recorded(ctx, returncode=0, write=None):
+    calls = []
+
+    def run(argv, label, **options):
+        calls.append((argv, label, options))
+        if write:
+            write(argv)
+        return SimpleNamespace(returncode=returncode, stdout=b'reply')
+    ctx.commands.run = run
+    return calls
+
+
+def test_every_request_to_fo_lab_is_one_documented_command_line(tmp_path):
+    ctx = context(tmp_path)
+    calls = recorded(ctx)
+    lab = ctx.dut.lab
+    lab.upload('the MCU image', tmp_path / 'mcu.uf2', 'upload-mcu', timeout=60)
+    assert lab.mcu_cli('i2c search main', 'mcu-before-i2c', 30).stdout == b'reply'
+    lab.await_console_login(60)
+    lab.wait_usb()
+    assert calls == [
+        (['fo', 'upload', str(tmp_path / 'mcu.uf2')], 'upload-mcu', {'timeout': 60}),
+        (['fo', 'uart', 'dut0', 'mcu-cli', 'i2c search main', '--timeout', '30'], 'mcu-before-i2c', {'timeout': 40}),
+        # No line after the UART name: the console is only read.
+        (['fo', 'uart', 'dut0', 'cpu-console', '--timeout', '60', '--expect', 'login: '],
+         'await-console-login', {'timeout': 70, 'check': False}),
+        (['fo', 'wait', 'dut0', 'dut-usb', '--timeout', '30'], 'usb-after-reboot', {'timeout': 35}),
+    ]
+
+
+def test_a_console_without_a_login_prompt_is_a_failure(tmp_path):
+    ctx = context(tmp_path)
+    recorded(ctx, returncode=1)
+    with pytest.raises(Failure, match='No login prompt on the CPU console within 60 seconds'):
+        ctx.dut.lab.await_console_login(60)
+
+
+def test_prepare_returns_the_report_and_keeps_only_a_scrubbed_copy(tmp_path):
+    ctx = context(tmp_path)
+    report = tmp_path / 'prepared.json'
+    report.write_text('{"ok": true, "stale": true}')
+    calls = recorded(ctx, write=lambda argv: report.write_text(json.dumps(
+        {'ok': True, 'lease': {'duts': [{'network': {'password': 'private-login'}}]}})))
+    prepared = ctx.dut.lab.prepare(tmp_path / 'candidate.json', report)
+    assert calls == [(['fo', 'prepare', 'dut0', '--manifest', str(tmp_path / 'candidate.json'), '--state', 'linux',
+                       '--report', str(report)], 'prepare', {'timeout': 1500})]
+    assert prepared['ok'] is True and 'stale' not in prepared
+    assert 'private-login' not in report.read_text()
+
+
+def test_a_failed_prepare_does_not_leave_credentials_or_a_stale_report(tmp_path):
+    ctx = context(tmp_path)
+    report = tmp_path / 'prepared.json'
+
+    def fail(argv, label, **options):
+        report.write_text(json.dumps({'ok': False, 'lease': {'duts': [{'network': {'password': 'private-login'}}]}}))
+        raise Failure('prepare: exit 1: See sanitized controller evidence')
+    ctx.commands.run = fail
+    with pytest.raises(Failure, match='prepare: exit 1'):
+        ctx.dut.lab.prepare(tmp_path / 'candidate.json', report)
+    assert 'private-login' not in report.read_text()
+
+
+def test_only_the_lab_adapter_runs_fo():
+    import ast
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[3]
+    adapter = root / 'src/fone_testing/infrastructure/lab/client.py'
+    elsewhere = []
+    for path in [*(root / 'src').rglob('*.py'), *(root / 'tools').rglob('*.py'), *(root / 'tests/product').rglob('*.py')]:
+        if path == adapter:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if (isinstance(node, (ast.List, ast.Tuple)) and node.elts and isinstance(node.elts[0], ast.Constant)
+                    and node.elts[0].value == 'fo'):
+                elsewhere.append(f'{path.relative_to(root)}:{node.lineno}')
+    assert not elsewhere, 'fo is run outside the lab adapter: ' + ', '.join(elsewhere)
