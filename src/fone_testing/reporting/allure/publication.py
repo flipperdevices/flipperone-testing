@@ -9,13 +9,13 @@ import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from fone_testing.reporting.evidence.probe import scrub_text
+from fone_testing.reporting.evidence.files import write_atomic
+from fone_testing.reporting.evidence.redaction import environment_secrets, scrub_text
 from fone_testing.reporting.allure.config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
 
 
@@ -118,11 +118,6 @@ def make_client(region):
         connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1, "mode": "standard"}))
 
 
-def known_secrets():
-    return [value for key, value in os.environ.items() if value and
-            (key == "AWS_ACCESS_KEY_ID" or any(word in key.upper() for word in ("SECRET", "TOKEN", "PASSWORD")))]
-
-
 def safe_error(error):
     if isinstance(error, PublicationError):
         message = str(error)
@@ -140,18 +135,12 @@ def safe_error(error):
             message = f"S3 request failed ({code})"
         else:
             message = f"Publication failed ({type(error).__name__})"
-    return scrub_text(message, known_secrets())
+    return scrub_text(message, environment_secrets(os.environ))
 
 
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".publication-", delete=False) as stream:
-        temporary = Path(stream.name)
-        stream.write(json.dumps(value, indent=2) + "\n")
-    try:
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    write_atomic(path, json.dumps(value, indent=2) + "\n")
 
 
 def github_summary(state):

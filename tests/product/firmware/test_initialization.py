@@ -31,12 +31,14 @@ class TestFirmwareInitialization:
                              ids=['haptic', 'input', 'leds', 'typec'])
     @allure.title('MCU function initialization: {name}')
     def test_mcu_function_initialized(self, devices, name, expected_driver, reporting):
-        function = require(devices['mcu_functions'], name, name=name, reporting=reporting)
-        assert function['driver'] == expected_driver, f'{name} is not bound to {expected_driver}: {function}'
+        function = require(devices['mcu_functions'], f'MCU function {name}', name=name, reporting=reporting)
+        with reporting.step(f'Verify {name} is bound to the {expected_driver} driver'):
+            assert function['driver'] == expected_driver, f'{name} is not bound to {expected_driver}: {function}'
 
     @allure.title('Verify the MCU registers the remaining MFD cells')
     def test_mcu_cells_registered(self, devices, reporting):
         functions = devices['mcu_functions']
-        reporting.attach_json('MCU MFD cells', functions)
-        missing = set(board.MCU_REGISTERED_FUNCTIONS) - {function['name'] for function in functions}
-        assert not missing, f'MCU MFD cells not registered: {sorted(missing)}'
+        with reporting.step('Verify the MCU registers the power, regulators and thermal MFD cells'):
+            reporting.attach_json('MCU MFD cells', functions)
+            missing = set(board.MCU_REGISTERED_FUNCTIONS) - {function['name'] for function in functions}
+            assert not missing, f'MCU MFD cells not registered: {sorted(missing)}'

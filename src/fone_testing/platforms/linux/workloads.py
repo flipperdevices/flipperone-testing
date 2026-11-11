@@ -1,16 +1,17 @@
 """Shared Linux workload installation, dispatch and diagnostic protocol."""
-from pathlib import Path
-from fone_testing.runtime.paths import AGENTS_ROOT
-import json
-import shlex
-
-from fone_testing.runtime.steps import step
-from fone_testing.runtime.component import Component
-from fone_testing.runtime.artifacts import read_json
-from fone_testing.runtime.errors import Failure, LoadMonitoringFailed
 import os
-import tarfile
+from pathlib import Path
+import shlex
 import shutil
+import tarfile
+
+from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.runtime.artifacts import read_json
+from fone_testing.runtime.component import Component
+from fone_testing.runtime.errors import Failure, LoadMonitoringFailed
+from fone_testing.runtime.paths import AGENTS_ROOT
+from fone_testing.runtime.steps import step
+
 
 class Workloads(Component):
     @step('Verify the workload bundle and kernel revision')
@@ -31,16 +32,20 @@ class Workloads(Component):
         tools_dir = self.validate_bundle(revision)
         archive = Path(os.getenv('RUNNER_TEMP', '/tmp')) / ('nightly-tools-' + ctx.run_id + '.tar.gz')
         try:
-            with tarfile.open(archive, 'w:gz') as tar:
-                tar.add(tools_dir, arcname='tools')
-                tar.add(AGENTS_ROOT / 'workloads.py', arcname='dut_runner.py')
+            with self.step('Pack the workload tools and the DUT runner'):
+                with tarfile.open(archive, 'w:gz') as tar:
+                    tar.add(tools_dir, arcname='tools')
+                    tar.add(AGENTS_ROOT / 'workloads.py', arcname='dut_runner.py')
             ctx.remote_created = True
-            ctx.shell.extract(archive, ctx.remote, 'upload-tools', timeout=240)
-            ctx.shell.run(['sudo', '-n', 'true'], 'sudo-preflight')
-            ctx.shell.script('cd ' + shlex.quote(ctx.remote + '/tools')
-                     + ' && sha256sum -c --quiet SHA256SUMS'
-                     + ' && bin/stress-ng --version && bin/fio --version && bin/iperf3 --version',
-                     'dut-tools-preflight', timeout=120)
+            with self.step('Upload and extract the tools on the DUT'):
+                ctx.shell.extract(archive, ctx.remote, 'upload-tools', timeout=240)
+            with self.step('Verify passwordless sudo on the DUT'):
+                ctx.shell.run(['sudo', '-n', 'true'], 'sudo-preflight')
+            with self.step('Verify tool checksums and versions on the DUT'):
+                ctx.shell.script('cd ' + shlex.quote(ctx.remote + '/tools')
+                         + ' && sha256sum -c --quiet SHA256SUMS'
+                         + ' && bin/stress-ng --version && bin/fio --version && bin/iperf3 --version',
+                         'dut-tools-preflight', timeout=120)
         finally:
             archive.unlink(missing_ok=True)
 
@@ -48,8 +53,9 @@ class Workloads(Component):
         ctx = self.context
         argv = ['sudo', '-n', 'env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                 'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results', name, *extra]
-        response = ctx.shell.run(argv, 'dut-' + name, timeout, check=False)
-        value = json.loads(response.stdout.decode().strip().splitlines()[-1])
+        label = 'dut-' + name
+        response = ctx.shell.run(argv, label, timeout, check=False)
+        value = json_reply(response.stdout, label)
         if ctx.reporting is not None:
             # Only this locally authored runner's structured result is attached.
             # fo prepare/state and UART responses are deliberately excluded.

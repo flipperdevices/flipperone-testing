@@ -52,7 +52,9 @@ storage, kernel and MCU checks without a product requirement association.
 
 Name `test_*` functions with `allure.title`; do not wrap the entire test in
 `@step`. Shared operations and assertion helpers may use `@step`: their calls
-appear as steps within the executing case. See [DUT API and fixtures](dut-api.md).
+appear as steps within the executing case. Each test reports at least one step
+from its own body and keeps every assertion inside a step. See
+[DUT API and fixtures](dut-api.md#report-steps).
 
 ## Validation and inheritance
 

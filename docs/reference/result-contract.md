@@ -212,9 +212,10 @@ with errors, steps, attachments or extra diagnostic fields stay separate.
 
 Nightly reporting packages collected runner metadata/logs, text diagnostics under
 the DUT archive's `results/` tree, sanitized probe metadata/transcripts and native
-Allure records. Global Attachments contains readable diagnostics,
-`evidence-index.json` with sizes/SHA-256 and a downloadable `run-evidence.zip`.
-These are embedded in HTML; the report artifact also contains `evidence/`.
+Allure records. Global Attachments contains `evidence-index.json` with
+sizes/SHA-256 and a downloadable `run-evidence.zip`; the archive holds the only
+copy of each diagnostic. Both are embedded in HTML; the report artifact also
+contains `evidence/`.
 Firmware/tool binaries, the lease and host raw captures are excluded. Exceeding a
 size limit fails explicitly.
 

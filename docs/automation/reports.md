@@ -39,7 +39,8 @@ Use `@allure.title` for case names, native Epic/Feature/Story decorators for
 requirement associations, and `fone_metadata` for Engineering View. Use the
 `reporting` fixture to attach selected JSON, text, CSV or inactive SVG evidence.
 Shared operations and assertion helpers use `fone_testing.runtime.steps.step` or
-`reporting.step` inside the case. See [pytest metadata](../reference/pytest-metadata.md) and
+`reporting.step` inside the case. Every test reports its own steps and keeps its
+assertions inside them. See [pytest metadata](../reference/pytest-metadata.md) and
 [DUT API and fixtures](../reference/dut-api.md#report-steps).
 
 History includes the full test name and stable parameters for suite, checkpoint

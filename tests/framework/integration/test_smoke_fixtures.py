@@ -112,6 +112,8 @@ def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode
     assert not any(row['status'] == 'skipped' for row in records)
     if status == 'passed':
         assert all(not row['name'].startswith('test_') for row in records)
+        # A fixture's step belongs to setup: each case describes itself in its own body.
+        assert all(row.get('steps') for row in records)
         for row in records:
             labels = {label['name']: label['value'] for label in row['labels']}
             assert labels['test_scope'] == 'product'

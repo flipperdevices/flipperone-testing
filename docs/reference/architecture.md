@@ -104,9 +104,14 @@ it hides ownership and makes unrelated code depend on one module.
 | Candidate installation contract | `domains/firmware/contracts.py` |
 | NetworkManager profile generation | `agents/linux/wifi.py` |
 | Temporary AP lifecycle and router scripts | `infrastructure/equipment/mikrotik/` |
-| SSH execution | `infrastructure/transports/commands.py` |
+| SSH execution, helper replies and command timeouts | `infrastructure/transports/commands.py` |
+| Lease file access and SSH connection validation | `infrastructure/lab/lease.py` |
+| Every `fo` command line sent to the fo-lab runner (state, prepare, upload, uart, wait) and their scrubbed reports | `infrastructure/lab/client.py` |
 | Artifact JSON I/O | `runtime/artifacts.py` |
+| Credential rules for every text and JSON output | `reporting/evidence/redaction.py` |
+| Strict JSON loading of evidence | `reporting/evidence/strict_json.py` |
 | Evidence sanitization | `reporting/evidence/` |
+| Metric keys, titles and units | `reporting/allure/metric_definitions.py` |
 
 ## Command-line tools
 
@@ -165,7 +170,9 @@ cleanup watchdogs.
 Use native Allure decorators for case names and requirement associations, and
 `fone_metadata` for Engineering View fields. The generic step facade in
 `runtime/steps.py` reports operations inside a case. Its reporting adapter handles
-sanitization without capturing operation arguments automatically.
+sanitization without capturing operation arguments automatically; a step title
+shows only the parameters it names. Helpers delivered to the DUT return the
+actions they performed, and `Component.replay` reports them as steps.
 
 The HTML report includes product, framework and preparation outcomes. TestOps
 receives product results and their referenced evidence. See

@@ -24,8 +24,9 @@ class TestClockInitialization:
     @allure.title('Verify the RTC is initialized and agrees with the system clock')
     def test_rtc_initialized(self, devices, reporting):
         rtc = require(devices['rtc'], 'HYM8563 RTC', driver='rtc-hym8563', reporting=reporting)
-        assert rtc['devnode'] and rtc['date'], f'RTC device/date unavailable: {rtc}'
-
-        assert rtc['since_epoch'] is not None, f'RTC time unreadable: {rtc}'
-        drift = rtc['since_epoch'] - rtc['system_epoch']
-        assert abs(drift) <= 300, f'RTC differs from the system clock by {drift} s'
+        with reporting.step('Verify the RTC device node exists and its date and time are readable'):
+            assert rtc['devnode'] and rtc['date'], f'RTC device/date unavailable: {rtc}'
+            assert rtc['since_epoch'] is not None, f'RTC time unreadable: {rtc}'
+        with reporting.step('Verify the RTC is within 300 s of the system clock'):
+            drift = rtc['since_epoch'] - rtc['system_epoch']
+            assert abs(drift) <= 300, f'RTC differs from the system clock by {drift} s'

@@ -7,16 +7,15 @@ import math
 import os
 from pathlib import Path
 import re
-import tempfile
-from fone_testing.reporting.evidence.probe import scrub_json, scrub_text
-from fone_testing.reporting.evidence.files import is_link, open_readonly
-from fone_testing.runtime.artifacts import read_json, write_json as write_artifact_json
 import xml.etree.ElementTree as ET
+
+from fone_testing.reporting.evidence import redaction, strict_json
+from fone_testing.reporting.evidence.files import is_link, open_readonly, write_atomic
+from fone_testing.reporting.evidence.redaction import REDACTED, SENSITIVE_KEY as SENSITIVE, scrub_json, scrub_text
 
 MAX_FILE = 8 * 1024 * 1024
 MAX_TOTAL = 64 * 1024 * 1024
 MAX_FILES = 4096
-SENSITIVE = re.compile(r'password|passwd|secret|token|authorization|credential|access.?key', re.I)
 VOLATILE = re.compile(r'^(?:run[ _-]?id|build[ _-]?id|rootfs|kernel|commit|version|lease|ready|environment)$', re.I)
 RAW_CAPTURE = re.compile(r'(?:raw[ _-]*(?:uart|serial|console)|(?:uart|serial|console)[ _-]*(?:raw|rx|tx|capture)|serial\.jsonl)', re.I)
 MIME = {'application/json': '.json', 'text/plain': '.txt', 'text/csv': '.csv', 'image/svg+xml': '.svg'}
@@ -48,35 +47,14 @@ def read_file(path, *, root=None, limit=MAX_FILE):
 
 
 def parse_json(body):
-    def pairs(items):
-        out = {}
-        for key, value in items:
-            if key in out:
-                raise SanitizationError('Duplicate JSON key')
-            out[key] = value
-        return out
-    def invalid(_):
-        raise SanitizationError('Non-finite JSON value')
     try:
-        return json.loads(body, object_pairs_hook=pairs, parse_constant=invalid)
-    except (ValueError, UnicodeError, RecursionError):
+        return strict_json.loads(body)
+    except ValueError:
         raise SanitizationError('Invalid JSON evidence') from None
 
 
 def write_json(path, value):
-    body = json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + '\n'
-    write_text(path, body)
-
-
-def write_text(path, body):
-    path = Path(path)
-    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        stream.write(body)
-    try:
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    write_atomic(path, json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + '\n')
 
 
 class Sanitizer:
@@ -86,23 +64,18 @@ class Sanitizer:
             self.register_secret(secret)
 
     def register_secret(self, value):
-        if isinstance(value, str) and value and value != '[redacted]':
+        """Mask this exact value everywhere; the caller knows it is a credential."""
+        if isinstance(value, str) and value and value != REDACTED:
             self.secrets.add(value)
 
     def discover(self, value):
-        if isinstance(value, dict):
-            for key, item in value.items():
-                if SENSITIVE.search(str(key)) and isinstance(item, str):
-                    self.register_secret(item)
-                self.discover(item)
-        elif isinstance(value, list):
-            for item in value:
-                self.discover(item)
+        """Learn the credentials a JSON value stores under sensitive keys."""
+        self.secrets.update(redaction.sensitive_values(value))
 
     @classmethod
     def from_environment(cls, environment=None):
         environment = os.environ if environment is None else environment
-        result = cls(value for key, value in environment.items() if SENSITIVE.search(key))
+        result = cls(redaction.environment_secrets(environment))
         lease = environment.get('FO_LEASE')
         if lease:
             # The lease is used only to learn secret literals, never attached.
@@ -114,19 +87,13 @@ class Sanitizer:
             raise SanitizationError('Text attachment must be text')
         if len(value.encode('utf-8')) > MAX_FILE:
             raise SanitizationError('Text exceeds its size limit')
-        from fone_testing.reporting.evidence.probe import scrub_text
-        value = scrub_text(value, self.secrets)
-        value = re.sub(r'(?i)(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]+', r'\1[redacted]', value)
-        value = re.sub(r'(?i)(https?://)[^/@\s]+:[^/@\s]+@', r'\1[redacted]@', value)
-        value = re.sub(r'''(?ix)((?:\b[\w-]*(?:password|passwd|token|secret|credential|access_key)[\w-]*|\bSSHPASS|\bauthorization)\b["']?\s*(?:[:=]\s*|\s+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)''', r'\1[redacted]', value)
-        value = re.sub(r'''(?i)(\bsshpass\s+-p\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s]+)''', r'\1[redacted]', value)
-        return value
+        return redaction.clean_text(value, self.secrets)
 
     def clean_json(self, value, _depth=0):
         if _depth > 40:
             raise SanitizationError('Evidence nesting exceeds its limit')
         if isinstance(value, dict):
-            return {self.clean_text(str(key)): '[redacted]' if SENSITIVE.search(str(key)) else self.clean_json(item, _depth + 1)
+            return {self.clean_text(str(key)): REDACTED if SENSITIVE.search(str(key)) else self.clean_json(item, _depth + 1)
                     for key, item in value.items()}
         if isinstance(value, (list, tuple)):
             if len(value) > 100000:
@@ -165,7 +132,7 @@ class Sanitizer:
             if SENSITIVE.search(name) or VOLATILE.fullmatch(name):
                 parameter['excluded'] = True
             if SENSITIVE.search(name) or name.lower() in ('lease', 'ready', 'environment'):
-                parameter['value'] = '[redacted]'
+                parameter['value'] = REDACTED
         if result.get('fullName'):
             identity = [result['fullName'], sorted((str(p.get('name')), str(p.get('value')))
                         for p in result.get('parameters') or [] if not p.get('excluded'))]
@@ -272,7 +239,7 @@ class Sanitizer:
                              if mime == 'application/json' else self.clean_svg(text) if mime == 'image/svg+xml'
                              else self.clean_text(text))
         for name, text in cleaned.items():
-            write_text(directory / name, text)
+            write_atomic(directory / name, text)
         return {'status': 'passed', 'files': len(files), 'attachments': len(referenced),
                 'automatic_capture': False, 'raw_uart_exported': False, 'sanitizer_source': 'fone-native-v1'}
 
@@ -282,19 +249,33 @@ def sanitize_results(directory, sanitizer=None):
 
 
 def sanitize_artifact(path, secrets):
-    if path.suffix == '.json':
-        write_artifact_json(path, scrub_json(read_json(path), secrets))
-    elif path.suffix == '.jsonl':
-        rows = [scrub_json(json.loads(row), secrets) for row in path.read_text().splitlines()]
-        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
-    elif path.suffix == '.xml':
-        tree = ET.parse(path)
-        for element in tree.iter():
-            element.attrib = {key: scrub_text(value, secrets) for key, value in element.attrib.items()}
-            for field in ('text', 'tail'):
-                value = getattr(element, field)
-                if value is not None:
-                    setattr(element, field, scrub_text(value, secrets))
-        tree.write(path, encoding='utf-8', xml_declaration=True)
-    else:
-        path.write_text(scrub_text(path.read_text(errors='replace'), secrets))
+    """Mask known secrets in one collected file, keeping its format.
+
+    An interrupted command can leave partial JSON or XML. Such a file is
+    scrubbed as plain text, so one damaged file never leaves others unscrubbed.
+    """
+    text = path.read_text(errors='replace')
+    try:
+        if path.suffix == '.json':
+            body = json.dumps(scrub_json(json.loads(text), secrets), indent=2) + '\n'
+        elif path.suffix == '.jsonl':
+            body = ''.join(json.dumps(scrub_json(json.loads(row), secrets)) + '\n'
+                           for row in text.splitlines() if row.strip())
+        elif path.suffix == '.xml':
+            body = _scrub_xml(text, secrets)
+        else:
+            body = scrub_text(text, secrets)
+    except (ValueError, ET.ParseError):
+        body = scrub_text(text, secrets)
+    path.write_text(body)
+
+
+def _scrub_xml(text, secrets):
+    root = ET.fromstring(text)
+    for element in root.iter():
+        element.attrib = {key: scrub_text(value, secrets) for key, value in element.attrib.items()}
+        for field in ('text', 'tail'):
+            value = getattr(element, field)
+            if value is not None:
+                setattr(element, field, scrub_text(value, secrets))
+    return ET.tostring(root, encoding='unicode', xml_declaration=True)

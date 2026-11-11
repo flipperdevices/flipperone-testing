@@ -10,7 +10,7 @@ from unittest import mock
 import pytest
 
 from fone_testing.agents.linux import network_link as agent
-from fone_testing.domains.networking.links.client import NetworkLinks, load_topology, last_json
+from fone_testing.domains.networking.links.client import NetworkLinks, load_topology
 from fone_testing.runtime.errors import ConnectionLost, Failure
 
 
@@ -69,9 +69,10 @@ def test_truncated_tcp_payload_fails_and_nonce_changes_expected_bytes():
     assert agent.payload('a' * 32, 'up') != agent.payload('a' * 32, 'down')
 
 
-def test_malformed_remote_output_is_not_success():
-    with pytest.raises(Failure, match='structured result'):
-        last_json(b'warning: no output')
+def test_malformed_remote_output_is_not_success(tmp_path):
+    run = mock.Mock(return_value=SimpleNamespace(returncode=0, stdout=b'warning: no output'))
+    with pytest.raises(Failure, match='peer-observe: .*not a JSON object'):
+        peer_links(tmp_path, run).peer('observe', {}, 'peer-observe')
 
 
 def test_ssh_banner_does_not_hide_the_listener_status(tmp_path):

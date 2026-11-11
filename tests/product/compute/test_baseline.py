@@ -21,8 +21,9 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
 )
 def test_ram_accounting_is_available(devices, reporting):
     observed = devices['meminfo']
-    reporting.attach_json('Memory accounting', observed)
-    total, total_unit = observed['MemTotal'].split()
-    available, available_unit = observed['MemAvailable'].split()
-    assert total_unit == available_unit == 'kB', 'Unexpected memory accounting units'
-    assert int(total) > 0 and 0 <= int(available) <= int(total), 'Invalid RAM accounting'
+    with reporting.step('Verify MemTotal and MemAvailable are reported in kB and are consistent'):
+        reporting.attach_json('Memory accounting', observed)
+        total, total_unit = observed['MemTotal'].split()
+        available, available_unit = observed['MemAvailable'].split()
+        assert total_unit == available_unit == 'kB', 'Unexpected memory accounting units'
+        assert int(total) > 0 and 0 <= int(available) <= int(total), 'Invalid RAM accounting'

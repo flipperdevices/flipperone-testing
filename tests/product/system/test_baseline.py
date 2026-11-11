@@ -21,8 +21,9 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
 )
 def test_linux_system_is_running(devices, reporting):
     observed = devices['system_state']
-    reporting.attach_json('Linux system state', observed)
-    assert observed.get('returncode') == 0 and observed.get('stdout') == 'running', observed
+    with reporting.step('Verify systemd reports the running system state'):
+        reporting.attach_json('Linux system state', observed)
+        assert observed.get('returncode') == 0 and observed.get('stdout') == 'running', observed
 
 
 @allure.epic('Boot & Profiles')
@@ -40,11 +41,13 @@ def test_linux_system_is_running(devices, reporting):
     criticality='Core',
 )
 def test_usb_identity_matches_host(devices, host_usb_devices, reporting):
-    gadgets = [item for item in devices['usb_gadgets']
-               if str(item['vendor']).lower() == '0x37c1' and str(item['product']).lower() == '0xf12f']
-    reporting.attach_json('DUT USB gadget identity', gadgets)
-    serials = {serial for item in gadgets for serial in item['serials']}
-    assert serials, 'DUT USB gadget identity is missing'
-    observed = [item for item in host_usb_devices if item['serial'] in serials]
-    assert observed, 'Host USB enumeration does not contain the SSH-connected DUT'
-    assert all(item['status'] == 'OK' for item in observed), observed
+    with reporting.step('Verify the DUT exposes its Flipper One USB gadget with a serial number'):
+        gadgets = [item for item in devices['usb_gadgets']
+                   if str(item['vendor']).lower() == '0x37c1' and str(item['product']).lower() == '0xf12f']
+        reporting.attach_json('DUT USB gadget identity', gadgets)
+        serials = {serial for item in gadgets for serial in item['serials']}
+        assert serials, 'DUT USB gadget identity is missing'
+    with reporting.step('Verify the host enumerates a healthy USB device with the same serial number'):
+        observed = [item for item in host_usb_devices if item['serial'] in serials]
+        assert observed, 'Host USB enumeration does not contain the SSH-connected DUT'
+        assert all(item['status'] == 'OK' for item in observed), observed

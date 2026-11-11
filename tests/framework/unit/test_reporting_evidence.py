@@ -18,6 +18,7 @@ def test_bundle_embeds_all_dut_logs_history_metadata_and_native_evidence(tmp_pat
     (root / 'prepare.log').write_text('Password: synthetic-pass\nwrite verified')
     (root / 'partial.json').write_text('{"password":"synthetic-pass",')
     (root / 'workflow-status.json').write_text('{"status":"failure"}')
+    (root / 'iperf.json').write_text('{"password":"synthetic-pass","bits_per_second":NaN}')
     dut = {'results/storage-findmnt.log': b'UFS mount details',
            'results/selftest-attempts/one.json': b'{"attempt":2}',
            'results/history/final-check-123/new-dmesg.log': b'kernel delta'}
@@ -40,8 +41,13 @@ def test_bundle_embeds_all_dut_logs_history_metadata_and_native_evidence(tmp_pat
             assert record['sha256'] == hashlib.sha256(body).hexdigest()
         assert 'native/one-result.json' in archive.namelist()
         assert 'runner/partial.json.txt' in archive.namelist()
-    assert result['files'] == 8
-    assert (output / 'runner__workflow-status.json').is_file()
+        # A measurement the strict boundary cannot represent is kept as text, not fatal.
+        assert b'NaN' in archive.read('runner/iperf.json.txt')
+        assert 'runner/workflow-status.json' in archive.namelist()
+    assert result['files'] == 9
+    # The archive and its index are the only global attachments: no per-file copies.
+    assert sorted(path.name for path in output.iterdir()) == ['evidence-index.json', 'run-evidence.zip']
+    assert result['global_attachments'] == 2
 
 
 def test_transcript_scrubs_secrets_across_rotations_and_preserves_failed_reads(tmp_path):
@@ -70,7 +76,9 @@ def test_bundle_rejects_links_entities_and_scrubs_xml_secret_elements(tmp_path):
     (root / 'checks.xml').write_text('<testsuite><password>xml-secret</password></testsuite>')
     (root / 'command.log').write_text('xml-secret')
     package(root, native, tmp_path / 'good', Sanitizer())
-    assert 'xml-secret' not in (tmp_path / 'good/runner__command.log').read_text()
+    with zipfile.ZipFile(tmp_path / 'good/run-evidence.zip') as archive:
+        assert archive.read('runner/command.log') == b'[redacted]'
+        assert b'xml-secret' not in archive.read('runner/checks.xml')
     (root / 'checks.xml').write_text('<!DOCTYPE x><testsuite/>')
     with pytest.raises(SanitizationError, match='entities'):
         package(root, native, tmp_path / 'bad', Sanitizer())

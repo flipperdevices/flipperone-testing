@@ -26,4 +26,5 @@ class TestMcuHaptic:
     def test_haptic_request_accepted(self, reporting, dut, checkpoint):
         # RET: 0 confirms initialization and enqueueing, not I2C playback completion or vibration.
         result = dut.firmware.haptic(HAPTIC_EFFECT, 300, checkpoint=checkpoint)
-        assert result['status'] == 0, f'MCU haptic test reported RET: {result["status"]}'
+        with reporting.step('Verify the MCU accepted the request with RET: 0'):
+            assert result['status'] == 0, f'MCU haptic test reported RET: {result["status"]}'

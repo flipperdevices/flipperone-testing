@@ -152,7 +152,7 @@ class MikroTik(Component):
         if not self.acquired:
             raise RouterError('Use MikroTik inside its fixture or context manager')
 
-    @step('Create a temporary Wi-Fi access point')
+    @step('Create temporary {security} access point {ssid} on {band}')
     def create(self, ssid, *, band='2ghz', security='wpa2', passphrase='', hidden=False, enabled=True):
         self._require_lease()
         validate_settings(ssid, band, security, passphrase, hidden, enabled)

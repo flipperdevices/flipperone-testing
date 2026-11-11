@@ -5,11 +5,20 @@ import re
 import time
 import uuid
 
-from fone_testing.domains.profiles.operations import structured_reply
+from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
+
+# fo-lab resets a CPU whose console stays silent for 5 s, and that cold boot starts the
+# default profile instead of the requested one. So fo-lab is asked for the state only after
+# the handover, which is watched without touching the DUT. Measured on the bench:
+# boot-profile ends the SSH sessions 3-4 s after the request and the next profile shows its
+# console login prompt 11-17 s later. Its SSH port opens up to 7 s before that prompt, so
+# an open port is not the signal to go by.
+HANDOVER_START = 60   # the running profile ends our SSH session within this
+HANDOVER_FINISH = 60  # the next profile shows a console login prompt within this
 
 
 class ProfileScenario(Component):
@@ -28,16 +37,29 @@ class ProfileScenario(Component):
 
     def _probe(self, action):
         source = (AGENTS_ROOT / 'profiles.py').read_text()
+        label = 'profile-' + self.request['kind'].lower() + '-' + action
         response = self.context.shell.run(
             ['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
              'python3', '-c', source, 'live', action],
-            'profile-' + self.request['kind'].lower() + '-' + action,
-            timeout=90, input=json.dumps(self.request).encode(), check=False)
-        value = structured_reply(response.stdout)
+            label, timeout=90, input=json.dumps(self.request).encode(), check=False)
+        value = json_reply(response.stdout, label)
         self.attach('Product profile ' + action, value)
         if response.returncode or value.get('status') != 'passed':
             raise Failure('Product profile ' + action + ': ' + str(value.get('error', response.returncode)))
         return value['value']
+
+    def _await_handover(self):
+        """Return once the running profile is gone and the next one shows its console login prompt."""
+        shell = self.context.shell
+        with self.step(f'Hold an SSH session open until the handover ends it, at most {HANDOVER_START} s'):
+            try:
+                held = shell.run(['sleep', str(HANDOVER_START)], 'await-profile-handover',
+                                 timeout=HANDOVER_START + 20, check=False)
+            except ConnectionLost:
+                held = None  # The expected outcome: the profile we were logged in to stopped.
+            if held is not None and held.returncode == 0:
+                raise Failure(f'The running profile was still up {HANDOVER_START} seconds after the boot request')
+        self.context.dut.lab.await_console_login(HANDOVER_FINISH)
 
     @step('Record the original root, shipped golden base, configuration and boot catalog')
     def begin(self):
@@ -72,7 +94,7 @@ class ProfileScenario(Component):
         self.request['target_uuid'] = value['subvolume']['UUID']
         return value
 
-    @step('Boot the selected product profile and rediscover the leased DUT through its CPU console')
+    @step('Boot product profile {name} and rediscover the leased DUT through its CPU console')
     def boot(self, name, subvolume):
         if not re.fullmatch(r'@[A-Za-z0-9_-]+', name):
             raise ValueError('Invalid profile boot target')
@@ -80,20 +102,25 @@ class ProfileScenario(Component):
             raise ValueError('Boot target is outside this profile scenario')
         prior = self.last or self._probe('runtime')
         unit = 'fone-profile-' + uuid.uuid4().hex[:16]
-        self.context.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit, '--on-active=2s',
-                                'boot-profile', name], 'request-profile-boot', timeout=15)
-        time.sleep(20)
+        with self.step('Request the profile boot'):
+            # A transient timer is allowed to fire up to a minute late unless told otherwise.
+            self.context.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit, '--on-active=2s',
+                                    '--timer-property=AccuracySec=100ms', 'boot-profile', name],
+                                   'request-profile-boot', timeout=15)
+        self._await_handover()
         # This state-only call uses MCU/probe/CPU UART independently of the old
         # SSH address. It neither installs a profile nor restores a baseline.
         self.context.dut.lab.switch_runtime('linux')
         self.context.known_hosts = self.hosts.setdefault(subvolume['UUID'],
             self.context.output / ('.known_hosts-profile-' + subvolume['UUID']))
-        observed = self._probe('runtime')
-        self.last = observed
-        if observed['fsroot'] != '/' + name or observed['profile']['subvolume'] != subvolume:
-            raise Failure('Profile handover did not mount the requested subvolume identity')
-        if observed['boot_id'] == prior['boot_id'] and observed['ssh_invocation'] == prior['ssh_invocation']:
-            raise Failure('Profile handover did not produce a new kernel boot or SSH service invocation')
+        with self.step('Read the running root, kernel and services over SSH'):
+            observed = self._probe('runtime')
+            self.last = observed
+        with self.step('Verify the requested subvolume is mounted after a new boot'):
+            if observed['fsroot'] != '/' + name or observed['profile']['subvolume'] != subvolume:
+                raise Failure('Profile handover did not mount the requested subvolume identity')
+            if observed['boot_id'] == prior['boot_id'] and observed['ssh_invocation'] == prior['ssh_invocation']:
+                raise Failure('Profile handover did not produce a new kernel boot or SSH service invocation')
         return observed
 
     @step('Return to the exact original root and verify protected profiles, boot catalog and cleanup')

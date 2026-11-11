@@ -9,8 +9,9 @@ import xml.etree.ElementTree as ET
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.errors import Failure
-from fone_testing.infrastructure.transports.commands import redact
+from fone_testing.infrastructure.lab.lease import lease_passwords, read_lease
 from fone_testing.reporting.evidence.probe import export_probe_events
+from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.reporting.evidence.sanitize import sanitize_artifact
 from fone_testing.execution.profiles import (
     CPU_ADMISSION_SECONDS, PROFILE_COUNTS, REPORT_SUITES, REQUIRED_PHASES,
@@ -96,7 +97,7 @@ class Suite(RunContext):
             path = self.output / name
             if path.exists():
                 try:
-                    write_json(path, redact(read_json(path)))
+                    write_json(path, scrub_json(read_json(path), self.secrets))
                 except (OSError, ValueError):
                     # Interrupted fo prepare can leave partial JSON. Do not
                     # retain an unsanitizable fragment or lose console evidence.
@@ -123,13 +124,11 @@ class Suite(RunContext):
         try:
             if not log_dir:
                 raise Failure('FO_LOG_DIR is required to verify console fault coverage')
-            lease = read_json(os.environ.get('FO_LEASE', '/run/fo/lease.json'))
+            lease = read_lease()
             if not isinstance(lease, dict) or not isinstance(lease.get('duts'), list):
                 raise Failure('Invalid lease contract for console fault coverage')
-            for dut in lease['duts']:
-                network = dut.get('network') if isinstance(dut, dict) else None
-                password = network.get('password') if isinstance(network, dict) else None
-                if isinstance(password, str) and password and password not in self.secrets:
+            for password in lease_passwords(lease):
+                if password not in self.secrets:
                     self.secrets.append(password)
             exported = export_probe_events(log_dir, self.output / 'debug-probe-events',
                                            self.secrets, lease=lease)

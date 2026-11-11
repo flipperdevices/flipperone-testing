@@ -1,13 +1,12 @@
 """Product boot operations over an existing Linux platform connection."""
-import subprocess
 import time
 import uuid
 
-from . import parsers
-from fone_testing.runtime.component import Component
-from fone_testing.runtime.steps import step
-from fone_testing.runtime.errors import Failure
 from fone_testing.domains.boot.contracts import require_identity
+from fone_testing.runtime.component import Component
+from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.steps import step
+from . import parsers
 
 
 class Boot(Component):
@@ -25,7 +24,7 @@ class Boot(Component):
                 require_identity(expected, observed.as_dict())
                 if observed.boot_id != old_boot:
                     return observed
-            except (Failure, subprocess.TimeoutExpired, ValueError):
+            except Failure:
                 continue
         raise Failure('planned reboot did not return the candidate via SSH within 240 seconds')
 

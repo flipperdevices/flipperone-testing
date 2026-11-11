@@ -72,9 +72,43 @@ attached to it. A test can also group operations with
 `with reporting.step('...'):`. Do not decorate an entire `test_*` method as one
 outer step; the case already owns its name, timing and outcome.
 
-Arguments are not captured automatically. Register credentials before execution
-and attach only the observations needed to diagnose the check. `attach_json`,
-`attach_text` and `attach(name, content, mime)` use the shared sanitizer.
+A report is read as a scenario, so the steps of a case must describe it on
+their own:
+
+- Every test reports at least one step from its own body. A step reported by a
+  fixture belongs to setup, and a cached fixture such as `devices` reports it
+  for the first test of a checkpoint only.
+- Every `assert` in a test body sits inside a step whose title states the
+  expectation, for example `with reporting.step('Verify the RTC is within
+  300 s of the system clock'):`. `require` and `require_i2c` from
+  `tests/product/linux_assertions.py` report their inventory lookup as a step.
+- Every public operation of a component reports a step. An operation that runs
+  several commands names each of them with `with self.step('...'):`, so their
+  command evidence is attached to the action it belongs to.
+
+`tests/framework/unit/test_architecture.py` checks these three rules.
+
+Arguments are not captured automatically. A title may name the text or numeric
+parameters it needs; default values are used when the caller omits them:
+
+```python
+@step('Switch the leased DUT runtime to {state} through fo-lab')
+def switch_runtime(self, state):
+    ...
+```
+
+A placeholder is a plain parameter name. Objects are refused, because their text
+form may contain a credential; build such a title explicitly with
+`reporting.step(f'...')` from the fields that are safe to show. Register
+credentials before execution and attach only the observations needed to diagnose
+the check. `attach_json`, `attach_text` and `attach(name, content, mime)` use the
+shared sanitizer.
+
+Application and profile-tool scenarios run as one helper on the DUT. The helper
+records each action with its own `step('...')` and returns that journal as
+`steps` in its reply. The operation shows the journal under its step with
+`self.replay(result.get('steps'))`: every action appears with its outcome, and
+the measured time of each action stays in the attached reply.
 
 Pytest owns case timing and status. Measurements, controller phases and the final
 qualification verdict are recorded as evidence and completion state. Keep cleanup

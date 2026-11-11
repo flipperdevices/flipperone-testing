@@ -26,10 +26,11 @@ def test_boot_entry_requires_an_unambiguous_profile_root():
 
 
 def test_profile_json_framing_accepts_the_real_ssh_banner_but_not_missing_results():
-    from fone_testing.domains.profiles.operations import structured_reply
-    assert structured_reply(b'Hardware banner\nProfile: @Desktop\n{"root": {"fsroot": "/@Desktop"}}\n')['root']['fsroot']=='/@Desktop'
+    from fone_testing.infrastructure.transports.commands import json_reply
+    from fone_testing.runtime.errors import Failure
+    assert json_reply(b'Hardware banner\nProfile: @Desktop\n{"root": {"fsroot": "/@Desktop"}}\n','probe')['root']['fsroot']=='/@Desktop'
     for bad in (b'',b'Hardware banner only',b'{broken}',b'[]'):
-        with pytest.raises(ValueError,match='structured JSON'):structured_reply(bad)
+        with pytest.raises(Failure,match='probe: .*not a JSON object'):json_reply(bad,'probe')
 
 
 def test_bls_artifacts_resolve_against_the_top_level_filesystem_not_boot(tmp_path):

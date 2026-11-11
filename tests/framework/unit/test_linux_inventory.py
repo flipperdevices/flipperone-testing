@@ -1,10 +1,11 @@
 """Collect real sysfs-shaped fixtures; missing data must not become healthy defaults."""
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from fone_testing.agents.linux import inventory
+from fone_testing.pytest_plugin.reporting import Reporting
+from fone_testing.reporting.evidence.sanitize import Sanitizer
 from tests.product.compute import test_initialization as compute
 from tests.product.firmware import test_initialization as firmware
 from tests.product.power import test_initialization as power
@@ -29,7 +30,8 @@ def sysfs(tmp_path, monkeypatch):
 
 @pytest.fixture
 def reporting():
-    return SimpleNamespace(attach_json=lambda *args: None)
+    # The product checks report steps; use the real facade with native output disabled.
+    return Reporting(Sanitizer(), enabled=False)
 
 
 def test_missing_sysfs_trees_stay_missing(sysfs, reporting):

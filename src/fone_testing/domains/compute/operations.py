@@ -13,7 +13,7 @@ class Compute(Component):
     def memory(self, *, memory='16M', iterations=1, seconds=60):
         return self.context.dut.workloads._stage('memory', '--memory', memory, '--iterations', str(iterations), '--timeout', str(seconds), timeout=seconds + 30)
 
-    @step('Execute the selected kernel selftest')
+    @step('Execute kernel selftest {binary}')
     def selftest(self, binary):
         self.attach('Selected kernel selftest', {'binary': binary})
         return self.context.dut.workloads._stage('selftests', '--selftest-dir', self.context.remote + '/tools/selftests', '--test', binary, timeout=160)

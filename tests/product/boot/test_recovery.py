@@ -22,7 +22,8 @@ class TestLinuxBootContinuity:
     def test_candidate_identity_and_boot_remain_unchanged(self, suite, reporting, dut):
         after = dut.linux.identity('after-stress')
         assert_linux_identity(after, suite.expected, reporting)
-        assert after.boot_id == suite.before.boot_id, 'Unexpected reboot during workloads'
+        with reporting.step('Verify Linux kept the boot ID recorded before the workloads'):
+            assert after.boot_id == suite.before.boot_id, 'Unexpected reboot during workloads'
 
 
 @allure.epic('Boot & Profiles')

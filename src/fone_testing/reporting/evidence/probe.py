@@ -2,92 +2,30 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 from datetime import datetime
 from pathlib import Path
 import re
 import shutil
 import tempfile
+from fone_testing.reporting.evidence import strict_json
 from fone_testing.reporting.evidence.files import open_readonly
+from fone_testing.reporting.evidence.redaction import scrub_json
 
 
 class EvidenceError(ValueError):
     pass
 
 
-DEFAULT_CREDENTIALS = re.compile(r"^[^\r\n]*\bdefault[ \t]+credentials\b[^\r\n]*", re.I | re.M)
-
-
-def scrub_text(text, secrets=()):
-    """Mask literal secrets, including multiline values, and credential notices."""
-    if isinstance(secrets, str):
-        secrets = (secrets,)
-    ranges = [(match.start(), match.end()) for match in DEFAULT_CREDENTIALS.finditer(text)]
-    for secret in secrets:
-        if isinstance(secret, str) and secret:
-            ranges.extend((match.start(), match.end())
-                          for match in re.finditer(re.escape(secret), text))
-    # Match against the original text: replacing a short secret first must not
-    # hide a longer secret or the "Default credentials" marker from detection.
-    merged = []
-    for start, end in sorted(ranges):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    output, cursor = [], 0
-    for start, end in merged:
-        output.extend((text[cursor:start], "[redacted]"))
-        cursor = end
-    output.append(text[cursor:])
-    return "".join(output)
-
-
-def scrub_json(value, secrets=()):
-    """Preserve JSON keys and types while masking sensitive values recursively."""
-    secrets = (secrets,) if isinstance(secrets, str) else tuple(secrets)
-    if isinstance(value, dict):
-        return {key: ("[redacted]" if any(word in key.lower() for word in
-                     ("password", "token", "secret")) else scrub_json(item, secrets))
-                for key, item in value.items()}
-    if isinstance(value, list):
-        return [scrub_json(item, secrets) for item in value]
-    if isinstance(value, str):
-        return scrub_text(value, secrets)
-    return value
-
-
-def unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise EvidenceError("Duplicate JSON key")
-        result[key] = value
-    return result
-
-
-def invalid_constant(_value):
-    raise EvidenceError("Non-finite JSON number")
-
-
-def finite_float(text):
-    value = float(text)
-    if not math.isfinite(value):
-        raise EvidenceError("Non-finite JSON number")
-    return value
-
-
 def parse_object(text, label):
     try:
-        value = json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid_constant,
-                           parse_float=finite_float)
-        if not isinstance(value, dict):
-            raise EvidenceError("Expected a JSON object")
-        return value
-    except (ValueError, RecursionError):
+        value = strict_json.loads(text)
+    except ValueError:
         # Do not include parser messages or malformed source bytes in errors.
         raise EvidenceError(f"Invalid JSON object in {label}") from None
+    if not isinstance(value, dict):
+        raise EvidenceError(f"Invalid JSON object in {label}")
+    return value
 
 
 def files_without_symlinks(root):

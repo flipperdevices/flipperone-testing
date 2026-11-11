@@ -1,6 +1,4 @@
 """Product-specific board applicability and optional diagnostic evidence."""
-import subprocess
-
 import pytest
 
 from fone_testing.runtime.errors import Failure
@@ -9,9 +7,10 @@ from tests.product import board_expectations as board
 
 @pytest.fixture
 def engineering_board(devices, reporting):
-    observed = devices.get('model')
-    reporting.attach_json('Board contract', {'expected': board.MODEL, 'observed': observed})
-    assert observed == board.MODEL, f'Expected {board.MODEL}; observed board: {observed!r}'
+    with reporting.step('Verify the DUT is the engineering board these expectations describe'):
+        observed = devices.get('model')
+        reporting.attach_json('Board contract', {'expected': board.MODEL, 'observed': observed})
+        assert observed == board.MODEL, f'Expected {board.MODEL}; observed board: {observed!r}'
 
 
 @pytest.fixture
@@ -23,5 +22,5 @@ def mcu_log_evidence(suite, dut, checkpoint, reporting):
         suite._mcu_log_checkpoints.add(checkpoint)
         try:
             dut.firmware.log(checkpoint=checkpoint)
-        except (AssertionError, Failure, subprocess.TimeoutExpired) as error:
+        except (AssertionError, Failure) as error:
             reporting.attach_text('MCU log unavailable at ' + checkpoint, str(error))

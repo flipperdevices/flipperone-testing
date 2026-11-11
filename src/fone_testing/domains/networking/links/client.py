@@ -1,6 +1,7 @@
 """Finite traffic checks on existing product links with an independent peer."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import ipaddress
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import shlex
 import time
 import uuid
 
+from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
@@ -60,18 +62,12 @@ def load_topology(path, kind):
     return row
 
 
-def last_json(output):
-    try:
-        return json.loads(output.decode().strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        raise Failure('Network helper returned no valid structured result') from None
-
-
 class NetworkLinks(Component):
     def __init__(self, context, topology):
         super().__init__(context)
         self.topology = topology
 
+    @step('Run the link helper on the reserved network peer in {mode} mode')
     def peer(self, mode, request, label):
         settings = self.topology['peer']
         source = (AGENTS_ROOT / 'network_link.py').read_text()
@@ -86,7 +82,7 @@ class NetworkLinks(Component):
             # Exit 255 here is the reserved peer's SSH, not the DUT transport:
             # it must not invalidate DUT readiness for the following cases.
             raise Failure('Reserved network peer SSH connection failed (exit 255)') from error
-        result = last_json(response.stdout)
+        result = json_reply(response.stdout, label)
         if response.returncode or result.get('status') == 'failed':
             raise Failure('Network peer helper failed: ' + str(result.get('error', 'exit ' + str(response.returncode))))
         return result
@@ -111,46 +107,57 @@ class NetworkLinks(Component):
         script = ctx.remote + '/network-link-' + token + '.py'
         result_path = ctx.remote + '/network-link-' + token + '.jsonl'
         try:
-            ctx.shell.upload(script, (AGENTS_ROOT / 'network_link.py').read_bytes(), 'network-link-upload-' + token)
-            observations = [last_json(ctx.shell.run(['sudo', '-n', 'python3', script, 'observe',
-                             json.dumps(requests[0])], 'network-link-dut-' + token).stdout),
-                            self.peer('observe', requests[1], 'network-link-peer-' + token)]
+            with self.step('Upload the link helper to the DUT'):
+                ctx.shell.upload(script, (AGENTS_ROOT / 'network_link.py').read_bytes(), 'network-link-upload-' + token)
+            with self.step('Read the current link identity on the DUT'):
+                label = 'network-link-dut-' + token
+                observed = json_reply(ctx.shell.run(['sudo', '-n', 'python3', script, 'observe',
+                                                     json.dumps(requests[0])], label).stdout, label)
+            observations = [observed, self.peer('observe', requests[1], 'network-link-peer-' + token)]
             self.attach('Current physical product link', {'kind': kind, 'dut': observations[0], 'peer': observations[1]})
             if kind == 'ap':
-                dut, peer = observations
-                if dut['bssid'] != peer['bssid']:
-                    raise Failure('Peer is associated with another AP')
-                band = '2ghz' if peer['frequency'] < 3000 else '5ghz' if peer['frequency'] < 5925 else '6ghz'
-                if band != row['band']:
-                    raise Failure('AP is operating on another frequency band')
+                with self.step('Verify the peer uses the DUT access point on the expected band'):
+                    dut, peer = observations
+                    if dut['bssid'] != peer['bssid']:
+                        raise Failure('Peer is associated with another AP')
+                    band = '2ghz' if peer['frequency'] < 3000 else '5ghz' if peer['frequency'] < 5925 else '6ghz'
+                    if band != row['band']:
+                        raise Failure('AP is operating on another frequency band')
             command = shlex.join(['sudo', '-n', 'python3', script, 'server', json.dumps(requests[0])])
             command += ' > ' + shlex.quote(result_path)
-            with ctx.shell.background(['sh', '-c', command], 'network-link-server-' + token, timeout=35) as process:
-                deadline = time.monotonic() + 8
-                while True:
-                    output = ctx.shell.run(['cat', result_path], 'network-link-listener-' + token,
-                                           check=False).stdout
-                    try:
-                        status = last_json(output)
-                    except Failure:
-                        status = {}
-                    if status.get('status') == 'listening':
-                        break
-                    if process.poll() is not None or time.monotonic() >= deadline:
-                        raise Failure('DUT finite TCP listener did not become ready')
-                    time.sleep(0.2)
+            with ExitStack() as stack:
+                with self.step('Start a finite TCP listener on the DUT and wait until it accepts connections'):
+                    process = stack.enter_context(
+                        ctx.shell.background(['sh', '-c', command], 'network-link-server-' + token, timeout=35))
+                    deadline = time.monotonic() + 8
+                    label = 'network-link-listener-' + token
+                    while True:
+                        output = ctx.shell.run(['cat', result_path], label, check=False).stdout
+                        try:
+                            status = json_reply(output, label)
+                        except Failure:
+                            status = {}
+                        if status.get('status') == 'listening':
+                            break
+                        if process.poll() is not None or time.monotonic() >= deadline:
+                            raise Failure('DUT finite TCP listener did not become ready')
+                        time.sleep(0.2)
                 client = self.peer('client', {**requests[1], 'port': status['port']}, 'network-link-transfer-' + token)
-                process.wait(timeout=8)
-                server = last_json(ctx.shell.run(['cat', result_path], 'network-link-result-' + token).stdout)
-                expected = ('upload_bytes', 'download_bytes', 'upload_sha256', 'download_sha256', 'nonce')
-                if (client.get('status') != 'passed' or server.get('status') != 'passed'
-                        or any(client.get(key) != server.get(key) for key in expected)
-                        or client.get('nonce') != token or client.get('upload_bytes') != 256 * 1024
-                        or client.get('download_bytes') != 256 * 1024):
-                    raise Failure('Both endpoints did not confirm the same complete fresh TCP exchange')
-                self.attach('Finite TCP payload verification', {'client': client, 'server': server})
+                with self.step('Read the listener result on the DUT'):
+                    process.wait(timeout=8)
+                    label = 'network-link-result-' + token
+                    server = json_reply(ctx.shell.run(['cat', result_path], label).stdout, label)
+                with self.step('Verify both endpoints confirm the same complete 256 KiB exchange in each direction'):
+                    expected = ('upload_bytes', 'download_bytes', 'upload_sha256', 'download_sha256', 'nonce')
+                    if (client.get('status') != 'passed' or server.get('status') != 'passed'
+                            or any(client.get(key) != server.get(key) for key in expected)
+                            or client.get('nonce') != token or client.get('upload_bytes') != 256 * 1024
+                            or client.get('download_bytes') != 256 * 1024):
+                        raise Failure('Both endpoints did not confirm the same complete fresh TCP exchange')
+                    self.attach('Finite TCP payload verification', {'client': client, 'server': server})
             return {'observations': observations, 'client': client, 'server': server}
         finally:
             # Delete only this case's nonce-owned files; no peer files are made.
-            ctx.shell.run(['rm', '-f', script, result_path], 'network-link-cleanup-' + token,
-                          timeout=10)
+            with self.step('Remove the link helper and its result from the DUT'):
+                ctx.shell.run(['rm', '-f', script, result_path], 'network-link-cleanup-' + token,
+                              timeout=10)

@@ -11,3 +11,7 @@ class ConnectionLost(Failure):
 
 class LoadMonitoringFailed(Failure):
     """Boot/thermal monitoring no longer permits additional workloads."""
+
+
+class CommandTimeout(Failure):
+    """A bounded command did not finish; its partial output is in the command log."""

@@ -48,6 +48,8 @@ MAX_PREPARED_BYTES = 64 * 1024**2
 RUNTIME_PREFIXES = {"bin", "lib", "libexec", "packages", "licenses"}
 MAX_CAPTURE_BYTES = 16 * 1024**2
 DEADLINE = None
+# This file is copied alone into the builder container, so it cannot import
+# fone_testing.domains.compute.selftests; a unit test keeps the two lists equal.
 SELFTESTS = (
     "pidfd/pidfd_open_test",
     "membarrier/membarrier_test_single_thread",

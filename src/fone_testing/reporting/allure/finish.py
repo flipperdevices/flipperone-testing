@@ -18,9 +18,9 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
-from fone_testing.reporting.evidence.sanitize import Sanitizer, parse_json, read_file, safe_attachment_path
+from fone_testing.reporting.evidence import strict_json
+from fone_testing.reporting.evidence.sanitize import MAX_FILES, Sanitizer, parse_json, read_file, safe_attachment_path
 
-MAX_FILES = 4096
 MAX_BYTES = 96 * 1024 * 1024
 IDENTITY = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
 CONTEXT_BYTES = 64 * 1024
@@ -28,9 +28,7 @@ OUTCOMES = {'success', 'passed', 'failure', 'failed', 'cancelled', 'skipped', 't
 
 
 def read_json(path):
-    def invalid(_):
-        raise ValueError('Non-finite JSON is not a report input')
-    return json.loads(safe_attachment_path(path).read_text(), parse_constant=invalid)
+    return strict_json.loads(safe_attachment_path(path).read_text())
 
 
 def write_json(path, value):
