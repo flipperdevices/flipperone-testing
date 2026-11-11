@@ -85,21 +85,3 @@ def test_ssh_target_refuses_anything_else_as_a_failure(address, username, messag
     with pytest.raises(Failure, match=message):
         check_ssh_target(address, username)
 
-
-def test_ssh_port_probe_reports_a_listener_and_its_absence_without_logging_in(tmp_path):
-    import socket
-    from fone_testing.infrastructure.transports.commands import Ssh
-    ctx = context(tmp_path)
-    with socket.socket() as listener:
-        listener.bind(('127.0.0.1', 0))
-        listener.listen(1)
-        ctx.network = {'address': '127.0.0.1', 'port': listener.getsockname()[1], 'username': 'user'}
-        assert Ssh(ctx).accepts_connections() is True
-        peer, _ = listener.accept()
-        with peer:
-            peer.settimeout(1)
-            assert peer.recv(16) == b'', 'the probe sends nothing'
-    assert Ssh(ctx).accepts_connections(timeout=0.5) is False
-    ctx.network = None
-    with pytest.raises(Failure, match='no prepared SSH lease'):
-        Ssh(ctx).accepts_connections()

@@ -7,17 +7,18 @@ import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
-# Measured on the bench: boot-profile announces the reboot 3-15 s after the request (a
-# pivot is quick, a kexec loads its image first) and the next profile is up 11-17 s later.
 # fo-lab resets a CPU whose console stays silent for 5 s, and that cold boot starts the
 # default profile instead of the requested one. So fo-lab is asked only after the handover.
-HANDOVER_START = 60   # the running profile stops answering within this
-HANDOVER_FINISH = 45  # the next profile answers within this when it keeps the address
-HANDOVER_POLL = 0.5
+# Measured on the bench: boot-profile ends the SSH sessions 3-15 s after the request (a
+# pivot is quick, a kexec loads its image first) and the next profile shows its login
+# prompt 11-17 s later. Its SSH port opens up to 7 s before that prompt, so an open port
+# is not the signal to go by.
+HANDOVER_START = 60   # the running profile ends our SSH session within this
+HANDOVER_FINISH = 25  # from there to the login prompt of the next profile
 
 
 class ProfileScenario(Component):
@@ -47,29 +48,19 @@ class ProfileScenario(Component):
             raise Failure('Product profile ' + action + ': ' + str(value.get('error', response.returncode)))
         return value['value']
 
-    def _wait(self, condition, seconds):
-        """Poll until the condition holds; False when it did not within the time given."""
-        end = time.monotonic() + self.context.remaining(seconds)
-        while not condition():
-            if time.monotonic() >= end:
-                return False
-            time.sleep(HANDOVER_POLL)
-        return True
-
     def _await_handover(self):
-        """Return once the running profile is gone and the next one has had its time to start.
-
-        Only the address of the profile that is running now is relied on. The next
-        profile may come up elsewhere, so its answer there merely ends the wait early.
-        """
+        """Return once the running profile is gone and the next one has had its time to start."""
         shell = self.context.shell
-        with self.step(f'Wait up to {HANDOVER_START} s for the running profile to stop accepting SSH connections'):
-            if not self._wait(lambda: not shell.accepts_connections(), HANDOVER_START):
-                raise Failure(f'The running profile still accepted SSH connections {HANDOVER_START} seconds '
-                              'after the boot request')
-        with self.step(f'Wait up to {HANDOVER_FINISH} s for the next profile to accept SSH connections'):
-            answered = self._wait(shell.accepts_connections, HANDOVER_FINISH)
-            self.attach('Profile handover', {'next_profile_answers_at_the_previous_address': answered})
+        with self.step(f'Hold an SSH session open until the handover ends it, at most {HANDOVER_START} s'):
+            try:
+                held = shell.run(['sleep', str(HANDOVER_START)], 'await-profile-handover',
+                                 timeout=HANDOVER_START + 20, check=False)
+            except ConnectionLost:
+                held = None  # The expected outcome: the profile we were logged in to stopped.
+            if held is not None and held.returncode == 0:
+                raise Failure(f'The running profile was still up {HANDOVER_START} seconds after the boot request')
+        with self.step(f'Give the next profile {HANDOVER_FINISH} s to reach its console login prompt'):
+            time.sleep(self.context.remaining(HANDOVER_FINISH))
 
     @step('Record the original root, shipped golden base, configuration and boot catalog')
     def begin(self):
