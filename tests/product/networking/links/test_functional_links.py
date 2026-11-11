@@ -1,19 +1,28 @@
-"""Finite product-network traffic using explicitly reserved independent peers."""
+"""Finite product-network traffic using explicitly reserved independent peers.
+
+The access point case boots a clone of the Router profile first: Desktop runs no access point.
+"""
 import allure
 import pytest
 
-from fone_testing.domains.networking.links.client import NetworkLinks, load_topology
+from fone_testing.domains.networking.links.client import AccessPoint, NetworkLinks, load_topology
+from tests.product.profiles.assertions import (
+    created as verify_created, active as verify_active, restored as verify_restored,
+)
 
 pytestmark = pytest.mark.fone_platform('linux')
 
 
-@pytest.fixture
-def network_link(request, dut):
-    kind = request.param
+def link(request, dut, kind):
     topology = load_topology(request.config.getoption('--network-links-config'), kind)
     if topology.get('peer', {}).get('type') == 'mikrotik':
         return NetworkLinks(dut.wifi.context, topology, router=request.getfixturevalue('wifi_aps'))
     return NetworkLinks(dut.wifi.context, topology)
+
+
+@pytest.fixture
+def network_link(request, dut):
+    return link(request, dut, request.param)
 
 
 @allure.epic('Networking')
@@ -30,7 +39,18 @@ class TestFunctionalNetworkLinks:
     def test_usb_ncm_payload_exchange(self, network_link):
         network_link.verify('usb')
 
-    @pytest.mark.parametrize('network_link', ['ap'], indirect=True)
     @allure.title('Router Wi-Fi AP serves its associated DHCP client and finite bidirectional traffic')
-    def test_router_ap_payload_exchange(self, network_link):
-        network_link.verify('ap')
+    def test_router_ap_payload_exchange(self, request, dut, reporting):
+        with dut.profiles.scenario('Router') as scenario:
+            original = scenario.original
+            created = scenario.create()
+            verify_created(original, created, reporting=reporting)
+            booted = scenario.boot(created['name'], created['subvolume'])
+            verify_active(booted, original, created, reporting=reporting)
+            started = AccessPoint(dut.wifi.context).started()
+            with reporting.step('Verify the profile runs one access point on a bridged router LAN'):
+                assert len(started['access_points']) == 1, started
+                assert started['services']['router-lan-bridge'] == 'active', started
+                assert any(row.startswith('br-lan ') for row in started['bridge']), started
+            link(request, dut, 'ap').verify('ap')
+        verify_restored(scenario.restored, original, reporting=reporting)

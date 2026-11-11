@@ -263,3 +263,42 @@ def test_dut_ap_must_advertise_the_declared_ssid():
     with mock.patch.object(agent, 'command', side_effect=outputs), mock.patch.object(agent, 'read_text', return_value='1'):
         with pytest.raises(RuntimeError, match='another SSID'):
             agent.observe(request)
+
+
+AP_OUTPUT = b'''service router-lan-bridge active
+service router-ap-5g failed
+service router-ap-2g active
+device wlxb06b11673af6:wifi:connected:Router Wi-Fi 2.4 GHz
+device br-lan:bridge:connected:Router LAN Bridge
+bridge br-lan           UP             192.168.50.1/24
+country 00
+radio wlxb06b11673af6 AP b0:6b:11:67:3a:f6 6 2437 FlipperOne 2GHz test
+'''
+
+
+def access_point(outputs):
+    from fone_testing.domains.networking.links.client import AccessPoint
+    replies = iter(outputs)
+    context = SimpleNamespace(reporting=None, shell=SimpleNamespace(
+        run=lambda *args, **kwargs: SimpleNamespace(stdout=next(replies))))
+    return AccessPoint(context)
+
+
+def test_router_access_point_state_names_the_radio_band_bridge_and_country():
+    state = access_point([AP_OUTPUT]).started()
+    assert state['access_points'] == [{
+        'interface': 'wlxb06b11673af6', 'type': 'AP', 'bssid': 'b0:6b:11:67:3a:f6', 'channel': 6,
+        'frequency': 2437, 'ssid': 'FlipperOne 2GHz test', 'band': '2ghz'}]
+    assert state['services'] == {'router-lan-bridge': 'active', 'router-ap-5g': 'failed', 'router-ap-2g': 'active'}
+    assert state['bridge'] == ['br-lan UP 192.168.50.1/24'] and state['country'] == '00'
+
+
+def test_router_access_point_is_awaited_and_its_absence_is_a_failure(monkeypatch):
+    from fone_testing.domains.networking.links import client
+    clock = iter(range(0, 10000, 10))
+    monkeypatch.setattr(client.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(client.time, 'sleep', lambda seconds: None)
+    managed = b'service router-ap-5g activating\nradio wlan0 managed b0:6b:11:67:3a:f6 0 0 \n'
+    assert access_point([managed, managed, AP_OUTPUT]).started()['access_points'][0]['band'] == '2ghz'
+    with pytest.raises(Failure, match='started no access point'):
+        access_point([managed] * 50).started()

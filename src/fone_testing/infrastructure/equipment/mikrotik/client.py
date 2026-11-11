@@ -254,6 +254,7 @@ class MikroTik(Component):
             result['bssid'] = result['bssid'].lower()
         return result
 
+    @step('Verify the MikroTik broker can join an access point and fetch through it')
     def require_station_fetch(self):
         self._require_lease()
         if self.info.get('station') is not True:

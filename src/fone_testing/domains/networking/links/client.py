@@ -84,6 +84,63 @@ def frequency_band(frequency):
     return '5ghz' if frequency < 5925 else '6ghz'
 
 
+AP_SERVICES = ('router-lan-bridge', 'router-ap-5g', 'router-ap-2g')
+AP_STATE = r'''
+for unit in %s; do printf 'service %%s %%s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null)"; done
+nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device | sed 's/^/device /'
+ip -4 -br addr show br-lan 2>/dev/null | sed 's/^/bridge /'
+iw reg get 2>/dev/null | sed -n 's/^country \([A-Z0-9]*\):.*/country \1/p' | head -n 1
+iw dev | awk '$1=="Interface"{name=$2} $1=="ssid"{$1="";ssid[name]=substr($0,2)} $1=="type"{type[name]=$2}
+  $1=="addr"{addr[name]=$2} $1=="channel"{chan[name]=$2; freq[name]=substr($3,2)}
+  END{for (n in type) printf "radio %%s %%s %%s %%s %%s %%s\n", n, type[n], addr[n], chan[n]+0, freq[n]+0, ssid[n]}'
+''' % ' '.join(AP_SERVICES)
+
+
+class AccessPoint(Component):
+    """The access point a booted Router profile brings up on its own."""
+
+    @step('Wait for the Router profile to start its access point, at most {timeout} s')
+    def started(self, timeout=90):
+        """The radio in AP mode with its services, bridge and regulatory country.
+
+        The profile tries 5 GHz first and falls back to 2.4 GHz, each after a
+        bounded wait for the USB radio, so the state is polled until it settles.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            state = self._read()
+            if state['access_points'] or time.monotonic() >= deadline:
+                break
+            time.sleep(3)
+        self.attach('Router access point state', state)
+        if not state['access_points']:
+            raise Failure('The Router profile started no access point; services: ' + json.dumps(state['services']))
+        return state
+
+    def _read(self):
+        output = self.context.shell.run(['sudo', '-n', 'sh', '-c', AP_STATE], 'router-ap-state', timeout=30).stdout
+        state = {'services': {}, 'devices': [], 'bridge': [], 'country': None, 'access_points': [], 'radios': []}
+        for line in output.decode(errors='replace').splitlines():
+            kind, _, rest = line.partition(' ')
+            if kind == 'service':
+                name, _, active = rest.partition(' ')
+                state['services'][name] = active
+            elif kind == 'device':
+                state['devices'].append(rest)
+            elif kind == 'bridge':
+                state['bridge'].append(' '.join(rest.split()))
+            elif kind == 'country':
+                state['country'] = rest
+            elif kind == 'radio':
+                name, mode, address, channel, frequency, *ssid = rest.split(' ')
+                radio = {'interface': name, 'type': mode, 'bssid': address, 'channel': int(channel),
+                         'frequency': int(frequency), 'ssid': ' '.join(ssid)}
+                state['radios'].append(radio)
+                if mode == 'AP' and radio['frequency']:
+                    state['access_points'].append({**radio, 'band': frequency_band(radio['frequency'])})
+        return state
+
+
 class NetworkLinks(Component):
     def __init__(self, context, topology, *, router=None):
         super().__init__(context)
@@ -110,6 +167,7 @@ class NetworkLinks(Component):
             raise Failure('Network peer helper failed: ' + str(result.get('error', 'exit ' + str(response.returncode))))
         return result
 
+    @step('Read the DUT access point identity and associate the MikroTik station with it')
     def associate_station(self, script, request):
         row = self.topology
         ap = json_reply(self.context.shell.run(['sudo', '-n', 'python3', script, 'ap-identity',

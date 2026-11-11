@@ -147,6 +147,11 @@ Profiles.observe = profile_observation
 Profiles.scenario = profile_scenario
 link_client.load_topology = network_topology
 link_client.NetworkLinks.verify = network_observation
+link_client.AccessPoint.started = lambda self, timeout=90: {
+    'services': {'router-lan-bridge': 'active', 'router-ap-5g': 'failed', 'router-ap-2g': 'active'},
+    'bridge': ['br-lan UP 192.168.50.1/24'], 'country': '00', 'devices': [], 'radios': [],
+    'access_points': [{'interface': 'wlan0', 'type': 'AP', 'bssid': '02:00:00:00:00:01', 'channel': 6,
+                       'frequency': 2437, 'ssid': 'FlipperOne_2GHz_test', 'band': '2ghz'}]}
 
 class FakeSuite(run.Suite):
     def __init__(self, args):
@@ -619,6 +624,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('functional-app-apps-lifecycle', calls)
                     self.assertIn('functional-app-mediabox', calls)
                     self.assertIn('functional-boot-TV-Media-Box', calls)
+                    self.assertIn('functional-boot-Router', calls)
                     self.assertIn('functional-profile-linux-update', calls)
                     self.assertIn('functional-network-ap', calls)
                     self.assertEqual(calls.count('wifi-acquire'), 9)
