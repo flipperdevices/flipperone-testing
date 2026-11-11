@@ -38,7 +38,9 @@ Nightly qualification obtains the update target from the selected candidate's
 rootfs `BUILD_ID`, not from `linux_update_build` or the bundle build number.
 Supply `linux_update_source_build` to the nightly workflow or its callers;
 scheduled runs and empty inputs use repository variable
-`FONE_LINUX_UPDATE_SOURCE_BUILD`. Supply reserved peers through
+`FONE_LINUX_UPDATE_SOURCE_BUILD`. It is an override: without it the helper
+chooses the source itself, as described under Profiles and Linux update. Supply
+reserved peers through
 `network_links_json` or `FONE_NETWORK_LINKS_JSON`. These are resource inputs, not
 prior-test verdicts. Missing inputs fail only their affected cases.
 
@@ -182,8 +184,11 @@ Minimal dependency. When no source is supplied in a standalone run, the installe
 stock can serve as the source only if the target is newer.
 
 In qualification the running stock normally already matches the selected target.
-The helper therefore uses the real product updater to bootstrap the requested
-older build on the disposable filesystem. It verifies the older root and its
+The helper therefore uses the real product updater to bootstrap an older build
+on the disposable filesystem: the requested one, or, when none is requested, the
+newest build below the target that `update-profile --list --all` offers from the
+target's own channel. Builds of other channels, such as pull requests, are never
+chosen, and a list without the target or without an older build fails the case. It verifies the older root and its
 read-only stock, creates a clean profile from that stock, then measures the
 upgrade to the selected candidate build and rollback to the older root. No live
 profile is downgraded, no source version is fabricated, and the original running

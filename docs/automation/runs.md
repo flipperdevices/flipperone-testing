@@ -214,7 +214,9 @@ Configure these explicit resource inputs:
 
 - `linux_update_source_build`: an actual older numeric rootfs build for the
   product update transaction. Empty inputs and scheduled runs use repository
-  variable `FONE_LINUX_UPDATE_SOURCE_BUILD`. The update target is always the
+  variable `FONE_LINUX_UPDATE_SOURCE_BUILD`. With neither, the helper takes the
+  newest older build of the candidate's channel from the product updater's own
+  list (`update-profile --list --all`). The update target is always the
   selected candidate's rootfs `BUILD_ID`, not its bundle build number. The helper
   bootstraps the older root on an isolated filesystem, then upgrades it to that
   target and rolls back without changing the running root.

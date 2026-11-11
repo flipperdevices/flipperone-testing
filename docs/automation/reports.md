@@ -108,7 +108,8 @@ its selected firmware in the GitHub job summary and its verified installation
 in the native Allure results. The Linux job includes the mandatory 11-case
 `functional-features` tail. Each feature case verifies the current Linux and
 MCU identities against the selected candidate. Scheduled runs and empty resource inputs use repository variables
-`FONE_LINUX_UPDATE_SOURCE_BUILD` and `FONE_NETWORK_LINKS_JSON`. Missing resources
+`FONE_LINUX_UPDATE_SOURCE_BUILD` and `FONE_NETWORK_LINKS_JSON`. The update source
+is optional: without it the newest older published build is used. Other missing resources
 produce visible case failures or setup errors; they do not narrow the profile.
 The update target is the selected candidate's rootfs build, not the bundle number.
 

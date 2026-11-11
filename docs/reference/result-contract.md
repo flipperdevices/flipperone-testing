@@ -108,9 +108,11 @@ finalization headroom. CPU admission reserves 5,940 seconds, including 80 minute
 for the functional tail. These bounds do not promise simultaneous completion of
 every per-operation maximum timeout.
 
-The nightly update target comes from the candidate rootfs `BUILD_ID`. The
-explicit older source and reserved USB/AP topology come from workflow inputs or
-the corresponding repository variables for scheduled execution. Missing resource
+The nightly update target comes from the candidate rootfs `BUILD_ID`. Its older
+source is the newest older build the product updater publishes for the same
+channel unless a workflow input or repository variable names one. The reserved
+USB/AP topology comes from workflow inputs or the corresponding repository
+variable for scheduled execution. Missing resource
 inputs produce case-local failures or setup errors and cannot be converted into
 skips or a successful qualification. Rootfs transaction results do not establish
 that the updated root boots; the running candidate and the temporary older/newer

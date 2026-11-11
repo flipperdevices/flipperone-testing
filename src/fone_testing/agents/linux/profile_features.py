@@ -294,6 +294,30 @@ def profile_lifecycle():
                 'renamed_entries': renamed_entries, 'leftovers': leftovers}
 
 
+def older_published_build(device, profile, build, environment):
+    """The newest build the product updater offers this profile below the target.
+
+    The updater lists what its own artifact server publishes for the profile's kind,
+    each with the channel it was built from. A pull-request build is not a release
+    anyone updates from, so only the target's own channel counts.
+    """
+    listing = run('update-profile', '-d', device, '--list', '--all', profile, timeout=120, env=environment)
+    channels = {}
+    for line in listing.splitlines():
+        row = line.split()
+        if len(row) >= 3 and row[0] == 'build' and row[1].isdigit():
+            channels[row[1]] = row[2]
+    if build not in channels:
+        raise RuntimeError('The product updater does not list target build ' + build + ', so its channel is '
+                           'unknown; set FO_TEST_LINUX_UPDATE_SOURCE_BUILD to a real older source build')
+    older = [int(number) for number, channel in channels.items()
+             if int(number) < int(build) and channel == channels[build]]
+    if not older:
+        raise RuntimeError('The product updater lists no build older than ' + build + ' on channel '
+                           + channels[build] + '; set FO_TEST_LINUX_UPDATE_SOURCE_BUILD to a real older source build')
+    return str(max(older))
+
+
 def linux_update(build, source_build=None):
     if not isinstance(build, str) or not re.fullmatch(r'[0-9]+', build):
         raise RuntimeError('Set FO_TEST_LINUX_UPDATE_BUILD to the numeric real target rootfs build')
@@ -307,13 +331,17 @@ def linux_update(build, source_build=None):
     with volume(image_gib=16, free_gib=20) as (top, device, stock, root):
         installed_stock = stock
         kind, old_build = stock[1:-len('_stock')].rsplit('_', 1)
-        if source_build is None and int(build) <= int(old_build):
-            raise RuntimeError('Selected target is not newer than the installed stock; set '
-                               'FO_TEST_LINUX_UPDATE_SOURCE_BUILD to a real older source build')
         name = '@QA-' + uuid.uuid4().hex
         environment = dict(os.environ, FLIPPER_UPDATE_CACHE=str(root / 'cache'))
         with step('Create a profile from the installed golden stock with create-profile'):
             run('create-profile', '-d', device, '-y', '@stock-snapshots/' + stock, name)
+        source_chosen = 'requested' if source_build is not None else None
+        if source_build is None and int(build) <= int(old_build):
+            # A candidate that was just installed is its own stock, so there is nothing
+            # older on the drive to update from.
+            with step('Choose the newest published build older than ' + build + ' with update-profile --list --all'):
+                source_build = older_published_build(device, name, build, environment)
+                source_chosen = 'newest older build of the same channel'
         bootstrap = None
         if source_build is not None:
             with step('Install older source build ' + source_build + ' with update-profile and verify its golden stock'):
@@ -341,7 +369,7 @@ def linux_update(build, source_build=None):
                 run('create-profile', '-d', device, '-y', '@stock-snapshots/' + source_stock, name)
                 if origin(top / name) != source_stock or profile_build(top / name) != source_build:
                     raise RuntimeError('Clean source profile does not match the bootstrapped older build')
-            bootstrap = {'build': source_build, 'origin': observed_origin,
+            bootstrap = {'build': source_build, 'chosen': source_chosen, 'origin': observed_origin,
                          'observed_build': observed_build, 'stock_build': stock_build,
                          'stock': source_info, 'boot_entries': bootstrap_entries}
             stock, old_build = source_stock, source_build
