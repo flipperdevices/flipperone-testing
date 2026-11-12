@@ -24,6 +24,8 @@ from fone_testing.reporting.evidence.sanitize import MAX_FILES, Sanitizer, parse
 MAX_BYTES = 96 * 1024 * 1024
 IDENTITY = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
 CONTEXT_BYTES = 64 * 1024
+# Exit status of generate.mjs when the standalone page exceeds its size limit.
+OVERSIZED_REPORT = 3
 OUTCOMES = {'success', 'passed', 'failure', 'failed', 'cancelled', 'skipped', 'timed_out', 'not-run'}
 
 
@@ -374,7 +376,20 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
             command.extend(['--report-url', report_url])
         if audit.get('evidence'):
             command.extend(['--evidence', str(temporary / 'evidence')])
-        subprocess.run(command, check=True)
+        # Every earlier launch adds to the standalone page. When the page outgrows its
+        # limit, the oldest half of the history is left out and the report is built again.
+        while True:
+            rendered = subprocess.run(command, check=False)
+            earlier = history_output.read_text().splitlines(keepends=True)
+            if rendered.returncode != OVERSIZED_REPORT or not earlier:
+                break
+            kept = earlier[(len(earlier) + 1) // 2:]
+            audit['history_launches_omitted_for_size'] = (
+                audit.get('history_launches_omitted_for_size', 0) + len(earlier) - len(kept))
+            history_output.write_text(''.join(kept))
+            write_json(temporary / 'audit.json', audit)
+        if rendered.returncode:
+            raise subprocess.CalledProcessError(rendered.returncode, command[:2])
         if output.exists():
             output.rmdir()
         temporary.rename(output)

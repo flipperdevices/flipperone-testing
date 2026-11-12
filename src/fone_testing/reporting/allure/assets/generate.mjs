@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { createConfig } from "./allurerc.mjs";
 
 const maxHtmlBytes = 16 * 1024 * 1024;
+const oversizedExit = 3;
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
 async function optionalFile(path) {
@@ -29,7 +30,10 @@ function standaloneHtml(html) {
   for (const match of html.matchAll(/<(script|link)\b[^>]*\b(?:src|href)\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
     if (!match[2].startsWith("data:")) throw new Error("Report has an external asset dependency");
   }
-  if (Buffer.byteLength(html) > maxHtmlBytes) throw new Error("Standalone report exceeds 16 MiB");
+  if (Buffer.byteLength(html) > maxHtmlBytes) {
+    // The caller retries with fewer earlier launches: history is the only growing part.
+    throw Object.assign(new Error("Standalone report exceeds 16 MiB"), { exitCode: oversizedExit });
+  }
   return html;
 }
 
@@ -141,5 +145,5 @@ main().catch((error) => {
   if (error.message && /^(--|Input,|Report URL|Output directory|Export audit|Unsupported export|Invalid,|No test|Loaded test|Loaded performance|Allure did not|History |Unexpected Allure|Missing English|Report has|Standalone report)/.test(error.message)) {
     console.error(error.message);
   }
-  process.exitCode = 1;
+  process.exitCode = error.exitCode ?? 1;
 });

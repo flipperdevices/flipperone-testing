@@ -1,6 +1,7 @@
 """Native report aggregation must preserve outcomes and reject incomplete runs."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -30,6 +31,25 @@ def renderer(command, **kwargs):
     (directory / 'index.html').write_text('<html>unit renderer</html>')
     history = Path(command[command.index('--history') + 1])
     history.write_text(history.read_text() + '{"uuid":"unit","timestamp":2000}\n')
+    return SimpleNamespace(returncode=0)
+
+
+def test_oversized_report_is_rebuilt_with_the_newer_half_of_the_history(tmp_path):
+    source, earlier = tmp_path / 'source', tmp_path / 'history.jsonl'
+    native(source)
+    earlier.write_text(''.join('{"uuid":"launch-%d","timestamp":%d}\n' % (n, n) for n in range(1, 6)))
+    seen = []
+
+    def cramped(command, **kwargs):
+        rows = Path(command[command.index('--history') + 1]).read_text().splitlines()
+        seen.append(len(rows))
+        return SimpleNamespace(returncode=3) if len(rows) > 1 else renderer(command, **kwargs)
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=cramped):
+        result = finish(source, tmp_path / 'output', suite='unit', history=earlier)
+    assert seen == [5, 2, 1]
+    assert result['audit']['history_launches_omitted_for_size'] == 4
+    kept = (tmp_path / 'output/history/history.jsonl').read_text().splitlines()
+    assert [json.loads(row)['uuid'] for row in kept] == ['launch-5', 'unit']
 
 
 def test_success_is_one_native_test_without_aggregate_phase_records(tmp_path):
