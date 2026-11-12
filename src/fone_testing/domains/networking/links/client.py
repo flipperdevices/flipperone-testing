@@ -100,6 +100,17 @@ iw dev | awk '$1=="Interface"{name=$2} $1=="ssid"{$1="";ssid[name]=substr($0,2)}
 ''' % ' '.join(AP_SERVICES)
 
 
+AP_START_LOG = r'''
+echo '== units'; journalctl -b --no-pager -o short-monotonic -n 300 \
+    -u router-ap-5g -u router-ap-2g -u NetworkManager -u wpa_supplicant
+echo '== kernel'; dmesg | grep -iE 'cfg80211|80211|wlan|wlx|rtw|rtl8|mt76|mt79|ath[0-9]|brcm|regulatory' | tail -n 80
+echo '== regulatory'; iw reg get
+echo '== rfkill'; rfkill list 2>/dev/null
+echo '== wifi'; nmcli -f GENERAL,WIFI-PROPERTIES device show 2>/dev/null | grep -A40 -i 'TYPE:.*wifi$' | head -n 60
+echo '== channels'; iw list 2>/dev/null | grep -E 'Band|MHz \[' | head -n 80
+'''
+
+
 AP_PASSPHRASE = r'''
 connection=$(nmcli -g GENERAL.CONNECTION device show "$1") || exit 1
 [ -n "$connection" ] || exit 1
@@ -125,6 +136,7 @@ class AccessPoint(Component):
             time.sleep(3)
         self.attach('Router access point state', state)
         if not state['access_points']:
+            self._attach_start_log()
             raise Failure('The Router profile started no access point; services: ' + json.dumps(state['services']))
         return state
 
@@ -153,6 +165,13 @@ class AccessPoint(Component):
         if self.context.reporting is not None:
             self.context.reporting.register_secret(value)
         return value
+
+    def _attach_start_log(self):
+        """What the profile, NetworkManager, the supplicant and the kernel said about the radio."""
+        output = self.context.shell.run(['sudo', '-n', 'sh', '-c', AP_START_LOG], 'router-ap-start-log',
+                                        timeout=30, check=False).stdout
+        if self.reporting is not None:
+            self.reporting.attach_text('Router access point start log', output.decode(errors='replace')[-60000:])
 
     def _read(self):
         output = self.context.shell.run(['sudo', '-n', 'sh', '-c', AP_STATE], 'router-ap-state', timeout=30).stdout
