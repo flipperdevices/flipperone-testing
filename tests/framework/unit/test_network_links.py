@@ -111,6 +111,9 @@ def test_station_topology_reuses_broker_credentials(tmp_path):
     ap['peer'] = {'type': 'mikrotik', 'security': 'wpa2', 'psk_source': 'dut'}
     path.write_text(json.dumps({'ap': ap}))
     assert load_topology(path, 'ap') == ap
+    del ap['ssid'], ap['band']
+    path.write_text(json.dumps({'ap': ap}))
+    assert load_topology(path, 'ap') == ap
     for peer in ({'psk_source': 'file'}, {'psk_source': 'dut', 'psk_env': 'FONE_TEST_AP_PSK'}):
         ap['peer'] = {'type': 'mikrotik', 'security': 'wpa2', **peer}
         path.write_text(json.dumps({'ap': ap}))
@@ -318,6 +321,37 @@ def test_router_access_point_state_names_the_radio_band_bridge_and_country():
         'frequency': 2437, 'ssid': 'FlipperOne 2GHz test', 'band': '2ghz'}]
     assert state['services'] == {'router-lan-bridge': 'active', 'router-ap-5g': 'failed', 'router-ap-2g': 'active'}
     assert state['bridge'] == ['br-lan UP 192.168.50.1/24'] and state['country'] == '00'
+
+
+def test_router_access_point_must_serve_the_requested_band(monkeypatch):
+    from fone_testing.domains.networking.links import client
+    clock = iter(range(0, 10000, 10))
+    monkeypatch.setattr(client.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(client.time, 'sleep', lambda seconds: None)
+    assert access_point([AP_OUTPUT]).started('2ghz')['access_points'][0]['channel'] == 6
+    with pytest.raises(Failure, match='started no 5ghz access point'):
+        access_point([AP_OUTPUT] * 50).started('5ghz')
+
+
+def test_regulatory_country_is_confirmed_by_the_kernel():
+    point = access_point([b'== Welcome ==\ncountry GB\n'])
+    point.set_country('GB')
+    with pytest.raises(Failure, match='did not accept regulatory country GB'):
+        access_point([b'country 00\n']).set_country('GB')
+    with pytest.raises(ValueError, match='Invalid regulatory country'):
+        point.set_country('uk; reboot')
+
+
+def test_the_second_band_replaces_the_default_access_point():
+    from fone_testing.domains.networking.links.client import AccessPoint
+    calls = []
+    context = SimpleNamespace(reporting=None, shell=SimpleNamespace(
+        run=lambda argv, *args, **kwargs: calls.append(argv[2:])))
+    AccessPoint(context).serve_2ghz()
+    assert [call[:3] for call in calls] == [
+        ['systemctl', 'stop', 'router-ap-5g.service'],
+        ['systemctl', 'reset-failed', 'router-ap-5g.service'],
+        ['systemctl', 'start', 'router-ap-2g.service']]
 
 
 def test_router_access_point_is_awaited_and_its_absence_is_a_failure(monkeypatch):

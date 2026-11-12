@@ -54,10 +54,10 @@ All mandatory items must complete successfully.
 Filtering, missing items, mandatory skips, preparation failures,
 and interruption fail the completion gate.
 
-Linux tests require 225 executions, including all 11 feature cases in the
+Linux tests require 226 executions, including all 12 feature cases in the
 final `functional-features` phase. MCU tests require 23 executions. Each job
 records its own phase counts and must satisfy its own completion gate. The
-combined local profile retains 244 executions. Across the split profiles,
+combined local profile retains 245 executions. Across the split profiles,
 some installation and continuity checks repeat because the jobs use separate
 leases. The five baseline-only read-only variants are selected separately. Every new
 feature case re-reads live Linux build/kernel/profile and MCU identity before

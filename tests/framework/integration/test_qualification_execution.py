@@ -149,11 +149,14 @@ Profiles.scenario = profile_scenario
 link_client.load_topology = network_topology
 link_client.NetworkLinks.verify = network_observation
 link_client.AccessPoint.clear_fallback = lambda self: None
-link_client.AccessPoint.started = lambda self, timeout=90: {
+link_client.AccessPoint.set_country = lambda self, code: None
+link_client.AccessPoint.serve_2ghz = lambda self: None
+link_client.AccessPoint.started = lambda self, band=None, timeout=90: {
     'services': {'router-lan-bridge': 'active', 'router-ap-5g': 'failed', 'router-ap-2g': 'active'},
     'bridge': ['br-lan UP 192.168.50.1/24'], 'country': '00', 'devices': [], 'radios': [],
-    'access_points': [{'interface': 'wlan0', 'type': 'AP', 'bssid': '02:00:00:00:00:01', 'channel': 6,
-                       'frequency': 2437, 'ssid': 'FlipperOne_2GHz_test', 'band': '2ghz'}]}
+    'access_points': [{'interface': 'wlan0', 'type': 'AP', 'bssid': '02:00:00:00:00:01',
+                       'channel': 36 if band == '5ghz' else 6, 'frequency': 5180 if band == '5ghz' else 2437,
+                       'ssid': 'FlipperOne_' + ('5' if band == '5ghz' else '2') + 'GHz_test', 'band': band}]}
 
 class FakeSuite(run.Suite):
     def __init__(self, args):
@@ -396,8 +399,8 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if mode in ('passed', 'wifi-setup-failed') else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 244)
-                    self.assertEqual(len(native), 244)
+                    self.assertEqual(len(checks), 245)
+                    self.assertEqual(len(native), 245)
                     self.assertTrue(all(row['status'] == 'passed' for row in native))
                     self.assertTrue(all(row['fullName'].startswith(('tests.product.', 'tests.support.')) for row in native))
                     self.assertFalse(any('_fone_profile_case' in json.dumps(row.get('parameters', [])) for row in native))
@@ -647,8 +650,8 @@ class NativeNightly(unittest.TestCase):
     def test_split_profiles_cover_every_combined_checkpoint_and_gate_completion(self):
         cases = {}
         runs = (
-            ('qualification', 'passed', 244),
-            ('qualification-linux', 'passed', 225),
+            ('qualification', 'passed', 245),
+            ('qualification-linux', 'passed', 226),
             ('qualification-mcu', 'passed', 23),
             ('qualification-mcu', 'filtered', 23),
         )

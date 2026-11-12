@@ -31,8 +31,9 @@ def load_topology(path, kind):
         raise ValueError('Network topology needs an independent peer')
     peer = row['peer'] = dict(peer)
     if peer.get('type') == 'mikrotik':
-        if (kind != 'ap' or row.get('band') not in ('2ghz', '5ghz')
-                or not isinstance(row.get('ssid'), str) or not row['ssid']):
+        # A case that starts the access point itself takes both from the running radio.
+        if (kind != 'ap' or row.get('band', '2ghz') not in ('2ghz', '5ghz')
+                or not isinstance(row.get('ssid', 'unset'), str) or not row.get('ssid', 'unset')):
             raise ValueError('MikroTik peer requires a 2.4 or 5 GHz DUT access point')
         for key in ('interface', 'wifi_interface'):
             if not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,15}', row.get(key, '')):
@@ -100,6 +101,16 @@ iw dev | awk '$1=="Interface"{name=$2} $1=="ssid"{$1="";ssid[name]=substr($0,2)}
 ''' % ' '.join(AP_SERVICES)
 
 
+AP_COUNTRY = r'''
+iw reg set "$1" || exit 1
+i=0
+while [ "$i" -lt 20 ]; do
+  now=$(iw reg get | sed -n 's/^country \([A-Z0-9]*\):.*/\1/p' | head -n 1)
+  [ "$now" = "$1" ] && break
+  i=$((i+1)); sleep 0.5
+done
+printf 'country %s\n' "$now"
+'''
 AP_START_LOG = r'''
 echo '== units'; journalctl -b --no-pager -o short-monotonic -n 300 \
     -u router-ap-5g -u router-ap-2g -u NetworkManager -u wpa_supplicant
@@ -121,23 +132,52 @@ printf 'psk %s\n' "$(nmcli -s -g 802-11-wireless-security.psk connection show "$
 class AccessPoint(Component):
     """The access point a booted Router profile brings up on its own."""
 
+    @step('Set the regulatory country to {code}')
+    def set_country(self, code):
+        """Tell the kernel where the radio is, as a user of the product would.
+
+        Without a country the kernel forbids starting a transmission on 5 GHz. The hint
+        outlives a profile handover, so it is set before the Router clone boots.
+        """
+        if not re.fullmatch(r'[A-Z]{2}|00', code):
+            raise ValueError('Invalid regulatory country')
+        output = self.context.shell.run(['sudo', '-n', 'sh', '-c', AP_COUNTRY, 'sh', code],
+                                        'router-ap-country', timeout=30, check=False).stdout
+        rows = [line[8:].strip() for line in output.decode(errors='replace').splitlines()
+                if line.startswith('country ')]
+        if not rows or rows[-1] != code:
+            raise Failure('The kernel did not accept regulatory country ' + code)
+
+    @step('Stop the 5 GHz access point and start the 2.4 GHz one of the profile')
+    def serve_2ghz(self):
+        """The single radio serves one band, and the profile prefers 5 GHz."""
+        run = self.context.shell.run
+        run(['sudo', '-n', 'systemctl', 'stop', 'router-ap-5g.service'], 'router-ap-stop-5g', timeout=60, check=False)
+        run(['sudo', '-n', 'systemctl', 'reset-failed', 'router-ap-5g.service', 'router-ap-2g.service'],
+            'router-ap-reset-failed', timeout=15, check=False)
+        # started() judges the outcome and attaches the start log.
+        run(['sudo', '-n', 'systemctl', 'start', 'router-ap-2g.service'], 'router-ap-start-2g', timeout=90, check=False)
+
     @step('Wait for the Router profile to start its access point, at most {timeout} s')
-    def started(self, timeout=90):
+    def started(self, band=None, timeout=90):
         """The radio in AP mode with its services, bridge and regulatory country.
 
-        The profile tries 5 GHz first and falls back to 2.4 GHz, each after a
-        bounded wait for the USB radio, so the state is polled until it settles.
+        The profile starts 5 GHz after a bounded wait for the USB radio and falls back
+        to 2.4 GHz, so the state is polled until it settles. ``band`` names the band
+        the access point must be serving.
         """
         deadline = time.monotonic() + timeout
         while True:
             state = self._read()
-            if state['access_points'] or time.monotonic() >= deadline:
+            served = [row for row in state['access_points'] if band in (None, row['band'])]
+            if served or time.monotonic() >= deadline:
                 break
             time.sleep(3)
         self.attach('Router access point state', state)
-        if not state['access_points']:
+        if not served:
             self._attach_start_log()
-            raise Failure('The Router profile started no access point; services: ' + json.dumps(state['services']))
+            raise Failure('The Router profile started no ' + (band + ' ' if band else '') + 'access point; services: '
+                          + json.dumps(state['services']))
         return state
 
     @step('Clear the failed state of an access point unit the profile fell back from')

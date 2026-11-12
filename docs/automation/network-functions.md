@@ -107,8 +107,14 @@ python3 -m pytest tests/product/networking/links/test_functional_links.py \
 ```
 
 Select one case with its node ID when only one resource is prepared. The AP case
-checks one configured band per run; separate runs can qualify 2.4, 5 and 6 GHz
-without pretending one active radio demonstrates all bands.
+runs once per band, 5 GHz and 2.4 GHz. Each run sets regulatory country `GB`,
+boots a clone of the Router profile and returns to the original profile
+afterwards; the country is reset to the world domain at the end. The 5 GHz run
+uses the access point the profile starts by default. The 2.4 GHz run stops it
+and starts the profile's 2.4 GHz unit, because the single radio serves one band.
+With a MikroTik peer the SSID, band and radio interface come from the running
+access point, so `ssid` and `band` may be omitted from the `ap` entry; each
+MikroTik radio must use the channel of the matching DUT preset (36 and 6).
 
 For nightly execution, pass the same JSON through `network_links_json` to
 Nightly or Linux tests. An empty input, including a scheduled run, uses repository
@@ -118,9 +124,9 @@ Peer identities and known-host files must already exist at the configured paths
 inside the job; the action does not create credentials or reserve equipment.
 An absent configuration leaves the two cases to report their own setup errors.
 
-Qualification does not switch the selected Desktop profile to Router or enable
-an AP to satisfy the topology. The candidate must already provide the declared
-AP contract, with a separate management path and a reserved associated peer.
+The candidate installs the Router profile beside Desktop. The AP cases need a
+separate management path and a reserved peer; they do not change the installed
+Router profile itself.
 
 ## Coverage boundaries
 
@@ -130,8 +136,9 @@ mode needs a separate through-path topology and source contract. USB enumeration
 is likewise not proof of DHCP server options, lease acquisition after reconnect,
 NAT, isolation or forwarding.
 
-The AP case proves an existing AP serves its actual associated DHCP client and
-finite payload traffic. It does not toggle AP presets, freshly obtain a lease,
+The AP case proves the profile's AP serves its actual associated DHCP client and
+finite payload traffic on each band with a country set. It does not cover a radio
+without a country or the automatic 5 GHz to 2.4 GHz fallback, and does not
 rotate credentials, reject incorrect credentials, test AP isolation or prove WAN
 routing. These lifecycle and routing cases remain explicit coverage gaps.
 

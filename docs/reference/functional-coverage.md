@@ -35,7 +35,7 @@ whether this testcase executes. An absent peer or service fails the selected
 case's setup or action; it does not create a success or a cascade of skips.
 
 Nightly qualifies one candidate with separate Linux and MCU leases. The Linux
-profile includes all 11 feature cases in its final phase. Each feature case
+profile includes all 12 feature cases in its final phase. Each feature case
 checks live Linux and MCU identity before its operation. Together the two
 profiles cover 105 unique product variants. The separate baseline complement
 adds five read-only variants. Another four

@@ -38,7 +38,7 @@ Repeated checkpoints count as executions of the same case.
 Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
-Linux qualification includes all 11 feature cases as a mandatory final phase
+Linux qualification includes all 12 feature cases as a mandatory final phase
 in the same lease as Linux workloads and reboot checks. Together the Linux and
 MCU profiles cover the same 105 unique product variants as the combined local
 profile. Repeated checkpoints are separate executions of the same case. The product
