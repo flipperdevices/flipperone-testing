@@ -32,7 +32,7 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 114), ('qualification', 245)])
+@pytest.mark.parametrize('profile,count', [('product', 115), ('qualification', 245)])
 def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
     destination = tmp_path / 'collection.json'
     proc = subprocess.run([sys.executable, '-c', COLLECT, str(destination), profile], cwd=ROOT,
@@ -53,7 +53,7 @@ def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
         assert {phase: sum(row['phase'] == phase for row in rows) for phase in EXPECTED_COUNTS} == EXPECTED_COUNTS
         assert all('qualification' not in row['fullName'] for row in rows)
         functional = [row for row in rows if row['phase'] == 'functional-features']
-        assert len(functional) == 11
+        assert len(functional) == 12
         assert all('Nightly' in row['metadata']['release_lanes'] for row in functional)
     expected = {
         'test_analog_audio_initialized': ('Audio', 'Hardware'),

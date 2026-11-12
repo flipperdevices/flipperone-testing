@@ -138,7 +138,7 @@ def network_topology(path, kind):
 
 def network_observation(self, kind):
     self.context.event('functional-network-' + kind)
-    assert self.topology == {'synthetic': True, 'kind': kind}
+    assert self.topology['synthetic'] is True and self.topology['kind'] == kind
     return {'synthetic': True, 'status': 'passed'}
 
 # Replace resource I/O only. The real product fixtures, case bodies, assertions,
@@ -430,7 +430,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertEqual(calls.count('wifi-release'), 9)
                     self.assertEqual(calls.count('wifi-connect'), 10)
                     functional = [row for row in checks if row['phase'] == 'functional-features']
-                    self.assertEqual(len(functional), 11)
+                    self.assertEqual(len(functional), 12)
                     for row in functional:
                         name = row['nodeid'].split('::')[-1].split('[')[0]
                         self.assertIn('functional-' + name, calls)
@@ -540,7 +540,7 @@ class NativeNightly(unittest.TestCase):
                     usb = next(row for row in native if row['fullName'].endswith('#test_dut_usb_returns_after_reboot'))
                     self.assertEqual(usb['status'], 'passed')
                 elif mode == 'filtered-case':
-                    self.assertEqual(len(checks), 243)
+                    self.assertEqual(len(checks), 244)
                     self.assertIn('cpu', calls)
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
@@ -613,8 +613,8 @@ class NativeNightly(unittest.TestCase):
                 elif mode in ('functional-application-failed', 'functional-profile-failed',
                               'functional-network-setup-failed', 'wrong-live-functional-identity'):
                     functional = [row for row in checks if row['phase'] == 'functional-features']
-                    self.assertEqual(len(functional), 11)
-                    self.assertEqual(sum(row['status'] == 'passed' for row in functional), 10)
+                    self.assertEqual(len(functional), 12)
+                    self.assertEqual(sum(row['status'] == 'passed' for row in functional), 11)
                     failed = [row for row in functional if row['status'] == 'failed']
                     expected = {
                         'functional-application-failed': 'test_flipctl_ipc',

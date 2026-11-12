@@ -42,7 +42,7 @@ Linux qualification includes all 12 feature cases as a mandatory final phase
 in the same lease as Linux workloads and reboot checks. Together the Linux and
 MCU profiles cover the same 105 unique product variants as the combined local
 profile. Repeated checkpoints are separate executions of the same case. The product
-collection has 114 variants, including four [opt-in profile checks](linux-profile-tests.md).
+collection has 115 variants, including four [opt-in profile checks](linux-profile-tests.md).
 To run the five additional read-only baseline variants, use
 `suite=baseline` in `test-linux.yml`. That separate selection uses
 `device_baseline and not linux_smoke`: the baseline-only RAM, Wi-Fi, battery,
