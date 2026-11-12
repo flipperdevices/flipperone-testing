@@ -124,6 +124,7 @@ def profile_scenario(self, kind):
     created = {'name': original['name_new'], 'subvolume': {'UUID': 'clone', 'Parent UUID': 'stock'},
                'release': release, 'machine_id': 'uninitialized'}
     scenario = SimpleNamespace(original=original, create=lambda: created, boot=runtime,
+                               runtime=lambda: runtime(created['name'], created['subvolume']),
                                restored={'runtime': original['runtime'], 'guard': {}, 'catalog': {}, 'entries': []})
     @contextmanager
     def booted():
@@ -147,6 +148,7 @@ Profiles.observe = profile_observation
 Profiles.scenario = profile_scenario
 link_client.load_topology = network_topology
 link_client.NetworkLinks.verify = network_observation
+link_client.AccessPoint.clear_fallback = lambda self: None
 link_client.AccessPoint.started = lambda self, timeout=90: {
     'services': {'router-lan-bridge': 'active', 'router-ap-5g': 'failed', 'router-ap-2g': 'active'},
     'bridge': ['br-lan UP 192.168.50.1/24'], 'country': '00', 'devices': [], 'radios': [],

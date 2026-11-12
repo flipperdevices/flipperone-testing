@@ -123,6 +123,12 @@ class ProfileScenario(Component):
                 raise Failure('Profile handover did not produce a new kernel boot or SSH service invocation')
         return observed
 
+    @step('Read the running root, kernel and services again')
+    def runtime(self):
+        """The same observation boot() returns, for a profile that needs time to finish starting."""
+        self.last = self._probe('runtime')
+        return self.last
+
     @step('Return to the exact original root and verify protected profiles, boot catalog and cleanup')
     def restore(self):
         if not self.mutated:

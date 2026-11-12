@@ -117,6 +117,16 @@ class AccessPoint(Component):
             raise Failure('The Router profile started no access point; services: ' + json.dumps(state['services']))
         return state
 
+    @step('Clear the failed state of an access point unit the profile fell back from')
+    def clear_fallback(self):
+        """A soft reboot carries failed units into the next profile, where they do not exist.
+
+        Falling back from 5 GHz to 2.4 GHz leaves the 5 GHz unit failed by design, and
+        left alone that state would mark the original profile degraded after the return.
+        """
+        self.context.shell.run(['sudo', '-n', 'systemctl', 'reset-failed', 'router-ap-5g.service', 'router-ap-2g.service'],
+                               'router-ap-reset-failed', timeout=15, check=False)
+
     def _read(self):
         output = self.context.shell.run(['sudo', '-n', 'sh', '-c', AP_STATE], 'router-ap-state', timeout=30).stdout
         state = {'services': {}, 'devices': [], 'bridge': [], 'country': None, 'access_points': [], 'radios': []}

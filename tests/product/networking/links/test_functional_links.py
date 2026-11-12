@@ -45,12 +45,17 @@ class TestFunctionalNetworkLinks:
             original = scenario.original
             created = scenario.create()
             verify_created(original, created, reporting=reporting)
-            booted = scenario.boot(created['name'], created['subvolume'])
-            verify_active(booted, original, created, reporting=reporting)
-            started = AccessPoint(dut.wifi.context).started()
-            with reporting.step('Verify the profile runs one access point on a bridged router LAN'):
-                assert len(started['access_points']) == 1, started
-                assert started['services']['router-lan-bridge'] == 'active', started
-                assert any(row.startswith('br-lan ') for row in started['bridge']), started
-            link(request, dut, 'ap').verify('ap')
+            scenario.boot(created['name'], created['subvolume'])
+            access_point = AccessPoint(dut.wifi.context)
+            try:
+                # The profile's own units bring the radio up after login is possible.
+                started = access_point.started()
+                verify_active(scenario.runtime(), original, created, reporting=reporting)
+                with reporting.step('Verify the profile runs one access point on a bridged router LAN'):
+                    assert len(started['access_points']) == 1, started
+                    assert started['services']['router-lan-bridge'] == 'active', started
+                    assert any(row.startswith('br-lan ') for row in started['bridge']), started
+                link(request, dut, 'ap').verify('ap')
+            finally:
+                access_point.clear_fallback()
         verify_restored(scenario.restored, original, reporting=reporting)
