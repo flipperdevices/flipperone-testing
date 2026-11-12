@@ -371,6 +371,8 @@ def app_lifecycle_in(panel, uid, home, env):
         with step('Close the app with the Esc soft key through the panel input endpoint'):
             try:
                 panel.request('/input', {'key': 'esc', 'down': True}, json_response=False)
+                # Hold through the SDK's 30 ms button flash.
+                time.sleep(0.032)
             finally:
                 panel.request('/input', {'key': 'esc', 'down': False}, json_response=False)
             deadline = time.monotonic() + 8
