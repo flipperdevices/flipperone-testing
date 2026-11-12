@@ -40,7 +40,10 @@ The MikroTik broker can supply the AP peer. Use an upgraded broker and
 select `"peer":{"type":"mikrotik","security":"open"}` in the `ap` entry. Keep
 `interface`, `wifi_interface`, `address`, `subnet`, `ssid` and `band` for
 the DUT. If the AP uses a PSK, select its security mode and set `psk_env` to
-`FONE_TEST_AP_PSK` or a variable beginning with `FONE_TEST_AP_PSK_`. The broker
+`FONE_TEST_AP_PSK` or a variable beginning with `FONE_TEST_AP_PSK_`. For an
+access point the profile configures itself, set `"psk_source":"dut"` instead:
+the test reads the key of the connection active on `wifi_interface` from the
+booted clone and registers it as a secret, so no lab credential is needed. The broker
 uses its existing wired SSH connection and joins the AP from an owned virtual station in a
 separate VRF. The AP must use the channel of the selected MikroTik radio. The
 station verifies the DUT BSSID and DHCP server, then exchanges 256 KiB in each

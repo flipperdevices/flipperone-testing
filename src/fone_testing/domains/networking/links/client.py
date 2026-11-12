@@ -44,6 +44,10 @@ def load_topology(path, kind):
             raise ValueError('Invalid MikroTik passphrase environment variable')
         if 'passphrase' in peer:
             raise ValueError('Keep the access point passphrase outside the topology')
+        if peer.get('psk_source', 'environment') not in ('environment', 'dut'):
+            raise ValueError('Invalid MikroTik passphrase source')
+        if peer.get('psk_source') == 'dut' and peer.get('psk_env'):
+            raise ValueError('Select one MikroTik passphrase source')
         return row
     for section in (row, peer):
         if not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,15}', section.get('interface', '')):
@@ -96,6 +100,13 @@ iw dev | awk '$1=="Interface"{name=$2} $1=="ssid"{$1="";ssid[name]=substr($0,2)}
 ''' % ' '.join(AP_SERVICES)
 
 
+AP_PASSPHRASE = r'''
+connection=$(nmcli -g GENERAL.CONNECTION device show "$1") || exit 1
+[ -n "$connection" ] || exit 1
+nmcli -s -g 802-11-wireless-security.psk connection show "$connection"
+'''
+
+
 class AccessPoint(Component):
     """The access point a booted Router profile brings up on its own."""
 
@@ -126,6 +137,22 @@ class AccessPoint(Component):
         """
         self.context.shell.run(['sudo', '-n', 'systemctl', 'reset-failed', 'router-ap-5g.service', 'router-ap-2g.service'],
                                'router-ap-reset-failed', timeout=15, check=False)
+
+    @step('Read the passphrase the profile configured for the access point on {interface}')
+    def passphrase(self, interface):
+        """The key of the connection active on the radio, kept out of the report.
+
+        The profile generates this access point itself, so its key is product state
+        of a disposable clone rather than a lab credential.
+        """
+        output = self.context.shell.run(['sudo', '-n', 'sh', '-c', AP_PASSPHRASE, 'sh', interface],
+                                        'router-ap-passphrase', timeout=15, check=False).stdout
+        value = output.decode(errors='replace').rstrip('\r\n')
+        if not 8 <= len(value) <= 63:
+            raise Failure('The access point connection on ' + interface + ' has no WPA passphrase')
+        if self.context.reporting is not None:
+            self.context.reporting.register_secret(value)
+        return value
 
     def _read(self):
         output = self.context.shell.run(['sudo', '-n', 'sh', '-c', AP_STATE], 'router-ap-state', timeout=30).stdout
@@ -189,10 +216,14 @@ class NetworkLinks(Component):
         name = settings.get('psk_env')
         if name and not os.environ.get(name):
             raise Failure('MikroTik AP passphrase environment variable is missing')
+        if settings.get('psk_source') == 'dut':
+            passphrase = AccessPoint(self.context).passphrase(row['wifi_interface'])
+        else:
+            passphrase = os.environ[name] if name else ''
         station = self.router.connect_station(row['ssid'], band=row['band'], bssid=ap['bssid'],
                                               dhcp_server=row['address'],
                                               security=settings.get('security', 'wpa2'),
-                                              passphrase=os.environ[name] if name else '')
+                                              passphrase=passphrase)
         peer_address = ipaddress.IPv4Interface(station['address'])
         if peer_address.network != ipaddress.IPv4Network(row['subnet']) or str(peer_address.ip) == row['address']:
             raise Failure('MikroTik DHCP address does not match the DUT AP subnet')

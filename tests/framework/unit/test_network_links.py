@@ -1,5 +1,6 @@
 """Link identity, topology rejection and finite payload protocol regressions."""
 import concurrent.futures
+from contextlib import nullcontext
 import hashlib
 from http.client import HTTPConnection
 import json
@@ -107,6 +108,14 @@ def test_station_topology_reuses_broker_credentials(tmp_path):
     path.write_text(json.dumps({'ap': ap}))
     with pytest.raises(ValueError, match='passphrase environment variable'):
         load_topology(path, 'ap')
+    ap['peer'] = {'type': 'mikrotik', 'security': 'wpa2', 'psk_source': 'dut'}
+    path.write_text(json.dumps({'ap': ap}))
+    assert load_topology(path, 'ap') == ap
+    for peer in ({'psk_source': 'file'}, {'psk_source': 'dut', 'psk_env': 'FONE_TEST_AP_PSK'}):
+        ap['peer'] = {'type': 'mikrotik', 'security': 'wpa2', **peer}
+        path.write_text(json.dumps({'ap': ap}))
+        with pytest.raises(ValueError, match='passphrase source'):
+            load_topology(path, 'ap')
 
 
 def test_terminating_background_ssh_preserves_the_actual_transfer_error(tmp_path):
@@ -282,6 +291,24 @@ def access_point(outputs):
     context = SimpleNamespace(reporting=None, shell=SimpleNamespace(
         run=lambda *args, **kwargs: SimpleNamespace(stdout=next(replies))))
     return AccessPoint(context)
+
+
+def test_router_access_point_passphrase_is_read_from_the_dut_and_registered_as_secret():
+    from fone_testing.domains.networking.links.client import AccessPoint
+    secrets, calls = [], []
+
+    def run(argv, *args, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(stdout=reply)
+    context = SimpleNamespace(reporting=SimpleNamespace(register_secret=secrets.append,
+                                                        step=lambda title: nullcontext()),
+                              shell=SimpleNamespace(run=run))
+    reply = b'profile-generated-key\n'
+    assert AccessPoint(context).passphrase('wlan0') == 'profile-generated-key'
+    assert secrets == ['profile-generated-key'] and calls[0][-1] == 'wlan0'
+    reply = b''
+    with pytest.raises(Failure, match='no WPA passphrase'):
+        AccessPoint(context).passphrase('wlan0')
 
 
 def test_router_access_point_state_names_the_radio_band_bridge_and_country():
