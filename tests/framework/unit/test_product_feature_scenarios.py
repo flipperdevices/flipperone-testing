@@ -58,7 +58,7 @@ def test_app_fixture_removed_when_discovery_api_fails(monkeypatch, tmp_path):
     neighbor = tmp_path / 'Apps' / 'unrelated.py'
     neighbor.parent.mkdir()
     neighbor.write_text('keep me')
-    class BrokenPanel:
+    class BrokenPanel(apps.Panel):
         def request(self, *args):
             raise RuntimeError('discovery unavailable')
     with pytest.raises(RuntimeError, match='discovery unavailable'):
@@ -71,7 +71,7 @@ def test_app_fixture_removed_when_discovery_api_fails(monkeypatch, tmp_path):
 
 
 def test_unknown_app_failures_do_not_require_a_previous_install_case():
-    class Panel:
+    class Panel(apps.Panel):
         def request(self, path, body=None):
             if path == '/apps.json':
                 return {'installed': [{'key': 'existing'}]}
@@ -80,6 +80,25 @@ def test_unknown_app_failures_do_not_require_a_previous_install_case():
     result = apps.app_unknown(Panel())
     assert result['inventory_unchanged']
     assert set(result['answers']) == {'run', 'remove'}
+
+
+def test_panel_releases_key_when_the_hold_is_interrupted(monkeypatch):
+    panel = apps.Panel()
+    events = []
+
+    def request(path, body, *, json_response):
+        assert path == '/input' and json_response is False
+        events.append(body)
+
+    def interrupted(seconds):
+        assert seconds == 0.032
+        raise RuntimeError('hold interrupted')
+
+    monkeypatch.setattr(panel, 'request', request)
+    monkeypatch.setattr(apps.time, 'sleep', interrupted)
+    with pytest.raises(RuntimeError, match='hold interrupted'):
+        panel.press_key('esc', hold_seconds=0.032)
+    assert events == [{'key': 'esc', 'down': True}, {'key': 'esc', 'down': False}]
 
 
 def test_profile_boot_oracle_requires_real_kernel_and_initrd(tmp_path):
@@ -243,8 +262,10 @@ def test_hello_catalogue_without_pinned_size_is_rejected_before_install(monkeypa
     def request(path, body=None):
         calls.append(path)
         return {'installed': []}
+    panel = apps.Panel()
+    monkeypatch.setattr(panel, 'request', request)
     with pytest.raises(RuntimeError, match='size-pinned'):
-        apps.app_lifecycle_in(SimpleNamespace(request=request), os.getuid(), tmp_path, {})
+        apps.app_lifecycle_in(panel, os.getuid(), tmp_path, {})
     assert calls == ['/apps.json']
 
 
@@ -276,8 +297,21 @@ def isolated_panel(monkeypatch, tmp_path):
         return process
     monkeypatch.setattr(apps.subprocess, 'Popen', start)
     monkeypatch.setattr(apps, 'verify_isolated_privileges', lambda *args: None)
-    monkeypatch.setattr(apps, 'Panel', lambda port: SimpleNamespace(request=lambda *args: {'installed': []}))
+    monkeypatch.setattr(apps, 'Panel', lambda port: SimpleNamespace(installed_apps=lambda: []))
     return directory, process
+
+
+def test_failed_panel_setup_removes_the_partially_prepared_home(monkeypatch, tmp_path):
+    directory, _ = isolated_panel(monkeypatch, tmp_path)
+
+    def chown(path, *args):
+        if path == directory / 'run':
+            raise PermissionError('cannot prepare the runtime directory')
+
+    monkeypatch.setattr(apps.os, 'chown', chown)
+    with pytest.raises(PermissionError, match='cannot prepare the runtime directory'):
+        apps.app_lifecycle()
+    assert not directory.exists()
 
 
 def test_failed_panel_stop_keeps_the_scenario_error_and_private_root(monkeypatch, tmp_path):
@@ -289,7 +323,7 @@ def test_failed_panel_stop_keeps_the_scenario_error_and_private_root(monkeypatch
         raise RuntimeError('Isolated panel/downloader/app processes did not terminate; preserving private root')
     monkeypatch.setattr(apps, 'stop_owned_session', stop)
     with pytest.raises(subprocess.TimeoutExpired) as raised:
-        apps.app_lifecycle(None)
+        apps.app_lifecycle()
     assert 'did not terminate' in raised.value.fone_diagnostics['cleanup_error']
     assert directory.exists()
 
@@ -312,7 +346,7 @@ def test_timed_out_install_stops_panel_session_before_removing_partial_download(
         return original(path, *args, **kwargs)
     monkeypatch.setattr(apps.shutil, 'rmtree', remove)
     with pytest.raises(subprocess.TimeoutExpired):
-        apps.app_lifecycle(None)
+        apps.app_lifecycle()
     assert stopped and not directory.exists()
 
 
