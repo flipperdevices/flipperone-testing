@@ -230,6 +230,30 @@ def test_unfinished_finalizers_fit_without_losing_fixture_records_or_test_scope(
         assert archive.read('native/health-attachment.txt') == b'Diagnostic evidence'
 
 
+def test_shared_fixture_is_shown_once_beside_its_first_and_last_test(tmp_path):
+    from fone_testing.reporting.allure.finish import single_out_shared_fixtures
+    records = [{'uuid': name, 'start': start, 'stop': start + 5}
+               for name, start in (('middle', 20), ('first', 10), ('last', 30))]
+    session = {'uuid': 'session', 'children': ['middle', 'first', 'last'], 'start': 1, 'stop': 99,
+               'befores': [{'name': 'nightly', 'status': 'passed', 'start': 1}],
+               'afters': [{'name': 'nightly::1', 'start': 90, 'steps': [{'name': 'Collect evidence'}]}]}
+    broken = {**session, 'uuid': 'broken', 'befores': [{'name': 'lab', 'status': 'broken', 'start': 1}]}
+    single = {'uuid': 'single', 'children': ['first'], 'befores': session['befores']}
+    for record in (session, broken, single):
+        (tmp_path / (record['uuid'] + '-container.json')).write_text(json.dumps(record))
+    outcome = single_out_shared_fixtures(tmp_path, records)
+    assert outcome == {'containers': 1, 'moved': [{'uuid': 'session', 'children': 3,
+                                                  'setup_shown_with': 'first', 'teardown_shown_with': 'last'}]}
+    exported = [json.loads(path.read_text()) for path in sorted(tmp_path.glob('*-container.json'))]
+    assert not (tmp_path / 'session-container.json').exists()
+    shown = {(tuple(row['children']), phase): row[phase] for row in exported
+             for phase in ('befores', 'afters') if row.get(phase) and row['uuid'] not in ('broken', 'single')}
+    assert shown == {(('first',), 'befores'): session['befores'], (('last',), 'afters'): session['afters']}
+    # A fixture that did not pass explains every test that used it, and stays on all of them.
+    assert json.loads((tmp_path / 'broken-container.json').read_text()) == broken
+    assert json.loads((tmp_path / 'single-container.json').read_text()) == single
+
+
 def test_coalescing_keeps_unknown_metadata_and_unresolved_children_separate(tmp_path):
     base = {'children': ['one'], 'start': 1000, 'stop': 2000,
             'afters': [{'name': 'finalizer', 'start': 2000}]}

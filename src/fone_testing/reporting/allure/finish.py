@@ -112,6 +112,43 @@ def coalesce_bookkeeping_containers(directory, result_ids):
     return {'files_removed': sum(len(group['sources']) - 1 for group in merged), 'groups': merged}
 
 
+def single_out_shared_fixtures(directory, records):
+    """Show a fixture shared by several tests once, beside the test it ran next to.
+
+    The renderer copies a container's fixtures into every child, so a session fixture
+    was repeated in each test record. Its setup ran before the earliest child and its
+    teardown after the latest one; they are kept on exactly those two tests. A phase
+    with a fixture that did not pass stays on every child: it explains all of them.
+    """
+    order = {record['uuid']: (record.get('start', 0), record.get('stop', 0))
+             for record in records if isinstance(record.get('uuid'), str)}
+    moved = []
+    for path in sorted(directory.glob('*-container.json')):
+        record = read_json(path)
+        children = record.get('children', [])
+        if (not isinstance(record.get('uuid'), str) or not isinstance(children, list) or len(children) < 2
+                or not all(isinstance(child, str) and child in order for child in children)):
+            continue
+        phases = {phase: record.get(phase, []) for phase in ('befores', 'afters')}
+        if not all(isinstance(values, list) and all(
+                isinstance(fixture, dict) and fixture.get('status') in (None, 'passed') for fixture in values)
+                for values in phases.values()):
+            continue
+        first = min(children, key=lambda child: order[child][0])
+        last = max(children, key=lambda child: order[child][1])
+        rest = {key: value for key, value in record.items() if key not in ('uuid', 'children', 'befores', 'afters')}
+        path.unlink()
+        for phase, child in (('befores', first), ('afters', last)):
+            if phases[phase]:
+                uuid = hashlib.sha256((record['uuid'] + ':' + phase).encode()).hexdigest()[:32]
+                write_json(directory / (uuid + '-container.json'),
+                           {**rest, 'uuid': uuid, 'children': [child], phase: phases[phase]})
+        moved.append({'uuid': record['uuid'], 'children': len(children),
+                      'setup_shown_with': first if phases['befores'] else None,
+                      'teardown_shown_with': last if phases['afters'] else None})
+    return {'containers': len(moved), 'moved': moved}
+
+
 def https_url(value):
     if not value:
         return None
@@ -342,6 +379,7 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
         write_json(native / 'native-metrics-perf.json', metrics)
         coalesced = coalesce_bookkeeping_containers(
             native, {record['uuid'] for record in records if isinstance(record.get('uuid'), str)})
+        shared = single_out_shared_fixtures(native, records)
         audit = {'schema': 1, 'source': 'native-pytest', 'suite': suite,
                  'profile_id': next(iter(profiles)) if len(profiles) == 1 else 'multiple',
                  'profile_ids': sorted(profiles), 'report_name': f'Flipper One · {suite} · run {run_id}',
@@ -352,6 +390,7 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                  'expected_results': len(records),
                  'omitted_empty_passed_fixture_containers': omitted_containers,
                  'coalesced_bookkeeping_containers': coalesced,
+                 'shared_fixture_containers': shared,
                  'sessions': metadata, 'counts': dict(Counter(r.get('status', 'unknown') for r in records)),
                  'infrastructure_findings': reasons, 'metrics': metrics,
                  'test_results_source': 'Native allure-pytest results; no JUnit reconstruction or phase duplication.'}

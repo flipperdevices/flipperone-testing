@@ -224,6 +224,17 @@ all their fixture records, including status-less finalizers. `audit.json` maps
 the original container UUIDs and time ranges to the combined container. Containers
 with errors, steps, attachments or extra diagnostic fields stay separate.
 
+A fixture shared by several tests, such as the session fixture that collects the
+evidence, is shown once: its setup beside the earliest of those tests and its
+teardown beside the latest. The renderer would otherwise repeat it in every test
+record. A shared fixture that did not pass stays on every test it served.
+`audit.json` lists each such container with the two tests that carry it.
+
+The standalone page has a 16 MiB limit. History is its only part that grows from
+run to run: when the page exceeds the limit, the report is rebuilt with the newer
+half of the earlier launches, repeatedly if needed, and `audit.json` records how
+many launches were left out. Complete history stays in TestOps.
+
 Nightly reporting packages collected runner metadata/logs, text diagnostics under
 the DUT archive's `results/` tree, sanitized probe metadata/transcripts and native
 Allure records. Global Attachments contains `evidence-index.json` with
