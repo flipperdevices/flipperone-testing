@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import tempfile
 import time
 import uuid
 
@@ -197,8 +198,13 @@ class AccessPoint(Component):
         The profile generates this access point itself, so its key is product state
         of a disposable clone rather than a lab credential.
         """
-        output = self.context.shell.run(['sudo', '-n', 'sh', '-c', AP_PASSPHRASE, 'sh', interface],
-                                        'router-ap-passphrase', timeout=15, check=False).stdout
+        # The reply goes to a private file: a command log is written before the key
+        # can be registered as a secret.
+        with tempfile.TemporaryDirectory() as private:
+            reply = Path(private) / 'reply'
+            self.context.shell.download(['sudo', '-n', 'sh', '-c', AP_PASSPHRASE, 'sh', interface],
+                                        reply, 'router-ap-passphrase', timeout=15)
+            output = reply.read_bytes()
         # The login shell prints its banner first, so the key is the marked line.
         rows = [line[4:] for line in output.decode(errors='replace').splitlines() if line.startswith('psk ')]
         value = rows[-1].rstrip('\r') if rows else ''
