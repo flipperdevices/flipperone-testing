@@ -303,10 +303,10 @@ def test_router_access_point_passphrase_is_read_from_the_dut_and_registered_as_s
     context = SimpleNamespace(reporting=SimpleNamespace(register_secret=secrets.append,
                                                         step=lambda title: nullcontext()),
                               shell=SimpleNamespace(run=run))
-    reply = b'profile-generated-key\n'
+    reply = b'== Welcome to FlipperOne ==\nBoard: one\npsk profile-generated-key\n'
     assert AccessPoint(context).passphrase('wlan0') == 'profile-generated-key'
     assert secrets == ['profile-generated-key'] and calls[0][-1] == 'wlan0'
-    reply = b''
+    reply = b'== Welcome to FlipperOne ==\npsk \n'
     with pytest.raises(Failure, match='no WPA passphrase'):
         AccessPoint(context).passphrase('wlan0')
 

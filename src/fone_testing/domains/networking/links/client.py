@@ -114,7 +114,7 @@ echo '== channels'; iw list 2>/dev/null | grep -E 'Band|MHz \[' | head -n 80
 AP_PASSPHRASE = r'''
 connection=$(nmcli -g GENERAL.CONNECTION device show "$1") || exit 1
 [ -n "$connection" ] || exit 1
-nmcli -s -g 802-11-wireless-security.psk connection show "$connection"
+printf 'psk %s\n' "$(nmcli -s -g 802-11-wireless-security.psk connection show "$connection")"
 '''
 
 
@@ -159,7 +159,9 @@ class AccessPoint(Component):
         """
         output = self.context.shell.run(['sudo', '-n', 'sh', '-c', AP_PASSPHRASE, 'sh', interface],
                                         'router-ap-passphrase', timeout=15, check=False).stdout
-        value = output.decode(errors='replace').rstrip('\r\n')
+        # The login shell prints its banner first, so the key is the marked line.
+        rows = [line[4:] for line in output.decode(errors='replace').splitlines() if line.startswith('psk ')]
+        value = rows[-1].rstrip('\r') if rows else ''
         if not 8 <= len(value) <= 63:
             raise Failure('The access point connection on ' + interface + ' has no WPA passphrase')
         if self.context.reporting is not None:
