@@ -81,6 +81,25 @@ class Panel:
         finally:
             connection.close()
 
+    def installed_apps(self):
+        return self.request('/apps.json')['installed']
+
+    def install_app(self, path):
+        return self.request('/apps/install', {'path': path})
+
+    def run_app(self, key):
+        return self.request('/apps/run', {'key': key})
+
+    def remove_app(self, key):
+        return self.request('/apps/remove', {'key': key})
+
+    def press_key(self, key, *, hold_seconds):
+        try:
+            self.request('/input', {'key': key, 'down': True}, json_response=False)
+            time.sleep(hold_seconds)
+        finally:
+            self.request('/input', {'key': key, 'down': False}, json_response=False)
+
     def frame(self):
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
         try:
@@ -178,14 +197,13 @@ def app_remove(panel):
             for path in (data, cache):
                 (path / 'owned-marker').write_bytes(b'owned app state')
         with step('List the installed apps through the app manager'):
-            before = panel.request('/apps.json')
-            found = [item for item in before['installed'] if item['key'] == key]
+            found = [item for item in panel.installed_apps() if item['key'] == key]
         with step('Remove the app through the app manager'):
-            removed = panel.request('/apps/remove', {'key': key})
+            removed = panel.remove_app(key)
         with step('List the installed apps again and inspect the app, data, cache and adjacent files'):
-            after = panel.request('/apps.json')
+            after = panel.installed_apps()
             return {'discovered': found, 'remove': removed,
-                    'listed_after': any(item['key'] == key for item in after['installed']),
+                    'listed_after': any(item['key'] == key for item in after),
                     'file_removed': not script.exists(), 'data_removed': not data.exists(),
                     'cache_removed': not cache.exists(), 'executed_during_discovery': sentinel.exists(),
                     'neighbor_preserved': neighbor.read_bytes() == b'preserve unrelated app folder content\n'}
@@ -205,12 +223,11 @@ def app_remove(panel):
 def app_unknown(panel):
     key = 'qa-missing-' + uuid.uuid4().hex
     with step('List the installed apps through the app manager'):
-        before = app_inventory(panel.request('/apps.json')['installed'])
+        before = app_inventory(panel.installed_apps())
     with step('Request run and uninstall of an app key that does not exist'):
-        answers = {action: panel.request('/apps/' + action, {'key': key})
-                   for action in ('run', 'remove')}
+        answers = {'run': panel.run_app(key), 'remove': panel.remove_app(key)}
     with step('List the installed apps again'):
-        after = app_inventory(panel.request('/apps.json')['installed'])
+        after = app_inventory(panel.installed_apps())
     return {'answers': answers, 'inventory_unchanged': before == after}
 
 
@@ -267,90 +284,90 @@ def focused_app_window(runtime, pids):
     return None
 
 
+def pinned_hello_offer(url, path):
+    with urllib.request.urlopen(url, timeout=12) as response:
+        catalogue = response.read(2 * 1024 * 1024 + 1)
+    if len(catalogue) > 2 * 1024 * 1024:
+        raise RuntimeError('App catalogue exceeds bounded input size')
+    offers = [item for item in tomllib.loads(catalogue.decode()).get('app', []) if item.get('path') == path]
+    if len(offers) == 1:
+        offer = offers[0]
+        digest, size = offer.get('sha256'), offer.get('size')
+        if (isinstance(digest, str) and len(digest) == 64 and type(size) is int and size > 0
+                and not offer.get('runtime') and not offer.get('provides')):
+            return offer
+    raise RuntimeError('Catalogue does not publish one SHA-256- and size-pinned Hello World bundle')
+
+
+def hosted_app_pids(uid, work_dir, *, name=None):
+    """Find processes owned by this app, including its AppImage launcher."""
+    pids = []
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            if (proc / 'stat').read_text().rsplit(')', 1)[1].split()[0] == 'Z':
+                continue
+            if proc.stat().st_uid != uid or (proc / 'cwd').resolve() != work_dir:
+                continue
+            if b'FLIPCTL_HOSTED=1' not in (proc / 'environ').read_bytes().split(b'\0'):
+                continue
+            if name is None or (proc / 'comm').read_text().strip() == name:
+                pids.append(int(proc.name))
+        except OSError:
+            continue
+    return pids
+
+
 def app_lifecycle_in(panel, uid, home, env):
     """Use the published Hello app; never overwrite an already installed user copy."""
     path = 'hello-aarch64.fap.AppImage'
     key = 'hello-aarch64'
     with step('Verify Hello World is not installed and read its pinned catalogue entry'):
-        installed = app_inventory(panel.request('/apps.json')['installed'])
+        installed = app_inventory(panel.installed_apps())
         if any(item['key'] == key for item in installed):
             raise RuntimeError('App lifecycle needs Hello World absent from the dedicated test image')
         url = env.get('FLIPCTL_APPS_URL',
                       'https://raw.githubusercontent.com/flipperdevices/flipctl-apps/dev/apps.toml')
-        with urllib.request.urlopen(url, timeout=12) as response:
-            catalogue = response.read(2 * 1024 * 1024 + 1)
-        if len(catalogue) > 2 * 1024 * 1024:
-            raise RuntimeError('App catalogue exceeds bounded input size')
-        offers = [item for item in tomllib.loads(catalogue.decode()).get('app', []) if item.get('path') == path]
-        if (len(offers) != 1 or not isinstance(offers[0].get('sha256'), str) or len(offers[0]['sha256']) != 64
-                or type(offers[0].get('size')) is not int or offers[0]['size'] <= 0
-                or offers[0].get('runtime') or offers[0].get('provides')):
-            raise RuntimeError('Catalogue does not publish one SHA-256- and size-pinned Hello World bundle')
-        offer = offers[0]
+        offer = pinned_hello_offer(url, path)
         bundle = home / 'Apps' / path
         data = Path(env.get('XDG_DATA_HOME', str(home / '.local/share'))) / 'flipctl/apps' / key
         cache = Path(env.get('XDG_CACHE_HOME', str(home / '.cache'))) / 'flipctl/bundles' / key
         if any(p.exists() for p in (bundle, data, cache)):
             raise RuntimeError('Hello World has preexisting files or app state; use a clean dedicated fixture')
 
-    def processes():
-        owned = []
-        for proc in Path('/proc').glob('[0-9]*'):
-            try:
-                if (proc / 'stat').read_text().rsplit(')', 1)[1].split()[0] == 'Z':
-                    continue
-                if proc.stat().st_uid == uid and (proc / 'cwd').resolve() == data:
-                    if b'FLIPCTL_HOSTED=1' in (proc / 'environ').read_bytes().split(b'\0'):
-                        owned.append(int(proc.name))
-            except (OSError, ProcessLookupError):
-                pass
-        return owned
-
-    def hello_processes():
-        result = []
-        for pid in processes():
-            try:
-                if Path('/proc', str(pid), 'comm').read_text().strip() == 'hello-app':
-                    result.append(pid)
-            except (OSError, ProcessLookupError):
-                pass
-        return result
-
     def cleanup():
         with step('Stop leftover app processes and confirm the app files are gone'):
-            for pid in processes():
+            for pid in hosted_app_pids(uid, data):
                 try:
                     os.kill(pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
             # Give the panel time to forget a terminated app before uninstalling.
             for _ in range(15):
-                response = panel.request('/apps/remove', {'key': key})
+                response = panel.remove_app(key)
                 if response.get('ok') or response.get('said') == 'no such app':
                     break
                 time.sleep(0.2)
             if any(p.exists() for p in (bundle, data, cache)):
                 raise RuntimeError('App lifecycle cleanup did not remove all test-owned files')
 
-    attempted = False
+    ready_window = None
     pending = None
     try:
-        attempted = True
         with step('Install Hello World through the app manager and verify its SHA-256 and size'):
-            install = panel.request('/apps/install', {'path': path})
+            install = panel.install_app(path)
             if install.get('ok') is not True:
                 raise RuntimeError('App Manager failed to install Hello World: ' + str(install))
             digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
             if digest != offer['sha256'] or bundle.stat().st_size != offer['size']:
                 raise RuntimeError('Installed app bytes do not match the catalogue SHA-256 and size')
         with step('Launch Hello World and wait for its focused window'):
-            launch = panel.request('/apps/run', {'key': key})
+            launch = panel.run_app(key)
             if launch.get('ok') is not True:
                 raise RuntimeError('App Manager rejected Hello World launch')
             deadline = time.monotonic() + 20
             previous_window = None
             while time.monotonic() < deadline:
-                pids = hello_processes()
+                pids = hosted_app_pids(uid, data, name='hello-app')
                 if pids:
                     ready_window = focused_app_window(Path(env['XDG_RUNTIME_DIR']), pids)
                     if ready_window is not None and ready_window == previous_window:
@@ -364,25 +381,22 @@ def app_lifecycle_in(panel, uid, home, env):
         with step('Read the panel frame while the app is running'):
             frame = panel.frame()
         with step('Verify the app manager refuses to uninstall the running app'):
-            refused = panel.request('/apps/remove', {'key': key})
+            refused = panel.remove_app(key)
             if refused.get('ok') is not False or 'running' not in refused.get('said', ''):
                 raise RuntimeError('App Manager did not protect the running app from uninstall')
-        # The app's Close soft key travels through FlipCTL's actual input endpoint.
         with step('Close the app with the Esc soft key through the panel input endpoint'):
-            try:
-                panel.request('/input', {'key': 'esc', 'down': True}, json_response=False)
-            finally:
-                panel.request('/input', {'key': 'esc', 'down': False}, json_response=False)
+            # Hold through the SDK's 30 ms button flash.
+            panel.press_key('esc', hold_seconds=0.032)
             deadline = time.monotonic() + 8
-            while time.monotonic() < deadline and processes():
+            while time.monotonic() < deadline and hosted_app_pids(uid, data):
                 time.sleep(0.1)
-            closed = not processes()
+            closed = not hosted_app_pids(uid, data)
             if not closed:
                 raise RuntimeError('Close input did not terminate the hosted Hello World app')
         with step('Uninstall Hello World through the app manager'):
             deadline = time.monotonic() + 5
             while True:
-                removal = panel.request('/apps/remove', {'key': key})
+                removal = panel.remove_app(key)
                 if removal.get('ok') or time.monotonic() >= deadline:
                     break
                 time.sleep(0.2)
@@ -391,15 +405,14 @@ def app_lifecycle_in(panel, uid, home, env):
                 'running_uninstall_refused': refused,
                 'input_ready_window': ready_window,
                 'files_removed': not any(p.exists() for p in (bundle, data, cache)),
-                'inventory_restored': app_inventory(panel.request('/apps.json')['installed']) == installed}
+                'inventory_restored': app_inventory(panel.installed_apps()) == installed}
     except Exception as error:
-        error.fone_diagnostics = {'owned_hosted_pids': processes(),
-                                  'input_ready_window': locals().get('ready_window')}
+        error.fone_diagnostics = {'owned_hosted_pids': hosted_app_pids(uid, data),
+                                  'input_ready_window': ready_window}
         pending = error
         raise
     finally:
-        if attempted:
-            finish_cleanup(pending, cleanup)
+        finish_cleanup(pending, cleanup)
 
 
 def owned_session_processes(session_id, uid, home):
@@ -485,48 +498,46 @@ def panel_lifecycle_evidence(path):
         return []
 
 
-def app_lifecycle(panel):
+def app_lifecycle():
     """Own the actual binary's whole session, including unbounded HTTP downloads.
 
     The installed service is observed separately by IPC/frame tests. This real
     headless instance uses a private HOME and XDG state so it can be stopped before
     deleting files, even if its install HTTP connection times out mid-download.
     """
-    with step('Prepare a private home and a free local port for an isolated FlipCTL instance'):
-        uid, _, service_env = service_environment()
-        if uid == 0:
-            raise RuntimeError('The isolated app fixture requires a non-root FlipCTL service user')
-        account = pwd.getpwuid(uid)
-        directory = Path(tempfile.mkdtemp(prefix='fone-app-manager-qa-', dir='/var/tmp'))
-        os.chown(directory, uid, account.pw_gid)
-        environment = dict(os.environ, HOME=str(directory), XDG_RUNTIME_DIR=str(directory / 'run'),
-                           XDG_DATA_HOME=str(directory / 'data'), XDG_CACHE_HOME=str(directory / 'cache'),
-                           XDG_CONFIG_HOME=str(directory / 'config'), XDG_STATE_HOME=str(directory / 'state'),
-                           TMPDIR=str(directory / 'tmp'), APPIMAGE_EXTRACT_AND_RUN='1', FLIPCTL_KEYLOG='1')
-        for name in ('run', 'data', 'cache', 'config', 'state', 'tmp'):
-            (directory / name).mkdir(mode=0o700)
-            os.chown(directory / name, uid, account.pw_gid)
-        if 'FLIPCTL_APPS_URL' in service_env:
-            environment['FLIPCTL_APPS_URL'] = service_env['FLIPCTL_APPS_URL']
-        else:
-            environment.pop('FLIPCTL_APPS_URL', None)
-        with socket.socket() as reservation:
-            reservation.bind(('127.0.0.1', 0))
-            port = reservation.getsockname()[1]
+    directory = None
     process = None
-    stopped = False
     pending = None
 
     def cleanup():
-        nonlocal stopped
         with step('Stop the isolated FlipCTL session and delete its private home'):
             if process is not None:
                 stop_owned_session(process, uid, directory)
-            stopped = True
             # No curl handler, compositor or app can rename a .part after this removal.
             shutil.rmtree(directory)
 
     try:
+        with step('Prepare a private home and a free local port for an isolated FlipCTL instance'):
+            uid, _, service_env = service_environment()
+            if uid == 0:
+                raise RuntimeError('The isolated app fixture requires a non-root FlipCTL service user')
+            account = pwd.getpwuid(uid)
+            directory = Path(tempfile.mkdtemp(prefix='fone-app-manager-qa-', dir='/var/tmp'))
+            os.chown(directory, uid, account.pw_gid)
+            environment = dict(os.environ, HOME=str(directory), XDG_RUNTIME_DIR=str(directory / 'run'),
+                               XDG_DATA_HOME=str(directory / 'data'), XDG_CACHE_HOME=str(directory / 'cache'),
+                               XDG_CONFIG_HOME=str(directory / 'config'), XDG_STATE_HOME=str(directory / 'state'),
+                               TMPDIR=str(directory / 'tmp'), APPIMAGE_EXTRACT_AND_RUN='1', FLIPCTL_KEYLOG='1')
+            for name in ('run', 'data', 'cache', 'config', 'state', 'tmp'):
+                (directory / name).mkdir(mode=0o700)
+                os.chown(directory / name, uid, account.pw_gid)
+            if 'FLIPCTL_APPS_URL' in service_env:
+                environment['FLIPCTL_APPS_URL'] = service_env['FLIPCTL_APPS_URL']
+            else:
+                environment.pop('FLIPCTL_APPS_URL', None)
+            with socket.socket() as reservation:
+                reservation.bind(('127.0.0.1', 0))
+                port = reservation.getsockname()[1]
         with (directory / 'panel.log').open('wb') as log:
             with step('Start the installed FlipCTL binary headless as the unprivileged service user'):
                 process = subprocess.Popen(['/usr/bin/flipctl', '--headless', '--remote', '127.0.0.1:' + str(port)],
@@ -541,7 +552,7 @@ def app_lifecycle(panel):
                     if process.poll() is not None:
                         raise RuntimeError('The installed FlipCTL binary could not run the isolated headless app fixture')
                     try:
-                        isolated.request('/apps.json')
+                        isolated.installed_apps()
                         break
                     except (OSError, http.client.HTTPException):
                         time.sleep(0.2)
@@ -550,14 +561,16 @@ def app_lifecycle(panel):
             result = app_lifecycle_in(isolated, uid, directory, environment)
             result['panel_lifecycle'] = panel_lifecycle_evidence(directory / 'panel.log')
     except Exception as error:
-        error.fone_diagnostics = {**getattr(error, 'fone_diagnostics', {}),
-                                  'panel_lifecycle': panel_lifecycle_evidence(directory / 'panel.log')}
+        if directory is not None:
+            error.fone_diagnostics = {**getattr(error, 'fone_diagnostics', {}),
+                                      'panel_lifecycle': panel_lifecycle_evidence(directory / 'panel.log')}
         pending = error
         raise
     finally:
         # A failed stop skips removal, preserving the private root for recovery.
-        finish_cleanup(pending, cleanup)
-    result['isolated_instance_stopped'] = stopped
+        if directory is not None:
+            finish_cleanup(pending, cleanup)
+    result['isolated_instance_stopped'] = True
     return result
 
 
@@ -647,7 +660,7 @@ def main():
     request = json.load(sys.stdin)
     panel = Panel(request.get('port', 8899))
     actions = {'ipc': ipc_ping, 'frame': lambda: remote_frame(panel), 'apps-remove': lambda: app_remove(panel),
-               'apps-lifecycle': lambda: app_lifecycle(panel),
+               'apps-lifecycle': app_lifecycle,
                'apps-unknown': lambda: app_unknown(panel), 'mediabox': mediabox}
     try:
         result = {'ok': True, 'observation': actions[request['action']]()}
