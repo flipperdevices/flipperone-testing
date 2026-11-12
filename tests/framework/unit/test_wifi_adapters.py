@@ -101,6 +101,23 @@ class WifiControllerTests(unittest.TestCase):
         router.close()
         self.assertFalse(router.acquired)
 
+    def test_release_refused_during_the_watchdog_job_is_retried(self):
+        broker = FakeBroker()
+        router = MikroTik(broker).__enter__()
+        refusals = iter([True, True, False])
+        answer = broker.__call__
+
+        def busy(request):
+            if request['operation'] == 'release' and next(refusals):
+                return {'request': request['request'], 'ok': False,
+                        'error': 'operation refused or failed at request-validation'}
+            return answer(request)
+        router.transport = busy
+        with mock.patch('fone_testing.infrastructure.equipment.mikrotik.client.time.sleep') as sleep:
+            router.close()
+        self.assertFalse(router.acquired)
+        self.assertEqual(sleep.call_count, 2)
+
     def test_every_byte_is_escaped_before_routeros_parsing(self):
         value = '"$;\\\nТест'
         encoded = ros_string(value)

@@ -278,6 +278,15 @@ class MikroTik(Component):
     def close(self):
         if self.acquired:
             # No suite deadline here: restoration gets its own bounded SSH call.
-            self._call('release')
+            # The broker refuses any request while its 15 s watchdog job is running;
+            # release is idempotent, so that brief refusal is retried.
+            for attempt in range(3):
+                try:
+                    self._call('release')
+                    break
+                except RouterError as error:
+                    if attempt == 2 or 'failed at request-validation' not in str(error):
+                        raise
+                    time.sleep(2)
             self.acquired = False
             self.aps.clear()
