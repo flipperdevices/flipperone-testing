@@ -11,6 +11,14 @@ and publication destinations.
 Assertions produce failed tests. Setup and execution errors produce broken
 tests. Skips require a reason.
 
+A case that fails only because of a reported product defect is marked in
+[known issues](../../tests/product/known_issues.py) and linked to its report.
+It still runs. While the defect is present it is reported as an expected
+failure (skipped in Allure, with the report in its links), and it counts as a
+completed check. When the product is fixed, a marked case fails as an
+unexpected pass until the mark is removed. A check that observes anything
+beyond the reported defect fails as usual.
+
 The wrapper requires a fresh native results directory and records UTC execution
 boundaries, exit status and result UUIDs in `fone-run.json`. The finalizer validates
 native sessions against this metadata before rendering. Missing sessions/results
@@ -50,8 +58,8 @@ and preparation checks. [Completion policy](../../src/fone_testing/execution/qua
 defines expected phase completion.
 The adapter records execution in `native-checks.json`; the controller
 retains phase outcomes in `summary.json` and `nightly.xml`.
-All mandatory items must complete successfully.
-Filtering, missing items, mandatory skips, preparation failures,
+All mandatory items must complete: pass, or end as an expected failure of a
+reported defect. Filtering, missing items, mandatory skips, preparation failures,
 and interruption fail the completion gate.
 
 Linux tests require 226 executions, including all 12 feature cases in the

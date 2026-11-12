@@ -3,6 +3,7 @@ import allure
 import pytest
 from tests.product.linux_assertions import require, require_i2c
 from tests.product import board_expectations as board
+from tests.product import known_issues
 
 
 pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
@@ -27,8 +28,10 @@ class TestFirmwareInitialization:
     def test_mcu_initialized(self, devices, reporting):
         require_i2c(devices, 'flipper,one-mcu', 'flipper-one-mcu', reporting=reporting)
 
-    @pytest.mark.parametrize('name,expected_driver', board.MCU_FUNCTION_DRIVERS,
-                             ids=['haptic', 'input', 'leds', 'typec'])
+    @pytest.mark.parametrize('name,expected_driver', [
+        pytest.param(*row, id=row[0].removeprefix('flipper-one-'),
+                     marks=known_issues.marks(known_issues.UCSI_NOT_EXPOSED) if row[0].endswith('-typec') else ())
+        for row in board.MCU_FUNCTION_DRIVERS])
     @allure.title('MCU function initialization: {name}')
     def test_mcu_function_initialized(self, devices, name, expected_driver, reporting):
         function = require(devices['mcu_functions'], f'MCU function {name}', name=name, reporting=reporting)

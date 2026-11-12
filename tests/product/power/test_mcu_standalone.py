@@ -1,7 +1,10 @@
 """MCU ownership of the shared power bus while Linux is stopped."""
 import allure
 import pytest
+from tests.product import known_issues
 from tests.product.board_expectations import MCU_MAIN_BUS_DEVICES
+
+USB_MUX = '0x47'
 
 
 pytestmark = pytest.mark.fone_platform('mcu')
@@ -26,4 +29,7 @@ class TestMcuPowerBus:
         found = dut.firmware.i2c_devices('main', checkpoint=checkpoint)
         with reporting.step('Verify the expander, PD controller, USB-C mux, fuel gauge and charger answered'):
             missing = {address: name for address, name in MCU_MAIN_BUS_DEVICES.items() if address not in found}
+            if set(missing) == {USB_MUX}:
+                # Only the mux, and nothing else, is the reported defect.
+                known_issues.expected_failure(known_issues.USB_MUX_NOT_FOUND)
             assert not missing, f'MCU main I2C bus is missing {missing}; found {found}'

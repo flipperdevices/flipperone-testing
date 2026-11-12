@@ -228,6 +228,8 @@ class FakeSuite(run.Suite):
         text = outputs[command]
         if mode == 'known-hardware-failures' and command == 'i2c search main':
             text = i2c_scan('main', {0x20, 0x22, 0x55, 0x6b})
+        if mode == 'bus-device-missing' and command == 'i2c search main':
+            text = i2c_scan('main', {0x20, 0x22, 0x47, 0x6b})
         standalone = kwargs.get('checkpoint') == 'mcu-standalone'
         if standalone: assert self.runtime_state == 'mcu-standalone'
         if standalone and command == 'desktop get_run_app' and mode != 'standalone-desktop-failed':
@@ -244,8 +246,8 @@ class FakeSuite(run.Suite):
         self.event(checkpoint+'-devices')
         value = inventory()
         if mode == 'missing-device': value['wifi'] = []
-        if mode == 'known-hardware-failures':
-            next(cell for cell in value['mcu_functions'] if cell['name'] == 'flipper-one-typec')['driver'] = None
+        if mode == 'typec-fixed':
+            next(cell for cell in value['mcu_functions'] if cell['name'] == 'flipper-one-typec')['driver'] = 'flipper-one-typec'
         if mode == 'led-failed' and checkpoint == 'before': value['leds'][0]['colors'] = ['red', 'green']
         return value
     def upload_tools(self, revision):
@@ -379,7 +381,7 @@ class NativeNightly(unittest.TestCase):
                      'load-monitor-failed', 'ssh-lost-after-reboot', 'last-teardown-failed',
                      'expired-after-cpu', 'standalone-prepare-failed', 'standalone-wrong-state',
                      'standalone-desktop-failed', 'standalone-power-failed', 'linux-return-failed',
-                     'known-hardware-failures', 'candidate-identity-failed', 'linux-identity-failed',
+                     'known-hardware-failures', 'typec-fixed', 'bus-device-missing', 'candidate-identity-failed', 'linux-identity-failed',
                      'planned-identity-failed', 'usb-reboot-unchanged',
                      'functional-application-failed', 'functional-profile-failed',
                      'functional-network-setup-failed', 'wrong-live-functional-identity'):
@@ -387,7 +389,7 @@ class NativeNightly(unittest.TestCase):
                 output = Path(directory).resolve() / 'results'
                 proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, mode, str(output)],
                     cwd=ROOT, capture_output=True, text=True, timeout=45)
-                self.assertEqual(proc.returncode, 0 if mode in ('passed', 'wifi-setup-failed') else 2 if mode == 'interrupted' else 1,
+                self.assertEqual(proc.returncode, 0 if mode in ('passed', 'wifi-setup-failed', 'known-hardware-failures') else 2 if mode == 'interrupted' else 1,
                                  (proc.stdout + proc.stderr)[-7000:])
                 summary = run.read_json(output / 'summary.json')
                 checks = run.read_json(output / 'native-checks.json')['checks']
@@ -397,11 +399,18 @@ class NativeNightly(unittest.TestCase):
                 native = [run.read_json(path) for path in (output / 'allure-results').glob('*-result.json')]
                 self.assertTrue(all(row['stop'] >= row['start'] for row in native))
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
-                self.assertEqual(summary['status'], 'passed' if mode in ('passed', 'wifi-setup-failed') else 'failed')
+                self.assertEqual(summary['status'], 'passed' if mode in ('passed', 'wifi-setup-failed', 'known-hardware-failures') else 'failed')
                 if mode == 'passed':
                     self.assertEqual(len(checks), 245)
                     self.assertEqual(len(native), 245)
-                    self.assertTrue(all(row['status'] == 'passed' for row in native))
+                    # The only cases not passed are the expected failures of a reported defect.
+                    known = [row for row in native if row['status'] != 'passed']
+                    self.assertEqual(len(known), 3)
+                    for row in known:
+                        self.assertEqual(row['status'], 'skipped')
+                        self.assertIn('flipperone-project#83', row['statusDetails']['message'])
+                        self.assertIn('issues/83', json.dumps(row['links']))
+                    self.assertEqual(sum(row['status'] == 'xfailed' for row in checks), 3)
                     self.assertTrue(all(row['fullName'].startswith(('tests.product.', 'tests.support.')) for row in native))
                     self.assertFalse(any('_fone_profile_case' in json.dumps(row.get('parameters', [])) for row in native))
                     identities = {}
@@ -476,7 +485,8 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('state-linux', calls)
                     self.assertIn('before-devices', calls)
                     self.assertIn('mcu-unit_tests', calls)
-                    self.assertEqual(sum(row['status'] == 'skipped' for row in native), 0)
+                    self.assertTrue(all('flipperone-project#' in row['statusDetails']['message']
+                                        for row in native if row['status'] == 'skipped'))
                 elif mode == 'mcu-failed':
                     self.assertIn('mcu-unit_tests', calls)
                     self.assertIn('cpu', calls)
@@ -580,11 +590,22 @@ class NativeNightly(unittest.TestCase):
                     self.assertEqual(len(failed), 1)
                     self.assertTrue(all(row['checkpoint'] == 'mcu-standalone' for row in failed))
                 elif mode == 'known-hardware-failures':
+                    # Reported product defects complete their checks as expected failures.
+                    known = [row for row in checks if row['status'] == 'xfailed']
+                    self.assertEqual(len(known), 4)
+                    self.assertEqual(sum('test_mcu_function_initialized' in row['nodeid'] for row in known), 3)
+                    self.assertEqual(sum('test_main_bus_devices' in row['nodeid'] for row in known), 1)
+                    self.assertFalse(any(row['status'] in ('failed', 'skipped') for row in checks))
+                elif mode == 'typec-fixed':
+                    # A fixed product turns the stale mark into a failure.
                     failed = [row for row in checks if row['status'] == 'failed']
-                    self.assertEqual(len(failed), 4)
-                    self.assertEqual(sum('test_mcu_function_initialized' in row['nodeid'] for row in failed), 3)
-                    self.assertEqual(sum('test_main_bus_devices' in row['nodeid'] for row in failed), 1)
-                    self.assertFalse(any(row['status'] == 'skipped' for row in checks))
+                    self.assertEqual(len(failed), 3)
+                    self.assertTrue(all('test_mcu_function_initialized' in row['nodeid'] for row in failed))
+                elif mode == 'bus-device-missing':
+                    # Any other missing chip is not the reported defect.
+                    failed = [row for row in checks if row['status'] == 'failed']
+                    self.assertEqual(len(failed), 1)
+                    self.assertIn('test_main_bus_devices', failed[0]['nodeid'])
                 elif mode == 'linux-return-failed':
                     self.assertNotIn('cpu', calls)
                     self.assertNotIn('before-devices', calls)

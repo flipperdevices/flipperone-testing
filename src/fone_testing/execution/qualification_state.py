@@ -7,6 +7,8 @@ from fone_testing.runtime.artifacts import write_json
 from fone_testing.execution.profiles import EXPECTED_COUNTS
 from fone_testing.domains.boot import parsers as boot_parsers
 from fone_testing.domains.boot.contracts import require_identity
+# A case that ran to its verdict: it passed, or observed a reported product defect.
+COMPLETED = ('passed', 'xfailed')
 PREREQUISITES = {
     'candidate-installed', 'mcu-written', 'candidate-ready', 'linux-online',
     'linux-baseline', 'workload-bundle', 'workload-baseline', 'workloads-safe',
@@ -103,7 +105,7 @@ class NightlyState:
 
     def close_phase(self, error=None):
         if self.context is not None:
-            passed = sum(row['phase'] == self.active and row['status'] == 'passed'
+            passed = sum(row['phase'] == self.active and row['status'] in COMPLETED
                          for row in self.checks.values())
             expected = self.expected_counts[self.active]
             if not error and passed != expected:
@@ -137,7 +139,8 @@ class NightlyState:
                     if result['name'] == row['phase']:
                         result.update(status='failed', error=item.nodeid + ': teardown failed')
         elif report.skipped and row['status'] != 'failed':
-            row['status'] = 'skipped'
+            # An expected failure ran and observed a reported product defect.
+            row['status'] = 'xfailed' if hasattr(report, 'wasxfail') else 'skipped'
         elif report.when == 'call' and row['status'] == 'running':
             row['status'] = 'passed'
         if item.nodeid in self.blocked_cases:
@@ -164,9 +167,9 @@ class NightlyState:
     def finish(self):
         self.close_phase(self.halted)
         self.suite.results[:] = [row for row in self.suite.results if row['name'] != 'native-coverage']
-        counts = {name: sum(row['phase'] == name and row['status'] == 'passed'
+        counts = {name: sum(row['phase'] == name and row['status'] in COMPLETED
                             for row in self.checks.values()) for name in self.expected_counts}
-        if counts != self.expected_counts or any(row['status'] != 'passed' for row in self.checks.values()):
+        if counts != self.expected_counts or any(row['status'] not in COMPLETED for row in self.checks.values()):
             self.suite.results.append({'name': 'native-coverage', 'status': 'failed', 'seconds': 0,
                 'error': 'Mandatory native checks were failed, skipped, interrupted, or filtered',
                 'expected': self.expected_counts, 'passed': counts})
