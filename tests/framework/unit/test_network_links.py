@@ -251,7 +251,6 @@ def test_finite_exchange_checks_both_direction_hashes_and_fresh_nonce(monkeypatc
                 raise AssertionError('TCP listener did not start')
             client = agent.exchange({**request, 'port': port[0]})
             server = future.result(timeout=3)
-    assert client.pop('seconds') >= 0
     assert server == client
     assert server['upload_bytes'] == server['download_bytes'] == agent.SIZE
     assert server['upload_sha256'] == hashlib.sha256(agent.payload(request['nonce'], 'up')).hexdigest()

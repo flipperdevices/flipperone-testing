@@ -12,7 +12,6 @@ import socket
 import signal
 import subprocess
 import sys
-import time
 
 SIZE = 10 * 1024 * 1024
 # RouterOS fetch refuses a request body of 64 KiB and keeps a verified reply in memory.
@@ -21,9 +20,6 @@ HTTP_REPLY = 16 * 1024
 HTTP_CHUNKS = -(-SIZE // HTTP_UPLOAD)
 # About a second per chunk, with room for the controller's calls between batches.
 HTTP_SECONDS = 480
-# One direction of the raw TCP exchange, and the life of either TCP helper.
-TCP_SECONDS = 60
-TCP_ALARM = 150
 
 
 def command(argv):
@@ -176,7 +172,7 @@ def serve(request):
         port = listener.getsockname()[1]
         print(json.dumps({'status': 'listening', 'port': port}), flush=True)
         with listener.accept()[0] as stream:
-            stream.settimeout(TCP_SECONDS)
+            stream.settimeout(5)
             if stream.getpeername()[0] != address(request['remote_address']):
                 raise RuntimeError('TCP sender is not the configured peer')
             received = receive(stream, SIZE)
@@ -195,8 +191,6 @@ def exchange(request):
     with socket.socket() as stream:
         bind_socket(stream, request['interface'], request['address'])
         stream.connect((address(request['remote_address']), int(request['port'])))
-        stream.settimeout(TCP_SECONDS)
-        started = time.monotonic()
         sent = payload(request['nonce'], 'up')
         stream.sendall(sent)
         received = receive(stream, SIZE)
@@ -206,8 +200,7 @@ def exchange(request):
         stream.sendall(digest.encode('ascii'))
         return {'status': 'passed', 'upload_bytes': len(sent), 'download_bytes': len(received),
                 'upload_sha256': hashlib.sha256(sent).hexdigest(),
-                'download_sha256': digest, 'nonce': request['nonce'],
-                'seconds': round(time.monotonic() - started, 2)}
+                'download_sha256': digest, 'nonce': request['nonce']}
 
 
 def serve_http(request):
@@ -280,7 +273,7 @@ def serve_http(request):
 
 def main():
     # A lost SSH controller cannot leave an indefinitely live server.
-    signal.alarm(HTTP_SECONDS if sys.argv[1:2] == ['http-server'] else TCP_ALARM)
+    signal.alarm(HTTP_SECONDS if sys.argv[1:2] == ['http-server'] else 35)
     try:
         request = json.loads(sys.argv[2])
         if not re.fullmatch(r'[a-f0-9]{32}', request.get('nonce', '')):

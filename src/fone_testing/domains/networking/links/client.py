@@ -96,7 +96,6 @@ STATION_CHUNKS = 214
 STATION_BATCH = 12
 STATION_BYTES = (STATION_CHUNKS * 48 * 1024, STATION_CHUNKS * 16 * 1024 + PAYLOAD)
 STATION_SECONDS = 480
-TCP_SECONDS = 160
 
 
 AP_SERVICES = ('router-lan-bridge', 'router-ap-5g', 'router-ap-2g')
@@ -268,7 +267,7 @@ class NetworkLinks(Component):
                 '-o', 'ServerAliveInterval=3', '-o', 'ServerAliveCountMax=2',
                 '-i', settings['identity'], settings['user'] + '@' + settings['host'], command]
         try:
-            response = self.context.commands.run(argv, label, timeout=TCP_SECONDS, check=False)
+            response = self.context.commands.run(argv, label, timeout=40, check=False)
         except ConnectionLost as error:
             # Exit 255 here is the reserved peer's SSH, not the DUT transport:
             # it must not invalidate DUT readiness for the following cases.
@@ -386,7 +385,7 @@ class NetworkLinks(Component):
                 with self.step('Start a finite TCP listener on the DUT and wait until it accepts connections'):
                     process = stack.enter_context(
                         ctx.shell.background(['sh', '-c', command], 'network-link-server-' + token,
-                                             timeout=STATION_SECONDS if self.router else TCP_SECONDS))
+                                             timeout=STATION_SECONDS if self.router else 35))
                     deadline = time.monotonic() + 8
                     label = 'network-link-listener-' + token
                     while True:

@@ -61,7 +61,7 @@ with Fetch disabled, the station association and DHCP check still work, and
 `station_ping()` checks reachability through the isolated interface.
 
 The helpers create only a bounded TCP listener and temporary files under the
-run's DUT workspace. The listener expires after at most 150 seconds, or 480 for
+run's DUT workspace. The listener expires after at most 35 seconds, or 480 for
 the MikroTik station exchange, even if the controller is lost; the local SSH child is terminated on context exit. No daemon,
 credentials or persistent network settings are installed on the peer.
 
