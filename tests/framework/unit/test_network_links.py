@@ -336,7 +336,7 @@ def access_point(outputs):
     return AccessPoint(context)
 
 
-def test_router_access_point_passphrase_is_read_from_the_dut_and_registered_as_secret():
+def test_router_access_point_passphrase_is_read_from_the_dut_without_masking_a_product_word():
     from fone_testing.domains.networking.links.client import AccessPoint
     secrets, calls = [], []
 
@@ -348,7 +348,7 @@ def test_router_access_point_passphrase_is_read_from_the_dut_and_registered_as_s
                               shell=SimpleNamespace(download=download))
     reply = b'== Welcome to FlipperOne ==\nBoard: one\npsk profile-generated-key\n'
     assert AccessPoint(context).passphrase('wlan0') == 'profile-generated-key'
-    assert secrets == ['profile-generated-key'] and calls[0][-1] == 'wlan0'
+    assert secrets == [] and calls[0][-1] == 'wlan0'
     reply = b'== Welcome to FlipperOne ==\npsk \n'
     with pytest.raises(Failure, match='no WPA passphrase'):
         AccessPoint(context).passphrase('wlan0')

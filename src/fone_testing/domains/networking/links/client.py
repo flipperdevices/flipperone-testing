@@ -201,10 +201,10 @@ class AccessPoint(Component):
 
     @step('Read the passphrase the profile configured for the access point on {interface}')
     def passphrase(self, interface):
-        """The key of the connection active on the radio, kept out of the report.
+        """The key of the connection active on the radio, kept out of logs and attachments.
 
-        The profile generates this access point itself, so its key is product state
-        of a disposable clone rather than a lab credential.
+        It is the default the product ships, so it is not registered for masking:
+        the default is an ordinary word and the report would lose it everywhere.
         """
         # The reply goes to a private file: a command log is written before the key
         # can be registered as a secret.
@@ -218,8 +218,6 @@ class AccessPoint(Component):
         value = rows[-1].rstrip('\r') if rows else ''
         if not 8 <= len(value) <= 63:
             raise Failure('The access point connection on ' + interface + ' has no WPA passphrase')
-        if self.context.reporting is not None:
-            self.context.reporting.register_secret(value)
         return value
 
     def _attach_start_log(self):
@@ -291,14 +289,15 @@ class NetworkLinks(Component):
         name = settings.get('psk_env')
         if name and not os.environ.get(name):
             raise Failure('MikroTik AP passphrase environment variable is missing')
-        if settings.get('psk_source') == 'dut':
+        from_dut = settings.get('psk_source') == 'dut'
+        if from_dut:
             passphrase = AccessPoint(self.context).passphrase(row['wifi_interface'])
         else:
             passphrase = os.environ[name] if name else ''
         station = self.router.connect_station(row['ssid'], band=row['band'], bssid=ap['bssid'],
                                               dhcp_server=row['address'],
                                               security=settings.get('security', 'wpa2'),
-                                              passphrase=passphrase)
+                                              passphrase=passphrase, masked=not from_dut)
         peer_address = ipaddress.IPv4Interface(station['address'])
         if peer_address.network != ipaddress.IPv4Network(row['subnet']) or str(peer_address.ip) == row['address']:
             raise Failure('MikroTik DHCP address does not match the DUT AP subnet')

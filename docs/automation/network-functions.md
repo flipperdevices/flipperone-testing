@@ -43,7 +43,9 @@ the DUT. If the AP uses a PSK, select its security mode and set `psk_env` to
 `FONE_TEST_AP_PSK` or a variable beginning with `FONE_TEST_AP_PSK_`. For an
 access point the profile configures itself, set `"psk_source":"dut"` instead:
 the test reads the key of the connection active on `wifi_interface` from the
-booted clone and registers it as a secret, so no lab credential is needed. The broker
+booted clone, so no lab credential is needed. That key is the product's shipped
+default: it is kept out of logs and attachments but not masked in the report,
+because the default is an ordinary word. The broker
 uses its existing wired SSH connection and joins the AP from an owned virtual station in a
 separate VRF. The AP must use the channel of the selected MikroTik radio. The
 station verifies the DUT BSSID and DHCP server, then exchanges at least 10 MiB

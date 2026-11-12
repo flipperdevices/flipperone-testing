@@ -213,7 +213,7 @@ class MikroTik(Component):
 
     @step('Connect the leased MikroTik station to the DUT access point')
     def connect_station(self, ssid, *, band, bssid, dhcp_server, security='wpa2',
-                        passphrase='', timeout=30):
+                        passphrase='', timeout=30, masked=True):
         self._require_lease()
         if self.info.get('station') is not True:
             raise RouterError('MikroTik broker does not support station mode')
@@ -224,7 +224,9 @@ class MikroTik(Component):
             raise ValueError('Station timeout must be between 1 and 60 seconds')
         bssid = bssid.lower()
         server = str(ipaddress.IPv4Address(dhcp_server))
-        if passphrase:
+        # A key the product ships by default is an ordinary word: masking it everywhere
+        # would hide that word in the whole report. It is still never logged or attached.
+        if passphrase and masked:
             self.register_secret(passphrase)
         self._call('station-connect', ssid=ssid, band=band, security=security, passphrase=passphrase)
         deadline = time.monotonic() + timeout
