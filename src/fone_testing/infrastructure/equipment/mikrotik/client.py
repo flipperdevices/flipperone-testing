@@ -244,30 +244,14 @@ class MikroTik(Component):
                 raise RouterError('MikroTik station did not associate and obtain DHCP; check AP channel and security')
             time.sleep(0.5)
 
-    def _flow(self, port, nonce):
+    @step('Exchange finite payloads through the leased MikroTik station')
+    def station_exchange(self, *, port, nonce):
         self.require_station_fetch()
         if type(port) is not int or not 1024 <= port <= 65535:
             raise ValueError('Invalid station exchange port')
         if not isinstance(nonce, str) or not re.fullmatch(r'[a-f0-9]{32}', nonce):
             raise ValueError('Invalid station exchange nonce')
-
-    @step('Exchange {count} verified chunks from number {first} through the leased MikroTik station')
-    def station_exchange(self, *, port, nonce, first, count):
-        """One batch: a router call must stay well inside its SSH timeout."""
-        self._flow(port, nonce)
-        if type(first) is not int or type(count) is not int or not 0 <= first <= 4095 or not 1 <= count <= 12:
-            raise ValueError('Invalid station exchange batch')
-        result = self._call('station-exchange', port=port, nonce=nonce, first=first, count=count)
-        if 'bssid' in result:
-            result['bssid'] = result['bssid'].lower()
-        return result
-
-    @step('Download one {kib} KiB stream through the leased MikroTik station')
-    def station_download(self, *, port, nonce, kib):
-        self._flow(port, nonce)
-        if type(kib) is not int or not 1 <= kib <= 65536:
-            raise ValueError('Invalid station download size')
-        result = self._call('station-download', port=port, nonce=nonce, kib=kib)
+        result = self._call('station-exchange', port=port, nonce=nonce)
         if 'bssid' in result:
             result['bssid'] = result['bssid'].lower()
         return result

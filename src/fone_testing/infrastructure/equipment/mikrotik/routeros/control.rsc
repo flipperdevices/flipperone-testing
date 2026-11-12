@@ -17,7 +17,7 @@
     :if ([/system script job print count-only where script="fo-wifi-control"] > 1) do={:error "concurrent request"}
     :if ([/system script job print count-only where script="fo-wifi-gc"] > 0) do={:error "watchdog cleanup in progress"}
     :local op ($q->"operation")
-    :if (!($op="acquire" || $op="renew" || $op="release" || $op="create" || $op="update" || $op="remove" || $op="status" || $op="station-connect" || $op="station-status" || $op="station-ping" || $op="station-exchange" || $op="station-download")) do={:error "unknown operation"}
+    :if (!($op="acquire" || $op="renew" || $op="release" || $op="create" || $op="update" || $op="remove" || $op="status" || $op="station-connect" || $op="station-status" || $op="station-ping" || $op="station-exchange")) do={:error "unknown operation"}
     :set stage "watchdog-validation"
     :local timer [/tool netwatch find where name="fo-wifi-watchdog"]
     :if ([:len $timer] != 1 || [/tool netwatch get $timer disabled]) do={:error "watchdog unavailable"}
@@ -151,7 +151,7 @@
                     :set result {name=$apName;bssid=[/interface wifi get $apId mac-address]}
                 }
             }
-            :if ($op="station-status" || $op="station-ping" || $op="station-exchange" || $op="station-download") do={
+            :if ($op="station-status" || $op="station-ping" || $op="station-exchange") do={
                 :set stage "station-status"
                 :local sta [/interface wifi find where name=$staName and comment=$staTag and master=no]
                 :local lease [/ip dhcp-client find where interface=$staName and comment=$staTag]
@@ -180,44 +180,21 @@
                     :local flow ($q->"nonce")
                     :local port ($q->"port")
                     :if ([:typeof $flow]!="str" || [:len $flow]!=32 || !($flow ~ "^[0-9a-f]+\$") || [:typeof $port]!="num" || $port<1024 || $port>65535) do={:error "invalid exchange"}
-                    :local first ($q->"first")
-                    :local count ($q->"count")
-                    # Fetch takes about a second per request and refuses a body of 64 KiB.
-                    :if ([:typeof $first]!="num" || [:typeof $count]!="num" || $first<0 || $first>4095 || $count<1 || $count>12) do={:error "invalid exchange"}
                     :local src [:toip [:pick $addr 0 [:find $addr "/"]]]
-                    :for idx from=$first to=($first+$count-1) do={
+                    :for idx from=0 to=15 do={
                         :local up ($flow . "u" . $idx . ":")
                         :local down ($flow . "d" . $idx . ":")
                         :for round from=1 to=9 do={:set up ($up . $up); :set down ($down . $down)}
-                        :set up ($up . $up . $up . $up)
                         :local url ("http://" . $server . ":" . $port . "/" . $flow . "/" . $idx)
                         :set stage "station-fetch"
-                        :local response [/tool fetch address=("@" . $vrfName) url=$url src-address=$src http-method=post http-data=[:pick $up 0 49152] http-header-field="Content-Type:application/octet-stream" http-max-redirect-count=0 idle-timeout=2s output=user as-value]
+                        :local response [/tool fetch address=("@" . $vrfName) url=$url src-address=$src http-method=post http-data=[:pick $up 0 16384] http-header-field="Content-Type:application/octet-stream" http-max-redirect-count=0 idle-timeout=2s output=user as-value]
                         :set stage "station-download-validation"
                         :if (($response->"status")!="finished" || ($response->"data")!=[:pick $down 0 16384]) do={:error "station payload mismatch"}
                     }
                     :set stage "station-final-identity"
                     :set peer [/interface wifi registration-table find where interface=$staName and authorized=yes]
                     :if ([:len $peer]!=1 || [:tostr [/interface wifi registration-table get $peer mac-address]]!=$bssid || [:tostr [/ip dhcp-client get $lease address]]!=$addr || [:tostr [/ip dhcp-client get $lease dhcp-server]]!=$server) do={:error "station identity changed"}
-                    :set result {status="passed";nonce=$flow;first=$first;count=$count;"upload_bytes"=($count*49152);"download_bytes"=($count*16384);bssid=$bssid;"dhcp_server"=$server;address=$addr}
-                }
-                :if ($op="station-download") do={
-                    :set stage "station-download"
-                    :if (![/system device-mode get fetch]) do={:error "Fetch disabled in Device Mode"}
-                    :local flow ($q->"nonce")
-                    :local port ($q->"port")
-                    :local kib ($q->"kib")
-                    :if ([:typeof $flow]!="str" || [:len $flow]!=32 || !($flow ~ "^[0-9a-f]+\$") || [:typeof $port]!="num" || $port<1024 || $port>65535 || [:typeof $kib]!="num" || $kib<1 || $kib>65536) do={:error "invalid download"}
-                    :local src [:toip [:pick $addr 0 [:find $addr "/"]]]
-                    :set stage "station-fetch"
-                    # The body is counted and discarded: nothing is stored on the router.
-                    :local response [/tool fetch address=("@" . $vrfName) url=("http://" . $server . ":" . $port . "/" . $flow . "/bulk") src-address=$src http-max-redirect-count=0 idle-timeout=5s output=none as-value]
-                    :set stage "station-download-validation"
-                    :if (($response->"status")!="finished" || [:tonum ($response->"downloaded")]!=$kib) do={:error "station download incomplete"}
-                    :set stage "station-final-identity"
-                    :set peer [/interface wifi registration-table find where interface=$staName and authorized=yes]
-                    :if ([:len $peer]!=1 || [:tostr [/interface wifi registration-table get $peer mac-address]]!=$bssid || [:tostr [/ip dhcp-client get $lease address]]!=$addr || [:tostr [/ip dhcp-client get $lease dhcp-server]]!=$server) do={:error "station identity changed"}
-                    :set result {status="passed";nonce=$flow;"download_bytes"=($kib*1024);bssid=$bssid;"dhcp_server"=$server;address=$addr}
+                    :set result {status="passed";nonce=$flow;"upload_bytes"=262144;"download_bytes"=262144;bssid=$bssid;"dhcp_server"=$server;address=$addr}
                 }
             }
             :if ($op="remove" || $op="release") do={

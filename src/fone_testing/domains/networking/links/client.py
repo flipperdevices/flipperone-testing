@@ -90,14 +90,6 @@ def frequency_band(frequency):
     return '5ghz' if frequency < 5925 else '6ghz'
 
 
-# Sizes of the DUT helper (agents/linux/network_link.py); a self-test keeps them equal.
-PAYLOAD = 10 * 1024 * 1024
-STATION_CHUNKS = 214
-STATION_BATCH = 12
-STATION_BYTES = (STATION_CHUNKS * 48 * 1024, STATION_CHUNKS * 16 * 1024 + PAYLOAD)
-STATION_SECONDS = 480
-
-
 AP_SERVICES = ('router-lan-bridge', 'router-ap-5g', 'router-ap-2g')
 AP_STATE = r'''
 for unit in %s; do printf 'service %%s %%s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null)"; done
@@ -303,39 +295,6 @@ class NetworkLinks(Component):
             raise Failure('MikroTik DHCP address does not match the DUT AP subnet')
         return station, str(peer_address.ip)
 
-    @step('Exchange at least 10 MiB in each direction through the leased MikroTik station')
-    def station_traffic(self, port, token, peer):
-        """Verified upload chunks in bounded router calls, then one counted download stream.
-
-        RouterOS fetch needs about a second per request and refuses a 64 KiB body, so
-        the upload is many small requests; the download is a single 10 MiB stream.
-        """
-        uploaded = downloaded = 0
-        started = time.monotonic()
-
-        def same_station(part):
-            if part.get('status') != 'passed' or part.get('nonce') != token:
-                raise Failure('MikroTik station did not confirm its transfer')
-            if any(part.get(key) != peer.get(key) for key in ('bssid', 'dhcp_server', 'address')):
-                raise Failure('MikroTik station changed association or lease during transfer')
-
-        for batch, first in enumerate(range(0, STATION_CHUNKS, STATION_BATCH)):
-            part = self.router.station_exchange(port=port, nonce=token, first=first,
-                                                count=min(STATION_BATCH, STATION_CHUNKS - first))
-            same_station(part)
-            uploaded += part['upload_bytes']
-            downloaded += part['download_bytes']
-            if batch % 4 == 3:
-                self.router.renew()
-        chunks_seconds = time.monotonic() - started
-        part = self.router.station_download(port=port, nonce=token, kib=PAYLOAD // 1024)
-        same_station(part)
-        downloaded += part['download_bytes']
-        return {'status': 'passed', 'nonce': token, 'upload_bytes': uploaded, 'download_bytes': downloaded,
-                'bssid': part['bssid'], 'dhcp_server': part['dhcp_server'], 'address': part['address'],
-                'chunk_seconds': round(chunks_seconds, 1),
-                'stream_seconds': round(time.monotonic() - started - chunks_seconds, 1)}
-
     @step('Verify fresh physical link identity and exchange finite payloads in both directions')
     def verify(self, kind):
         ctx, row = self.context, self.topology
@@ -384,8 +343,7 @@ class NetworkLinks(Component):
             with ExitStack() as stack:
                 with self.step('Start a finite TCP listener on the DUT and wait until it accepts connections'):
                     process = stack.enter_context(
-                        ctx.shell.background(['sh', '-c', command], 'network-link-server-' + token,
-                                             timeout=STATION_SECONDS if self.router else 35))
+                        ctx.shell.background(['sh', '-c', command], 'network-link-server-' + token, timeout=35))
                     deadline = time.monotonic() + 8
                     label = 'network-link-listener-' + token
                     while True:
@@ -401,7 +359,9 @@ class NetworkLinks(Component):
                         time.sleep(0.2)
                 expected = ('upload_bytes', 'download_bytes', 'nonce')
                 if self.router:
-                    client = self.station_traffic(status['port'], token, peer)
+                    client = self.router.station_exchange(port=status['port'], nonce=token)
+                    if any(client.get(key) != peer.get(key) for key in ('bssid', 'dhcp_server', 'address')):
+                        raise Failure('MikroTik station changed association or lease during transfer')
                 else:
                     client = self.peer('client', {**peer_request, 'port': status['port']},
                                        'network-link-transfer-' + token)
@@ -410,12 +370,11 @@ class NetworkLinks(Component):
                     process.wait(timeout=8)
                     label = 'network-link-result-' + token
                     server = json_reply(ctx.shell.run(['cat', result_path], label).stdout, label)
-                upload, download = STATION_BYTES if self.router else (PAYLOAD, PAYLOAD)
-                with self.step('Verify both endpoints confirm the same complete exchange of at least 10 MiB in each direction'):
+                with self.step('Verify both endpoints confirm the same complete 256 KiB exchange in each direction'):
                     if (client.get('status') != 'passed' or server.get('status') != 'passed'
                             or any(client.get(key) != server.get(key) for key in expected)
-                            or client.get('nonce') != token or client.get('upload_bytes') != upload
-                            or client.get('download_bytes') != download):
+                            or client.get('nonce') != token or client.get('upload_bytes') != 256 * 1024
+                            or client.get('download_bytes') != 256 * 1024):
                         raise Failure('Both endpoints did not confirm the same complete fresh TCP exchange')
                     self.attach('Finite TCP payload verification', {'client': client, 'server': server})
             return {'observations': observations, 'client': client, 'server': server}

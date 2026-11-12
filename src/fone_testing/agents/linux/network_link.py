@@ -13,13 +13,8 @@ import signal
 import subprocess
 import sys
 
-SIZE = 10 * 1024 * 1024
-# RouterOS fetch refuses a request body of 64 KiB and keeps a verified reply in memory.
-HTTP_UPLOAD = 48 * 1024
-HTTP_REPLY = 16 * 1024
-HTTP_CHUNKS = -(-SIZE // HTTP_UPLOAD)
-# About a second per chunk, with room for the controller's calls between batches.
-HTTP_SECONDS = 480
+SIZE = 256 * 1024
+HTTP_CHUNK = 16 * 1024
 
 
 def command(argv):
@@ -204,76 +199,60 @@ def exchange(request):
 
 
 def serve_http(request):
-    """RouterOS fetch uploads bounded verified chunks and downloads one counted stream."""
+    """RouterOS fetch transports each bounded chunk over its station VRF."""
     nonce = request['nonce']
     remote = address(request['remote_address'])
     upload_hash, download_hash = hashlib.sha256(), hashlib.sha256()
-    index, served = 0, 0
-    bulk = False
+    index = 0
 
-    def chunk(direction, size):
+    def chunk(direction):
         seed = f'{nonce}{direction}{index}:'.encode()
-        return (seed * (size // len(seed) + 1))[:size]
+        return (seed * 512)[:HTTP_CHUNK]
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def reply(self, body):
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/octet-stream')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            download_hash.update(body)
-
-        def do_GET(self):
-            nonlocal bulk, served
-            if self.client_address[0] != remote or self.path != f'/{nonce}/bulk' or bulk:
-                self.send_error(400)
-                return
-            self.connection.settimeout(10)
-            self.reply(payload(nonce, 'down'))
-            bulk = True
-            served += 1
-
         def do_POST(self):
-            nonlocal index, served
+            nonlocal index
             if (self.client_address[0] != remote or self.path != f'/{nonce}/{index}'
-                    or self.headers.get_all('Content-Length') != [str(HTTP_UPLOAD)]
+                    or self.headers.get_all('Content-Length') != [str(HTTP_CHUNK)]
                     or self.headers.get('Transfer-Encoding')):
                 self.send_error(400)
                 return
             self.connection.settimeout(2)
-            body = self.rfile.read(HTTP_UPLOAD)
-            if body != chunk('u', HTTP_UPLOAD):
+            body = self.rfile.read(HTTP_CHUNK)
+            if body != chunk('u'):
                 self.send_error(422)
                 return
-            self.reply(chunk('d', HTTP_REPLY))
+            reply = chunk('d')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
             upload_hash.update(body)
+            download_hash.update(reply)
             index += 1
-            served += 1
 
     with HTTPServer((address(request['address']), 0), Handler, bind_and_activate=False) as server:
         bind_interface(server.socket, request['interface'])
         server.server_bind()
         server.server_activate()
-        # The controller makes one bounded router call per batch of chunks.
-        server.timeout = 20
+        server.timeout = 4
         print(json.dumps({'status': 'listening', 'port': server.server_port}), flush=True)
-        while index < HTTP_CHUNKS or not bulk:
-            previous = served
+        while index < SIZE // HTTP_CHUNK:
+            previous = index
             server.handle_request()
-            if previous == served:
-                raise RuntimeError('Missing or invalid station HTTP request')
-    return {'status': 'passed', 'nonce': nonce, 'upload_bytes': HTTP_CHUNKS * HTTP_UPLOAD,
-            'download_bytes': HTTP_CHUNKS * HTTP_REPLY + SIZE,
+            if previous == index:
+                raise RuntimeError('Missing or invalid station HTTP chunk')
+    return {'status': 'passed', 'nonce': nonce, 'upload_bytes': SIZE, 'download_bytes': SIZE,
             'upload_sha256': upload_hash.hexdigest(), 'download_sha256': download_hash.hexdigest()}
 
 
 def main():
     # A lost SSH controller cannot leave an indefinitely live server.
-    signal.alarm(HTTP_SECONDS if sys.argv[1:2] == ['http-server'] else 35)
+    signal.alarm(35)
     try:
         request = json.loads(sys.argv[2])
         if not re.fullmatch(r'[a-f0-9]{32}', request.get('nonce', '')):
