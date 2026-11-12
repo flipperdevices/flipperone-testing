@@ -12,6 +12,7 @@ from unittest import mock
 import pytest
 
 from fone_testing.agents.linux import network_link as agent
+from fone_testing.domains.networking.links import client as link_client
 from fone_testing.domains.networking.links.client import NetworkLinks, load_topology
 from fone_testing.infrastructure.transports.commands import Commands
 from fone_testing.runtime.errors import ConnectionLost, Failure
@@ -150,23 +151,62 @@ def test_station_http_exchange_validates_every_chunk(monkeypatch, corrupt):
             concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(agent.serve_http, request)
         assert listening.wait(3)
-        for index in range(agent.SIZE // agent.HTTP_CHUNK):
-            upload = (f'{nonce}u{index}:'.encode() * 512)[:agent.HTTP_CHUNK]
-            download = (f'{nonce}d{index}:'.encode() * 512)[:agent.HTTP_CHUNK]
+        for index in range(agent.HTTP_CHUNKS):
+            upload = (f'{nonce}u{index}:'.encode() * 2048)[:agent.HTTP_UPLOAD]
+            download = (f'{nonce}d{index}:'.encode() * 512)[:agent.HTTP_REPLY]
             conn = HTTPConnection('127.0.0.1', port[0], timeout=3)
             try:
                 conn.request('POST', f'/{nonce}/{index}', b'x' + upload[1:] if corrupt else upload)
                 response = conn.getresponse()
                 if corrupt:
                     assert response.status == 422
-                    with pytest.raises(RuntimeError, match='invalid station HTTP chunk'):
+                    with pytest.raises(RuntimeError, match='invalid station HTTP request'):
                         future.result(timeout=3)
                     return
                 assert response.status == 200 and response.read() == download
             finally:
                 conn.close()
+        conn = HTTPConnection('127.0.0.1', port[0], timeout=10)
+        try:
+            conn.request('GET', f'/{nonce}/bulk')
+            response = conn.getresponse()
+            assert response.status == 200 and response.read() == agent.payload(nonce, 'down')
+        finally:
+            conn.close()
         result = future.result(timeout=3)
-        assert result['upload_bytes'] == result['download_bytes'] == agent.SIZE
+        assert (result['upload_bytes'], result['download_bytes']) == link_client.STATION_BYTES
+        assert result['upload_bytes'] >= agent.SIZE == link_client.PAYLOAD == 10 * 1024 * 1024
+        assert agent.HTTP_CHUNKS == link_client.STATION_CHUNKS
+        assert agent.HTTP_SECONDS == link_client.STATION_SECONDS
+
+
+def test_station_traffic_is_batched_renewed_and_summed():
+    station = {'bssid': '02:00:00:00:00:01', 'dhcp_server': '192.168.50.1', 'address': '192.168.50.51/24'}
+    calls = []
+
+    class Router:
+        def station_exchange(self, *, port, nonce, first, count):
+            calls.append(('chunks', first, count))
+            return {'status': 'passed', 'nonce': nonce, 'upload_bytes': count * 48 * 1024,
+                    'download_bytes': count * 16 * 1024, **station}
+
+        def station_download(self, *, port, nonce, kib):
+            calls.append(('stream', kib))
+            return {'status': 'passed', 'nonce': nonce, 'download_bytes': kib * 1024,
+                    **(moved if roam else station)}
+
+        def renew(self):
+            calls.append(('renew',))
+    roam, moved = False, {**station, 'bssid': '02:00:00:00:00:02'}
+    links = NetworkLinks(SimpleNamespace(reporting=None), {}, router=Router())
+    client = links.station_traffic(58073, 'a' * 32, station)
+    assert (client['upload_bytes'], client['download_bytes']) == link_client.STATION_BYTES
+    chunks = [call for call in calls if call[0] == 'chunks']
+    assert chunks[0] == ('chunks', 0, 12) and chunks[-1] == ('chunks', 204, 10) and len(chunks) == 18
+    assert calls.count(('renew',)) == 4 and calls[-1] == ('stream', 10240)
+    roam = True
+    with pytest.raises(Failure, match='changed association'):
+        links.station_traffic(58073, 'a' * 32, station)
 
 
 def peer_links(tmp_path, run):

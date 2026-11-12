@@ -2,7 +2,7 @@
 
 `tests/product/networking/links/test_functional_links.py` exercises an existing
 USB NCM link and an existing Router-profile Wi-Fi AP through an independent
-peer. Each case acquires fresh observations and exchanges 256 KiB in each
+peer. Each case acquires fresh observations and exchanges at least 10 MiB in each
 direction, comparing distinct nonce-derived payloads. Linux peers also compare
 SHA-256 at both ends. The DUT socket and peer connection use the declared data
 paths. A failed preceding testcase is never used as an oracle or a reason to
@@ -46,16 +46,21 @@ the test reads the key of the connection active on `wifi_interface` from the
 booted clone and registers it as a secret, so no lab credential is needed. The broker
 uses its existing wired SSH connection and joins the AP from an owned virtual station in a
 separate VRF. The AP must use the channel of the selected MikroTik radio. The
-station verifies the DUT BSSID and DHCP server, then exchanges 256 KiB in each
-direction in validated 16 KiB HTTP chunks. Release or lease expiry removes the
-station, DHCP client, VRF and its firewall rules.
+station verifies the DUT BSSID and DHCP server, then exchanges at least 10 MiB
+in each direction. RouterOS Fetch takes about a second per request and refuses
+a 64 KiB request body, so the upload is 214 requests of 48 KiB, each compared
+byte for byte on the DUT and answered with a 16 KiB reply the router compares.
+The download is one 10 MiB stream that the router counts and discards. The
+exchange takes about four minutes per band and renews the router lease on the
+way. Release or lease expiry removes the station, DHCP client, VRF and its
+firewall rules.
 The payload check requires `fetch=yes` in RouterOS Device Mode. On a router
 with Fetch disabled, the station association and DHCP check still work, and
 `station_ping()` checks reachability through the isolated interface.
 
 The helpers create only a bounded TCP listener and temporary files under the
-run's DUT workspace. The listener expires after at most 35 seconds even if the
-controller is lost; the local SSH child is terminated on context exit. No daemon,
+run's DUT workspace. The listener expires after at most 35 seconds, or 480 for
+the MikroTik station exchange, even if the controller is lost; the local SSH child is terminated on context exit. No daemon,
 credentials or persistent network settings are installed on the peer.
 
 ## Topology and commands
