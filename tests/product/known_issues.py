@@ -17,10 +17,10 @@ def _reason(issue):
     return f'flipperone-project#{number}: {summary}'
 
 
-def marks(issue):
+def marks(issue, *, raises):
     """Marks for a case, or one parameter of a case, that fails only because of this defect."""
     return [allure.issue(PROJECT + str(issue[0]), f'flipperone-project#{issue[0]}'),
-            pytest.mark.xfail(reason=_reason(issue), raises=AssertionError, strict=True)]
+            pytest.mark.xfail(reason=_reason(issue), raises=raises, strict=True)]
 
 
 def expected_failure(issue):

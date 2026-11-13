@@ -7,6 +7,11 @@ from tests.product import known_issues
 
 
 pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
+TYPEC_FUNCTION = 'flipper-one-typec'
+
+
+class UcsiDriverMissing(AssertionError):
+    """The Type-C cell exists but has no bound driver."""
 
 
 @allure.epic('Boot & Profiles')
@@ -29,14 +34,20 @@ class TestFirmwareInitialization:
         require_i2c(devices, 'flipper,one-mcu', 'flipper-one-mcu', reporting=reporting)
 
     @pytest.mark.parametrize('name,expected_driver', [
-        pytest.param(*row, id=row[0].removeprefix('flipper-one-'),
-                     marks=known_issues.marks(known_issues.UCSI_NOT_EXPOSED) if row[0].endswith('-typec') else ())
-        for row in board.MCU_FUNCTION_DRIVERS])
+        pytest.param(
+            name, expected_driver, id=name.removeprefix('flipper-one-'),
+            marks=known_issues.marks(known_issues.UCSI_NOT_EXPOSED, raises=UcsiDriverMissing)
+            if name == TYPEC_FUNCTION else (),
+        )
+        for name, expected_driver in board.MCU_FUNCTION_DRIVERS])
     @allure.title('MCU function initialization: {name}')
     def test_mcu_function_initialized(self, devices, name, expected_driver, reporting):
         function = require(devices['mcu_functions'], f'MCU function {name}', name=name, reporting=reporting)
         with reporting.step(f'Verify {name} is bound to the {expected_driver} driver'):
-            assert function['driver'] == expected_driver, f'{name} is not bound to {expected_driver}: {function}'
+            driver = function['driver']
+            if name == TYPEC_FUNCTION and driver is None:
+                raise UcsiDriverMissing(f'{name} has no bound driver: {function}')
+            assert driver == expected_driver, f'{name} is not bound to {expected_driver}: {function}'
 
     @allure.title('Verify the MCU registers the remaining MFD cells')
     def test_mcu_cells_registered(self, devices, reporting):
