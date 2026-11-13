@@ -3,6 +3,35 @@ name: Nightly
 on:
   schedule:
     - cron: '0 3 * * *' # Daily at 03:00 UTC.
+  workflow_call:
+    inputs:
+      bundle_channel:
+        type: string
+        default: nightly
+      build_number:
+        type: string
+        default: ''
+      linux_update_source_build:
+        type: string
+        default: ''
+      network_links_json:
+        type: string
+        default: ''
+      ALLURE_JOB_RUN_ID:
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        type: string
+        default: ''
+    secrets:
+      FO_WIFI_SSH_KEY_B64:
+        required: true
+      ALLURE_TOKEN:
+        required: true
+      QA_AWS_ACCESS_KEY_ID:
+        required: true
+      QA_AWS_SECRET_ACCESS_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       build_number:
@@ -39,10 +68,11 @@ jobs:
         id: candidate
         env:
           BUILD_NUMBER: ${{ inputs.build_number }}
+          BUNDLE_CHANNEL: ${{ inputs.bundle_channel || 'nightly' }}
         run: |
           selection_dir=$(mktemp -d "$RUNNER_TEMP/nightly-selection.XXXXXX")
           trap 'rm -rf -- "$selection_dir"' EXIT
-          set -- --output "$selection_dir"
+          set -- --channel "$BUNDLE_CHANNEL" --output "$selection_dir" --github-summary "$GITHUB_STEP_SUMMARY"
           if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
           timeout 180 python3 tools/resolve_candidate.py "$@"
           python3 - "$selection_dir" <<'PYTHON'
@@ -58,7 +88,10 @@ jobs:
     needs: select
     uses: ./.github/workflows/nightly-linux.yml
     with:
+      bundle_channel: ${{ inputs.bundle_channel || 'nightly' }}
       build_number: ${{ needs.select.outputs.build_number }}
+      ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
+      ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
       linux_update_source_build: ${{ inputs.linux_update_source_build }}
       network_links_json: ${{ inputs.network_links_json }}
     secrets:
@@ -73,7 +106,10 @@ jobs:
     if: ${{ !cancelled() && needs.select.result == 'success' }}
     uses: ./.github/workflows/nightly-mcu.yml
     with:
+      bundle_channel: ${{ inputs.bundle_channel || 'nightly' }}
       build_number: ${{ needs.select.outputs.build_number }}
+      ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
+      ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
     secrets:
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}

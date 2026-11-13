@@ -14,6 +14,7 @@ SPEC = importlib.util.spec_from_file_location("nightly_resolve", Path(__file__).
 resolver = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(resolver)
 NOW = 1_800_000_000
+BUILD_LIST = f"{resolver.BUILDBOT}/builders/14/builds?limit=100&order=-number&property=bundle_channel"
 
 
 class FakeClient:
@@ -63,7 +64,7 @@ def fixture():
               "files": [{"path": f"linux-image-{release}_7.3.0-1_arm64.deb", "size": 456, "sha256": digest}]}
     kernel_url = resolver.ARTIFACTS + f"linux-mainline/linux={source['linux-mainline']['revision']}__scripts={source['buildscripts']['revision']}/manifest.json"
     documents = {
-        f"{resolver.BUILDBOT}/builders/14/builds?limit=100&order=-number": {"builds": [build]},
+        BUILD_LIST + "&offset=0": {"builds": [{**build, "properties": {"bundle_channel": ["nightly", "fixture"]}}]},
         f"{resolver.BUILDBOT}/builders/14/builds/97": {"builds": [build]},
         f"{resolver.BUILDBOT}/builds/8088/properties": {"properties": [{key: [value, "fixture"] for key, value in props.items()}]},
         base + "manifest.json": manifest, base + "SHA256SUMS": f"{digest}  {archive}\n",
@@ -108,9 +109,71 @@ def test_rejects_stale_bundle_even_with_explicit_build_number(fixture):
 
 
 def test_selects_success_not_in_progress(fixture):
-    builds = fixture["documents"][f"{resolver.BUILDBOT}/builders/14/builds?limit=100&order=-number"]["builds"]
-    builds.insert(0, {**fixture["build"], "number": 98, "complete": False, "results": None})
+    builds = fixture["documents"][BUILD_LIST + "&offset=0"]["builds"]
+    builds.insert(0, {**builds[0], "number": 98, "complete": False, "results": None})
     assert resolve(fixture)[1]["build"]["number"] == 97
+
+
+@pytest.fixture
+def rc_fixture(fixture):
+    channel = "release-candidate"
+    fixture["build"]["complete_at"] = NOW - 14 * 24 * 3600
+    props = fixture["props"]
+    bundle = fixture["manifest"]["bundle"]
+    props["bundle_channel"] = props["bundle_channel_id"] = bundle["channel"] = channel
+    bundle["definition"]["branch"] = channel
+    for source in fixture["manifest"]["sourcestamps"]:
+        if source["codebase"] == "update-bundles":
+            source["branch"] = channel
+        else:
+            props["bundle_def"]["pins"][source["codebase"]]["revision"] = source["revision"]
+    base = fixture["base"].replace("/nightly/", f"/{channel}/")
+    props["bundle_public_url"] = base
+    documents = fixture["documents"]
+    for name in ("manifest.json", "SHA256SUMS"):
+        documents[base + name] = documents.pop(fixture["base"] + name)
+    builds = documents[BUILD_LIST + "&offset=0"]["builds"]
+    build = builds[0]
+    build["properties"]["bundle_channel"][0] = channel
+    builds.insert(0, {
+        **build, "number": 98, "buildid": 8089, "properties": {"bundle_channel": ["nightly", "fixture"]},
+    })
+    raw_props = documents[f"{resolver.BUILDBOT}/builds/8088/properties"]["properties"][0]
+    raw_props.update({key: [value, "fixture"] for key, value in props.items()})
+    return fixture
+
+
+@pytest.mark.parametrize("number", [None, 97])
+def test_rc_resolves_only_the_requested_channel_and_reloads_selection(rc_fixture, tmp_path, number):
+    channel = "release-candidate"
+    candidate, provenance = resolve(rc_fixture, channel=channel, build_number=number)
+    assert provenance["build"]["number"] == 97
+    assert provenance["bundle"]["channel"] == channel
+    save_selection(tmp_path, candidate, provenance)
+    assert resolver.load_selection(tmp_path, now=NOW, channel=channel)[0] == candidate
+    with pytest.raises(resolver.ResolveError, match="bundle identity mismatch"):
+        resolver.load_selection(tmp_path, now=NOW)
+
+
+def test_rc_rejects_an_explicit_nightly_build(fixture):
+    with pytest.raises(resolver.ResolveError, match="Not a release-candidate channel"):
+        resolve(fixture, build_number=97, channel="release-candidate")
+
+
+def test_rc_search_continues_past_a_page_of_newer_nightlies(rc_fixture):
+    documents = rc_fixture["documents"]
+    nightly, rc = documents[BUILD_LIST + "&offset=0"]["builds"]
+    documents[BUILD_LIST + "&offset=0"]["builds"] = [
+        {**nightly, "number": number} for number in range(197, 97, -1)
+    ]
+    documents[BUILD_LIST + "&offset=100"] = {"builds": [rc]}
+    assert resolve(rc_fixture, channel="release-candidate")[1]["build"]["number"] == 97
+
+
+def test_rc_rejects_a_pin_that_disagrees_with_the_manifest(rc_fixture):
+    rc_fixture["props"]["bundle_def"]["pins"]["linux-mainline"]["revision"] = "f" * 40
+    with pytest.raises(resolver.ResolveError, match="Invalid release pin: linux-mainline"):
+        resolve(rc_fixture, channel="release-candidate")
 
 
 def test_rejects_changed_pin_policy(fixture):

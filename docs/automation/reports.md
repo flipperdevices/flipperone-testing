@@ -100,6 +100,7 @@ Results from a TestOps-triggered run return to its existing job run and launch.
 | `test-mcu.yml` | `mcu_state=mcu` or `mcu-standalone` |
 | Linux tests (`nightly-linux.yml`) | Optional `build_number`, `linux_update_source_build`, `network_links_json` |
 | MCU tests (`nightly-mcu.yml`) | Optional `build_number` |
+| Release Candidate (`release-candidate.yml`) | Optional RC `build_number`, `linux_update_source_build`, `network_links_json` |
 | `test-features.yml` | Standalone `scope`, target `linux_update_build`, optional older `linux_update_source_build`, `network_links_json` |
 
 Nightly runs both workflows for one pinned bundle. The Linux and MCU jobs
@@ -112,6 +113,12 @@ MCU identities against the selected candidate. Scheduled runs and empty resource
 is optional: without it the newest older published build is used. Other missing resources
 produce visible case failures or setup errors; they do not narrow the profile.
 The update target is the selected candidate's rootfs build, not the bundle number.
+
+Release Candidate runs the same Linux and MCU profiles on one published
+`release-candidate` bundle. Leave `build_number` blank to select the latest
+successful RC or pass a Buildbot update-bundle number to repeat a specific RC.
+The resolver checks the release's pinned revisions against the published manifest.
+The two uploads from a TestOps dispatch use its originating job run.
 
 These jobs run the complete selected profile. TestOps case selection and rerun
 selection do not narrow execution. The wrapper's `--full-profile` removes
@@ -142,6 +149,10 @@ GitHub:
    when the dispatch contract changes.
 5. Start the Job from TestOps and verify that the GitHub run and returned results
    belong to the originating launch.
+
+To include Release Candidate in [Flipper One / RC](https://flipper.testops.cloud/testplan/444/executors),
+add the automated qualification cases after the initial upload and assign them
+to the Release Candidate Job in the plan's **Executors** tab.
 
 TestOps supplies the service parameters.
 See the [GitHub Actions integration contract](https://docs.qameta.io/reference/integrations/ci-systems/github/).

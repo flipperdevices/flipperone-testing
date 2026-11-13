@@ -1,0 +1,45 @@
+name: Release Candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      ALLURE_JOB_RUN_ID:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        type: string
+        default: ''
+      ALLURE_USERNAME:
+        description: Allure TestOps service parameter; leave blank for GitHub runs
+        type: string
+        default: ''
+      build_number:
+        description: Successful RC update-bundle build number; empty selects the latest RC
+        type: string
+        default: ''
+      linux_update_source_build:
+        description: Older rootfs for the Linux update scenario; defaults to FONE_LINUX_UPDATE_SOURCE_BUILD
+        type: string
+        default: ''
+      network_links_json:
+        description: One-line reserved USB/AP peer topology without credentials; defaults to FONE_NETWORK_LINKS_JSON
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  qualify:
+    uses: ./.github/workflows/nightly.yml
+    with:
+      bundle_channel: release-candidate
+      build_number: ${{ inputs.build_number }}
+      linux_update_source_build: ${{ inputs.linux_update_source_build }}
+      network_links_json: ${{ inputs.network_links_json }}
+      ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
+      ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
+    secrets:
+      FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
+      QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+      QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

@@ -3,6 +3,10 @@ name: MCU tests
 on:
   workflow_call:
     inputs:
+      bundle_channel:
+        description: Firmware publication channel
+        type: string
+        default: nightly
       ALLURE_JOB_RUN_ID:
         description: Allure TestOps service parameter; leave blank for GitHub runs
         required: false
@@ -74,8 +78,9 @@ jobs:
       - name: Select, download and verify the MCU image
         env:
           BUILD_NUMBER: ${{ inputs.build_number }}
+          BUNDLE_CHANNEL: ${{ inputs.bundle_channel || 'nightly' }}
         run: |
-          set -- --mcu-only --download --output "$RUNNER_TEMP/nightly-candidate"
+          set -- --channel "$BUNDLE_CHANNEL" --mcu-only --download --output "$RUNNER_TEMP/nightly-candidate"
           if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
           timeout 180 python3 tools/resolve_candidate.py "$@" --github-summary "$GITHUB_STEP_SUMMARY"
       - name: Qualify the MCU in standalone mode and with Linux running

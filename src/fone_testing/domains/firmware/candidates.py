@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve a coherent nightly bundle using metadata only; optionally download it.
+"""Resolve a coherent firmware bundle using metadata only; optionally download it.
 
 The kernel release comes from the matching published linux-image package name,
 never from a guessed version or from executing a downloaded artifact.
@@ -30,6 +30,9 @@ MAX_ARTIFACT_BYTES = 8 * 1024**3
 INSTALLED_PROFILES = ("Desktop", "Router", "TV-Media-Box")
 MAX_METADATA_BYTES = 16 * 1024**2
 MAX_AGE_HOURS = 48
+NIGHTLY = "nightly"
+RELEASE_CANDIDATE = "release-candidate"
+CHANNELS = (NIGHTLY, RELEASE_CANDIDATE)
 PIN_POLICY = {
     "boot-menu": "dev", "btrfs-tools": "dev", "buildscripts": "dev",
     "flipctl": "dev", "installer": "dev", "installer-initramfs": "dev",
@@ -42,7 +45,7 @@ REVISION = re.compile(r"[0-9a-f]{40}")
 
 
 class ResolveError(ValueError):
-    """Metadata is missing, incoherent, stale, or unsuitable for the nightly."""
+    """Metadata is missing, incoherent, stale, or unsuitable for qualification."""
 
 
 def require(condition, message):
@@ -98,17 +101,21 @@ def successful_build(client, builderid, number):
     return build
 
 
-def choose_build(client, number=None):
+def choose_build(client, number=None, *, channel=NIGHTLY):
     if number is not None:
         build = successful_build(client, 14, number)
         return build, properties(client, build["buildid"])
-    builds = client.json(f"{BUILDBOT}/builders/14/builds?limit=100&order=-number")["builds"]
-    for build in sorted(builds, key=lambda value: value["number"], reverse=True):
-        if build.get("complete") is True and build.get("results") == 0:
-            props = properties(client, build["buildid"])
-            if props.get("bundle_channel") == "nightly":
-                return build, props
-    raise ResolveError("No successful nightly bundle among the latest 100 builds")
+    query = f"{BUILDBOT}/builders/14/builds?limit=100&order=-number&property=bundle_channel"
+    offset = 0
+    while True:
+        builds = client.json(f"{query}&offset={offset}")["builds"]
+        for build in builds:
+            if (build.get("complete") is True and build.get("results") == 0
+                    and build.get("properties", {}).get("bundle_channel", [None])[0] == channel):
+                return build, properties(client, build["buildid"])
+        if len(builds) < 100 or channel == NIGHTLY:
+            raise ResolveError(f"No successful {channel} bundle found")
+        offset += len(builds)
 
 
 def source_map(stamps):
@@ -143,21 +150,30 @@ def file_map(files):
     return result
 
 
-def validate_policy(props, manifest):
-    require(props.get("bundle_channel") == props.get("bundle_channel_id") == "nightly", "Not a nightly channel")
+def validate_pins(pins, sources, channel):
+    require(set(pins) == set(PIN_POLICY), "Bundle pin set changed")
+    require(set(sources) == {*PIN_POLICY, "update-bundles"}, "Bundle source set does not match pin policy")
+    require(sources["update-bundles"]["branch"] == channel, "Unexpected bundle definition branch")
+    for name, branch in PIN_POLICY.items():
+        pin = pins[name]
+        if channel == NIGHTLY:
+            require(pin == {"ref": branch}, f"Unexpected pin policy: {name}")
+        else:
+            require(isinstance(pin.get("ref"), str) and pin["ref"]
+                    and pin.get("revision") == sources[name]["revision"], f"Invalid release pin: {name}")
+        require(sources[name].get("branch") == pin["ref"], f"Unexpected source branch: {name}")
+
+
+def validate_policy(props, manifest, channel):
+    require(props.get("bundle_channel") == props.get("bundle_channel_id") == channel,
+            f"Not a {channel} channel")
     definition = props["bundle_def"]
     require(definition.get("schema") == 1, "Unsupported bundle definition schema")
-    pins = definition["pins"]
-    require(set(pins) == set(PIN_POLICY), "Nightly pin set changed; review the branch policy")
-    for name, branch in PIN_POLICY.items():
-        require(pins[name] == {"ref": branch}, f"Unexpected pin policy: {name}")
     require(manifest.get("schema") == 1, "Unsupported bundle manifest schema")
     sources = source_map(manifest["sourcestamps"])
-    expected_branches = {**PIN_POLICY, "update-bundles": "nightly"}
-    require(set(sources) == set(expected_branches), "Bundle source set does not match nightly policy")
-    for name, branch in expected_branches.items():
-        require(sources[name].get("branch") == branch, f"Unexpected source branch: {name}")
-        require(props["got_revision"].get(name) == sources[name]["revision"], f"Buildbot revision mismatch: {name}")
+    validate_pins(definition["pins"], sources, channel)
+    for name, source in sources.items():
+        require(props["got_revision"].get(name) == source["revision"], f"Buildbot revision mismatch: {name}")
     return sources
 
 
@@ -175,22 +191,33 @@ def kernel_release(files, revision):
     return release, package
 
 
-def resolve(client, build_number=None, *, now=None, max_age_hours=MAX_AGE_HOURS, with_mcu=False):
-    build, props = choose_build(client, build_number)
+def validate_age(build, now, channel, max_age_hours):
+    age = now - build["complete_at"]
+    limit = MAX_AGE_HOURS if max_age_hours is None and channel == NIGHTLY else max_age_hours
+    require(age >= -300, "Bundle completion is in the future")
+    require(limit is None or age <= limit * 3600, f"Selected bundle is stale ({age / 3600:.1f} hours)")
+    return limit
+
+
+def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu=False, channel=NIGHTLY):
+    require(channel in CHANNELS, f"Unsupported bundle channel: {channel}")
+    build, props = choose_build(client, build_number, channel=channel)
     require(build["builderid"] == 14, "Unexpected bundle builder")
     now = time.time() if now is None else now
-    age = now - build["complete_at"]
-    require(-300 <= age <= max_age_hours * 3600, f"Latest selected bundle is stale ({age / 3600:.1f} hours)")
+    age_limit = validate_age(build, now, channel, max_age_hours)
+    require(props.get("bundle_channel") == channel, f"Not a {channel} channel")
     base = props["bundle_public_url"]
-    require(re.fullmatch(r"https://update\.flipper\.net\.flipp\.dev/bundles/nightly/[A-Za-z0-9._-]+/", base), "Unexpected bundle publication URL")
+    require(re.fullmatch(rf"https://update\.flipper\.net\.flipp\.dev/bundles/{channel}/[A-Za-z0-9._-]+/", base),
+            "Unexpected bundle publication URL")
     manifest_url = base + "manifest.json"
     manifest = client.json(manifest_url)
-    sources = validate_policy(props, manifest)
+    sources = validate_policy(props, manifest, channel)
     bundle = manifest["bundle"]
-    require(bundle["channel"] == "nightly" and bundle["build"]["number"] == build["number"]
+    require(bundle["channel"] == channel and bundle["build"]["number"] == build["number"]
             and bundle["build"]["builder"] == "update-bundle", "Bundle build identity mismatch")
     require(bundle["version"] == props["bundle_version"], "Bundle version mismatch")
-    require(bundle["definition"]["branch"] == "nightly" and bundle["definition"]["revision"] == sources["update-bundles"]["revision"], "Bundle definition mismatch")
+    require(bundle["definition"]["branch"] == channel
+            and bundle["definition"]["revision"] == sources["update-bundles"]["revision"], "Bundle definition mismatch")
     fields = props["bundle_archive_file"].strip().split("\t")
     require(len(fields) == 4, "Malformed archive metadata")
     filename, size, _, digest = fields
@@ -237,7 +264,7 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=MAX_AGE_HOURS,
     }}
     provenance = {
         "schema": 1, "resolved_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
-        "max_age_hours": max_age_hours, "build": build, "bundle": bundle,
+        "max_age_hours": age_limit, "build": build, "bundle": bundle,
         "archive": {"url": base + filename, "sha256": digest, "size_bytes": size, "filename": "bundle.tar.zst", "verified_local": False},
         "manifest_url": manifest_url, "checksums_url": checksums_url,
         "sourcestamps": manifest["sourcestamps"], "pins": props["bundle_def"]["pins"],
@@ -301,8 +328,9 @@ def write_json(path, data):
     temporary.replace(path)
 
 
-def load_selection(directory, *, now=None, max_age_hours=MAX_AGE_HOURS):
+def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
     """Consume this run's prepared selection without querying for a newer build."""
+    require(channel in CHANNELS, f"Unsupported bundle channel: {channel}")
     documents = []
     for name in ("candidate.json", "provenance.json"):
         path = Path(directory) / name
@@ -314,23 +342,19 @@ def load_selection(directory, *, now=None, max_age_hours=MAX_AGE_HOURS):
     build, bundle, archive = (provenance[key] for key in ("build", "bundle", "archive"))
     require(build["builderid"] == 14 and build["complete"] is True and build["results"] == 0,
             "Prepared build is not a successful update bundle")
-    require(type(build["number"]) is int and bundle["channel"] == "nightly"
+    require(type(build["number"]) is int and bundle["channel"] == channel
             and bundle["build"]["builder"] == "update-bundle"
             and bundle["build"]["number"] == build["number"],
             "Prepared bundle identity mismatch")
     now = time.time() if now is None else now
-    age = now - build["complete_at"]
-    require(-300 <= age <= max_age_hours * 3600, "Prepared bundle is stale")
-    require(provenance["pins"] == {key: {"ref": value} for key, value in PIN_POLICY.items()},
-            "Prepared pin policy mismatch")
+    validate_age(build, now, channel, max_age_hours)
     sources = source_map(provenance["sourcestamps"])
-    require({key: source["branch"] for key, source in sources.items()}
-            == {**PIN_POLICY, "update-bundles": "nightly"}, "Prepared source branch mismatch")
+    validate_pins(provenance["pins"], sources, channel)
     kernel, rootfs = provenance["kernel"], provenance["rootfs"]
     matching_sources(kernel["sourcestamps"], sources, ["linux-mainline", "buildscripts"])
     matching_sources(rootfs["sourcestamps"], sources,
                      ["linux-mainline", "buildscripts", "tests", "linux-bsp", "btrfs-tools", "flipctl"])
-    require(bundle["definition"]["branch"] == "nightly"
+    require(bundle["definition"]["branch"] == channel
             and bundle["definition"]["revision"] == sources["update-bundles"]["revision"],
             "Prepared bundle definition mismatch")
     require(kernel["revision"] == sources["linux-mainline"]["revision"]
@@ -340,7 +364,7 @@ def load_selection(directory, *, now=None, max_age_hours=MAX_AGE_HOURS):
     require(release == kernel["release"] and rootfs["profile"] == "Desktop"
             and rootfs["build_id"] == str(rootfs["build"]["number"]),
             "Prepared kernel/rootfs identity mismatch")
-    require(re.fullmatch(r"https://update\.flipper\.net\.flipp\.dev/bundles/nightly/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.tar\.zst",
+    require(re.fullmatch(rf"https://update\.flipper\.net\.flipp\.dev/bundles/{channel}/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.tar\.zst",
                          archive["url"])
             and archive["url"].rsplit("/", 1)[1] == bundle["archive"]
             and archive["filename"] == "bundle.tar.zst", "Invalid prepared archive URL/name")
@@ -364,7 +388,9 @@ def load_selection(directory, *, now=None, max_age_hours=MAX_AGE_HOURS):
 
 
 def write_selection_summary(path, provenance, *, mcu_only):
-    lines = ['### Selected firmware', f"- Nightly bundle build: `{provenance['build']['number']}`"]
+    bundle = provenance['bundle']
+    lines = ['### Selected firmware',
+             f"- Bundle: `{bundle['version']}` (`{bundle['channel']}`, build `{provenance['build']['number']}`)"]
     if not mcu_only:
         lines += [f"- Linux rootfs build: `{provenance['rootfs']['build_id']}`",
                   f"- Linux kernel: `{provenance['kernel']['release']}`"]
@@ -385,22 +411,25 @@ def main(argv=None):
     selection.add_argument("--build-number", type=int)
     selection.add_argument("--from-selection", type=Path,
                            help="Use candidate/provenance from the preparation job; never reselect latest")
+    parser.add_argument("--channel", choices=CHANNELS, default=NIGHTLY)
     parser.add_argument("--download", action="store_true")
-    parser.add_argument("--with-mcu", action="store_true", help="Select and install the coherent dev MCU image too")
+    parser.add_argument("--with-mcu", action="store_true", help="Include the MCU image pinned by the bundle")
     parser.add_argument("--mcu-only", action="store_true", help="Download only the MCU from the selected bundle")
     parser.add_argument("--github-summary", type=Path, help="Append the selected firmware versions to this job summary")
-    parser.add_argument("--max-age-hours", type=float, default=MAX_AGE_HOURS, help="Maximum bundle age; default: 48 hours")
+    parser.add_argument("--max-age-hours", type=float, help="Maximum bundle age; defaults to 48 hours for nightly")
     args = parser.parse_args(argv)
     if args.mcu_only and not args.download:
         parser.error("--mcu-only requires --download")
     with_mcu = args.with_mcu or args.mcu_only
     try:
-        require(0 < args.max_age_hours <= 168, "Maximum age must be between 0 and 168 hours")
+        require(args.max_age_hours is None or 0 < args.max_age_hours <= 168,
+                "Maximum age must be between 0 and 168 hours")
         if args.from_selection:
-            candidate, provenance = load_selection(args.from_selection, max_age_hours=args.max_age_hours)
+            candidate, provenance = load_selection(args.from_selection, max_age_hours=args.max_age_hours,
+                                                   channel=args.channel)
         else:
             candidate, provenance = resolve(Client(), args.build_number, max_age_hours=args.max_age_hours,
-                                            with_mcu=with_mcu)
+                                            with_mcu=with_mcu, channel=args.channel)
         require(not with_mcu or 'mcu' in provenance, 'Prepared selection has no MCU firmware')
         args.output.mkdir(parents=True, exist_ok=True)
         if args.mcu_only:
@@ -428,7 +457,7 @@ def main(argv=None):
         print(json.dumps(result, indent=2))
         return 0
     except (ResolveError, KeyError, TypeError, ValueError, OSError, HTTPError, URLError) as exc:
-        print(f"Nightly resolution failed: {exc}", file=sys.stderr)
+        print(f"{args.channel} bundle resolution failed: {exc}", file=sys.stderr)
         return 1
 
 
