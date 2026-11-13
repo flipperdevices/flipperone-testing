@@ -10,10 +10,38 @@ from tests.framework.fakes.wifi import FakeBroker
 from fone_testing.infrastructure.equipment.mikrotik import MikroTik, RouterError, SSHTransport
 from fone_testing.agents.linux import wifi as dut_client
 from fone_testing.infrastructure.equipment.mikrotik.client import ros_string
-from fone_testing.infrastructure.equipment.mikrotik.provision import render, ssh_command
+from fone_testing.infrastructure.equipment.mikrotik.provision import render, render_upgrade, ssh_command
 
 
 class WifiControllerTests(unittest.TestCase):
+    def test_station_requires_the_expected_bssid_and_dhcp_server(self):
+        for bssid, server, error in (
+            ('02:00:00:00:00:AA', '192.168.88.1', None),
+            ('02:00:00:00:00:02', '192.168.88.1', 'another BSSID'),
+            ('02:00:00:00:00:AA', '192.168.88.2', 'another server'),
+        ):
+            with self.subTest(error=error):
+                broker = FakeBroker()
+                station = {'bssid': bssid, 'dhcp_server': server, 'address': '192.168.88.10/24'}
+
+                def transport(request):
+                    response = broker(request)
+                    if request['operation'] == 'acquire':
+                        response['result']['station'] = True
+                    if request['operation'] == 'station-status':
+                        response['result'] = station
+                    return response
+
+                with MikroTik(transport) as router:
+                    args = dict(band='2ghz', bssid='02:00:00:00:00:aa',
+                                dhcp_server='192.168.88.1', security='open')
+                    if error:
+                        with self.assertRaisesRegex(RouterError, error):
+                            router.connect_station('DUT AP', **args)
+                    else:
+                        self.assertEqual(router.connect_station('DUT AP', **args)['bssid'], args['bssid'])
+                self.assertIsNone(broker.owner)
+
     def test_arbitrary_ssids_and_updates_are_owned_and_cleaned_after_failure(self):
         broker, secrets = FakeBroker(), []
         with self.assertRaisesRegex(AssertionError, 'test failed'):
@@ -73,6 +101,23 @@ class WifiControllerTests(unittest.TestCase):
         router.close()
         self.assertFalse(router.acquired)
 
+    def test_release_refused_during_the_watchdog_job_is_retried(self):
+        broker = FakeBroker()
+        router = MikroTik(broker).__enter__()
+        refusals = iter([True, True, False])
+        answer = broker.__call__
+
+        def busy(request):
+            if request['operation'] == 'release' and next(refusals):
+                return {'request': request['request'], 'ok': False,
+                        'error': 'operation refused or failed at request-validation'}
+            return answer(request)
+        router.transport = busy
+        with mock.patch('fone_testing.infrastructure.equipment.mikrotik.client.time.sleep') as sleep:
+            router.close()
+        self.assertFalse(router.acquired)
+        self.assertEqual(sleep.call_count, 2)
+
     def test_every_byte_is_escaped_before_routeros_parsing(self):
         value = '"$;\\\nТест'
         encoded = ros_string(value)
@@ -115,6 +160,10 @@ class WifiControllerTests(unittest.TestCase):
         self.assertLess(len(command.encode()), 65536)
         self.assertIn('/tool netwatch add name=fo-wifi-watchdog host=127.0.0.1', command)
         self.assertNotIn('/system device-mode update', command)
+        upgrade = ssh_command(render_upgrade())
+        self.assertIn('Wi-Fi broker is busy', upgrade)
+        self.assertIn('source=$oldControl', upgrade)
+        self.assertNotIn('/user add', upgrade)
 
     def test_dut_profile_escapes_ssid_and_preserves_control_route(self):
         ap = {'ssid': 'a\n[wifi-security]', 'passphrase': 'a b\\c"d ef', 'security': 'wpa3',

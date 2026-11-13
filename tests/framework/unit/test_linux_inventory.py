@@ -92,7 +92,7 @@ def test_unbound_mcu_typec_cell_remains_a_failure(sysfs, reporting):
     (sysfs / (client + 'flipper-one-typec.0.auto').lstrip('/')).mkdir()
     observed = inventory.collect()
     assert observed['mcu_functions'] == [{'name': 'flipper-one-typec', 'driver': None}]
-    with pytest.raises(AssertionError, match='not bound'):
+    with pytest.raises(firmware.UcsiDriverMissing, match='no bound driver'):
         firmware.TestFirmwareInitialization().test_mcu_function_initialized(
             observed, 'flipper-one-typec', 'flipper-one-typec', reporting)
 

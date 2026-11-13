@@ -19,21 +19,30 @@ from .client import ros_string
 TAG = 'fo-system-testing/wifi-infrastructure'
 
 
+def script_sources():
+    directory = Path(__file__).with_name('routeros')
+    return ((directory / 'control.rsc').read_text(), (directory / 'watchdog.rsc').read_text())
+
+
+def _script_literal(source):
+    """Escape script syntax and line breaks without tripling the SSH line size."""
+    return '"' + ''.join(chr(byte) if 32 <= byte < 127 and byte not in b'"\\$'
+                         else f'\\{byte:02X}' for byte in source.encode('utf-8')) + '"'
+
+
 def render(public_key, sources):
     if not re.fullmatch(r'(ssh-ed25519|ssh-rsa) [A-Za-z0-9+/=]+(?: [^\r\n]+)?\s*', public_key):
         raise ValueError('Expected one OpenSSH public key')
     sources = [str(ipaddress.ip_network(source, strict=True)) for source in sources]
     if not sources or any(ipaddress.ip_network(source).prefixlen != 32 for source in sources):
         raise ValueError('CI access must be restricted to explicit IPv4 /32 sources')
-    scripts = Path(__file__).with_name('routeros')
-    control = (scripts / 'control.rsc').read_text()
-    watchdog = (scripts / 'watchdog.rsc').read_text()
+    control, watchdog = script_sources()
     lines = [
         '# One-time isolated Wi-Fi test infrastructure.',
         '# No reset/reboot, physical radio, uplink, VLAN or existing route changes.',
         '# Re-run is refused; upgrades must be reviewed separately.',
-        ':local control ' + ros_string(control),
-        ':local watchdog ' + ros_string(watchdog),
+        ':local control ' + _script_literal(control),
+        ':local watchdog ' + _script_literal(watchdog),
         ':local parsedControl [:parse $control]',
         ':local parsedWatchdog [:parse $watchdog]',
         ':if ([:len [/interface find where name="fo-wifi-test"]]>0 || [:len [/user find where name="fo-wifi-ci"]]>0 || [:len [/user group find where name="fo-wifi-ci"]]>0 || [:len [/system script find where name="fo-wifi-control"]]>0 || [:len [/system script find where name="fo-wifi-gc"]]>0 || [:len [/tool netwatch find where name="fo-wifi-watchdog"]]>0) do={:error "Wi-Fi infrastructure already exists; refusing to overwrite"}',
@@ -79,6 +88,33 @@ def render(public_key, sources):
     return '{\n' + '\n'.join(lines) + '\n}\n'
 
 
+def render_upgrade():
+    control, watchdog = script_sources()
+    lines = [
+        ':local nextControl ' + _script_literal(control),
+        ':local nextWatchdog ' + _script_literal(watchdog),
+        ':if ([:typeof [:parse $nextControl]]!="code" || [:typeof [:parse $nextWatchdog]]!="code") do={:error "invalid broker source"}',
+        ':local tag ' + ros_string(TAG),
+        ':local control [/system script find where name="fo-wifi-control" and comment=$tag]',
+        ':local watchdog [/system script find where name="fo-wifi-gc" and comment=$tag]',
+        ':local timer [/tool netwatch find where name="fo-wifi-watchdog"]',
+        ':if ([:len $control]!=1 || [:len $watchdog]!=1 || [:len $timer]!=1) do={:error "missing owned Wi-Fi broker"}',
+        ':local oldControl [/system script get $control source]',
+        ':local oldWatchdog [/system script get $watchdog source]',
+        ':local state [:deserialize from=json value=[/tool netwatch get $timer comment]]',
+        ':if ([:len ($state->"token")]>0 || [/system script job print count-only where script="fo-wifi-control"]>0) do={:error "Wi-Fi broker is busy"}',
+        # The new watchdog also cleans leases created by the old control script.
+        ':do { /system script set $watchdog source=$nextWatchdog; '
+        ':set state [:deserialize from=json value=[/tool netwatch get $timer comment]]; '
+        ':if ([:len ($state->"token")]>0 || [/system script job print count-only where script="fo-wifi-control"]>0) do={:error "Wi-Fi broker is busy"}; '
+        '/system script set $control source=$nextControl } on-error={ '
+        '/system script set $control source=$oldControl; /system script set $watchdog source=$oldWatchdog; '
+        ':error "Wi-Fi broker upgrade failed and previous sources were restored" }',
+        ':put "FO_WIFI_UPGRADED"',
+    ]
+    return '{\n' + '\n'.join(lines) + '\n}\n'
+
+
 def ssh_command(source):
     """RouterOS SSH interprets each input line separately, even inside braces.
 
@@ -97,11 +133,19 @@ def ssh_command(source):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--public-key', type=Path, required=True)
-    parser.add_argument('--source', action='append', required=True)
+    parser.add_argument('--public-key', type=Path)
+    parser.add_argument('--source', action='append')
+    parser.add_argument('--upgrade', action='store_true', help='Update the two scripts on an idle installed broker')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
-    source = render(args.public_key.read_text(), args.source)
+    if args.upgrade:
+        if args.public_key or args.source:
+            parser.error('--upgrade does not accept --public-key or --source')
+        source = render_upgrade()
+    else:
+        if not args.public_key or not args.source:
+            parser.error('setup requires --public-key and --source')
+        source = render(args.public_key.read_text(), args.source)
     with args.output.open('x') as stream:
         args.output.chmod(0o600)
         stream.write(source)

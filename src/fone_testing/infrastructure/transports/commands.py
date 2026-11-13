@@ -1,5 +1,6 @@
 """Bounded command execution and SSH framing, below semantic components."""
 from contextlib import contextmanager
+import hashlib
 import ipaddress
 import json
 from pathlib import Path
@@ -27,6 +28,19 @@ def safe_output(value, secrets=()):
     return scrub_text(value.decode(errors='replace'), secrets).encode()
 
 
+def brief(part):
+    """An argument as the report shows it: an embedded agent script is named, not repeated.
+
+    The same script travels with every call of its agent; whole copies of it made the
+    standalone report outgrow its size limit. The command log keeps the full text.
+    """
+    text = str(part)
+    if len(text) <= 2048:
+        return part
+    digest = hashlib.sha256(text.encode(errors='replace')).hexdigest()[:16]
+    return f'{text[:160]}… [{len(text)} characters, sha256 {digest}]'
+
+
 class Commands:
     def __init__(self, context):
         self.context = context
@@ -39,7 +53,7 @@ class Commands:
             return
         for secret in ctx.secrets:
             ctx.reporting.register_secret(secret)
-        record = {'argv': argv, 'timeout_seconds': timeout, 'started_at': time.time()}
+        record = {'argv': [brief(part) for part in argv], 'timeout_seconds': timeout, 'started_at': time.time()}
         try:
             yield
         finally:
@@ -86,14 +100,16 @@ class Commands:
             try:
                 yield process
             finally:
-                if process.poll() is None:
+                status = process.poll()
+                if status is None:
                     process.terminate()
                     try:
                         process.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait(timeout=5)
-                check_connection(argv, process.poll())
+                else:
+                    check_connection(argv, status)
 
 
 def check_ssh_target(address, username):

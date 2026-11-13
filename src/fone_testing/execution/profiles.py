@@ -7,7 +7,7 @@ EXPECTED_COUNTS = {
     'smoke-and-tools': 61, 'cpu-stress': 1, 'memory-integrity': 1, 'ufs-file-integrity': 1,
     'ethernet-bidirectional': 2, 'wifi-connectivity': 8, 'kernel-selftests': 4,
     'post-stress-health': 61, 'planned-reboot': 62, 'mcu-after-reboot': 8,
-    'functional-features': 11,
+    'functional-features': 12,
 }
 REQUIRED_PHASES = tuple(EXPECTED_COUNTS)
 PROFILE_COUNTS = {

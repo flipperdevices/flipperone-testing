@@ -6,11 +6,13 @@ implements the small write API; fixture teardown is backed by a router watchdog.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -105,7 +107,7 @@ def validate_settings(ssid, band, security, passphrase, hidden, enabled):
 
 
 class MikroTik(Component):
-    """One exclusive, expiring router lease; mutations affect only its virtual APs.
+    """One exclusive, expiring router lease for its virtual Wi-Fi interfaces.
 
     Channels/country/physical radio state are intentionally not exposed: all
     virtual APs share the channel of their physical radio. No snapshot restore
@@ -128,7 +130,10 @@ class MikroTik(Component):
         if response.get('request') != request['request'] or response.get('ok') is not True:
             # Server messages are fixed strings; never echo request data or PSKs.
             raise RouterError('Wi-Fi broker rejected ' + operation + ': ' + str(response.get('error', 'invalid response')))
-        return response.get('result', {})
+        result = response.get('result', {})
+        if not isinstance(result, dict):
+            raise RouterError('Wi-Fi broker returned an invalid result for ' + operation)
+        return result
 
     @step('Acquire an exclusive temporary Wi-Fi AP lease')
     def __enter__(self):
@@ -206,15 +211,82 @@ class MikroTik(Component):
         self._require_lease()
         return self._call('status')
 
+    @step('Connect the leased MikroTik station to the DUT access point')
+    def connect_station(self, ssid, *, band, bssid, dhcp_server, security='wpa2',
+                        passphrase='', timeout=30, masked=True):
+        self._require_lease()
+        if self.info.get('station') is not True:
+            raise RouterError('MikroTik broker does not support station mode')
+        validate_settings(ssid, band, security, passphrase, False, True)
+        if not isinstance(bssid, str) or not re.fullmatch(r'[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}', bssid):
+            raise ValueError('Expected an AP BSSID')
+        if not 1 <= timeout <= 60:
+            raise ValueError('Station timeout must be between 1 and 60 seconds')
+        bssid = bssid.lower()
+        server = str(ipaddress.IPv4Address(dhcp_server))
+        # A key the product ships by default is an ordinary word: masking it everywhere
+        # would hide that word in the whole report. It is still never logged or attached.
+        if passphrase and masked:
+            self.register_secret(passphrase)
+        self._call('station-connect', ssid=ssid, band=band, security=security, passphrase=passphrase)
+        deadline = time.monotonic() + timeout
+        while True:
+            result = self._call('station-status')
+            if result.get('bssid') and result['bssid'].lower() != bssid:
+                raise RouterError('MikroTik station associated with another BSSID')
+            if result.get('dhcp_server') and result['dhcp_server'] != server:
+                raise RouterError('MikroTik station obtained DHCP from another server')
+            if result.get('bssid') and result.get('dhcp_server') and result.get('address'):
+                result['bssid'] = bssid
+                self.attach('MikroTik station association and DHCP lease', result)
+                return result
+            if time.monotonic() >= deadline:
+                raise RouterError('MikroTik station did not associate and obtain DHCP; check AP channel and security')
+            time.sleep(0.5)
+
+    @step('Exchange finite payloads through the leased MikroTik station')
+    def station_exchange(self, *, port, nonce):
+        self.require_station_fetch()
+        if type(port) is not int or not 1024 <= port <= 65535:
+            raise ValueError('Invalid station exchange port')
+        if not isinstance(nonce, str) or not re.fullmatch(r'[a-f0-9]{32}', nonce):
+            raise ValueError('Invalid station exchange nonce')
+        result = self._call('station-exchange', port=port, nonce=nonce)
+        if 'bssid' in result:
+            result['bssid'] = result['bssid'].lower()
+        return result
+
+    @step('Verify the MikroTik broker can join an access point and fetch through it')
+    def require_station_fetch(self):
+        self._require_lease()
+        if self.info.get('station') is not True:
+            raise RouterError('MikroTik broker does not support station mode')
+        if self.info.get('fetch') is not True:
+            raise RouterError('MikroTik station payload check requires Fetch enabled in RouterOS Device Mode')
+
+    @step('Ping the DUT DHCP server through the leased MikroTik station')
+    def station_ping(self):
+        self._require_lease()
+        return self._call('station-ping')
+
     @step('Renew the bounded Wi-Fi AP lease')
     def renew(self):
         self._require_lease()
         return self._call('renew', ttl=self.ttl)
 
-    @step('Restore the router by releasing owned test access points')
+    @step('Restore the router by releasing owned test Wi-Fi resources')
     def close(self):
         if self.acquired:
             # No suite deadline here: restoration gets its own bounded SSH call.
-            self._call('release')
+            # The broker refuses any request while its 15 s watchdog job is running;
+            # release is idempotent, so that brief refusal is retried.
+            for attempt in range(3):
+                try:
+                    self._call('release')
+                    break
+                except RouterError as error:
+                    if attempt == 2 or 'failed at request-validation' not in str(error):
+                        raise
+                    time.sleep(2)
             self.acquired = False
             self.aps.clear()

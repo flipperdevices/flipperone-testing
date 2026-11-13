@@ -52,7 +52,8 @@ def pytest_collection_modifyitems(config, items):
             providers[name] = item.nodeid
 
 
-@pytest.hookimpl(hookwrapper=True, trylast=True)
+# Outermost, so the report already carries pytest's verdict on an expected failure.
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
     state = getattr(item.config, '_nightly_state', None)

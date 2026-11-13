@@ -1,7 +1,8 @@
 """Synthetic Linux inventory shared by offline suite validation."""
 
 def inventory():
-    bound = ('haptic', 'input', 'leds', 'typec')
+    # typec has no driver on the product: the MCU firmware does not expose UCSI (flipperone-project#83).
+    bound = ('haptic', 'input', 'leds')
     i2c = [{'name': address, 'compatible': [name], 'driver': driver} for address, name, driver in
            [('6-001a', 'nuvoton,nau8822', 'nau8822'), ('0-0069', 'flipper,one-mcu', 'flipper-one-mcu'),
             ('1-0023', 'rockchip,rk806', 'rk8xx-i2c'), ('2-006b', 'ti,bq25798', 'bq257xx'),

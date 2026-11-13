@@ -18,5 +18,15 @@
     /interface wifi remove $apId
 }
 /ip dhcp-server lease remove [find where server="fo-wifi-test" and dynamic]
+:local staName ("fo-sta-" . [:pick $token 0 8])
+:local vrfName ("fo-vrf-" . [:pick $token 0 8])
+:local staTag ("fo-system-testing/station/" . $token)
+:local sta [/interface wifi find where name=$staName and comment=$staTag and master=no]
+:if ([:len $sta]>0) do={/interface wifi disable $sta}
+/ip dhcp-client remove [find where interface=$staName and comment=$staTag]
+/ip firewall filter remove [find where comment=$staTag]
+/ipv6 firewall filter remove [find where comment=$staTag]
+/ip vrf remove [find where name=$vrfName and comment=$staTag]
+:if ([:len $sta]>0) do={/interface wifi remove $sta}
 /tool netwatch set $timer comment="{\"token\":\"\"}"
-:log info "fo-system-testing: expired Wi-Fi AP lease cleaned"
+:log info "fo-system-testing: expired Wi-Fi lease cleaned"

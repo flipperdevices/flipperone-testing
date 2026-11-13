@@ -35,7 +35,7 @@ whether this testcase executes. An absent peer or service fails the selected
 case's setup or action; it does not create a success or a cascade of skips.
 
 Nightly qualifies one candidate with separate Linux and MCU leases. The Linux
-profile includes all 11 feature cases in its final phase. Each feature case
+profile includes all 12 feature cases in its final phase. Each feature case
 checks live Linux and MCU identity before its operation. Together the two
 profiles cover 105 unique product variants. The separate baseline complement
 adds five read-only variants. Another four
@@ -68,7 +68,7 @@ Keep separate verdicts for:
 
 - USB NCM host-to-device communication and USB Network Adapter forwarding;
 - a client transferring to an already active AP and creating/reconfiguring that AP;
-- Slint FlipCTL and the legacy Node/WebKit MediaBox backend;
+- Slint FlipCTL and the Kodi service of the TV Media Box profile;
 - a Linux update transaction and booting the resulting system;
 - programmatically processed input and the physical buttons/display;
 - launching Kodi and reference media playback with measured video/audio output.

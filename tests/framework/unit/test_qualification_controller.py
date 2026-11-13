@@ -233,6 +233,16 @@ class RunContracts(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(run.Failure):
                 check_prepare(self.candidate, response)
 
+    def test_prepare_requires_fo_lab_to_report_every_listed_profile(self):
+        self.candidate['linux']['profiles'] = ['Desktop', 'Router', 'TV-Media-Box']
+        with self.assertRaises(run.Failure):
+            check_prepare(self.candidate, self.response)
+        self.response['report']['steps'][0]['result']['profiles'] = ['Desktop']
+        with self.assertRaises(run.Failure):
+            check_prepare(self.candidate, self.response)
+        self.response['report']['steps'][0]['result']['profiles'] = ['Desktop', 'Router', 'TV-Media-Box']
+        check_prepare(self.candidate, self.response)
+
     def test_missing_or_duplicate_write_is_not_success(self):
         for writes in [[], self.response['report']['steps'] * 2]:
             response = copy.deepcopy(self.response)

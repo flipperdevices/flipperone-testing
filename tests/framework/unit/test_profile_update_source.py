@@ -20,7 +20,7 @@ def update_dut(monkeypatch, tmp_path):
     entries = top / 'boot/loader/entries'
     entries.mkdir(parents=True)
     identities, calls = {}, []
-    fixture = SimpleNamespace(top=top, calls=calls, corrupt=None)
+    fixture = SimpleNamespace(top=top, calls=calls, corrupt=None, published='')
 
     def stock(build):
         path = top / '@stock-snapshots' / ('@Desktop_' + build + '_stock')
@@ -82,6 +82,9 @@ def update_dut(monkeypatch, tmp_path):
                     (stock(build) / 'usr/lib/os-release').write_text('BUILD_ID="1198"\n')
                 elif fixture.corrupt == 'writable-stock':
                     identities[stock(build).name]['Flags'] = '-'
+        elif argv[0] == 'update-profile' and argv[3:5] == ('--list', '--all'):
+            assert (top / argv[-1]).is_dir(), 'The updater lists builds for an existing profile'
+            return fixture.published
         elif argv[0] == 'update-profile' and argv[3] == '--rollback':
             name = argv[-1]
             saved = top / (name + '-kept')
@@ -133,10 +136,53 @@ def test_bootstrap_identity_and_readonly_contract_fail_before_measured_upgrade(u
     assert [argv[0] for argv, kwargs in update_dut.calls] == ['create-profile', 'update-profile']
 
 
-def test_latest_candidate_without_older_source_fails_instead_of_skipping(update_dut):
-    with pytest.raises(RuntimeError, match='FO_TEST_LINUX_UPDATE_SOURCE_BUILD'):
+PUBLISHED = """profile @QA-fixture Desktop 1200
+kept @QA-fixture_1100
+build 1201 dev 398000000
+build 1200 dev 0
+build 1199 dev 351000000
+build 1198 dev 352000000
+"""
+
+
+def test_a_just_installed_candidate_updates_from_the_newest_older_published_build(update_dut):
+    update_dut.published = PUBLISHED
+    result = agent.linux_update('1200')
+    forces = [argv[-2] for argv, kwargs in update_dut.calls
+              if argv[0] == 'update-profile' and argv[3] == '--force']
+    assert forces == ['1199', '1200']
+    assert result['bootstrap']['build'] == '1199'
+    assert result['bootstrap']['chosen'] == 'newest older build of the same channel'
+    assert result['old_build'] == result['rollback_build'] == '1199' and result['updated_build'] == '1200'
+
+
+def test_a_requested_source_build_is_used_without_asking_the_updater_for_a_list(update_dut):
+    result = agent.linux_update('1200', '1199')
+    assert result['bootstrap']['chosen'] == 'requested'
+    assert not [argv for argv, kwargs in update_dut.calls if '--list' in argv]
+
+
+@pytest.mark.parametrize('listing,chosen', [
+    ('build 1354 dev 0\nbuild 1353 refs/pull/209/head 9\nbuild 1352 dev 9\nbuild 1337 dev 9\n', '1352'),
+    ('build 1355 dev 9\nbuild 1354 nightly 0\nbuild 1352 dev 9\nbuild 1340 nightly 9\n', '1340'),
+])
+def test_the_older_build_comes_from_the_channel_of_the_target(monkeypatch, listing, chosen):
+    monkeypatch.setattr(agent, 'run', lambda *argv, **kwargs: listing)
+    assert agent.older_published_build('/dev/loop99', '@QA', '1354', {}) == chosen
+
+
+@pytest.mark.parametrize('listing,reason', [
+    ('profile @QA Desktop 1200\nbuild 1201 dev 9\nbuild 1200 dev 0\n', 'no build older than 1200 on channel dev'),
+    ('profile @QA Desktop 1200\nbuild 1200 dev 0\nbuild 1199 refs/pull/7/head 9\n', 'no build older than 1200'),
+    ('profile @QA Desktop 1200\nbuild 1199 dev 9\n', 'does not list target build 1200'),
+    ('', 'does not list target build 1200'),
+])
+def test_without_a_published_older_build_the_update_fails_and_names_the_override(update_dut, listing, reason):
+    update_dut.published = listing
+    with pytest.raises(RuntimeError, match=reason) as failure:
         agent.linux_update('1200')
-    assert not update_dut.calls
+    assert 'FO_TEST_LINUX_UPDATE_SOURCE_BUILD' in str(failure.value)
+    assert [argv[0] for argv, kwargs in update_dut.calls] == ['create-profile', 'update-profile']
 
 
 def test_standalone_newer_target_still_upgrades_directly_without_bootstrap(update_dut):

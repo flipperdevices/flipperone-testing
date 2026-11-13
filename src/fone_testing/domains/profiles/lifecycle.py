@@ -24,7 +24,7 @@ HANDOVER_FINISH = 60  # the next profile shows a console login prompt within thi
 class ProfileScenario(Component):
     def __init__(self, context, kind):
         super().__init__(context)
-        if kind not in ('Desktop', 'Minimal', 'Router'):
+        if kind not in ('Desktop', 'Minimal', 'Router', 'TV-Media-Box'):
             raise ValueError('Unknown shipped product profile')
         self.request = {'token': uuid.uuid4().hex, 'kind': kind}
         self.original = None
@@ -122,6 +122,12 @@ class ProfileScenario(Component):
             if observed['boot_id'] == prior['boot_id'] and observed['ssh_invocation'] == prior['ssh_invocation']:
                 raise Failure('Profile handover did not produce a new kernel boot or SSH service invocation')
         return observed
+
+    @step('Read the running root, kernel and services again')
+    def runtime(self):
+        """The same observation boot() returns, for a profile that needs time to finish starting."""
+        self.last = self._probe('runtime')
+        return self.last
 
     @step('Return to the exact original root and verify protected profiles, boot catalog and cleanup')
     def restore(self):

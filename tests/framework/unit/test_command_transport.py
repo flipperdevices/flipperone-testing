@@ -85,3 +85,12 @@ def test_ssh_target_refuses_anything_else_as_a_failure(address, username, messag
     with pytest.raises(Failure, match=message):
         check_ssh_target(address, username)
 
+
+
+def test_report_names_an_embedded_script_instead_of_repeating_it():
+    from fone_testing.infrastructure.transports.commands import brief
+    script = 'import json\n' + 'x = 1\n' * 5000
+    shown = brief(script)
+    assert brief('systemctl') == 'systemctl' and brief(7) == 7
+    assert len(shown) < 260 and shown.startswith('import json') and f'{len(script)} characters, sha256 ' in shown
+    assert brief(script) == shown and brief(script + 'y') != shown

@@ -1,12 +1,12 @@
 # Functional network links
 
 `tests/product/networking/links/test_functional_links.py` exercises an existing
-USB NCM link and an existing Router-profile Wi-Fi AP through an independent Linux
+USB NCM link and an existing Router-profile Wi-Fi AP through an independent
 peer. Each case acquires fresh observations and exchanges 256 KiB in each
-direction, comparing different nonce-derived payloads and SHA-256 at both ends.
-The TCP sockets bind to the declared interface and address on both endpoints;
-management connectivity alone cannot pass a case. A failed preceding testcase is
-never used as an oracle or a reason to skip these scenarios.
+direction, comparing distinct nonce-derived payloads. Linux peers also compare
+SHA-256 at both ends. The DUT socket and peer connection use the declared data
+paths. A failed preceding testcase is never used as an oracle or a reason to
+skip these scenarios.
 
 These equipment cases are mandatory in qualification's `functional-features`
 phase and also run independently. Qualification uses the same candidate and lease
@@ -35,6 +35,25 @@ Prepare the topology before running a case:
   must be in AP mode and, when a bridge is used, attached to the declared bridge.
   The peer's current BSSID must match that DUT radio, the SSID and band must match
   the topology, and DHCP's server identifier must match the declared DUT address.
+
+The MikroTik broker can supply the AP peer. Use an upgraded broker and
+select `"peer":{"type":"mikrotik","security":"open"}` in the `ap` entry. Keep
+`interface`, `wifi_interface`, `address`, `subnet`, `ssid` and `band` for
+the DUT. If the AP uses a PSK, select its security mode and set `psk_env` to
+`FONE_TEST_AP_PSK` or a variable beginning with `FONE_TEST_AP_PSK_`. For an
+access point the profile configures itself, set `"psk_source":"dut"` instead:
+the test reads the key of the connection active on `wifi_interface` from the
+booted clone, so no lab credential is needed. That key is the product's shipped
+default: it is kept out of logs and attachments but not masked in the report,
+because the default is an ordinary word. The broker
+uses its existing wired SSH connection and joins the AP from an owned virtual station in a
+separate VRF. The AP must use the channel of the selected MikroTik radio. The
+station verifies the DUT BSSID and DHCP server, then exchanges 256 KiB in each
+direction in validated 16 KiB HTTP chunks. Release or lease expiry removes the
+station, DHCP client, VRF and its firewall rules.
+The payload check requires `fetch=yes` in RouterOS Device Mode. On a router
+with Fetch disabled, the station association and DHCP check still work, and
+`station_ping()` checks reachability through the isolated interface.
 
 The helpers create only a bounded TCP listener and temporary files under the
 run's DUT workspace. The listener expires after at most 35 seconds even if the
@@ -90,8 +109,14 @@ python3 -m pytest tests/product/networking/links/test_functional_links.py \
 ```
 
 Select one case with its node ID when only one resource is prepared. The AP case
-checks one configured band per run; separate runs can qualify 2.4, 5 and 6 GHz
-without pretending one active radio demonstrates all bands.
+runs once per band, 5 GHz and 2.4 GHz. Each run sets regulatory country `GB`,
+boots a clone of the Router profile and returns to the original profile
+afterwards; the country is reset to the world domain at the end. The 5 GHz run
+uses the access point the profile starts by default. The 2.4 GHz run stops it
+and starts the profile's 2.4 GHz unit, because the single radio serves one band.
+With a MikroTik peer the SSID, band and radio interface come from the running
+access point, so `ssid` and `band` may be omitted from the `ap` entry; each
+MikroTik radio must use the channel of the matching DUT preset (36 and 6).
 
 For nightly execution, pass the same JSON through `network_links_json` to
 Nightly or Linux tests. An empty input, including a scheduled run, uses repository
@@ -101,9 +126,9 @@ Peer identities and known-host files must already exist at the configured paths
 inside the job; the action does not create credentials or reserve equipment.
 An absent configuration leaves the two cases to report their own setup errors.
 
-Qualification does not switch the selected Desktop profile to Router or enable
-an AP to satisfy the topology. The candidate must already provide the declared
-AP contract, with a separate management path and a reserved associated peer.
+The candidate installs the Router profile beside Desktop. The AP cases need a
+separate management path and a reserved peer; they do not change the installed
+Router profile itself.
 
 ## Coverage boundaries
 
@@ -113,8 +138,9 @@ mode needs a separate through-path topology and source contract. USB enumeration
 is likewise not proof of DHCP server options, lease acquisition after reconnect,
 NAT, isolation or forwarding.
 
-The AP case proves an existing AP serves its actual associated DHCP client and
-finite payload traffic. It does not toggle AP presets, freshly obtain a lease,
+The AP case proves the profile's AP serves its actual associated DHCP client and
+finite payload traffic on each band with a country set. It does not cover a radio
+without a country or the automatic 5 GHz to 2.4 GHz fallback, and does not
 rotate credentials, reject incorrect credentials, test AP isolation or prove WAN
 routing. These lifecycle and routing cases remain explicit coverage gaps.
 

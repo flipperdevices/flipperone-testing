@@ -38,11 +38,11 @@ Repeated checkpoints count as executions of the same case.
 Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
-Linux qualification includes all 11 feature cases as a mandatory final phase
+Linux qualification includes all 12 feature cases as a mandatory final phase
 in the same lease as Linux workloads and reboot checks. Together the Linux and
 MCU profiles cover the same 105 unique product variants as the combined local
 profile. Repeated checkpoints are separate executions of the same case. The product
-collection has 114 variants, including four [opt-in profile checks](linux-profile-tests.md).
+collection has 115 variants, including four [opt-in profile checks](linux-profile-tests.md).
 To run the five additional read-only baseline variants, use
 `suite=baseline` in `test-linux.yml`. That separate selection uses
 `device_baseline and not linux_smoke`: the baseline-only RAM, Wi-Fi, battery,
@@ -214,7 +214,9 @@ Configure these explicit resource inputs:
 
 - `linux_update_source_build`: an actual older numeric rootfs build for the
   product update transaction. Empty inputs and scheduled runs use repository
-  variable `FONE_LINUX_UPDATE_SOURCE_BUILD`. The update target is always the
+  variable `FONE_LINUX_UPDATE_SOURCE_BUILD`. With neither, the helper takes the
+  newest older build of the candidate's channel from the product updater's own
+  list (`update-profile --list --all`). The update target is always the
   selected candidate's rootfs `BUILD_ID`, not its bundle build number. The helper
   bootstraps the older root on an isolated filesystem, then upgrades it to that
   target and rolls back without changing the running root.

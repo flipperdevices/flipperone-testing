@@ -6,7 +6,7 @@ its own observations and temporary state; it neither consumes the result of a
 previous case nor skips after another case fails. Missing software, equipment,
 artifact selection or execution budget fails that case's prerequisite.
 
-All 11 feature cases are mandatory in nightly qualification's final
+All 12 feature cases are mandatory in nightly qualification's final
 `functional-features` phase. They run after workload and reboot observations,
 against the same selected candidate and lease. Before each new case, the guard
 reads Linux build/kernel/profile and MCU identity again; an earlier successful
@@ -38,16 +38,18 @@ Nightly qualification obtains the update target from the selected candidate's
 rootfs `BUILD_ID`, not from `linux_update_build` or the bundle build number.
 Supply `linux_update_source_build` to the nightly workflow or its callers;
 scheduled runs and empty inputs use repository variable
-`FONE_LINUX_UPDATE_SOURCE_BUILD`. Supply reserved peers through
+`FONE_LINUX_UPDATE_SOURCE_BUILD`. It is an override: without it the helper
+chooses the source itself, as described under Profiles and Linux update. Supply
+reserved peers through
 `network_links_json` or `FONE_NETWORK_LINKS_JSON`. These are resource inputs, not
 prior-test verdicts. Missing inputs fail only their affected cases.
 
 ## Runtime contracts
 
 The Slint implementation provides desktop IPC, grayscale frame streaming and
-the App Manager endpoints. The older `fake-flipctl2` implementation provides
-the MediaBox endpoints. These are different product runtimes; finding a feature
-in one source tree does not establish that the selected image ships it.
+the App Manager endpoints. MediaBox is not an endpoint of it: the image ships a
+TV Media Box profile whose `kodi.service` starts Kodi at boot. Finding a feature
+in a source tree does not establish that the selected image ships it.
 
 | Capability | Product interface exercised | Observable result |
 | --- | --- | --- |
@@ -56,7 +58,7 @@ in one source tree does not establish that the selected image ships it.
 | App discovery and removal | `/apps.json`, `/apps/remove` | A unique script is discovered without execution; uninstall removes its file, state and cache and preserves an adjacent file. |
 | Invalid app actions | `/apps/run`, `/apps/remove` | An unknown key is refused and the installed app inventory is preserved. |
 | App installation and launch | `/apps/install`, `/apps/run`, `/input` | Hello World matches catalogue SHA-256/size, runs as the service user in its own working directory, exits via the Close soft key and is completely uninstalled. |
-| MediaBox | `/api/tvmb/start`, `/api/tvmb/status`, `/api/tvmb/stop` | Kodi's real process survives startup observations and exits after Stop. HTTP spawn acknowledgement alone cannot pass. |
+| MediaBox | `boot-profile` into a clone of TV Media Box, `kodi.service` | Kodi's real process survives startup observations, exits when the service stops and returns when it starts. An active unit alone cannot pass. |
 | Profiles | `create-profile`, `create-snapshot`, `rename-profile`, `delete-profile`, `delete-snapshot` | Actual subvolume UUIDs/ancestry, read-only snapshot, restored content and cleanup agree with the operations. |
 | Linux profile update | `update-profile --force`, `update-profile --rollback` | A newer rootfs origin replaces the old one, configuration survives, forced system changes are dropped and rollback restores the original root identity and data. |
 
@@ -64,7 +66,6 @@ Source contracts live in
 [FlipCTL IPC](https://github.com/flipperdevices/flipctl-slint/blob/dev/crates/flipper-ui/src/ipc.rs),
 [the Slint remote server](https://github.com/flipperdevices/flipctl-slint/blob/dev/crates/flipper-ui/src/remote/mod.rs),
 [the app catalogue](https://github.com/flipperdevices/flipctl-apps/blob/dev/apps.toml),
-[the legacy backend](https://github.com/flipperdevices/flipperone-testing/blob/dev/fake-flipctl2/server.js),
 and [the profile tools](https://github.com/flipperdevices/flipperos-btrfs-tools/tree/dev/scripts).
 When those contracts change, update their adapter and assertions together.
 
@@ -119,24 +120,25 @@ reported as failure. The installed service is observed by the separate IPC,
 frame, discovery/removal and invalid-action tests; it is never replaced or
 restarted to make the lifecycle fixture pass.
 
-## Legacy MediaBox
+## TV Media Box
 
-Use an image that intentionally ships the `fake-flipctl2` MediaBox backend on
-port 8899. The Kodi TV preset currently uses user 1000's `wayland-0` compositor;
-that session, Kodi and an HDMI display must be available. No preset/Kodi session
-may already be running. This prevents the test's Stop operation from terminating
-an unrelated display session.
+The lab installs the TV Media Box profile next to Desktop. The case clones it
+from its golden stock, boots the clone with the shipped `boot-profile` command
+and returns to the original root afterwards, exactly as the
+[profile boot cases](linux-profile-tests.md) do; the installed profile itself is
+never booted or changed. In the clone `kodi.service` starts Kodi under Cage once
+`kodi-display-gate` sees a connected HDMI or DP display, so the DUT needs one.
 
 ```sh
 python3 -m pytest tests/product/applications/test_mediabox.py \
-  --system-timeout-seconds 600 --system-output test-results/mediabox -v
+  --system-timeout-seconds 900 --system-output test-results/mediabox -v
 ```
 
-The scenario proves backend/process lifecycle. It does not establish decoded
-video, audible HDMI output, display image quality, CEC key delivery or TV power
-behavior. Those need separate media fixtures and an external display/audio/CEC
-oracle. The legacy backend returns success before some asynchronous subprocess
-errors are known, which is why process survival is checked independently.
+The scenario watches the `kodi.bin` process for three consecutive seconds under
+an active unit, stops the service, requires the process to be gone, then starts
+the service and watches Kodi again. It does not establish decoded video, audible
+HDMI output, display image quality, CEC key delivery or TV power behavior. Those
+need separate media fixtures and an external display/audio/CEC oracle.
 
 ## Profiles and Linux update
 
@@ -182,8 +184,11 @@ Minimal dependency. When no source is supplied in a standalone run, the installe
 stock can serve as the source only if the target is newer.
 
 In qualification the running stock normally already matches the selected target.
-The helper therefore uses the real product updater to bootstrap the requested
-older build on the disposable filesystem. It verifies the older root and its
+The helper therefore uses the real product updater to bootstrap an older build
+on the disposable filesystem: the requested one, or, when none is requested, the
+newest build below the target that `update-profile --list --all` offers from the
+target's own channel. Builds of other channels, such as pull requests, are never
+chosen, and a list without the target or without an older build fails the case. It verifies the older root and its
 read-only stock, creates a clean profile from that stock, then measures the
 upgrade to the selected candidate build and rollback to the older root. No live
 profile is downgraded, no source version is fabricated, and the original running

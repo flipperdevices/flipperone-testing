@@ -11,6 +11,14 @@ and publication destinations.
 Assertions produce failed tests. Setup and execution errors produce broken
 tests. Skips require a reason.
 
+A case that fails only because of a reported product defect is marked in
+[known issues](../../tests/product/known_issues.py) and linked to its report.
+It still runs. While the defect is present it is reported as an expected
+failure (skipped in Allure, with the report in its links), and it counts as a
+completed check. When the product is fixed, a marked case fails as an
+unexpected pass until the mark is removed. A check that observes anything
+beyond the reported defect fails as usual.
+
 The wrapper requires a fresh native results directory and records UTC execution
 boundaries, exit status and result UUIDs in `fone-run.json`. The finalizer validates
 native sessions against this metadata before rendering. Missing sessions/results
@@ -50,14 +58,14 @@ and preparation checks. [Completion policy](../../src/fone_testing/execution/qua
 defines expected phase completion.
 The adapter records execution in `native-checks.json`; the controller
 retains phase outcomes in `summary.json` and `nightly.xml`.
-All mandatory items must complete successfully.
-Filtering, missing items, mandatory skips, preparation failures,
+All mandatory items must complete: pass, or end as an expected failure of a
+reported defect. Filtering, missing items, mandatory skips, preparation failures,
 and interruption fail the completion gate.
 
-Linux tests require 225 executions, including all 11 feature cases in the
+Linux tests require 226 executions, including all 12 feature cases in the
 final `functional-features` phase. MCU tests require 23 executions. Each job
 records its own phase counts and must satisfy its own completion gate. The
-combined local profile retains 244 executions. Across the split profiles,
+combined local profile retains 245 executions. Across the split profiles,
 some installation and continuity checks repeat because the jobs use separate
 leases. The five baseline-only read-only variants are selected separately. Every new
 feature case re-reads live Linux build/kernel/profile and MCU identity before
@@ -108,9 +116,11 @@ finalization headroom. CPU admission reserves 5,940 seconds, including 80 minute
 for the functional tail. These bounds do not promise simultaneous completion of
 every per-operation maximum timeout.
 
-The nightly update target comes from the candidate rootfs `BUILD_ID`. The
-explicit older source and reserved USB/AP topology come from workflow inputs or
-the corresponding repository variables for scheduled execution. Missing resource
+The nightly update target comes from the candidate rootfs `BUILD_ID`. Its older
+source is the newest older build the product updater publishes for the same
+channel unless a workflow input or repository variable names one. The reserved
+USB/AP topology comes from workflow inputs or the corresponding repository
+variable for scheduled execution. Missing resource
 inputs produce case-local failures or setup errors and cannot be converted into
 skips or a successful qualification. Rootfs transaction results do not establish
 that the updated root boots; the running candidate and the temporary older/newer
@@ -146,7 +156,11 @@ identities stable when the checked contract is unchanged. Retain run, attempt,
 lease, source revisions, bundle URL/hash/size, rootfs/kernel/MCU identity, tool
 manifest and workload settings as provenance.
 
-Candidate selection verifies build provenance and bundle hashes. The controller
+Candidate selection verifies build provenance and bundle hashes. The candidate
+lists every profile the lab installs (`linux.profiles`: Desktop, Router and
+TV-Media-Box); Desktop is the one it boots. A bundle without one of their packs
+is not selected, and an installation report that does not name the same
+profiles fails the installation case. The controller
 verifies tool hashes and kernel revision. Native timestamps describe execution;
 render time is recorded separately so archive rendering preserves the source
 run's history date.
@@ -209,6 +223,17 @@ Evidence-free containers with the same test children are also combined, retainin
 all their fixture records, including status-less finalizers. `audit.json` maps
 the original container UUIDs and time ranges to the combined container. Containers
 with errors, steps, attachments or extra diagnostic fields stay separate.
+
+A fixture shared by several tests, such as the session fixture that collects the
+evidence, is shown once: its setup beside the earliest of those tests and its
+teardown beside the latest. The renderer would otherwise repeat it in every test
+record. A shared fixture that did not pass stays on every test it served.
+`audit.json` lists each such container with the two tests that carry it.
+
+The standalone page has a 16 MiB limit. History is its only part that grows from
+run to run: when the page exceeds the limit, the report is rebuilt with the newer
+half of the earlier launches, repeatedly if needed, and `audit.json` records how
+many launches were left out. Complete history stays in TestOps.
 
 Nightly reporting packages collected runner metadata/logs, text diagnostics under
 the DUT archive's `results/` tree, sanitized probe metadata/transcripts and native

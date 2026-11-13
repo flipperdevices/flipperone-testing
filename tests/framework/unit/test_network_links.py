@@ -1,6 +1,8 @@
 """Link identity, topology rejection and finite payload protocol regressions."""
 import concurrent.futures
+from contextlib import nullcontext
 import hashlib
+from http.client import HTTPConnection
 import json
 import socket
 import threading
@@ -11,6 +13,7 @@ import pytest
 
 from fone_testing.agents.linux import network_link as agent
 from fone_testing.domains.networking.links.client import NetworkLinks, load_topology
+from fone_testing.infrastructure.transports.commands import Commands
 from fone_testing.runtime.errors import ConnectionLost, Failure
 
 
@@ -92,6 +95,78 @@ def test_ssh_banner_does_not_hide_the_listener_status(tmp_path):
                        return_value=SimpleNamespace(hex=outcome['nonce'])):
         assert links.verify('usb')['server'] == outcome
     assert peer.call_args.args[1]['port'] == 58073
+
+
+def test_station_topology_reuses_broker_credentials(tmp_path):
+    ap = {'interface': 'br-lan', 'wifi_interface': 'wlan0', 'address': '192.168.88.1',
+          'subnet': '192.168.88.0/24', 'band': '2ghz', 'ssid': 'DUT',
+          'peer': {'type': 'mikrotik', 'security': 'wpa2', 'psk_env': 'FONE_TEST_AP_PSK'}}
+    path = tmp_path / 'topology.json'
+    path.write_text(json.dumps({'ap': ap}))
+    assert load_topology(path, 'ap') == ap
+    ap['peer']['psk_env'] = 'GITHUB_TOKEN'
+    path.write_text(json.dumps({'ap': ap}))
+    with pytest.raises(ValueError, match='passphrase environment variable'):
+        load_topology(path, 'ap')
+    ap['peer'] = {'type': 'mikrotik', 'security': 'wpa2', 'psk_source': 'dut'}
+    path.write_text(json.dumps({'ap': ap}))
+    assert load_topology(path, 'ap') == ap
+    del ap['ssid'], ap['band']
+    path.write_text(json.dumps({'ap': ap}))
+    assert load_topology(path, 'ap') == ap
+    for peer in ({'psk_source': 'file'}, {'psk_source': 'dut', 'psk_env': 'FONE_TEST_AP_PSK'}):
+        ap['peer'] = {'type': 'mikrotik', 'security': 'wpa2', **peer}
+        path.write_text(json.dumps({'ap': ap}))
+        with pytest.raises(ValueError, match='passphrase source'):
+            load_topology(path, 'ap')
+
+
+def test_terminating_background_ssh_preserves_the_actual_transfer_error(tmp_path):
+    process = mock.Mock()
+    process.poll.side_effect = [None, 255]
+    commands = Commands(SimpleNamespace(output=tmp_path, reporting=None, env={}))
+    with mock.patch('subprocess.Popen', return_value=process):
+        with pytest.raises(Failure, match='Payload mismatch') as raised:
+            with commands.background(['ssh'], 'listener', 35):
+                raise Failure('Payload mismatch')
+    assert not isinstance(raised.value, ConnectionLost)
+    process.terminate.assert_called_once()
+
+
+@pytest.mark.parametrize('corrupt', [False, True])
+def test_station_http_exchange_validates_every_chunk(monkeypatch, corrupt):
+    listening = threading.Event()
+    port = []
+    nonce = 'a' * 32
+    request = {'interface': 'lo', 'address': '127.0.0.1',
+               'remote_address': '127.0.0.1', 'nonce': nonce}
+
+    def print_status(text, **kwargs):
+        port.append(json.loads(text)['port'])
+        listening.set()
+
+    monkeypatch.setattr(agent, 'bind_interface', lambda *_: None)
+    with mock.patch('builtins.print', side_effect=print_status), \
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(agent.serve_http, request)
+        assert listening.wait(3)
+        for index in range(agent.SIZE // agent.HTTP_CHUNK):
+            upload = (f'{nonce}u{index}:'.encode() * 512)[:agent.HTTP_CHUNK]
+            download = (f'{nonce}d{index}:'.encode() * 512)[:agent.HTTP_CHUNK]
+            conn = HTTPConnection('127.0.0.1', port[0], timeout=3)
+            try:
+                conn.request('POST', f'/{nonce}/{index}', b'x' + upload[1:] if corrupt else upload)
+                response = conn.getresponse()
+                if corrupt:
+                    assert response.status == 422
+                    with pytest.raises(RuntimeError, match='invalid station HTTP chunk'):
+                        future.result(timeout=3)
+                    return
+                assert response.status == 200 and response.read() == download
+            finally:
+                conn.close()
+        result = future.result(timeout=3)
+        assert result['upload_bytes'] == result['download_bytes'] == agent.SIZE
 
 
 def peer_links(tmp_path, run):
@@ -200,3 +275,91 @@ def test_dut_ap_must_advertise_the_declared_ssid():
     with mock.patch.object(agent, 'command', side_effect=outputs), mock.patch.object(agent, 'read_text', return_value='1'):
         with pytest.raises(RuntimeError, match='another SSID'):
             agent.observe(request)
+
+
+AP_OUTPUT = b'''service router-lan-bridge active
+service router-ap-5g failed
+service router-ap-2g active
+device wlxb06b11673af6:wifi:connected:Router Wi-Fi 2.4 GHz
+device br-lan:bridge:connected:Router LAN Bridge
+bridge br-lan           UP             192.168.50.1/24
+country 00
+radio wlxb06b11673af6 AP b0:6b:11:67:3a:f6 6 2437 FlipperOne 2GHz test
+'''
+
+
+def access_point(outputs):
+    from fone_testing.domains.networking.links.client import AccessPoint
+    replies = iter(outputs)
+    context = SimpleNamespace(reporting=None, shell=SimpleNamespace(
+        run=lambda *args, **kwargs: SimpleNamespace(stdout=next(replies))))
+    return AccessPoint(context)
+
+
+def test_router_access_point_passphrase_is_read_from_the_dut_without_masking_a_product_word():
+    from fone_testing.domains.networking.links.client import AccessPoint
+    secrets, calls = [], []
+
+    def download(argv, destination, label, timeout=100):
+        calls.append(argv)
+        destination.write_bytes(reply)
+    context = SimpleNamespace(reporting=SimpleNamespace(register_secret=secrets.append,
+                                                        step=lambda title: nullcontext()),
+                              shell=SimpleNamespace(download=download))
+    reply = b'== Welcome to FlipperOne ==\nBoard: one\npsk profile-generated-key\n'
+    assert AccessPoint(context).passphrase('wlan0') == 'profile-generated-key'
+    assert secrets == [] and calls[0][-1] == 'wlan0'
+    reply = b'== Welcome to FlipperOne ==\npsk \n'
+    with pytest.raises(Failure, match='no WPA passphrase'):
+        AccessPoint(context).passphrase('wlan0')
+
+
+def test_router_access_point_state_names_the_radio_band_bridge_and_country():
+    state = access_point([AP_OUTPUT]).started()
+    assert state['access_points'] == [{
+        'interface': 'wlxb06b11673af6', 'type': 'AP', 'bssid': 'b0:6b:11:67:3a:f6', 'channel': 6,
+        'frequency': 2437, 'ssid': 'FlipperOne 2GHz test', 'band': '2ghz'}]
+    assert state['services'] == {'router-lan-bridge': 'active', 'router-ap-5g': 'failed', 'router-ap-2g': 'active'}
+    assert state['bridge'] == ['br-lan UP 192.168.50.1/24'] and state['country'] == '00'
+
+
+def test_router_access_point_must_serve_the_requested_band(monkeypatch):
+    from fone_testing.domains.networking.links import client
+    clock = iter(range(0, 10000, 10))
+    monkeypatch.setattr(client.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(client.time, 'sleep', lambda seconds: None)
+    assert access_point([AP_OUTPUT]).started('2ghz')['access_points'][0]['channel'] == 6
+    with pytest.raises(Failure, match='started no 5ghz access point'):
+        access_point([AP_OUTPUT] * 50).started('5ghz')
+
+
+def test_regulatory_country_is_confirmed_by_the_kernel():
+    point = access_point([b'== Welcome ==\ncountry GB\n'])
+    point.set_country('GB')
+    with pytest.raises(Failure, match='did not accept regulatory country GB'):
+        access_point([b'country 00\n']).set_country('GB')
+    with pytest.raises(ValueError, match='Invalid regulatory country'):
+        point.set_country('uk; reboot')
+
+
+def test_the_second_band_replaces_the_default_access_point():
+    from fone_testing.domains.networking.links.client import AccessPoint
+    calls = []
+    context = SimpleNamespace(reporting=None, shell=SimpleNamespace(
+        run=lambda argv, *args, **kwargs: calls.append(argv[2:])))
+    AccessPoint(context).serve_2ghz()
+    assert [call[:3] for call in calls] == [
+        ['systemctl', 'stop', 'router-ap-5g.service'],
+        ['systemctl', 'reset-failed', 'router-ap-5g.service'],
+        ['systemctl', 'start', 'router-ap-2g.service']]
+
+
+def test_router_access_point_is_awaited_and_its_absence_is_a_failure(monkeypatch):
+    from fone_testing.domains.networking.links import client
+    clock = iter(range(0, 10000, 10))
+    monkeypatch.setattr(client.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(client.time, 'sleep', lambda seconds: None)
+    managed = b'service router-ap-5g activating\nradio wlan0 managed b0:6b:11:67:3a:f6 0 0 \n'
+    assert access_point([managed, managed, AP_OUTPUT]).started()['access_points'][0]['band'] == '2ghz'
+    with pytest.raises(Failure, match='started no access point'):
+        access_point([managed] * 50).started()

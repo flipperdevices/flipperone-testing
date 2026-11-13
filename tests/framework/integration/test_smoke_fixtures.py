@@ -104,12 +104,15 @@ def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode
     records = [json.loads(path.read_text()) for path in native.glob('*-result.json')]
     assert len(records) == count
     assert any(row['status'] == status for row in records)
+    # An expected failure of a reported product defect is the only other outcome of a clean run.
+    known = [row for row in records if row['status'] == 'skipped']
+    assert all('flipperone-project#' in row['statusDetails']['message'] for row in known)
     if status == 'passed':
-        assert all(row['status'] == 'passed' for row in records)
+        assert all(row['status'] == 'passed' for row in records if row not in known)
     if mode in ('linux', 'missing-linux', 'linux-dirty-mcu', 'linux-missing-mcu', 'linux-missing-identity'):
         assert len((output / 'inventories.txt').read_text().splitlines()) == 1
         assert sum('.Test' in row['fullName'] for row in records) == 59
-    assert not any(row['status'] == 'skipped' for row in records)
+    assert len(known) <= 1
     if status == 'passed':
         assert all(not row['name'].startswith('test_') for row in records)
         # A fixture's step belongs to setup: each case describes itself in its own body.
@@ -126,10 +129,10 @@ def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode
     if mode == 'prepare-fail': assert len(calls) == count
     if mode == 'transient-prepare-fail':
         assert sum(row['status'] == 'broken' for row in records) == 1
-        assert sum(row['status'] == 'passed' for row in records) == count - 1
+        assert sum(row['status'] == 'passed' for row in records) == count - 1 - len(known)
     if mode == 'ssh-reacquire':
         assert sum(row['status'] == 'broken' for row in records) == 1
-        assert sum(row['status'] == 'passed' for row in records) == count - 1
+        assert sum(row['status'] == 'passed' for row in records) == count - 1 - len(known)
         addresses = (output / 'ssh-addresses.txt').read_text().splitlines()
         assert addresses[0].endswith(' 192.0.2.10')
         assert 'default 192.0.2.10' in addresses
@@ -141,8 +144,8 @@ def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode
         assert sum(call[4] == 'dmesg' for call in calls if call[1] == 'uart') == 1
     if mode in ('linux-missing-identity', 'mcu-dirty'):
         assert sum(row['status'] == 'failed' for row in records) == 1
-        assert sum(row['status'] == 'passed' for row in records) == count - 1
+        assert sum(row['status'] == 'passed' for row in records) == count - 1 - len(known)
     if mode == 'mcu-uptime-failed':
-        assert sum(row['status'] == 'passed' for row in records) == count - 1
+        assert sum(row['status'] == 'passed' for row in records) == count - 1 - len(known)
     if mode == 'missing-mcu-log':
         assert any('MCU log unavailable' in path.read_text() for path in native.glob('*-container.json'))
