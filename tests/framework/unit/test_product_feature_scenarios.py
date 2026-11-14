@@ -82,22 +82,27 @@ def test_unknown_app_failures_do_not_require_a_previous_install_case():
     assert set(result['answers']) == {'run', 'remove'}
 
 
-def test_panel_releases_key_when_the_hold_is_interrupted(monkeypatch):
+@pytest.mark.parametrize('down_fails', [False, True])
+def test_panel_sends_one_key_down_and_up_without_waiting(monkeypatch, down_fails):
     panel = apps.Panel()
     events = []
 
     def request(path, body, *, json_response):
         assert path == '/input' and json_response is False
         events.append(body)
+        if down_fails and body['down']:
+            raise RuntimeError('key down response lost')
 
-    def interrupted(seconds):
-        assert seconds == 0.032
-        raise RuntimeError('hold interrupted')
+    def unexpected_sleep(seconds):
+        pytest.fail(f'Key tap waited {seconds} seconds before release')
 
     monkeypatch.setattr(panel, 'request', request)
-    monkeypatch.setattr(apps.time, 'sleep', interrupted)
-    with pytest.raises(RuntimeError, match='hold interrupted'):
-        panel.press_key('esc', hold_seconds=0.032)
+    monkeypatch.setattr(apps.time, 'sleep', unexpected_sleep)
+    if down_fails:
+        with pytest.raises(RuntimeError, match='key down response lost'):
+            panel.press_key('esc')
+    else:
+        panel.press_key('esc')
     assert events == [{'key': 'esc', 'down': True}, {'key': 'esc', 'down': False}]
 
 

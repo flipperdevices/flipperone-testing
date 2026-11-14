@@ -93,10 +93,9 @@ class Panel:
     def remove_app(self, key):
         return self.request('/apps/remove', {'key': key})
 
-    def press_key(self, key, *, hold_seconds):
+    def press_key(self, key):
         try:
             self.request('/input', {'key': key, 'down': True}, json_response=False)
-            time.sleep(hold_seconds)
         finally:
             self.request('/input', {'key': key, 'down': False}, json_response=False)
 
@@ -385,8 +384,7 @@ def app_lifecycle_in(panel, uid, home, env):
             if refused.get('ok') is not False or 'running' not in refused.get('said', ''):
                 raise RuntimeError('App Manager did not protect the running app from uninstall')
         with step('Close the app with the Esc soft key through the panel input endpoint'):
-            # Hold through the SDK's 30 ms button flash.
-            panel.press_key('esc', hold_seconds=0.032)
+            panel.press_key('esc')
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline and hosted_app_pids(uid, data):
                 time.sleep(0.1)
