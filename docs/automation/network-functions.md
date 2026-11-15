@@ -26,8 +26,8 @@ credentials, profiles, routes, default DNS, firewall rules or services.
 
 Prepare the topology before running a case:
 
-- USB: connect the reserved Linux host physically to the intended DUT composite
-  gadget (VID `37c1`, PID `f12f`) and configure its USB data address. The peer
+- USB: connect the reserved Linux host physically to the intended DUT USB
+  gadget (VID `37c1`) and configure its USB data address. The peer
   interface must use `cdc_ncm`; both endpoints must expose the configured DUT USB
   serial, and the bound configfs NCM function must own `flipusb0`.
 - AP: prepare the Router profile and the desired shipped AP preset. Associate the
@@ -35,6 +35,11 @@ Prepare the topology before running a case:
   must be in AP mode and, when a bridge is used, attached to the declared bridge.
   The peer's current BSSID must match that DUT radio, the SSID and band must match
   the topology, and DHCP's server identifier must match the declared DUT address.
+
+On `fone-test-runner`, the reserved SSH account runs the host-installed helper
+at `/usr/local/libexec/fo-lab-network-link.py`. A change to the USB peer
+observation in `src/fone_testing/agents/linux/network_link.py` also needs to be
+applied to that helper before running against this host.
 
 The MikroTik broker can supply the AP peer. Use an upgraded broker and
 select `"peer":{"type":"mikrotik","security":"open"}` in the `ap` entry. Keep

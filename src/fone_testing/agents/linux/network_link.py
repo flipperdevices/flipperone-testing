@@ -76,8 +76,8 @@ def observe(request):
         device = Path('/sys/class/net/' + name + '/device').resolve(strict=True)
         usb = next((parent for parent in (device, *device.parents)
                     if (parent / 'idVendor').is_file() and (parent / 'idProduct').is_file()), None)
-        if usb is None or read_text(usb / 'idVendor').lower() != '37c1' or read_text(usb / 'idProduct').lower() != 'f12f':
-            raise RuntimeError('Peer interface is not the Flipper One composite USB device')
+        if usb is None or read_text(usb / 'idVendor').lower() != '37c1':
+            raise RuntimeError('Peer interface is not attached to a Flipper One USB device')
         driver = (device / 'driver').resolve(strict=True).name
         if driver != 'cdc_ncm':
             raise RuntimeError('USB peer is not using the NCM driver')
@@ -91,14 +91,14 @@ def observe(request):
         for gadget in Path('/sys/kernel/config/usb_gadget').glob('*'):
             if not (gadget / 'UDC').is_file() or not read_text(gadget / 'UDC'):
                 continue
-            if read_text(gadget / 'idVendor').lower() != '0x37c1' or read_text(gadget / 'idProduct').lower() != '0xf12f':
+            if read_text(gadget / 'idVendor').lower() != '0x37c1':
                 continue
             functions = [function for function in (gadget / 'functions').glob('ncm.*')
                          if (function / 'ifname').is_file() and read_text(function / 'ifname') == name]
             if functions:
                 gadgets.append(gadget)
         if len(gadgets) != 1:
-            raise RuntimeError('No unique bound composite NCM gadget owns flipusb0')
+            raise RuntimeError('No unique bound Flipper One NCM gadget owns flipusb0')
         serials = [read_text(path) for path in (gadgets[0] / 'strings').glob('*/serialnumber')]
         if not serials or set(serials) != {request['usb_serial']}:
             raise RuntimeError('DUT gadget USB serial does not match the configured DUT')

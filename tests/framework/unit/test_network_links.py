@@ -62,6 +62,43 @@ def test_data_observation_rejects_route_over_management_interface():
             agent.observe({'interface': 'usb0', 'address': '10.0.0.2', 'remote_address': '10.0.0.1'})
 
 
+@pytest.mark.parametrize('pid', ['f12e', 'f12f', 'abcd'])
+def test_usb_ncm_observes_both_endpoints_regardless_of_product_id(monkeypatch, tmp_path, pid):
+    files = {
+        'sys/class/net/flipusb0/carrier': '1',
+        'sys/class/net/usbhost0/carrier': '1',
+        'sys/devices/usb1/1-1/idVendor': '37c1',
+        'sys/devices/usb1/1-1/idProduct': pid,
+        'sys/devices/usb1/1-1/serial': 'dut123',
+        'sys/kernel/config/usb_gadget/flipper/UDC': 'controller',
+        'sys/kernel/config/usb_gadget/flipper/idVendor': '0x37c1',
+        'sys/kernel/config/usb_gadget/flipper/idProduct': f'0x{pid}',
+        'sys/kernel/config/usb_gadget/flipper/functions/ncm.usb0/ifname': 'flipusb0',
+        'sys/kernel/config/usb_gadget/flipper/strings/0x409/serialnumber': 'dut123',
+    }
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    device = tmp_path / 'sys/devices/usb1/1-1/1-1:1.0'
+    device.mkdir()
+    driver = tmp_path / 'sys/bus/usb/drivers/cdc_ncm'
+    driver.mkdir(parents=True)
+    (device / 'driver').symlink_to(driver)
+    (tmp_path / 'sys/class/net/usbhost0/device').symlink_to(device)
+    monkeypatch.setattr(agent, 'Path',
+                        lambda path: tmp_path / path.removeprefix('/') if isinstance(path, str) else path)
+
+    endpoints = [('dut', 'flipusb0', '10.0.0.1', '10.0.0.2'),
+                 ('peer', 'usbhost0', '10.0.0.2', '10.0.0.1')]
+    for role, name, local, remote in endpoints:
+        request = {'kind': 'usb', 'role': role, 'interface': name, 'usb_serial': 'dut123',
+                   'address': local, 'remote_address': remote}
+        outputs = [json.dumps([{'addr_info': [{'local': local}]}]), json.dumps([{'dev': name}])]
+        with mock.patch.object(agent, 'command', side_effect=outputs):
+            assert agent.observe(request)['usb_serial'] == 'dut123'
+
+
 def test_truncated_tcp_payload_fails_and_nonce_changes_expected_bytes():
     reader = mock.Mock()
     reader.recv.side_effect = [b'ab', b'']
