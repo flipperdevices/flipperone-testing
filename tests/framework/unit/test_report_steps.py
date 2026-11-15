@@ -180,3 +180,30 @@ def test_scenario_operation_replays_the_helper_journal_under_its_named_step(tmp_
     assert reporting.failed[0] == 'Launch Hello World and wait for its focused window'
     with pytest.raises(ValueError, match='Unknown application scenario'):
         Applications(context).observe('apps-reinstall')
+
+
+@pytest.mark.parametrize('cleanup_fails', [False, True])
+def test_hello_close_timeout_retains_cleanup_failures(monkeypatch, capsys, cleanup_fails):
+    from fone_testing.domains.applications.operations import Applications, HelloAppCloseTimeout
+
+    def cleanup():
+        if cleanup_fails:
+            raise RuntimeError('cleanup failed')
+
+    def scenario():
+        failure = product_features.HelloAppCloseTimeout('Close input did not terminate the hosted Hello World app')
+        product_features.finish_cleanup(failure, cleanup)
+        raise failure
+
+    monkeypatch.setattr(product_features, 'app_lifecycle', scenario)
+    monkeypatch.setattr(product_features.sys, 'stdin', io.StringIO('{"action": "apps-lifecycle"}'))
+    returncode = product_features.main()
+    stdout = capsys.readouterr().out.encode()
+    shell = SimpleNamespace(
+        upload=lambda *args, **kwargs: None,
+        run=lambda argv, label, **kwargs: SimpleNamespace(
+            returncode=returncode, stdout=stdout) if 'python3' in argv else None)
+    context = SimpleNamespace(reporting=None, remote='/var/tmp/fone', shell=shell, remaining=lambda cap: cap)
+    with pytest.raises(Failure, match='Close input did not terminate') as error:
+        Applications(context).observe('apps-lifecycle')
+    assert type(error.value) is (Failure if cleanup_fails else HelloAppCloseTimeout)

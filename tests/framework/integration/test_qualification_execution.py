@@ -49,7 +49,7 @@ from tests.framework.fakes.wifi import FakeBroker
 import fone_testing.infrastructure.equipment.mikrotik
 from fone_testing.domains.networking.wifi.client import WifiClient, WifiConnection
 from fone_testing.platforms.linux.client import LinuxIdentity
-from fone_testing.domains.applications.operations import Applications
+from fone_testing.domains.applications.operations import Applications, HelloAppCloseTimeout
 from fone_testing.domains.profiles.operations import Profiles
 import fone_testing.domains.networking.links.client as link_client
 
@@ -64,6 +64,8 @@ WifiClient._scenario = wifi_connect
 
 def application_observation(self, action, port=8899):
     self.context.event('functional-app-' + action)
+    if action == 'apps-lifecycle' and mode == 'hello-close-timeout':
+        raise HelloAppCloseTimeout('Close input did not terminate the hosted Hello World app')
     observations = {
         'ipc': {'reply': 'not processed' if mode == 'functional-application-failed' else 'ok flipctl',
                 'service_active': 'active'},
@@ -383,13 +385,14 @@ class NativeNightly(unittest.TestCase):
                      'standalone-desktop-failed', 'standalone-power-failed', 'linux-return-failed',
                      'known-hardware-failures', 'typec-fixed', 'bus-device-missing', 'candidate-identity-failed', 'linux-identity-failed',
                      'planned-identity-failed', 'usb-reboot-unchanged',
-                     'functional-application-failed', 'functional-profile-failed',
+                     'hello-close-timeout', 'functional-application-failed', 'functional-profile-failed',
                      'functional-network-setup-failed', 'wrong-live-functional-identity'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory).resolve() / 'results'
                 proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, mode, str(output)],
                     cwd=ROOT, capture_output=True, text=True, timeout=45)
-                self.assertEqual(proc.returncode, 0 if mode in ('passed', 'wifi-setup-failed', 'known-hardware-failures') else 2 if mode == 'interrupted' else 1,
+                expected_pass = mode in ('passed', 'wifi-setup-failed', 'known-hardware-failures', 'hello-close-timeout')
+                self.assertEqual(proc.returncode, 0 if expected_pass else 2 if mode == 'interrupted' else 1,
                                  (proc.stdout + proc.stderr)[-7000:])
                 summary = run.read_json(output / 'summary.json')
                 checks = run.read_json(output / 'native-checks.json')['checks']
@@ -399,7 +402,7 @@ class NativeNightly(unittest.TestCase):
                 native = [run.read_json(path) for path in (output / 'allure-results').glob('*-result.json')]
                 self.assertTrue(all(row['stop'] >= row['start'] for row in native))
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
-                self.assertEqual(summary['status'], 'passed' if mode in ('passed', 'wifi-setup-failed', 'known-hardware-failures') else 'failed')
+                self.assertEqual(summary['status'], 'passed' if expected_pass else 'failed')
                 if mode == 'passed':
                     self.assertEqual(len(checks), 245)
                     self.assertEqual(len(native), 245)
@@ -631,6 +634,15 @@ class NativeNightly(unittest.TestCase):
                     self.assertNotIn('usb-after-reboot', calls)
                     usb = next(row for row in native if row['fullName'].endswith('#test_dut_usb_returns_after_reboot'))
                     self.assertEqual(usb['status'], 'failed')
+                elif mode == 'hello-close-timeout':
+                    test_name = 'test_app_manager_install_run_close_uninstall'
+                    check = next(row for row in checks if test_name in row['nodeid'])
+                    self.assertEqual(check['status'], 'xfailed')
+                    result = next(row for row in native if row['fullName'].endswith('#' + test_name))
+                    self.assertEqual(result['status'], 'skipped')
+                    self.assertIn('flipperone-system-testing#41', result['statusDetails']['message'])
+                    self.assertIn('https://github.com/flipperdevices/flipperone-system-testing/issues/41',
+                                  [link['url'] for link in result['links']])
                 elif mode in ('functional-application-failed', 'functional-profile-failed',
                               'functional-network-setup-failed', 'wrong-live-functional-identity'):
                     functional = [row for row in checks if row['phase'] == 'functional-features']

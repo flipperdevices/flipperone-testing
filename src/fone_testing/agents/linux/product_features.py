@@ -60,6 +60,10 @@ def finish_cleanup(pending, cleanup):
                                     'cleanup_error': type(error).__name__ + ': ' + str(error)}
 
 
+class HelloAppCloseTimeout(RuntimeError):
+    """The hosted app processes stayed alive after Close."""
+
+
 class Panel:
     def __init__(self, port=8899):
         if not isinstance(port, int) or not 1 <= port <= 65535:
@@ -390,7 +394,7 @@ def app_lifecycle_in(panel, uid, home, env):
                 time.sleep(0.1)
             closed = not hosted_app_pids(uid, data)
             if not closed:
-                raise RuntimeError('Close input did not terminate the hosted Hello World app')
+                raise HelloAppCloseTimeout('Close input did not terminate the hosted Hello World app')
         with step('Uninstall Hello World through the app manager'):
             deadline = time.monotonic() + 5
             while True:
@@ -664,6 +668,8 @@ def main():
         result = {'ok': True, 'observation': actions[request['action']]()}
     except Exception as error:
         result = {'ok': False, 'error': str(error)}
+        if isinstance(error, HelloAppCloseTimeout):
+            result['error_code'] = 'hello_app_close_timeout'
         if getattr(error, 'fone_diagnostics', None):
             result['diagnostics'] = error.fone_diagnostics
     result['steps'] = JOURNAL

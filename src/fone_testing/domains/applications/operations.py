@@ -19,6 +19,10 @@ SCENARIOS = {
 }
 
 
+class HelloAppCloseTimeout(Failure):
+    """The isolated Hello World app stayed alive after Close and then cleaned up."""
+
+
 class Applications(Component):
     def observe(self, action, port=8899):
         """Run one shipped application scenario on the DUT and return its observation."""
@@ -43,6 +47,10 @@ class Applications(Component):
                     self.attach('Application scenario: ' + action, result)
                     self.replay(result.get('steps'))
                     if response.returncode or result.get('ok') is not True:
+                        if (action == 'apps-lifecycle' and response.returncode == 1 and result.get('ok') is False
+                                and result.get('error_code') == 'hello_app_close_timeout'
+                                and not result.get('diagnostics', {}).get('cleanup_error')):
+                            raise HelloAppCloseTimeout(result['error'])
                         raise Failure('Application scenario failed: ' + str(result.get('error', 'unknown error')))
                 return result['observation']
             finally:

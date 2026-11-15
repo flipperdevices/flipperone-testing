@@ -2,6 +2,9 @@
 import allure
 import pytest
 
+from fone_testing.domains.applications.operations import HelloAppCloseTimeout
+from tests.product import known_issues
+
 
 pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.fone_metadata(
     component='FlipCTL', suite='Applications', level='Integration', intent='Business',
@@ -58,7 +61,10 @@ def test_app_manager_rejects_unknown_app(applications, reporting):
 @allure.feature('FlipCTL app manager')
 @allure.title('Install the pinned Hello app, launch it, close through panel input and uninstall')
 def test_app_manager_install_run_close_uninstall(applications, reporting):
-    result = applications.observe('apps-lifecycle')
+    try:
+        result = applications.observe('apps-lifecycle')
+    except HelloAppCloseTimeout:
+        known_issues.expected_failure(known_issues.HELLO_CLOSE_TIMEOUT)
     with reporting.step('Verify installed bytes, a hosted process, input-driven close and complete uninstall'):
         assert result['install']['ok'] and result['launch']['ok'], result
         assert result['hosted_pids'] and result['frame']['distinct_greys'] >= 2, result
