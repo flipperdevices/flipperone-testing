@@ -12,7 +12,7 @@ import fone_testing.execution.qualification as run
 
 ROOT = Path(__file__).resolve().parents[3]
 FAKE_CONTROLLER = r'''
-import hashlib, json, os, sys
+import hashlib, json, os, sys, time
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -45,7 +45,7 @@ run.write_json(candidate / 'candidate.json', candidate_spec)
 run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
 
 from tests.framework.fakes.device import inventory
-from tests.framework.fakes.mcu import REPLIES, i2c_scan
+from tests.framework.fakes.mcu import REPLIES, i2c_scan, uptime_reply
 from tests.framework.fakes.wifi import FakeBroker
 import fone_testing.infrastructure.equipment.mikrotik
 from fone_testing.domains.networking.wifi.client import WifiClient, WifiConnection
@@ -165,6 +165,7 @@ class FakeSuite(run.Suite):
     def __init__(self, args):
         super().__init__(args)
         self.commands.run = self.command
+        self.mcu_started = time.monotonic()
         if self.profile not in MCU_PROFILES:
             self.dut.firmware.install_candidate = self.install_candidate
         if getattr(args, 'prepared_dir', None):
@@ -236,7 +237,7 @@ class FakeSuite(run.Suite):
         self.event('mcu-'+command)
         outputs = {
             'free': 'Free heap size: 1000\nTotal heap size: 2000\nMinimum heap size: 900\nMaximum heap block: 500\n',
-            'uptime': 'Uptime: 0h1m40s\n',
+            'uptime': uptime_reply(self.mcu_started),
             'power info': 'state: charged\nBAT.level: 90%\nBAT.voltage: 8000 mV\nBAT.NTC: 30.0C\nUSB.voltage: 5000 mV\ncharger.temperature: 35.0C\ncharger.enabled: 1\n',
             'desktop get_run_app': 'running app: cpu_app_start\n',
             'unit_tests': 'test_test_basic()\n..cb_basic()\n.nvm_basic()\n.clay_basic()\nConsumed: 50 ms\nStatus: PASSED\n',
