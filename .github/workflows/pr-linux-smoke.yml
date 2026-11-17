@@ -31,7 +31,7 @@ permissions:
 jobs:
   smoke:
     runs-on: [fone-lab]
-    timeout-minutes: 60
+    timeout-minutes: 75
     container:
       image: fo-test:runtime
       env:
@@ -64,11 +64,18 @@ jobs:
           fo upload "$RUNNER_TEMP/pr-linux-bundle/bundle.tar.zst"
           python3 tools/pr_linux_smoke.py prepare
       - name: Run Linux smoke
+        id: tests
         timeout-minutes: 10
         run: |
           python3 -m fone_testing.reporting.allure.run --suite pr-linux-smoke \
             --results test-results --no-html --full-profile -- tests/product \
             -m linux_smoke -v -s --system-output test-results --junitxml=test-results/linux.xml
+      - name: Summarize Linux smoke tests
+        if: always()
+        env:
+          PYTHONPATH: src
+          TEST_OUTCOME: ${{ steps.tests.outcome }}
+        run: python3 tools/pr_linux_smoke.py summary --test-outcome "$TEST_OUTCOME" --output "$GITHUB_STEP_SUMMARY"
       - name: Save firmware evidence and test results
         if: always()
         timeout-minutes: 5
@@ -77,3 +84,16 @@ jobs:
           name: pr-linux-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: test-results/
           if-no-files-found: warn
+      - name: Finish and publish Allure report
+        if: always()
+        timeout-minutes: 12
+        uses: ./.github/actions/allure-report
+        with:
+          suite: pr-linux-smoke
+          source_status: ${{ job.status }}
+          restore_history: 'false'
+          upload_testops: 'false'
+          github_token: ${{ github.token }}
+          testops_token: ''
+          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
