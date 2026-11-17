@@ -40,6 +40,7 @@ MEMTESTER_CHECKS = (
     "Block Sequential", "Checkerboard", "Bit Spread", "Bit Flip", "Walking Ones",
     "Walking Zeroes", "8-bit Writes", "16-bit Writes",
 )
+STORAGE_REFERENCE = ".storage-reference.bin"
 # Explicit kernel fault signatures; ordinary words such as error/failed/warning
 # are deliberately not a blanket failure rule.
 KERNEL_EVENTS = (
@@ -309,17 +310,27 @@ def is_ufs_driver(block_name):
 
 
 def verify_ufs_storage(storage_root, output):
+    return verify_storage(storage_root, output)
+
+
+def verify_storage(storage_root, output, *, removable=False):
     storage_root = Path(storage_root).resolve(strict=True)
     if not storage_root.is_dir():
         raise StageFailure("Storage test root must be an existing directory")
+    prefix = "storage-removable" if removable else "storage"
     mount_data = command_json(
         ["findmnt", "--json", "--target", str(storage_root), "--output", "SOURCE,FSTYPE,TARGET,UUID"],
-        Path(output) / "storage-findmnt.log")
+        Path(output) / f"{prefix}-findmnt.log")
     mounts = mount_data.get("filesystems", [])
     if len(mounts) != 1:
         raise StageFailure("Cannot determine an unambiguous storage filesystem")
     mount = mounts[0]
-    if mount.get("fstype") not in {"ext4", "xfs", "btrfs"}:
+    supported = {"ext4", "xfs", "btrfs"}
+    if removable:
+        if mount.get("target") != str(storage_root):
+            raise StageFailure("Selected removable storage must be a mounted filesystem")
+        supported.update(("vfat", "exfat"))
+    if mount.get("fstype") not in supported:
         raise StageFailure(f"Unsupported storage filesystem: {mount.get('fstype')}")
     sources = [str(mount.get("source", "")).split("[", 1)[0]]
     if mount["fstype"] == "btrfs":
@@ -339,8 +350,9 @@ def verify_ufs_storage(storage_root, output):
     for index, source in enumerate(sources):
         if not source.startswith("/dev/") or not stat.S_ISBLK(os.stat(source).st_mode):
             raise StageFailure(f"Storage source is not a block device: {source}")
-        data = command_json(["lsblk", "--json", "--inverse", "--paths", "--output", "NAME,TYPE,TRAN", source],
-                            Path(output) / f"storage-lsblk-{index}.log")
+        columns = "NAME,TYPE,TRAN,RM" if removable else "NAME,TYPE,TRAN"
+        data = command_json(["lsblk", "--json", "--inverse", "--paths", "--output", columns, source],
+                            Path(output) / f"{prefix}-lsblk-{index}.log")
         disks = []
         pending = list(data.get("blockdevices", []))
         while pending:
@@ -352,10 +364,44 @@ def verify_ufs_storage(storage_root, output):
             raise StageFailure(f"No physical backing disk found for {source}")
         for disk in disks:
             name = Path(disk.get("name", "")).name
-            if disk.get("tran") != "ufs" and not is_ufs_driver(name):
+            if removable:
+                card_type = SYS / "class/block" / name / "device/type"
+                is_sd = name.startswith("mmcblk") and card_type.is_file() and read_text(card_type) == "SD"
+                if disk.get("rm") not in (True, "1") and disk.get("tran") != "usb" and not is_sd:
+                    raise StageFailure(f"Storage is not verified removable: {disk.get('name')}")
+            elif disk.get("tran") != "ufs" and not is_ufs_driver(name):
                 raise StageFailure(f"Storage is not verified UFS: {disk.get('name')}")
             verified.append(disk["name"])
-    return {"root": str(storage_root), "mount": mount, "ufs_disks": sorted(set(verified))}
+    key = "removable_disks" if removable else "ufs_disks"
+    return {"root": str(storage_root), "mount": mount, key: sorted(set(verified))}
+
+
+def storage_checksum(path, output, stage, timeout, monitor=None):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise StageFailure("Storage reference must be a regular file")
+    log = output / f"{stage}-sha256.log"
+    run_command(["sha256sum", "--", str(path)], timeout, log, monitor)
+    digest = read_text(log).partition(" ")[0]
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise StageFailure("sha256sum did not report a SHA-256 checksum")
+    return digest
+
+
+def storage_after_reboot(args):
+    current_boot = boot_id()
+    if current_boot != args.expected_boot_id:
+        raise StageFailure(f"Expected boot {args.expected_boot_id}, found {current_boot}")
+    reference = args.output / STORAGE_REFERENCE
+    if reference.stat().st_size != args.size_mib * 1024 * 1024:
+        raise StageFailure("Storage reference size changed after reboot")
+    actual = storage_checksum(reference, args.output, args.stage, args.timeout)
+    evidence = {"path": str(reference), "boot_id": current_boot,
+                "expected_sha256": args.expected_sha256, "sha256": actual}
+    write_json(args.output / "storage-after-reboot-checksum.json", evidence)
+    if actual != args.expected_sha256:
+        raise StageFailure(f"Storage reference SHA-256 changed after reboot: "
+                           f"expected {args.expected_sha256}, found {actual}")
+    return evidence
 
 
 def validate_fio_result(path, expected_bytes):
@@ -485,22 +531,43 @@ def workload(args, monitor):
             raise StageFailure("iperf3 server did not report a completed transfer")
         result["iperf3"] = data
         return result
-    if args.stage == "storage":
-        verified = verify_ufs_storage(args.storage_root or output, output)
+    if args.stage in {"storage", "storage-removable"}:
+        removable = args.stage == "storage-removable"
+        if removable:
+            verified = verify_storage(args.storage_root, output, removable=True)
+        else:
+            verified = verify_ufs_storage(args.storage_root or output, output)
         size = args.size_mib * 1024 * 1024
         free = shutil.disk_usage(verified["root"]).free
-        if free < size + 512 * 1024 * 1024:
-            raise StageFailure("Insufficient free space for bounded fio file and 512 MiB reserve")
+        reserve_mib = 1 if removable else 512
+        if free < size + reserve_mib * 1024 * 1024:
+            raise StageFailure(f"Insufficient free space for bounded fio file and {reserve_mib} MiB reserve")
+        deadline = time.monotonic() + args.timeout
+        reference = None
         with tempfile.TemporaryDirectory(prefix="fone-nightly-fio-", dir=verified["root"]) as scratch:
-            result_path = output / "storage-fio.json"
-            command = ["fio", "--name=nightly-verify", "--filename=" + str(Path(scratch) / "data.bin"),
+            path = Path(scratch) / "data.bin"
+            result_path = output / f"{args.stage}-fio.json"
+            command = ["fio", "--name=nightly-verify", "--filename=" + str(path),
                        "--size=" + str(size), "--rw=write", "--bs=1M", "--ioengine=psync",
-                       "--direct=1", "--iodepth=1", "--numjobs=1", "--verify=crc32c",
+                       "--direct=" + ("0" if removable else "1"), "--iodepth=1", "--numjobs=1", "--verify=crc32c",
                        "--do_verify=1", "--verify_fatal=1", "--verify_dump=0", "--end_fsync=1",
                        "--output-format=json", "--output=" + str(result_path)]
             command_result = run_command(command, args.timeout, log, monitor, cwd=scratch)
             checked = validate_fio_result(result_path, size)
-        return {"storage": verified, "command": command_result, "verification": checked}
+            if getattr(args, "retain_reference", False):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise StageFailure("Storage stage exceeded its verification budget", "timeout")
+                digest = storage_checksum(path, output, args.stage, remaining, monitor)
+                retained = output / STORAGE_REFERENCE
+                # Keep the verified inode when the temporary directory is removed.
+                retained.hardlink_to(path)
+                reference = {"path": str(retained), "boot_id": boot_id(), "sha256": digest,
+                             "size_mib": args.size_mib}
+        result = {"storage": verified, "command": command_result, "verification": checked}
+        if reference:
+            result["reference"] = reference
+        return result
     if args.stage == "selftests":
         root = args.selftest_dir.resolve(strict=True)
         selected = getattr(args, "test", None)
@@ -624,6 +691,15 @@ def parse_args(argv=None):
     command.add_argument("--timeout", type=positive_int, default=60)
     command = commands.add_parser("storage")
     command.add_argument("--storage-root", type=Path)
+    command.add_argument("--retain-reference", action="store_true")
+    command.add_argument("--size-mib", type=positive_int, default=128)
+    command.add_argument("--timeout", type=positive_int, default=60)
+    command = commands.add_parser("storage-removable")
+    command.add_argument("--storage-root", type=Path, required=True)
+    command.set_defaults(size_mib=1, timeout=60)
+    command = commands.add_parser("storage-after-reboot")
+    command.add_argument("--expected-boot-id", required=True)
+    command.add_argument("--expected-sha256", required=True)
     command.add_argument("--size-mib", type=positive_int, default=128)
     command.add_argument("--timeout", type=positive_int, default=60)
     command = commands.add_parser("network-server")
@@ -644,10 +720,14 @@ def parse_args(argv=None):
         parser.error("CPU stage cannot exceed 120 seconds")
     if args.stage == "memory" and (args.memory != "16M" or args.iterations != 1):
         parser.error("Memory integrity workload is bounded to 16M and one complete iteration")
-    if args.stage in {"storage", "memory"} and args.timeout > 60:
+    if args.stage in {"storage", "storage-after-reboot", "memory"} and args.timeout > 60:
         parser.error("Storage/memory stage timeout cannot exceed 60 seconds")
-    if args.stage == "storage" and args.size_mib > 128:
+    if args.stage in {"storage", "storage-after-reboot"} and args.size_mib > 128:
         parser.error("Storage test cannot exceed 128 MiB")
+    if args.stage == "storage" and args.retain_reference and args.storage_root is not None:
+        parser.error("Retained storage reference requires the workload output filesystem")
+    if args.stage == "storage-after-reboot" and not re.fullmatch(r"[0-9a-f]{64}", args.expected_sha256):
+        parser.error("Expected SHA-256 must contain 64 lowercase hexadecimal digits")
     if args.stage == "network-server" and (args.port > 65535 or args.timeout > 180):
         parser.error("Network server needs a valid port and timeout <=180 seconds")
     if args.stage == "selftests" and args.timeout > 300:
@@ -683,6 +763,8 @@ def main(argv=None):
             result.update(baseline(args))
         elif args.stage == "final-check":
             result.update(final_check(args))
+        elif args.stage == "storage-after-reboot":
+            result.update(storage_after_reboot(args))
         elif args.stage == "collect":
             result.update(collect(args))
         else:

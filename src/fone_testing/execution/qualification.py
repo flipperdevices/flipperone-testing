@@ -6,6 +6,7 @@ import shutil
 import time
 import xml.etree.ElementTree as ET
 
+from fone_testing.agents.linux.workloads import STORAGE_REFERENCE
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.errors import Failure
@@ -112,7 +113,8 @@ class Suite(RunContext):
             partial.unlink(missing_ok=True)
             if self.network and self.remote_created:
                 self.shell.download(['sudo', '-n', 'tar', '-czf', '-', '-C', self.remote,
-                                         '--exclude=tools', '--exclude=dut_runner.py', '.'],
+                                         '--exclude=tools', '--exclude=dut_runner.py',
+                                         '--exclude=./results/' + STORAGE_REFERENCE, '.'],
                                          partial, 'collect', timeout=100)
                 partial.replace(destination)
         except Exception as error:
@@ -120,6 +122,13 @@ class Suite(RunContext):
                                  'error': str(error)})
         finally:
             partial.unlink(missing_ok=True)
+        if self.network and getattr(self, 'storage_reference_requested', False):
+            try:
+                self.shell.run(['sudo', '-n', 'rm', '-f', '--', self.remote + '/results/' + STORAGE_REFERENCE],
+                               'clean-storage-reference', timeout=30)
+            except Failure as error:
+                self.results.append({'name': 'storage-cleanup', 'status': 'failed', 'seconds': 0,
+                                     'error': str(error)})
         log_dir = os.getenv('FO_LOG_DIR')
         try:
             if not log_dir:

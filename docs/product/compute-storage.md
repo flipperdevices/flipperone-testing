@@ -18,6 +18,17 @@ Record the algorithm, size, duration, parallelism, and completion status.
 Testing part of RAM does not verify all memory;
 file operations do not verify every storage region.
 
+Linux qualification writes and verifies a 128 MiB file on UFS with fio CRC32C.
+It retains that file and records its SHA-256 before the planned reboot. After
+the selected Linux image returns with a new boot ID, it reads the file again
+and compares the checksum with the recorded value.
+
+For a baseline that includes removable storage, set the repository variable
+`FONE_NIGHTLY_REMOVABLE_MOUNT` to its existing mount point on the DUT. For a
+local qualification run, set the same environment variable. Qualification
+checks that the mount is backed by removable storage, writes and verifies a
+temporary 1 MiB file, then removes it.
+
 ## Extended coverage
 
 Check combined loads, RAM size variants, memory exhaustion,

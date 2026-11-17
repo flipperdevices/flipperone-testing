@@ -24,6 +24,7 @@ MCU_DIAGNOSTICS = tuple(MCU + name for name in (
 INSTALL = 'tests/product/firmware/test_installation.py::'
 COMPUTE = 'tests/product/compute/'
 BOOT = 'tests/product/boot/test_recovery.py::'
+STORAGE = 'tests/product/storage/test_integrity.py::TestStorageIntegrity::'
 TOOLS = 'tests/support/test_workloads.py::'
 RUNTIME = 'tests/support/test_runtime_state.py::'
 
@@ -80,7 +81,7 @@ LINUX_RUNTIME = (
               requires=('workload-baseline', 'workloads-safe', 'linux-online')),
     Selection('memory-integrity', (COMPUTE + 'test_workloads.py::TestMemoryWorkload',),
               requires=('workload-baseline', 'workloads-safe', 'linux-online')),
-    Selection('ufs-file-integrity', ('tests/product/storage/test_integrity.py::TestStorageIntegrity',),
+    Selection('ufs-file-integrity', (STORAGE + 'test_ufs_file_write_and_crc32c_read',),
               requires=('workload-baseline', 'workloads-safe', 'linux-online')),
     Selection('ethernet-bidirectional', ('tests/product/networking/ethernet/test_traffic.py::TestEthernetTraffic',),
               requires=('workload-baseline', 'workloads-safe', 'linux-online')),
@@ -95,6 +96,8 @@ LINUX_RUNTIME = (
     Selection('post-stress-health', DEVICES, 'after-stress', requires=('linux-baseline', 'linux-online')),
     Selection('planned-reboot', (BOOT + 'TestLinuxRebootRecovery',),
               requires=('candidate-ready', 'linux-online'), provides=('linux-rebooted',)),
+    Selection('planned-reboot', (STORAGE + 'test_ufs_file_persists_after_reboot',), 'after-reboot',
+              requires=('linux-rebooted', 'linux-online')),
     Selection('planned-reboot', (COMPUTE + 'test_health.py::TestKernelHealthAfterReboot',),
               requires=('linux-rebooted', 'workload-baseline', 'linux-online')),
     Selection('planned-reboot', DEVICES, 'after-reboot', requires=('linux-rebooted', 'linux-online')),

@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -293,6 +294,70 @@ class DutRunnerTests(unittest.TestCase):
             mocked_stat.side_effect = lambda path, *a, **k: SimpleNamespace(st_mode=0) if str(path) == "/dev/sda1" else original_stat(path, *a, **k)
             with self.assertRaisesRegex(runner.StageFailure, "not verified UFS"):
                 runner.verify_ufs_storage(self.root, self.root)
+
+    def test_storage_rechecks_the_same_file_and_detects_corruption_after_reboot(self):
+        args = runner.parse_args(["--output", str(self.root), "storage", "--retain-reference", "--size-mib", "1"])
+        payload = b"x" * 1024 * 1024
+        digest = hashlib.sha256(payload).hexdigest()
+        fio_inode = None
+
+        def command(argv, timeout, logfile, monitor=None, **kwargs):
+            nonlocal fio_inode
+            if argv[0] == "fio":
+                path = Path(next(arg.split("=", 1)[1] for arg in argv if arg.startswith("--filename=")))
+                path.write_bytes(payload)
+                fio_inode = path.stat().st_ino
+                runner.write_json(self.root / "storage-fio.json", {"jobs": [{"error": 0,
+                    "write": {"io_bytes": len(payload)}, "read": {"io_bytes": len(payload)}}]})
+            else:
+                self.assertEqual(argv[0], "sha256sum")
+                checksum = hashlib.sha256(Path(argv[-1]).read_bytes()).hexdigest()
+                Path(logfile).write_text(f"{checksum}  {argv[-1]}\n")
+            return {"returncode": 0}
+
+        with mock.patch.object(runner, "verify_ufs_storage", return_value={"root": str(self.root)}), \
+                mock.patch.object(runner, "run_command", side_effect=command) as execute, \
+                mock.patch.object(runner, "boot_id", return_value="before") as boot:
+            reference = runner.workload(args, None)["reference"]
+            path = Path(reference["path"])
+            self.assertEqual(path.stat().st_ino, fio_inode)
+            self.assertEqual((reference["boot_id"], reference["sha256"]), ("before", digest))
+
+            after = runner.parse_args(["--output", str(self.root), "storage-after-reboot",
+                "--expected-boot-id", "after", "--expected-sha256", digest, "--size-mib", "1"])
+            with self.assertRaisesRegex(runner.StageFailure, "Expected boot after"):
+                runner.storage_after_reboot(after)
+            self.assertEqual(execute.call_count, 2)
+            boot.return_value = "after"
+            self.assertEqual(runner.storage_after_reboot(after)["sha256"], digest)
+            self.assertEqual(path.stat().st_ino, fio_inode)
+            with path.open("r+b") as stream:
+                stream.write(b"y")
+            with self.assertRaisesRegex(runner.StageFailure, "SHA-256 changed"):
+                runner.storage_after_reboot(after)
+            path.unlink()
+            with self.assertRaises(FileNotFoundError):
+                runner.storage_after_reboot(after)
+            self.assertFalse(path.exists())
+
+    def test_removable_storage_rejects_mount_fallback_and_fixed_disk(self):
+        filesystem = {"filesystems": [{"fstype": "vfat", "source": "/dev/sda1", "target": "/"}]}
+        disk = {"blockdevices": [{"name": "/dev/sda", "type": "disk", "tran": "sata", "rm": False}]}
+        original_stat = os.stat
+        with mock.patch.object(runner, "command_json", return_value=filesystem) as command, \
+                mock.patch.object(runner.stat, "S_ISBLK", return_value=True), \
+                mock.patch.object(runner.os, "stat", wraps=os.stat) as mocked_stat:
+            with self.assertRaisesRegex(runner.StageFailure, "must be a mounted filesystem"):
+                runner.verify_storage(self.root, self.root, removable=True)
+            filesystem["filesystems"][0]["target"] = str(self.root.resolve())
+            mocked_stat.side_effect = lambda path, *a, **kw: (
+                SimpleNamespace(st_mode=0) if str(path) == "/dev/sda1" else original_stat(path, *a, **kw))
+            command.side_effect = [filesystem, disk, filesystem, disk]
+            with self.assertRaisesRegex(runner.StageFailure, "not verified removable"):
+                runner.verify_storage(self.root, self.root, removable=True)
+            disk["blockdevices"][0]["tran"] = "usb"
+            result = runner.verify_storage(self.root, self.root, removable=True)
+            self.assertEqual(result["removable_disks"], ["/dev/sda"])
 
     def test_ufs_is_detected_from_driver_ancestry(self):
         sysfs = self.root / "sys"
