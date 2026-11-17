@@ -32,7 +32,7 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 116), ('qualification', 246)])
+@pytest.mark.parametrize('profile,count', [('product', 117), ('qualification', 246)])
 def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
     destination = tmp_path / 'collection.json'
     proc = subprocess.run([sys.executable, '-c', COLLECT, str(destination), profile], cwd=ROOT,

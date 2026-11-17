@@ -1,5 +1,5 @@
 """Qualification selections; test bodies and product metadata belong to domains."""
-from fone_testing.execution.profiles import Selection
+from fone_testing.execution.profiles import Selection, removable_mount
 
 DEVICES = (
     'tests/product/audio/test_initialization.py::TestAudioInitialization',
@@ -25,6 +25,10 @@ INSTALL = 'tests/product/firmware/test_installation.py::'
 COMPUTE = 'tests/product/compute/'
 BOOT = 'tests/product/boot/test_recovery.py::'
 STORAGE = 'tests/product/storage/test_integrity.py::TestStorageIntegrity::'
+REMOVABLE_STORAGE = (
+    Selection('ufs-file-integrity', ('tests/product/storage/test_integrity.py::TestRemovableStorageIntegrity',),
+              requires=('workload-baseline', 'workloads-safe', 'linux-online')),
+) if removable_mount() else ()
 TOOLS = 'tests/support/test_workloads.py::'
 RUNTIME = 'tests/support/test_runtime_state.py::'
 
@@ -83,6 +87,7 @@ LINUX_RUNTIME = (
               requires=('workload-baseline', 'workloads-safe', 'linux-online')),
     Selection('ufs-file-integrity', (STORAGE + 'test_ufs_file_write_and_crc32c_read',),
               requires=('workload-baseline', 'workloads-safe', 'linux-online')),
+    *REMOVABLE_STORAGE,
     Selection('ethernet-bidirectional', ('tests/product/networking/ethernet/test_traffic.py::TestEthernetTraffic',),
               requires=('workload-baseline', 'workloads-safe', 'linux-online')),
     Selection('wifi-connectivity', ('tests/product/networking/wifi/test_connectivity.py::TestWifiConnectivity',),

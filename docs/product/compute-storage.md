@@ -25,9 +25,9 @@ and compares the checksum with the recorded value.
 
 For a baseline that includes removable storage, set the repository variable
 `FONE_NIGHTLY_REMOVABLE_MOUNT` to its existing mount point on the DUT. For a
-local qualification run, set the same environment variable. Qualification
-checks that the mount is backed by removable storage, writes and verifies a
-temporary 1 MiB file, then removes it.
+local qualification run, set the same environment variable. This adds a
+separate qualification case that checks the mount's backing device, writes
+and verifies a temporary 1 MiB file, then removes it.
 
 ## Extended coverage
 

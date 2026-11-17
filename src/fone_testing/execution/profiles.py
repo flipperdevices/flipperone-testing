@@ -1,5 +1,6 @@
 """Qualification selection records, phases and workload parameters."""
 from dataclasses import dataclass
+import os
 
 
 EXPECTED_COUNTS = {
@@ -20,6 +21,20 @@ PROFILE_COUNTS = {
         phase: EXPECTED_COUNTS[phase] for phase in ('install-candidate', 'mcu-standalone', 'mcu-runtime')
     },
 }
+
+
+def removable_mount():
+    return os.getenv('FONE_NIGHTLY_REMOVABLE_MOUNT')
+
+
+def expected_profile_counts(profile):
+    counts = PROFILE_COUNTS[profile]
+    phase = 'ufs-file-integrity'
+    if phase in counts and removable_mount():
+        return {**counts, phase: counts[phase] + 1}
+    return counts
+
+
 REPORT_SUITES = {
     'qualification': 'nightly-linux',
     'qualification-linux': 'nightly-linux',

@@ -32,7 +32,7 @@ os.environ['GITHUB_RUN_ID'] = 'synthetic-local-preview'
 os.environ['FONE_NIGHTLY_WIFI_OUTCOME'] = 'failure' if mode == 'wifi-setup-failed' else 'success'
 os.environ['FONE_NIGHTLY_TOOLS_OUTCOME'] = 'failure' if mode == 'tools-build-failed' else 'success'
 os.environ.pop('FONE_NIGHTLY_REMOVABLE_MOUNT', None)
-if profile == 'qualification-linux':
+if len(sys.argv) > 3 and profile != 'qualification-mcu':
     os.environ['FONE_NIGHTLY_REMOVABLE_MOUNT'] = '/mnt/test-sd'
 candidate = output / 'candidate'
 candidate_spec = {'mcu': {'sha256': 'e'*64, 'expect': {'rp2350_firmware_commit': 'fake'}}}
@@ -276,6 +276,9 @@ class FakeSuite(run.Suite):
             if mode == 'interrupted' and name == 'cpu': raise KeyboardInterrupt()
             if mode == 'baseline-failed' and name == 'baseline': raise run.Failure('Synthetic baseline failure')
             if mode == 'cpu-failed' and name == 'cpu': raise run.Failure('Synthetic CPU computation failure')
+            if mode == 'ufs-failed' and name == 'storage': raise run.Failure('Synthetic UFS CRC32C failure')
+            if mode == 'removable-failed' and name == 'storage-removable':
+                raise run.Failure('Synthetic removable CRC32C failure')
             if mode == 'load-monitor-failed' and name == 'cpu':
                 self.thermal_fault = True
                 raise LoadMonitoringFailed('Synthetic thermal limit')
@@ -700,8 +703,10 @@ class NativeNightly(unittest.TestCase):
     def test_split_profiles_cover_every_combined_checkpoint_and_gate_completion(self):
         cases = {}
         runs = (
-            ('qualification', 'passed', 246),
-            ('qualification-linux', 'passed', 227),
+            ('qualification', 'passed', 247),
+            ('qualification-linux', 'passed', 228),
+            ('qualification-linux', 'ufs-failed', 228),
+            ('qualification-linux', 'removable-failed', 228),
             ('qualification-mcu', 'passed', 23),
             ('qualification-mcu', 'filtered', 23),
         )
@@ -716,6 +721,14 @@ class NativeNightly(unittest.TestCase):
                 self.assertEqual(summary['status'], 'passed' if passed else 'failed')
                 native = run.read_json(output / 'native-checks.json')
                 self.assertEqual(native['expected_cases'], count)
+                if mode in ('ufs-failed', 'removable-failed'):
+                    storage = {row['nodeid'].split('::')[-1].split('[')[0]: row['status']
+                               for row in native['checks'] if '/storage/test_integrity.py::' in row['nodeid']}
+                    self.assertEqual(storage, {
+                        'test_ufs_file_write_and_crc32c_read': 'failed' if mode == 'ufs-failed' else 'passed',
+                        'test_ufs_file_persists_after_reboot': 'failed' if mode == 'ufs-failed' else 'passed',
+                        'test_removable_file_write_and_crc32c_read': 'passed' if mode == 'ufs-failed' else 'failed',
+                    })
                 if passed:
                     self.assertEqual(len(native['checks']), count)
                     cases[profile] = {row['nodeid'] for row in native['checks']}

@@ -15,8 +15,8 @@ from fone_testing.reporting.evidence.probe import export_probe_events
 from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.reporting.evidence.sanitize import sanitize_artifact
 from fone_testing.execution.profiles import (
-    CPU_ADMISSION_SECONDS, PROFILE_COUNTS, REPORT_SUITES, REQUIRED_PHASES,
-    WORKLOAD_PARAMETERS, WORKLOAD_PROFILE,
+    CPU_ADMISSION_SECONDS, REPORT_SUITES, REQUIRED_PHASES,
+    WORKLOAD_PARAMETERS, WORKLOAD_PROFILE, expected_profile_counts,
 )
 
 
@@ -29,7 +29,7 @@ class Suite(RunContext):
     def __init__(self, args):
         super().__init__(args)
         self.profile = getattr(args, 'profile', 'qualification')
-        self.expected_counts = PROFILE_COUNTS[self.profile]
+        self.expected_counts = expected_profile_counts(self.profile)
         self.results = []
         self.finalized = False
 

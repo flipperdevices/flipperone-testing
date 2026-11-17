@@ -73,6 +73,9 @@ its action; only the selected candidate is applicable to that qualification
 result. A mismatched image fails that case's setup even when SSH is available.
 No earlier install verdict substitutes for the current identity observation.
 
+A selected removable mount adds one storage integrity case to each Linux
+qualification profile.
+
 Profile selections declare `requires` and `provides`; the adapter attaches
 `nightly_requires(*names)` and `nightly_provides(*names)` to the selected items.
 These markers document the execution plan. Provider call and teardown outcomes
