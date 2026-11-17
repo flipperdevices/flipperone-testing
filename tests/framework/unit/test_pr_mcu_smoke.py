@@ -192,6 +192,33 @@ def test_external_report_uses_the_full_mcu_profile_with_separate_suite():
     assert '--full-profile' in options
 
 
+def test_units_entrypoint_forwards_same_lease_preparation_and_a_separate_result_directory():
+    from unittest.mock import patch
+    from fone_testing.execution.nightly import main
+    with patch('fone_testing.reporting.allure.run.main', return_value=0) as run:
+        assert main(['--candidate-dir', '/tmp/candidate', '--profile', 'qualification-mcu-units',
+                     '--prepared-dir', '/tmp/system-results', '--output', '/tmp/units-results',
+                     '--no-html']) == 0
+    options = run.call_args.args[0]
+    assert options[options.index('--nightly-prepared-dir') + 1] == str(Path('/tmp/system-results').resolve())
+    assert options[options.index('--results') + 1] == str(Path('/tmp/units-results').resolve())
+    with pytest.raises(SystemExit):
+        main(['--candidate-dir', '/tmp/candidate', '--profile', 'qualification-mcu-system',
+              '--prepared-dir', '/tmp/system-results'])
+
+
+def test_receipt_returns_both_test_step_outcomes(smoke_request, tmp_path, monkeypatch):
+    monkeypatch.setenv('GITHUB_RUN_ID', '789')
+    monkeypatch.setenv('TEST_OUTCOME', 'failure')
+    monkeypatch.setenv('SYSTEM_OUTCOME', 'success')
+    monkeypatch.setenv('UNITS_OUTCOME', 'failure')
+    smoke.receipt(smoke_request, tmp_path / 'result.json')
+    value = json.loads((tmp_path / 'result.json').read_text())
+    assert value['system_outcome'] == 'success'
+    assert value['units_outcome'] == value['test_outcome'] == 'failure'
+    assert value['request_id'] == smoke_request['request_id']
+
+
 def test_led_success_checks_both_mcu_values_and_restores_the_register(tmp_path, monkeypatch):
     device, led = led_tree(tmp_path)
     original_write = Path.write_text

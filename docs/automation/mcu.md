@@ -97,9 +97,25 @@ Both live firmware identities are rechecked before each interconnect operation.
 ## External MCU PR builds
 
 `pr-mcu-smoke.yml` receives a `workflow_dispatch` request and calls
-`nightly-mcu.yml`. Both run `qualification-mcu`: the same 26 selected checks,
-including embedded unit tests, standalone checks, Linux identity, I2C exchange
-and device control. There is no shortened copy of the suite.
+`nightly-mcu.yml`. Its one hardware job holds one runner/lease across two test
+steps: `qualification-mcu-system` (25 checks, including installation and
+standalone embedded units), then `qualification-mcu-units` (the Linux-online
+embedded unit command). Their disjoint selections cover exactly the same 26
+cases as the complete `qualification-mcu` profile. Test bodies are shared.
+
+The units step consumes the first step's verified preparation, checks its lease
+ID against the current lease, rechecks both live identities, and does not flash
+or allocate another runner. A failed system case does not suppress units when
+the prepared pair is still valid. Both step outcomes must pass the final gate;
+missing, skipped, failed or cancelled steps cannot produce a successful PR check.
+Separate result directories are merged into one Allure report.
+
+The reusable `workflow_call` exposes `mcu_stage: all | system | units`; `all` is
+the default and the PR receiver always uses it. Later callers can schedule the
+stages on separate runners. A standalone units stage installs/verifies the same
+selected pair on its own lease; preparation from another lease is rejected.
+The MCU Build workflow has no separate hardware unit job on PRs. Direct units
+remain available for non-PR builds.
 
 The MCU Build workflow waits for its f2 artifact, passes the immutable GitHub
 artifact ID plus UF2/partition-table hashes, and waits for the system run.
@@ -150,7 +166,7 @@ the remote job timeout still applies.
 
 PR reports use `pr-mcu-smoke` with no history restore or TestOps upload. Nightly
 keeps its existing reporting. Fork PRs remain excluded from secret/hardware jobs.
-Both jobs declare `FO_SUITE=integration` because they now install both components,
+Nightly and external runs declare `FO_SUITE=integration` because they install both components,
 so fo-lab restores the full baseline on teardown.
 
 The runtime checks collect `dmesg` once per MCU checkpoint as diagnostic evidence.

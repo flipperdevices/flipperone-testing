@@ -143,6 +143,7 @@ def receipt(value, output):
               'source_run_id': value['run_id'], 'source_run_attempt': value['run_attempt'],
               'uf2_sha256': value['uf2_sha256'], 'run_id': os.environ['GITHUB_RUN_ID'],
               'test_outcome': os.environ['TEST_OUTCOME'], 'report_url': os.getenv('REPORT_URL', '')}
+    result.update(system_outcome=os.environ['SYSTEM_OUTCOME'], units_outcome=os.environ['UNITS_OUTCOME'])
     candidates.write_json(output, result)
 
 

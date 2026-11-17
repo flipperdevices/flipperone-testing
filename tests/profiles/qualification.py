@@ -133,4 +133,9 @@ LINUX_INSTALL = (
 )
 LINUX_QUALIFICATION = TOOLS_PREFLIGHT + LINUX_INSTALL + (MCU_IDENTITY, MCU_UPTIME) + LINUX_RUNTIME
 MCU_QUALIFICATION = INSTALL_CANDIDATE + MCU_STANDALONE + MCU_RUNTIME
+# Run the Linux-online unit command as a separate CI step on the same lease.
+# Keep standalone embedded units in their original standalone checkpoint.
+MCU_UNITS = tuple(selection for selection in MCU_RUNTIME
+                  if selection.tests == (MCU + 'test_embedded_unit_tests',))
+MCU_SYSTEM = tuple(selection for selection in MCU_QUALIFICATION if selection not in MCU_UNITS)
 QUALIFICATION = TOOLS_PREFLIGHT + MCU_QUALIFICATION + LINUX_RUNTIME

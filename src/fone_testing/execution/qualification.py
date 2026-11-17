@@ -14,7 +14,7 @@ from fone_testing.reporting.evidence.probe import export_probe_events
 from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.reporting.evidence.sanitize import sanitize_artifact
 from fone_testing.execution.profiles import (
-    CPU_ADMISSION_SECONDS, PROFILE_COUNTS, REPORT_SUITES, REQUIRED_PHASES,
+    CPU_ADMISSION_SECONDS, MCU_PROFILES, PROFILE_COUNTS, REPORT_SUITES, REQUIRED_PHASES,
     WORKLOAD_PARAMETERS, WORKLOAD_PROFILE,
 )
 
@@ -45,7 +45,7 @@ class Suite(RunContext):
                 'profile': self.profile, 'budgets': {'controller_seconds': self.args.timeout_seconds},
                 'status': status,
                 'restoration': 'pending-external-observer', 'phases': self.results}
-        if self.profile != 'qualification-mcu':
+        if self.profile not in MCU_PROFILES:
             data.update(workload_profile=WORKLOAD_PROFILE, workload_parameters=WORKLOAD_PARAMETERS)
             data['budgets']['required_remaining_before_cpu_seconds'] = CPU_ADMISSION_SECONDS
         write_json(self.output / 'summary.json', data)

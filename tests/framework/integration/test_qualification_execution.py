@@ -19,6 +19,7 @@ import pytest
 import fone_testing.execution.qualification as run
 from fone_testing.execution.nightly import main as nightly_main
 from fone_testing.runtime.errors import ConnectionLost, LoadMonitoringFailed
+from fone_testing.execution.profiles import MCU_PROFILES
 import fone_testing.reporting.allure.workload_metrics
 
 mode, output = sys.argv[1], Path(sys.argv[2])
@@ -34,7 +35,7 @@ os.environ['FONE_NIGHTLY_TOOLS_OUTCOME'] = 'failure' if mode == 'tools-build-fai
 candidate = output / 'candidate'
 candidate_spec = {'mcu': {'sha256': 'e'*64, 'expect': {'rp2350_firmware_commit': 'fake'}},
                   'linux': {'sha256': 'f'*64, 'expect': {'BUILD_ID': 'fake', 'kernel': 'fake', 'profile': 'fake'}}}
-if profile == 'qualification-mcu':
+if profile in MCU_PROFILES:
     candidate.mkdir(parents=True)
     uf2 = b'synthetic MCU image'
     (candidate / 'mcu-swd.uf2').write_bytes(uf2)
@@ -164,8 +165,16 @@ class FakeSuite(run.Suite):
     def __init__(self, args):
         super().__init__(args)
         self.commands.run = self.command
-        if self.profile != 'qualification-mcu':
+        if self.profile not in MCU_PROFILES:
             self.dut.firmware.install_candidate = self.install_candidate
+        if getattr(args, 'prepared_dir', None):
+            self.runtime_state = 'linux'
+            os.environ['FO_LEASE'] = str(Path(args.prepared_dir) / 'lease.json')
+            if mode == 'other-lease':
+                current = run.read_json(Path(os.environ['FO_LEASE']))
+                current['lease'] = 'another-lease'
+                os.environ['FO_LEASE'] = str(self.output / 'lease.json')
+                run.write_json(Path(os.environ['FO_LEASE']), current)
         self.dut.linux.identity = lambda label: self.identity(self.expected, label)
         self.dut.boot.reboot = self.reboot
         self.dut.firmware.identity = self.check_mcu_identity
@@ -206,7 +215,7 @@ class FakeSuite(run.Suite):
         if mode == 'rebooted' and label in ('after-stress', 'before-reboot'):
             self.current_boot = 'unexpected'
         boot = self.current_boot
-        build = 'unexpected' if mode == 'linux-identity-failed' and label == 'before' else 'fake'
+        build = 'unexpected' if mode == 'linux-identity-failed' and label in ('before', 'mcu-units-start') else 'fake'
         if mode == 'planned-identity-failed' and label in ('before-reboot', 'before-usb-reboot'):
             build = 'other-build'
         if mode == 'wrong-live-functional-identity' and label == 'functional-test_flipctl_ipc':
@@ -301,7 +310,7 @@ class FakeSuite(run.Suite):
     def command(self, argv, label, **kwargs):
         if argv[:2] == ['fo', 'state']:
             state = argv[3]
-            if profile == 'qualification-mcu' and state == 'mcu-standalone':
+            if profile in MCU_PROFILES and state == 'mcu-standalone':
                 assert self.runtime_state == 'linux'
             self.event('state-' + state)
             self.runtime_state = state
@@ -313,15 +322,15 @@ class FakeSuite(run.Suite):
             if mode == 'standalone-wrong-state' and state == 'mcu-standalone':
                 response['report']['state'] = 'mcu'
             run.write_json(Path(argv[argv.index('--report') + 1]), response)
-            lease = {'duts': [{'name': 'dut0', 'state': state,
+            lease = {'lease': 'synthetic-shared-lease', 'duts': [{'name': 'dut0', 'state': state,
                 'uarts': dict.fromkeys(['cpu-console', 'mcu-cli', 'mcu-log', 'probe-cli'], {}),
                 'usb': {'dut': {}}, 'network': {'address': '192.0.2.2', 'username': 'fake'}}]}
             os.environ['FO_LEASE'] = str(self.output / 'lease.json')
             run.write_json(Path(os.environ['FO_LEASE']), lease)
-        elif profile == 'qualification-mcu' and argv[:2] == ['fo', 'upload']:
+        elif profile in MCU_PROFILES and argv[:2] == ['fo', 'upload']:
             assert Path(argv[2]).name in ('mcu-swd.uf2', 'bundle.tar.zst')
             self.event(label)
-        elif profile == 'qualification-mcu' and argv[:2] == ['fo', 'prepare']:
+        elif profile in MCU_PROFILES and argv[:2] == ['fo', 'prepare']:
             manifest = run.read_json(Path(argv[argv.index('--manifest') + 1]))
             assert manifest == self.candidate and 'linux' in manifest
             assert argv[argv.index('--state') + 1] == 'linux'
@@ -363,6 +372,8 @@ fone_testing.reporting.allure.workload_metrics.collect_measurements = measure
 options = ['-c', 'pyproject.toml', '.', '--fone-profile', profile, '-q', '-p', 'no:cacheprovider',
     '--nightly-candidate-dir', str(candidate), '--nightly-output', str(output),
     '--alluredir', str(output/'allure-results'), '--allure-no-capture', '--fone-workload-profile', 'fake-cpu120']
+if len(sys.argv) > 4:
+    options += ['--nightly-prepared-dir', sys.argv[4]]
 if mode == 'maxfail': options += ['--maxfail=1']
 if mode == 'filtered':
     options += ['-k', 'test_prepared_mcu_identity' if profile == 'qualification-mcu'
@@ -715,6 +726,53 @@ class NativeNightly(unittest.TestCase):
                         self.assertEqual(calls[:5], ['state-linux', 'upload-mcu', 'upload', 'prepare', 'state-mcu-standalone'])
                 self.assertEqual((output / 'fake-measurements-called').exists(), profile != 'qualification-mcu')
         self.assertEqual(cases['qualification'], cases['qualification-linux'] | cases['qualification-mcu'])
+
+    def test_system_and_units_steps_share_one_preparation_and_cover_the_full_mcu_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            system = root / 'system'
+            proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, 'passed', str(system),
+                                   'qualification-mcu-system'], cwd=ROOT, capture_output=True, text=True, timeout=45)
+            self.assertEqual(proc.returncode, 0, (proc.stdout + proc.stderr)[-6000:])
+            system_checks = run.read_json(system / 'native-checks.json')['checks']
+            calls = [json.loads(row) for row in (system / 'fake-calls.jsonl').read_text().splitlines()]
+            self.assertEqual(calls.count('prepare'), 1)
+            self.assertEqual(calls.count('mcu-unit_tests'), 1)  # Standalone embedded coverage.
+            for mode in ('passed', 'mcu-failed', 'other-lease', 'linux-identity-failed', 'candidate-identity-failed'):
+                with self.subTest(mode=mode):
+                    units = root / ('units-' + mode)
+                    proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, mode, str(units),
+                                           'qualification-mcu-units', str(system)], cwd=ROOT,
+                                          capture_output=True, text=True, timeout=45)
+                    self.assertEqual(proc.returncode, 0 if mode == 'passed' else 1, (proc.stdout + proc.stderr)[-6000:])
+                    self.assertEqual(run.read_json(units / 'summary.json')['status'],
+                                     'passed' if mode == 'passed' else 'failed')
+                    calls_path = units / 'fake-calls.jsonl'
+                    calls = [json.loads(row) for row in calls_path.read_text().splitlines()]
+                    self.assertNotIn('prepare', calls)
+                    self.assertNotIn('upload-mcu', calls)
+                    self.assertFalse(any(row.startswith('state-') for row in calls))
+                    if mode in ('passed', 'mcu-failed'):
+                        self.assertEqual(calls.count('mcu-unit_tests'), 1)
+                    else:
+                        self.assertNotIn('mcu-unit_tests', calls)
+                    if mode == 'passed':
+                        checks = run.read_json(units / 'native-checks.json')['checks']
+                        self.assertEqual(len(system_checks) + len(checks), 26)
+                        from tests.profiles.qualification import MCU_QUALIFICATION, MCU_SYSTEM, MCU_UNITS
+                        self.assertEqual(set(MCU_QUALIFICATION), set(MCU_SYSTEM) | set(MCU_UNITS))
+                        self.assertFalse(set(MCU_SYSTEM) & set(MCU_UNITS))
+
+    def test_units_stage_can_prepare_its_own_future_runner_lease(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory).resolve() / 'units'
+            proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, 'passed', str(output),
+                                   'qualification-mcu-units'], cwd=ROOT, capture_output=True, text=True, timeout=45)
+            self.assertEqual(proc.returncode, 0, (proc.stdout + proc.stderr)[-6000:])
+            calls = [json.loads(row) for row in (output / 'fake-calls.jsonl').read_text().splitlines()]
+            self.assertEqual(calls.count('prepare'), 1)
+            self.assertEqual(calls.count('mcu-unit_tests'), 1)
+            self.assertEqual(run.read_json(output / 'summary.json')['status'], 'passed')
 
     def test_mcu_history_ids_are_stable_across_python_processes(self):
         histories = []

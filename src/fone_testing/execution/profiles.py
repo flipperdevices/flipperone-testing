@@ -20,10 +20,17 @@ PROFILE_COUNTS = {
         phase: EXPECTED_COUNTS[phase] for phase in ('install-candidate', 'mcu-standalone', 'mcu-runtime')
     },
 }
+MCU_PROFILES = frozenset(('qualification-mcu', 'qualification-mcu-system', 'qualification-mcu-units'))
+PROFILE_COUNTS['qualification-mcu-system'] = {
+    **PROFILE_COUNTS['qualification-mcu'], 'mcu-runtime': PROFILE_COUNTS['qualification-mcu']['mcu-runtime'] - 1,
+}
+PROFILE_COUNTS['qualification-mcu-units'] = {'mcu-runtime': 1}
 REPORT_SUITES = {
     'qualification': 'nightly-linux',
     'qualification-linux': 'nightly-linux',
     'qualification-mcu': 'nightly-mcu',
+    'qualification-mcu-system': 'nightly-mcu',
+    'qualification-mcu-units': 'nightly-mcu',
 }
 MCU_QUALIFICATION_SECONDS = 45 * 60
 WORKLOAD_PROFILE = 'peak-smoke'
