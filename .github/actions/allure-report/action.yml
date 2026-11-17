@@ -3,7 +3,7 @@ description: Generate the final report inside the existing local job without ano
 inputs:
   restore_history:
     default: 'true'
-    description: Restore and save history for stable scheduled suites
+    description: Restore and save history across workflow runs
   upload_testops:
     default: 'true'
     description: Upload product results; framework reports stay in HTML and artifacts
@@ -97,7 +97,7 @@ runs:
           --run-id "$GITHUB_RUN_ID" \
           --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
           --report-url "$(cat "$RUNNER_TEMP/allure-report-url")"
-        if [ "$RESTORE_HISTORY" = 'true' ] && [ -f "$RUNNER_TEMP/allure-history/history.jsonl" ]; then
+        if [ "$RESTORE_HISTORY" = true ] && [ -f "$RUNNER_TEMP/allure-history/history.jsonl" ]; then
           set -- "$@" --history "$RUNNER_TEMP/allure-history/history.jsonl"
         fi
         python3 -m fone_testing.reporting.allure.finish "$@"

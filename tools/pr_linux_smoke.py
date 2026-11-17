@@ -1,5 +1,6 @@
-"""Download and prepare an exact Linux bundle for PR smoke tests."""
+"""Prepare an exact Linux bundle and summarize its PR smoke tests."""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -54,6 +55,25 @@ def prepare(args):
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
+def summary(args):
+    # Count native test results once, including setup/teardown errors. Pytest
+    # phase counters can count both a passed call and a failed teardown.
+    statuses = ('passed', 'failed', 'broken', 'skipped', 'unknown')
+    counts = Counter()
+    for path in (args.results / 'allure-results').glob('*-result.json'):
+        status = json.loads(path.read_text()).get('status', 'unknown')
+        counts[status if status in statuses else 'unknown'] += 1
+    text = (f'## PR Linux smoke tests\n\nTest step: **{args.test_outcome}**\n\n'
+            '| Total | Passed | Failed | Broken (errors) | Skipped | Unknown |\n'
+            '| ---: | ---: | ---: | ---: | ---: | ---: |\n'
+            f'| {sum(counts.values())} | ' + ' | '.join(str(counts[s]) for s in statuses) + ' |\n\n')
+    if not counts:
+        text += 'No test results were collected; inspect the preparation and test steps.\n\n'
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open('a') as stream:
+        stream.write(text)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--results', type=Path, default=Path('test-results'))
@@ -70,6 +90,11 @@ def main():
 
     install = commands.add_parser('prepare', help='Install the uploaded bundle and save the report')
     install.set_defaults(command=prepare)
+
+    report = commands.add_parser('summary', help='Append native test counts to the GitHub job summary')
+    report.add_argument('--output', type=Path, required=True)
+    report.add_argument('--test-outcome', choices=('success', 'failure', 'cancelled', 'skipped'), required=True)
+    report.set_defaults(command=summary)
 
     args = parser.parse_args()
     return args.command(args)
