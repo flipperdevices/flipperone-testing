@@ -1,0 +1,142 @@
+"""Shipped user updater, real profile boots and persistence observations."""
+from contextlib import contextmanager
+import json
+import re
+import socket
+import time
+
+from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.runtime.errors import ConnectionLost, Failure
+from fone_testing.runtime.paths import AGENTS_ROOT
+from fone_testing.runtime.steps import step
+from .lifecycle import HANDOVER_START, ProfileScenario
+
+
+class UserUpdateScenario(ProfileScenario):
+    def __init__(self, context, source_build, target_build):
+        super().__init__(context, 'Desktop')
+        if any(not isinstance(build, str) or not re.fullmatch('[1-9][0-9]*', build)
+               for build in (source_build, target_build)):
+            raise ValueError('Select numeric release source and newer target rootfs builds')
+        if int(source_build) >= int(target_build):
+            raise ValueError('Release source build must be older than the target build')
+        self.request.update(source_build=source_build, target_build=target_build,
+                            username=context.network['username'])
+        self.remote = context.remote + '/user-update-' + self.request['token']
+        self.local = bool(getattr(context.args, 'dut_host', None))
+
+    def _probe(self, action):
+        label = 'user-update-' + action
+        timeout = 1650 if action in ('update', 'reject') else 90
+        if action == 'cleanup':
+            timeout = 210
+        # /var/tmp belongs to each profile root. Upload again after a handover,
+        # including the original root when returning for cleanup.
+        with self.step('Install the probe in the currently running profile'):
+            for name in ('user_update.py', 'profiles.py', 'profile_features.py'):
+                self.context.shell.upload(self.remote + '/' + name, (AGENTS_ROOT / name).read_bytes(),
+                                          'user-update-upload-' + name.removesuffix('.py'))
+        response = self.context.shell.run([
+            'sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
+            'python3', '-B', self.remote + '/user_update.py', action], label,
+            timeout=timeout, input=json.dumps(self.request).encode(), check=False)
+        result = json_reply(response.stdout, label)
+        self.attach('User update ' + action, result)
+        if response.returncode or result.get('status') != 'passed':
+            raise Failure('User update ' + action + ': ' + str(result.get('error', response.returncode)))
+        return result['value']
+
+    @step('Record the selected release stock and original bootable root before updates')
+    def begin(self):
+        if self.context.remaining(1900) < 1900:
+            raise Failure('A live user update case needs at least 1900 seconds remaining')
+        return super().begin()
+
+    def _await_handover(self):
+        if not self.local:
+            return super()._await_handover()
+        try:
+            held = self.context.shell.run(['sleep', str(HANDOVER_START)], 'await-profile-handover',
+                                          timeout=HANDOVER_START + 20, check=False)
+        except ConnectionLost:
+            return
+        if held.returncode == 0:
+            raise Failure('Profile boot did not terminate the original SSH session')
+
+    def _rediscover(self):
+        if not self.local:
+            return super()._rediscover()
+        # Direct access uses an explicit stable network address. The full root,
+        # UUID and new SSH invocation are still checked by ProfileScenario.boot.
+        network = self.context.network
+        deadline = min(self.context.deadline, time.time() + 120)
+        while time.time() < deadline:
+            try:
+                with socket.create_connection((network['address'], network.get('port', 22)), timeout=3):
+                    return
+            except OSError:
+                time.sleep(2)
+        raise Failure('Direct DUT address did not return after the profile boot')
+
+    @step('Boot profile {name} and wait for its default systemd target')
+    def boot(self, name, subvolume, *, cold=False):
+        observed = super().boot(name, subvolume, cold=cold)
+        deadline = min(self.context.deadline, time.time() + 60)
+        while observed['default_target_active'] != 'active' and time.time() < deadline:
+            time.sleep(2)
+            observed = self.runtime()
+        return observed
+
+    @step('Run the shipped updater to the selected target build')
+    def update(self):
+        value = self._probe('update')
+        # Even a nonzero updater result can have changed the clone. Keep its
+        # observed identity for finalization before product assertions inspect it.
+        self.target = value['target']
+        self.request['target_uuid'] = self.target['subvolume']['UUID']
+        return value
+
+    @step('Submit a published package with one corrupted byte to the shipped updater')
+    def reject_invalid_package(self):
+        return self._probe('reject')
+
+    @step('Read user configuration, network connections and file hashes')
+    def observe(self):
+        return self._probe('observe')
+
+    @step('Return to the exact original root and remove owned update artifacts')
+    def restore(self):
+        if not self.local:
+            return super().restore()
+        if not self.mutated:
+            return None
+        current = self._probe('runtime')
+        if current['profile']['subvolume'] != self.original['subvolume']:
+            current = self.boot(self.original['name'], self.original['subvolume'])
+        if current['origin_sentinel'] != 'original-' + self.request['token'] + '\n':
+            raise Failure('Original profile sentinel did not survive the user update case')
+        value = self._probe('cleanup')
+        self.context.known_hosts = self.old_hosts
+        self.restored = value
+        if (value['guard'] != self.original['guard'] or value['catalog'] != self.original['catalog']
+                or value['entries'] != self.original['entries']):
+            raise Failure('Original profile data or boot catalog changed during the update case')
+        return value
+
+
+@contextmanager
+def user_update_scenario(context, source_build, target_build):
+    scenario = UserUpdateScenario(context, source_build, target_build)
+    try:
+        scenario.begin()
+        yield scenario
+    finally:
+        deadline = context.deadline
+        try:
+            context.deadline = max(deadline, time.time() + 480)
+            scenario.restore()
+        finally:
+            context.deadline = deadline
+            context.known_hosts = scenario.old_hosts
+            with scenario.step('Remove uploaded user update probe files'):
+                context.shell.run(['sudo', '-n', 'rm', '-rf', scenario.remote], 'user-update-remove-probes', timeout=15)

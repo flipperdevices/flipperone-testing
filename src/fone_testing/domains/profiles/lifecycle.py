@@ -61,6 +61,9 @@ class ProfileScenario(Component):
                 raise Failure(f'The running profile was still up {HANDOVER_START} seconds after the boot request')
         self.context.dut.lab.await_console_login(HANDOVER_FINISH)
 
+    def _rediscover(self):
+        self.context.dut.lab.switch_runtime('linux')
+
     @step('Record the original root, shipped golden base, configuration and boot catalog')
     def begin(self):
         self.original = self._probe('preflight')
@@ -95,7 +98,7 @@ class ProfileScenario(Component):
         return value
 
     @step('Boot product profile {name} and rediscover the leased DUT through its CPU console')
-    def boot(self, name, subvolume):
+    def boot(self, name, subvolume, *, cold=False):
         if not re.fullmatch(r'@[A-Za-z0-9_-]+', name):
             raise ValueError('Invalid profile boot target')
         if name not in (self.original['name'], self.original['name_new']):
@@ -105,12 +108,13 @@ class ProfileScenario(Component):
         with self.step('Request the profile boot'):
             # A transient timer is allowed to fire up to a minute late unless told otherwise.
             self.context.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit, '--on-active=2s',
-                                    '--timer-property=AccuracySec=100ms', 'boot-profile', name],
+                                    '--timer-property=AccuracySec=100ms', 'boot-profile',
+                                    *(['--no-pivot'] if cold else []), name],
                                    'request-profile-boot', timeout=15)
         self._await_handover()
         # This state-only call uses MCU/probe/CPU UART independently of the old
         # SSH address. It neither installs a profile nor restores a baseline.
-        self.context.dut.lab.switch_runtime('linux')
+        self._rediscover()
         self.context.known_hosts = self.hosts.setdefault(subvolume['UUID'],
             self.context.output / ('.known_hosts-profile-' + subvolume['UUID']))
         with self.step('Read the running root, kernel and services over SSH'):

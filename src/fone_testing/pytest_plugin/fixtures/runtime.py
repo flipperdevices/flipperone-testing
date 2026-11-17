@@ -20,11 +20,13 @@ def _suite_controller(request, reporting):
     platform = platforms.pop()
     host = request.config.getoption('--dut-host')
     if host:
-        if platform != 'linux' or any(not item.get_closest_marker('device_baseline')
-                                      for item in request.session.items):
-            pytest.fail('Direct DUT access supports only -m device_baseline; qualification requires fo-lab')
+        if platform != 'linux' or any(
+                not (item.get_closest_marker('device_baseline') or item.get_closest_marker('user_update'))
+                for item in request.session.items):
+            pytest.fail('Direct DUT access supports device_baseline or user_update tests; qualification requires fo-lab')
         controller = LocalDut(SimpleNamespace(output=request.config.getoption('--system-output'),
-                                              started_at=None, timeout_seconds=request.config.getoption('--system-timeout-seconds')))
+                                              started_at=None, timeout_seconds=request.config.getoption('--system-timeout-seconds'),
+                                              dut_host=host))
         controller.reporting = reporting
         try:
             with reporting.step('Connect to the current Linux runtime over SSH'):

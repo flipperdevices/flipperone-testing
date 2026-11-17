@@ -85,3 +85,62 @@ Declare `FO_SUITE=linux` and `FO_COMPONENT=linux` in the managed job before leas
 acquisition, with the CPU console, MCU/probe UARTs and DUT USB resources. Both
 shipped profile roots and golden bases must be installed. A missing one fails
 the scenario. These cases run on demand outside scheduled qualification.
+
+## User update and invalid-package recovery
+
+`tests/product/profiles/test_user_update.py` contains two independent cases for
+issue #34. Select the latest release's numeric rootfs build as the source and
+freeze a newer published target. The selected release Desktop stock must already
+be installed on the DUT as a read-only `@stock-snapshots/@Desktop_<build>_stock`.
+The source is checked against its actual `BUILD_ID` before creating a profile.
+The running original profile may have package changes. Each case creates and
+boots its own Desktop clone from the selected release stock.
+
+```sh
+python3 -m pytest tests/product/profiles/test_user_update.py \
+  --user-update-source-build 1371 --user-update-target-build 1386 \
+  --system-timeout-seconds 4800 --system-output test-results/user-update \
+  --alluredir test-results/user-update/allure-results --allure-no-capture -v
+```
+
+The existing `FO_TEST_LINUX_UPDATE_SOURCE_BUILD` and
+`FO_TEST_LINUX_UPDATE_BUILD` variables can supply the same values. The CLI
+options take precedence. The example freezes the release rootfs and a published
+target observed on 17 November 2026. Resolve later release and target identities
+from their manifests before selecting new values.
+
+The positive case uses the shipped `update-profile` CLI, boots the updated root
+with `boot-profile`, and checks the target build, kernel, stock ancestry, user
+configuration, home file digest and saved NetworkManager connections. The clone
+inherits the original network profiles so that its real boot uses the same
+hardware and connection. A real source snapshot retains the release stock while
+the updater prunes unused stocks.
+
+The negative case verifies a real published Minimal package, flips its last byte,
+and serves that copy with the unchanged build manifest on an ephemeral localhost
+HTTP server. The shipped updater receives the mirror using its supported
+`FLIPPER_UPDATE_URL` setting. The case requires a checksum diagnostic, a failing
+exit, removal of the incomplete stock, identical root/catalog and boot entries,
+and a fresh kernel boot into the same test root with matching configuration and
+data. If the target stocks are already present, it selects another missing build
+from the same channel, newer than the source and no newer than the pinned target.
+This prevents an installed stock from turning the rejection case into a no-op.
+The selected manifest, actual corrupt digest and command output are attached.
+
+Finalization returns to the exact original root, removes owned profiles, restore
+points, data and newly downloaded target stocks, and checks protected state.
+When the original image fails to bless its boot, finalization restores only the
+original filenames of byte-identical BLS entries whose tries were spent by the
+test. Failed-unit observations remain in the case evidence.
+
+Direct SSH is also supported for these explicitly selected cases. It requires
+a stable reachable address across boots and OpenSSH credentials for each cloned
+profile. For password authentication set `FONE_DUT_PASSWORD` privately and install
+`sshpass` on the test host. Add `--dut-host <IP>` and, if needed, `--dut-user`,
+`--dut-port` or `--dut-identity` to the invocation. Run the test host on `avha` to
+use its direct Wi-Fi address to Flipper One. Managed runs continue to rediscover
+addresses through the leased CPU console.
+
+These cases cover the shipped CLI and explicit selection of the updated profile.
+The FlipCTL button path and firmware's cold-boot media selection are recorded
+separately in the manual acceptance evidence.

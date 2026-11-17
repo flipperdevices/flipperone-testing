@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Live update observations using shipped profile tools and published rootfs packs."""
+import functools
+import fcntl
+import hashlib
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+import threading
+
+import profiles as profile
+from profile_features import profile_build
+
+SERVER = 'https://dl-linux-images.flipp.dev/rootfs/'
+UPDATE_BUDGET = 1500
+SCRATCH = '/var/tmp'
+LOCK = '/run/flipper-btrfs.lock'
+
+
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def describe(path):
+    return {'name': path.name, 'subvolume': profile.subvolume(path), 'build': profile_build(path),
+            'default_target': (path / 'etc/systemd/system/default.target').readlink().name,
+            'kernels': sorted(p.name for p in (path / 'usr/lib/modules').iterdir()
+                              if (p / 'vmlinuz').is_file())}
+
+
+def connections(path):
+    directory = path / 'etc/NetworkManager/system-connections'
+    result = {}
+    for entry in sorted(directory.glob('*.nmconnection')):
+        if entry.is_symlink() or not entry.is_file():
+            raise RuntimeError('Expected a regular NetworkManager connection file')
+        result[entry.name] = digest(entry)
+    return result
+
+
+def home_file(s):
+    username = s.request['username']
+    if not re.fullmatch('[a-z_][a-z0-9_-]*', username):
+        raise ValueError('Invalid test account')
+    home = profile.ROOT / 'home' / username
+    if not home.is_dir() or home.is_symlink():
+        raise RuntimeError('Expected an existing product home directory')
+    return home / ('fone-update-' + s.token + '.txt')
+
+
+def observation(s):
+    runtime = profile.runtime(s)
+    active = s.top / runtime['fsroot'].removeprefix('/')
+    fixture = home_file(s)
+    wifi = profile.output(['nmcli', '-t', '-f', 'UUID,TYPE', 'connection', 'show', '--active'])
+    active_wifi = sorted(row.split(':', 1)[0] for row in wifi.splitlines()
+                         if row.endswith(':802-11-wireless'))
+    return {'runtime': runtime, 'config': profile.profile_state(active, s.token),
+            'home_sha256': digest(fixture) if fixture.is_file() else None,
+            'desktop_single_click': profile.output([
+                'sudo', '-n', '-H', '-u', s.request['username'], 'kreadconfig6',
+                '--file', 'kdeglobals', '--group', 'KDE', '--key', 'SingleClick', '--default', 'false']),
+            'connections': connections(active), 'active_wifi': active_wifi,
+            'entries': profile.canonical_entries(s.top, profile.inventory(s.top)),
+            'catalog': profile.inventory(s.top)}
+
+
+def preflight(s):
+    for key in ('source_build', 'target_build'):
+        if not isinstance(s.request.get(key), str) or not re.fullmatch('[1-9][0-9]*', s.request[key]):
+            raise ValueError('Source and target builds must be positive numeric rootfs builds')
+    if int(s.request['source_build']) >= int(s.request['target_build']):
+        raise ValueError('The release source build must be older than the target build')
+    for tool in ('update-profile', 'nmcli', 'curl', 'kreadconfig6'):
+        if not shutil.which(tool):
+            raise RuntimeError('Missing product update tool: ' + tool)
+    value = profile.preflight(s)
+    stock = s.top / '@stock-snapshots' / ('@Desktop_' + s.request['source_build'] + '_stock')
+    if profile.output(['btrfs', 'property', 'get', str(stock), 'ro']) != 'ro=true':
+        raise RuntimeError('Install the selected release Desktop stock before this test')
+    if profile_build(stock) != s.request['source_build']:
+        raise RuntimeError('Release stock identity differs from the selected source build')
+    value.update(source='@stock-snapshots/' + stock.name, stock_subvolume=profile.subvolume(stock),
+                 stock_release={'BUILD_ID': s.request['source_build']},
+                 stock_kernels=describe(stock)['kernels'])
+    value['update_guard'] = connections(s.origin)
+    value['entry_names'] = {entry['name']: entry['sha256']
+                            for entry in profile.boot_entries(s.top / 'boot/loader/entries', s.top)}
+    if home_file(s).exists():
+        raise RuntimeError('Owned update home fixture already exists')
+    return value
+
+
+def create(s):
+    profile.create(s)
+    # The clone needs the same network on the same hardware to survive a handover.
+    for name in connections(s.origin):
+        destination = s.target / 'etc/NetworkManager/system-connections' / name
+        shutil.copyfile(s.origin / 'etc/NetworkManager/system-connections' / name, destination)
+        destination.chmod(0o600)
+    return describe(s.target)
+
+
+def seed(s):
+    # This real snapshot also retains a reference to the release stock while the
+    # updater prunes stocks no remaining profile/restore point is built from.
+    result = profile.seed(s)
+    fixture = home_file(s)
+    with fixture.open('x', encoding='utf-8') as stream:
+        stream.write('user update data ' + s.token + '\n')
+    owner = fixture.parent.stat()
+    os.chown(fixture, owner.st_uid, owner.st_gid)
+    result['observation'] = observation(s)
+    return result
+
+
+def update(s):
+    profile.require_booted_clone(s)
+    argv = ['update-profile', '--progress', s.request['target_build'], s.name]
+    result = profile.run_command(argv, timeout=UPDATE_BUDGET, check=False)
+    result['argv'] = argv
+    return {'command': result, 'target': describe(s.target), 'observation': observation(s)}
+
+
+def metadata(url):
+    return json.loads(profile.output(['curl', '-fsSL', '--connect-timeout', '10', '--max-time', '25', url],
+                                     timeout=30))
+
+
+def published_builds():
+    listing = metadata(SERVER + 'manifest.json')
+    for entry in sorted(listing['directories'], key=lambda row: row['mtime'], reverse=True)[:60]:
+        name = entry['name']
+        if not re.fullmatch('[A-Za-z0-9_=.-]+/', name):
+            raise RuntimeError('Unexpected rootfs artifact directory')
+        yield SERVER + name, metadata(SERVER + name + 'manifest.json')
+
+
+def invalid_candidate(s):
+    # An already installed stock skips download entirely. Select a real missing
+    # build from the target's channel, so running the positive case first is safe.
+    builds = published_builds()
+    target_channel = None
+    for url, manifest in builds:
+        number = str(manifest['build']['number'])
+        if int(number) > int(s.request['target_build']):
+            continue
+        channel = next(row['branch'] for row in manifest['sourcestamps'] if row['codebase'] == 'buildscripts')
+        if number == s.request['target_build']:
+            target_channel = channel
+        if target_channel is None:
+            continue
+        if int(number) <= int(s.request['source_build']):
+            continue
+        if channel != target_channel:
+            continue
+        stocks = s.top / '@stock-snapshots'
+        if any((stocks / ('@' + kind + '_' + number + '_stock')).exists() for kind in ('Minimal', 'Desktop')):
+            continue
+        files = {row['path']: row for row in manifest['files']}
+        pack = 'Minimal_' + number + '_stock_pack.zst'
+        if pack in files and 'Desktop_' + number + '_stock_inc_pack.zst' in files:
+            return url, manifest, files[pack]
+    raise RuntimeError('No missing published update build is available for the invalid-package case')
+
+
+def reject(s):
+    profile.require_booted_clone(s)
+    url, manifest, pack = invalid_candidate(s)
+    with tempfile.TemporaryDirectory(prefix='fone-update-invalid-', dir=SCRATCH) as directory:
+        root = Path(directory)
+        mirror = root / 'build'
+        mirror.mkdir()
+        payload = mirror / pack['path']
+        profile.output(['curl', '-fsSL', '--connect-timeout', '10', '--max-time', '900',
+                        '-o', str(payload), url + pack['path']], timeout=910)
+        if payload.stat().st_size != pack['size'] or digest(payload) != pack['sha256']:
+            raise RuntimeError('Original published package did not match its manifest')
+        offset = pack['size'] - 1
+        with payload.open('r+b') as stream:
+            stream.seek(offset)
+            byte = stream.read(1)
+            stream.seek(offset)
+            stream.write(bytes([byte[0] ^ 1]))
+        invalid_sha256 = digest(payload)
+        (mirror / 'manifest.json').write_text(json.dumps(manifest))
+        (root / 'manifest.json').write_text(json.dumps({'directories': [
+            {'name': 'build/', 'mtime': manifest['build']['timestamp']}]}))
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root))
+        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                before = observation(s)
+                argv = [
+                    'env', 'FLIPPER_UPDATE_URL=http://127.0.0.1:' + str(server.server_port) + '/',
+                    'update-profile', '--progress', str(manifest['build']['number']), s.name]
+                result = profile.run_command(argv, timeout=UPDATE_BUDGET, check=False)
+                result['argv'] = argv
+                after = observation(s)
+            finally:
+                server.shutdown()
+                thread.join(timeout=5)
+        return {'command': result, 'before': before, 'after': after,
+                'manifest': manifest, 'manifest_url': url + 'manifest.json',
+                'package': pack, 'corrupt_sha256': invalid_sha256, 'offset': offset,
+                'target_build': str(manifest['build']['number'])}
+
+
+def cleanup(s):
+    # Profile cleanup first verifies we are back on the exact original root.
+    result = profile.cleanup(s)
+    # Our return boot spends a try when the original image cannot bless its
+    # boot. Restore only the original filenames of byte-identical entries.
+    # Health observations retain the failed units from the measured boot.
+    entries = s.top / 'boot/loader/entries'
+    with open(LOCK, 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for name, expected in s.original['entry_names'].items():
+            destination = entries / name
+            if destination.exists():
+                if digest(destination) != expected:
+                    raise RuntimeError('An original boot entry was modified')
+                continue
+            matches = [path for path in entries.glob('*.conf') if digest(path) == expected]
+            if len(matches) != 1:
+                raise RuntimeError('Cannot restore an original boot entry filename unambiguously')
+            matches[0].rename(destination)
+    # Successful updates may leave newly fetched golden bases after deleting
+    # the test clone. Remove only this target's additions, after checking that
+    # no surviving profile or restore point refers to them.
+    additions = set(profile.inventory(s.top)) - set(s.original['catalog'])
+    for name in sorted(additions):
+        if not re.fullmatch(r'@stock-snapshots/@(?:Desktop|Minimal)_' + s.request['target_build'] + '_stock', name):
+            continue
+        for root in list(s.top.glob('@*')) + list((s.top / '@snapshots').glob('*')):
+            origin = root / 'etc/profile_origin'
+            if origin.is_file() and ('origin_stock_name=' + Path(name).name) in origin.read_text().splitlines():
+                raise RuntimeError('A surviving profile still uses a test-added stock')
+        profile.output(['delete-snapshot', '-y', name], timeout=profile.SLOW)
+    fixture = home_file(s)
+    if fixture.is_symlink():
+        raise RuntimeError('Owned home fixture was replaced with a symlink')
+    fixture.unlink(missing_ok=True)
+    result['update_guard'] = connections(s.origin)
+    result['home_fixture_removed'] = not fixture.exists()
+    result['catalog'] = profile.inventory(s.top)
+    return result
+
+
+def main(argv, request):
+    try:
+        action = argv[1]
+        profile.clone_name(request)
+        profile.require_private_root()
+        budget = UPDATE_BUDGET + 100 if action in ('update', 'reject') else profile.LIVE_BUDGET
+        profile.start_budget(180 if action == 'cleanup' else budget)
+        root = profile.root_identity()
+        original = request.get('original')
+        if original and root['uuid'] != original['filesystem_uuid']:
+            raise RuntimeError('DUT filesystem changed')
+        actions = {'preflight': preflight, 'create': create, 'seed': seed, 'update': update,
+                   'reject': reject, 'observe': observation, 'cleanup': cleanup}
+        if action in ('runtime', 'rollback', 'change'):
+            work = lambda s: profile.perform(action, s)
+        else:
+            work = actions[action]
+        value = profile.on_top_level('UUID=' + root['uuid'], action in ('create', 'cleanup'),
+                                     'fone-user-update-', lambda top: work(profile.Scenario(request, root, top)))
+        return 0, {'status': 'passed', 'value': value}
+    except Exception as error:
+        return 1, profile.failure_reply(error)
+
+
+if __name__ == '__main__':
+    # SSH forwards stdout/stderr independently. Keep diagnostics and the final
+    # JSON reply on one channel so a late stderr packet cannot break framing.
+    sys.stderr = sys.stdout
+    code, reply = main(sys.argv, json.load(sys.stdin))
+    print(json.dumps(reply))
+    raise SystemExit(code)

@@ -32,7 +32,7 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 115), ('qualification', 245)])
+@pytest.mark.parametrize('profile,count', [('product', 117), ('qualification', 245)])
 def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
     destination = tmp_path / 'collection.json'
     proc = subprocess.run([sys.executable, '-c', COLLECT, str(destination), profile], cwd=ROOT,
@@ -75,7 +75,7 @@ def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
                 assert (metadata['component'], metadata['suite']) == values, row
 
 
-@pytest.mark.parametrize('selection,expected', [('device_baseline', 0), ('not device_baseline', 4)])
+@pytest.mark.parametrize('selection,expected', [('device_baseline', 0), ('user_update', 0), ('not device_baseline', 4)])
 def test_direct_connection_policy_runs_after_marker_selection(selection, expected):
     proc = subprocess.run([sys.executable, '-m', 'pytest', '-p', 'no:cacheprovider', '--collect-only',
                            'tests/product', '-m', selection, '--dut-host', '192.0.2.1', '-q'],

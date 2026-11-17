@@ -1,0 +1,162 @@
+"""Regressions in package corruption, profile identity and update finalization."""
+from contextlib import nullcontext
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import sys
+
+from fone_testing.agents.linux import profiles, profile_features
+from fone_testing.domains.profiles.user_update import UserUpdateScenario
+from fone_testing.runtime.paths import AGENTS_ROOT
+
+
+@pytest.fixture
+def agent(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, 'profiles', profiles)
+    monkeypatch.setitem(sys.modules, 'profile_features', profile_features)
+    spec = importlib.util.spec_from_file_location('user_update_agent', AGENTS_ROOT / 'user_update.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.SCRATCH = str(tmp_path)
+    return module
+
+
+def test_invalid_package_uses_real_digest_and_keeps_manifest_unchanged(agent, monkeypatch, tmp_path):
+    payload = b'real test stream ending in a checksum'
+    pack = {'path': 'Minimal_1200_stock_pack.zst', 'size': len(payload),
+            'sha256': hashlib.sha256(payload).hexdigest()}
+    manifest = {'build': {'number': 1200, 'timestamp': '2026-11-17T00:00:00Z'}, 'files': [pack]}
+    scenario = SimpleNamespace(name='@Desktop_FoTest_abc', request={})
+    before, after = {'catalog': {'root': 'uuid'}}, {'catalog': {'root': 'uuid'}}
+    observed = iter([before, after])
+    monkeypatch.setattr(agent.profile, 'require_booted_clone', lambda _: None)
+    monkeypatch.setattr(agent, 'invalid_candidate', lambda _: ('https://example.invalid/build/', manifest, pack))
+    monkeypatch.setattr(agent, 'observation', lambda _: next(observed))
+    def download(argv, **kwargs):
+        Path(argv[argv.index('-o') + 1]).write_bytes(payload)
+        return ''
+    monkeypatch.setattr(agent.profile, 'output', download)
+    calls = []
+    def updater(argv, **kwargs):
+        calls.append(argv)
+        import urllib.request
+        base = argv[1].split('=', 1)[1]
+        with urllib.request.urlopen(base + 'build/manifest.json') as response:
+            assert json.load(response) == manifest
+        with urllib.request.urlopen(base + 'build/' + pack['path']) as response:
+            received = response.read()
+        assert received[:-1] == payload[:-1]
+        assert received[-1] == payload[-1] ^ 1
+        assert len(received) == len(payload)
+        return {'returncode': 1, 'stdout': 'Removed incomplete stock', 'stderr': 'checksum failed'}
+    monkeypatch.setattr(agent.profile, 'run_command', updater)
+    result = agent.reject(scenario)
+    assert result['before'] == before and result['after'] == after
+    assert result['package'] == pack and result['manifest'] == manifest
+    assert result['corrupt_sha256'] != pack['sha256']
+    assert calls[0][-4:] == ['update-profile', '--progress', '1200', scenario.name]
+    assert '--force' not in calls[0]
+
+
+def test_bad_original_download_never_reaches_the_product_updater(agent, monkeypatch):
+    pack = {'path': 'Minimal_1200_stock_pack.zst', 'size': 4, 'sha256': '0' * 64}
+    monkeypatch.setattr(agent.profile, 'require_booted_clone', lambda _: None)
+    monkeypatch.setattr(agent, 'invalid_candidate', lambda _: ('https://example.invalid/', {}, pack))
+    monkeypatch.setattr(agent.profile, 'output', lambda argv, **_: Path(argv[argv.index('-o') + 1]).write_bytes(b'bad!'))
+    command = Mock(side_effect=AssertionError('Updater must not run'))
+    monkeypatch.setattr(agent.profile, 'run_command', command)
+    with pytest.raises(RuntimeError, match='Original published package'):
+        agent.reject(SimpleNamespace())
+    command.assert_not_called()
+
+
+def test_rejection_selects_a_missing_real_build_on_the_target_channel(agent, monkeypatch, tmp_path):
+    stocks = tmp_path / '@stock-snapshots'
+    stocks.mkdir()
+    (stocks / '@Minimal_1200_stock').mkdir()
+    def manifest(number, branch):
+        return {'build': {'number': number}, 'sourcestamps': [{'codebase': 'buildscripts', 'branch': branch}],
+                'files': [{'path': f'{kind}_{number}_stock{suffix}_pack.zst'}
+                          for kind, suffix in [('Minimal', ''), ('Desktop', '_inc')]]}
+    rows = [('url/', manifest(n, branch)) for n, branch in
+            [(1201, 'dev'), (1200, 'dev'), (1199, 'topic'), (1198, 'dev')]]
+    monkeypatch.setattr(agent, 'published_builds', lambda: iter(rows))
+    s = SimpleNamespace(top=tmp_path, request={'source_build': '1190', 'target_build': '1200'})
+    assert agent.invalid_candidate(s)[1]['build']['number'] == 1198
+
+
+@pytest.mark.parametrize('source,target', [('1200', '1200'), ('1201', '1200'), ('bad', '1200'), ('1199', None)])
+def test_invalid_build_pairs_fail_before_remote_mutation(tmp_path, source, target):
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None))
+    with pytest.raises(ValueError):
+        UserUpdateScenario(context, source, target)
+
+
+def test_nonzero_update_still_records_changed_clone_for_cleanup(tmp_path):
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+                              network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None)
+    scenario = UserUpdateScenario(context, '1199', '1200')
+    scenario._probe = Mock(return_value={'command': {'returncode': 1},
+                                        'target': {'name': scenario.request['token'], 'subvolume': {'UUID': 'changed'}}})
+    scenario.update()
+    assert scenario.request['target_uuid'] == 'changed'
+    assert scenario.target['subvolume']['UUID'] == 'changed'
+
+
+def test_new_profile_gets_helper_files_before_its_first_observation(tmp_path):
+    calls = []
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None,
+        shell=SimpleNamespace(upload=lambda *args: calls.append('upload'),
+                              run=lambda *args, **kwargs: calls.append('run') or SimpleNamespace(
+                                  returncode=0, stdout=b'{"status":"passed","value":{}}')))
+    scenario = UserUpdateScenario(context, '1199', '1200')
+    scenario._probe('observe')
+    assert calls == ['upload', 'upload', 'upload', 'run']
+
+
+def test_finalizer_runs_on_product_assertion_failure(monkeypatch, tmp_path):
+    from fone_testing.domains.profiles import user_update
+    context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts',
+                              shell=SimpleNamespace(run=Mock()))
+    scenario = SimpleNamespace(begin=Mock(), restore=Mock(), old_hosts=context.known_hosts,
+                               remote='/var/tmp/owned-update', step=lambda _: nullcontext())
+    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: scenario)
+    with pytest.raises(AssertionError, match='product failed'):
+        with user_update.user_update_scenario(context, '1199', '1200'):
+            raise AssertionError('product failed')
+    scenario.restore.assert_called_once()
+    context.shell.run.assert_called_once_with(['sudo', '-n', 'rm', '-rf', scenario.remote],
+                                             'user-update-remove-probes', timeout=15)
+    assert context.deadline == 100
+
+
+@pytest.mark.parametrize('modified', [False, True])
+def test_cleanup_restores_only_byte_identical_original_boot_entry_names(agent, monkeypatch, tmp_path, modified):
+    entries = tmp_path / 'boot/loader/entries'
+    entries.mkdir(parents=True)
+    original_name = 'desktop+2-1.conf'
+    spent = entries / 'desktop+1-2.conf'
+    original = b'linux /kernel\noptions rootflags=subvol=@Original\n'
+    spent.write_bytes(original + (b'changed\n' if modified else b''))
+    monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'writers.lock'))
+    monkeypatch.setattr(agent.profile, 'cleanup', lambda _: {})
+    monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
+    monkeypatch.setattr(agent, 'connections', lambda _: {})
+    monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'absent-home-fixture')
+    scenario = SimpleNamespace(top=tmp_path, origin=tmp_path / '@Original',
+        original={'entry_names': {original_name: hashlib.sha256(original).hexdigest()}, 'catalog': {}},
+        request={'target_build': '1200'})
+    if modified:
+        with pytest.raises(RuntimeError, match='unambiguously'):
+            agent.cleanup(scenario)
+        assert spent.exists() and not (entries / original_name).exists()
+    else:
+        result = agent.cleanup(scenario)
+        assert (entries / original_name).read_bytes() == original and not spent.exists()
+        assert result['home_fixture_removed']
