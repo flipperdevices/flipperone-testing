@@ -265,7 +265,8 @@ class DutRunnerTests(unittest.TestCase):
             self.assertFalse(any(arg.startswith(("--time_based", "--runtime")) for arg in argv))
             self.assertIn("--size=134217728", argv)
             self.assertIn("--do_verify=1", argv)
-            path = Path(next(arg.split("=", 1)[1] for arg in argv if arg.startswith("--filename=")))
+            self.assertIn("--filename=data.bin", argv)
+            path = Path(kwargs["cwd"]) / "data.bin"
             paths.append(path)
             path.write_bytes(b"fake data")
             runner.write_json(self.root / "storage-fio.json", {"jobs": [{"error": 0,
@@ -304,7 +305,7 @@ class DutRunnerTests(unittest.TestCase):
         def command(argv, timeout, logfile, monitor=None, **kwargs):
             nonlocal fio_inode
             if argv[0] == "fio":
-                path = Path(next(arg.split("=", 1)[1] for arg in argv if arg.startswith("--filename=")))
+                path = Path(kwargs["cwd"]) / "data.bin"
                 path.write_bytes(payload)
                 fio_inode = path.stat().st_ino
                 runner.write_json(self.root / "storage-fio.json", {"jobs": [{"error": 0,
@@ -358,6 +359,18 @@ class DutRunnerTests(unittest.TestCase):
             disk["blockdevices"][0]["tran"] = "usb"
             result = runner.verify_storage(self.root, self.root, removable=True)
             self.assertEqual(result["removable_disks"], ["/dev/sda"])
+
+    def test_removable_storage_refuses_replaced_mount_before_creating_scratch(self):
+        args = runner.parse_args(["--output", str(self.root), "storage-removable",
+                                 "--storage-root", str(self.root)])
+        verified = {"root": str(self.root), "mount": {"id": 42}}
+        with mock.patch.object(runner, "verify_storage", return_value=verified), \
+                mock.patch.object(runner, "read_text", return_value="pos:\t0\nmnt_id:\t24\n"), \
+                mock.patch.object(runner, "run_command") as command:
+            with self.assertRaisesRegex(runner.StageFailure, "Selected removable mount changed"):
+                runner.workload(args, None)
+        command.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_ufs_is_detected_from_driver_ancestry(self):
         sysfs = self.root / "sys"
@@ -429,7 +442,7 @@ class DutRunnerTests(unittest.TestCase):
                                size_mib=1, timeout=5)
         seen = []
         def failed_command(argv, *unused, **kwargs):
-            path = Path(next(arg.split("=", 1)[1] for arg in argv if arg.startswith("--filename=")))
+            path = Path(kwargs["cwd"]) / "data.bin"
             seen.append(path)
             path.write_bytes(b"partial")
             raise runner.StageFailure("fake fio failure")

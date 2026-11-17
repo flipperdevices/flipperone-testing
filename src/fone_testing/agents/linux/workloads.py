@@ -6,6 +6,7 @@ No installation, firmware changes, reboot, or device configuration is performed.
 """
 
 import argparse
+from contextlib import ExitStack, contextmanager
 import csv
 import datetime as dt
 import fcntl
@@ -319,7 +320,7 @@ def verify_storage(storage_root, output, *, removable=False):
         raise StageFailure("Storage test root must be an existing directory")
     prefix = "storage-removable" if removable else "storage"
     mount_data = command_json(
-        ["findmnt", "--json", "--target", str(storage_root), "--output", "SOURCE,FSTYPE,TARGET,UUID"],
+        ["findmnt", "--json", "--target", str(storage_root), "--output", "SOURCE,FSTYPE,TARGET,UUID,ID"],
         Path(output) / f"{prefix}-findmnt.log")
     mounts = mount_data.get("filesystems", [])
     if len(mounts) != 1:
@@ -374,6 +375,21 @@ def verify_storage(storage_root, output, *, removable=False):
             verified.append(disk["name"])
     key = "removable_disks" if removable else "ufs_disks"
     return {"root": str(storage_root), "mount": mount, key: sorted(set(verified))}
+
+
+@contextmanager
+def pin_removable_mount(verified):
+    fd = os.open(verified["root"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        proc = PROC / str(os.getpid())
+        info = read_text(proc / "fdinfo" / str(fd))
+        mount_id = re.search(r"^mnt_id:\s*(\d+)$", info, re.M)
+        if not mount_id or mount_id[1] != str(verified["mount"].get("id")):
+            raise StageFailure("Selected removable mount changed before the write/read check")
+        # Keep the verified mount open for scratch creation, fio and cleanup.
+        yield proc / "fd" / str(fd)
+    finally:
+        os.close(fd)
 
 
 def storage_checksum(path, output, stage, timeout, monitor=None):
@@ -537,17 +553,19 @@ def workload(args, monitor):
             verified = verify_storage(args.storage_root, output, removable=True)
         else:
             verified = verify_ufs_storage(args.storage_root or output, output)
-        size = args.size_mib * 1024 * 1024
-        free = shutil.disk_usage(verified["root"]).free
-        reserve_mib = 1 if removable else 512
-        if free < size + reserve_mib * 1024 * 1024:
-            raise StageFailure(f"Insufficient free space for bounded fio file and {reserve_mib} MiB reserve")
-        deadline = time.monotonic() + args.timeout
         reference = None
-        with tempfile.TemporaryDirectory(prefix="fone-nightly-fio-", dir=verified["root"]) as scratch:
+        with ExitStack() as resources:
+            root = resources.enter_context(pin_removable_mount(verified)) if removable else verified["root"]
+            size = args.size_mib * 1024 * 1024
+            free = shutil.disk_usage(root).free
+            reserve_mib = 1 if removable else 512
+            if free < size + reserve_mib * 1024 * 1024:
+                raise StageFailure(f"Insufficient free space for bounded fio file and {reserve_mib} MiB reserve")
+            deadline = time.monotonic() + args.timeout
+            scratch = resources.enter_context(tempfile.TemporaryDirectory(prefix="fone-nightly-fio-", dir=root))
             path = Path(scratch) / "data.bin"
             result_path = output / f"{args.stage}-fio.json"
-            command = ["fio", "--name=nightly-verify", "--filename=" + str(path),
+            command = ["fio", "--name=nightly-verify", "--filename=" + path.name,
                        "--size=" + str(size), "--rw=write", "--bs=1M", "--ioengine=psync",
                        "--direct=" + ("0" if removable else "1"), "--iodepth=1", "--numjobs=1", "--verify=crc32c",
                        "--do_verify=1", "--verify_fatal=1", "--verify_dump=0", "--end_fsync=1",
