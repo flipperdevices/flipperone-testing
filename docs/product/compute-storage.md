@@ -19,9 +19,10 @@ Testing part of RAM does not verify all memory;
 file operations do not verify every storage region.
 
 Linux qualification writes and verifies a 128 MiB file on UFS with fio CRC32C.
-It retains that file and records its SHA-256 before the planned reboot. After
-the selected Linux image returns with a new boot ID, it reads the file again
-and compares the checksum with the recorded value.
+It retains that file and records its SHA-256, filesystem UUID, mounted root,
+and inode before the planned reboot. After the selected Linux image returns
+with a new boot ID, qualification verifies the file identity and recalculates
+its checksum.
 
 For a baseline that includes removable storage, set the repository variable
 `FONE_NIGHTLY_REMOVABLE_MOUNT` to its existing mount point on the DUT. For a

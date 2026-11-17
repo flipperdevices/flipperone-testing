@@ -287,10 +287,12 @@ class FakeSuite(run.Suite):
             if mode == 'expired-after-cpu' and name == 'cpu': self.deadline = 0
         if name == 'baseline': self.baseline_available = True
         if name == 'storage':
-            return {'reference': {'boot_id': self.current_boot, 'sha256': 'a' * 64, 'size_mib': 128}}
+            return {'reference': {'boot_id': self.current_boot, 'sha256': 'a' * 64, 'size_mib': 128,
+                                  'filesystem_uuid': 'fake-ufs', 'filesystem_root': '/@linux', 'inode': 42}}
         if name == 'storage-after-reboot':
             assert args == ('--expected-boot-id', self.current_boot,
-                            '--expected-sha256', 'a' * 64, '--size-mib', '128')
+                            '--expected-sha256', 'a' * 64, '--size-mib', '128',
+                            '--expected-uuid', 'fake-ufs', '--expected-fsroot', '/@linux', '--expected-inode', '42')
         if name == 'storage-removable':
             assert args == ('--storage-root', '/mnt/test-sd')
         return SimpleNamespace(stdout=b'{}')

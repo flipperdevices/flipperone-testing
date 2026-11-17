@@ -301,6 +301,7 @@ class DutRunnerTests(unittest.TestCase):
         payload = b"x" * 1024 * 1024
         digest = hashlib.sha256(payload).hexdigest()
         fio_inode = None
+        mount = {"uuid": "11111111-1111-1111-1111-111111111111", "fsroot": "/@linux"}
 
         def command(argv, timeout, logfile, monitor=None, **kwargs):
             nonlocal fio_inode
@@ -316,7 +317,8 @@ class DutRunnerTests(unittest.TestCase):
                 Path(logfile).write_text(f"{checksum}  {argv[-1]}\n")
             return {"returncode": 0}
 
-        with mock.patch.object(runner, "verify_ufs_storage", return_value={"root": str(self.root)}), \
+        with mock.patch.object(runner, "verify_ufs_storage", return_value={"root": str(self.root), "mount": mount}), \
+                mock.patch.object(runner, "storage_mount", return_value=mount) as current_mount, \
                 mock.patch.object(runner, "run_command", side_effect=command) as execute, \
                 mock.patch.object(runner, "boot_id", return_value="before") as boot:
             reference = runner.workload(args, None)["reference"]
@@ -333,16 +335,28 @@ class DutRunnerTests(unittest.TestCase):
             self.assertNotEqual(fio_inode, first_inode)
 
             after = runner.parse_args(["--output", str(self.root), "storage-after-reboot",
-                "--expected-boot-id", "after", "--expected-sha256", digest, "--size-mib", "1"])
+                "--expected-boot-id", "after", "--expected-sha256", digest, "--size-mib", "1",
+                "--expected-uuid", mount["uuid"], "--expected-fsroot", mount["fsroot"],
+                "--expected-inode", str(fio_inode)])
             with self.assertRaisesRegex(runner.StageFailure, "Expected boot after"):
                 runner.storage_after_reboot(after)
             self.assertEqual(execute.call_count, 4)
             boot.return_value = "after"
             self.assertEqual(runner.storage_after_reboot(after)["sha256"], digest)
             self.assertEqual(path.stat().st_ino, fio_inode)
+            current_mount.return_value = {**mount, "fsroot": "/@other"}
+            with self.assertRaisesRegex(runner.StageFailure, "reference identity changed"):
+                runner.storage_after_reboot(after)
+            current_mount.return_value = mount
             with path.open("r+b") as stream:
                 stream.write(b"y")
             with self.assertRaisesRegex(runner.StageFailure, "SHA-256 changed"):
+                runner.storage_after_reboot(after)
+            copy = path.with_name("copy.bin")
+            copy.write_bytes(payload)
+            copy.replace(path)
+            self.assertNotEqual(path.stat().st_ino, fio_inode)
+            with self.assertRaisesRegex(runner.StageFailure, "reference identity changed"):
                 runner.storage_after_reboot(after)
             path.unlink()
             with self.assertRaises(FileNotFoundError):

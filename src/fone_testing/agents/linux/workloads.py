@@ -314,18 +314,22 @@ def verify_ufs_storage(storage_root, output):
     return verify_storage(storage_root, output)
 
 
+def storage_mount(path, output, stage):
+    data = command_json(
+        ["findmnt", "--json", "--target", str(path), "--output", "SOURCE,FSTYPE,TARGET,UUID,ID,FSROOT"],
+        Path(output) / f"{stage}-findmnt.log")
+    mounts = data.get("filesystems", [])
+    if len(mounts) != 1:
+        raise StageFailure("Cannot determine an unambiguous storage filesystem")
+    return mounts[0]
+
+
 def verify_storage(storage_root, output, *, removable=False):
     storage_root = Path(storage_root).resolve(strict=True)
     if not storage_root.is_dir():
         raise StageFailure("Storage test root must be an existing directory")
     prefix = "storage-removable" if removable else "storage"
-    mount_data = command_json(
-        ["findmnt", "--json", "--target", str(storage_root), "--output", "SOURCE,FSTYPE,TARGET,UUID,ID"],
-        Path(output) / f"{prefix}-findmnt.log")
-    mounts = mount_data.get("filesystems", [])
-    if len(mounts) != 1:
-        raise StageFailure("Cannot determine an unambiguous storage filesystem")
-    mount = mounts[0]
+    mount = storage_mount(storage_root, output, prefix)
     supported = {"ext4", "xfs", "btrfs"}
     if removable:
         if mount.get("target") != str(storage_root):
@@ -403,16 +407,30 @@ def storage_checksum(path, output, stage, timeout, monitor=None):
     return digest
 
 
+def storage_file_identity(mount, inode):
+    uuid, fsroot = mount.get("uuid"), mount.get("fsroot")
+    if not uuid or not fsroot:
+        raise StageFailure("Cannot identify the storage reference filesystem and its mounted root")
+    return {"filesystem_uuid": uuid, "filesystem_root": fsroot, "inode": inode}
+
+
 def storage_after_reboot(args):
     current_boot = boot_id()
     if current_boot != args.expected_boot_id:
         raise StageFailure(f"Expected boot {args.expected_boot_id}, found {current_boot}")
     reference = args.output / STORAGE_REFERENCE
-    if reference.stat().st_size != args.size_mib * 1024 * 1024:
+    reference_stat = reference.lstat()
+    if reference_stat.st_size != args.size_mib * 1024 * 1024:
         raise StageFailure("Storage reference size changed after reboot")
+    mount = storage_mount(reference, args.output, args.stage)
+    identity = storage_file_identity(mount, reference_stat.st_ino)
+    expected = {"filesystem_uuid": args.expected_uuid, "filesystem_root": args.expected_fsroot,
+                "inode": args.expected_inode}
+    if identity != expected:
+        raise StageFailure(f"Storage reference identity changed after reboot: expected {expected}, found {identity}")
     actual = storage_checksum(reference, args.output, args.stage, args.timeout)
     evidence = {"path": str(reference), "boot_id": current_boot,
-                "expected_sha256": args.expected_sha256, "sha256": actual}
+                "expected_sha256": args.expected_sha256, "sha256": actual, **identity}
     write_json(args.output / "storage-after-reboot-checksum.json", evidence)
     if actual != args.expected_sha256:
         raise StageFailure(f"Storage reference SHA-256 changed after reboot: "
@@ -576,12 +594,13 @@ def workload(args, monitor):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise StageFailure("Storage stage exceeded its verification budget", "timeout")
+                identity = storage_file_identity(verified["mount"], path.lstat().st_ino)
                 digest = storage_checksum(path, output, args.stage, remaining, monitor)
                 retained = output / STORAGE_REFERENCE
                 # Publish the verified inode atomically, including on a retry.
                 path.replace(retained)
                 reference = {"path": str(retained), "boot_id": boot_id(), "sha256": digest,
-                             "size_mib": args.size_mib}
+                             "size_mib": args.size_mib, **identity}
         result = {"storage": verified, "command": command_result, "verification": checked}
         if reference:
             result["reference"] = reference
@@ -718,6 +737,9 @@ def parse_args(argv=None):
     command = commands.add_parser("storage-after-reboot")
     command.add_argument("--expected-boot-id", required=True)
     command.add_argument("--expected-sha256", required=True)
+    command.add_argument("--expected-uuid", required=True)
+    command.add_argument("--expected-fsroot", required=True)
+    command.add_argument("--expected-inode", type=positive_int, required=True)
     command.add_argument("--size-mib", type=positive_int, default=128)
     command.add_argument("--timeout", type=positive_int, default=60)
     command = commands.add_parser("network-server")

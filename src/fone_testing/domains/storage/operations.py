@@ -19,7 +19,9 @@ class Storage(Component):
             raise Failure('The planned reboot did not change the UFS reference boot ID')
         return self.context.dut.workloads._stage(
             'storage-after-reboot', '--expected-boot-id', boot_id,
-            '--expected-sha256', reference['sha256'], '--size-mib', str(reference['size_mib']), timeout=90)
+            '--expected-sha256', reference['sha256'], '--size-mib', str(reference['size_mib']),
+            '--expected-uuid', reference['filesystem_uuid'], '--expected-fsroot', reference['filesystem_root'],
+            '--expected-inode', str(reference['inode']), timeout=90)
 
     @step('Write and verify 1 MiB on removable storage mounted at {mount}')
     def removable_integrity(self, mount):
