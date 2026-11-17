@@ -79,7 +79,9 @@ def zip_images(smoke_request, data):
     return output.getvalue()
 
 
-def test_pr_preparation_uses_exact_uf2_and_pinned_linux(smoke_request, tmp_path, monkeypatch, conversion):
+@pytest.mark.parametrize('build,channel', [(137, 'release-candidate'), (None, 'nightly')])
+def test_pr_preparation_uses_exact_uf2_and_pinned_linux(smoke_request, tmp_path, monkeypatch, conversion, build, channel):
+    smoke_request.update(linux_build_number=build, linux_channel=channel)
     selected, images, _, _ = conversion
     data = {smoke_request['uf2_name']: images['firmware'], smoke_request['table_name']: images['table']}
     for name, field in (('uf2_name', 'uf2_sha256'), ('table_name', 'table_sha256')):
@@ -90,7 +92,7 @@ def test_pr_preparation_uses_exact_uf2_and_pinned_linux(smoke_request, tmp_path,
     expected = {'schema': 1, 'hardware': 'flipper-one',
                 'linux': {'sha256': 'f'*64, 'expect': {'BUILD_ID': '1371', 'kernel': 'kernel', 'profile': 'Desktop'}}}
     def resolve(client, build, **kwargs):
-        assert build == 137 and kwargs == {'channel': 'release-candidate'}
+        assert build == smoke_request['linux_build_number'] and kwargs == {'channel': channel}
         return copy.deepcopy(expected), {'archive': {'verified_local': False}}
     monkeypatch.setattr(smoke.candidates, 'resolve', resolve)
     monkeypatch.setattr(smoke.candidates, 'download_archive', lambda archive, output: (output / 'bundle.tar.zst').write_bytes(b'linux'))

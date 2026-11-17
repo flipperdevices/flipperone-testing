@@ -123,16 +123,19 @@ The receiver validates the build workflow, source SHA/attempt, current internal
 PR head, artifact ownership, ZIP digest when supplied by GitHub, selected file
 hashes, and qualified partition-table policy before conversion or flashing.
 The exact UF2 goes through the same fo-lab converter as nightly; its embedded
-commit must match the full PR head. The Linux bundle is resolved by an explicit
-successful build number and its manifests/hashes, never `latest` for a PR.
+commit must match the full PR head. By default, select the latest successful
+nightly Linux bundle once, before preparation, and pin its build number,
+manifests, runtime identities and hashes in this run's provenance. Downloads and
+tests use that exact selection; a later nightly publication cannot change it.
+An explicit bundle build number remains available as an override.
 
 Configuration before enabling the MCU caller:
 
 | Repository | Setting | Purpose |
 | --- | --- | --- |
 | MCU | Secret `FONE_SYSTEM_TESTS_TOKEN` | Token with Actions write on system-testing: dispatch, read runs/artifacts, cancel |
-| MCU | Variable `FONE_MCU_LINUX_BUILD` | Required compatible update-bundle build number, not a rootfs build number |
-| MCU | Variable `FONE_MCU_LINUX_CHANNEL` | Defaults to `release-candidate`; explicit `nightly` retains its 48-hour freshness limit |
+| MCU | Variable `FONE_MCU_LINUX_BUILD` | Optional exact update-bundle build number; empty selects the latest successful nightly |
+| MCU | Variable `FONE_MCU_LINUX_CHANNEL` | Defaults to `nightly` with a 48-hour freshness limit; `release-candidate` requires an explicit build number |
 | MCU | Variable `FONE_SYSTEM_TESTS_REF` | Defaults to `main`; branch/ref containing the receiver and shared changes |
 | MCU | Variable `FONE_SYSTEM_TESTS_WORKFLOW` | Defaults to `pr-mcu-smoke.yml`; use `nightly-mcu.yml` to validate a draft receiver before merging |
 | system-testing | Secret `FONE_MCU_ARTIFACTS_TOKEN` | Actions read and Pull requests read on MCU for source validation/artifact download |
@@ -145,8 +148,8 @@ The ordinary repository `GITHUB_TOKEN` does not
 grant the caller access to the other private repository. The dispatched workflow
 must first exist on the system-testing default branch; see GitHub's
 [workflow dispatch API](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).
-Select and hardware-qualify a compatible RC bundle before setting the Linux pin;
-this draft does not invent a compatibility pin or configure credentials.
+The selected bundle must satisfy the resolver's coherence and freshness policy;
+the run records and verifies both live identities before exercising the pair.
 
 To validate this pair of draft PRs without merging, set the MCU repository's
 `FONE_SYSTEM_TESTS_WORKFLOW` to `nightly-mcu.yml` and `FONE_SYSTEM_TESTS_REF` to
@@ -159,7 +162,8 @@ collection on a hosted runner, independently of hardware credentials.
 
 The request JSON has `schema: 1`, `request_id: mcu-<run_id>-<run_attempt>`,
 positive integer `run_id`, `run_attempt`, `artifact_id`, `pr_number`,
-`linux_build_number`, `linux_channel`, full `firmware_commit` and `source_sha`,
+`linux_build_number` (positive integer, or null for automatic nightly selection),
+`linux_channel`, full `firmware_commit` and `source_sha`,
 and `uf2_name`, `uf2_sha256`, `table_name`, `table_sha256`.
 The source script builds it from the current PR event and downloaded f2 files.
 

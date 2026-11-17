@@ -37,7 +37,7 @@ def api(path):
 
 def validate_request(value):
     require(isinstance(value, dict) and value.get('schema') == 1, 'Invalid MCU smoke request schema')
-    for key in ('run_id', 'run_attempt', 'artifact_id', 'pr_number', 'linux_build_number'):
+    for key in ('run_id', 'run_attempt', 'artifact_id', 'pr_number'):
         require(type(value.get(key)) is int and value[key] > 0, 'Invalid ' + key)
     for key, size in (('firmware_commit', 40), ('source_sha', 40), ('uf2_sha256', 64),
                       ('table_sha256', 64)):
@@ -45,6 +45,9 @@ def validate_request(value):
                 'Invalid ' + key)
     require(value.get('request_id') == f"mcu-{value['run_id']}-{value['run_attempt']}", 'Invalid request ID')
     require(value.get('linux_channel') in candidates.CHANNELS, 'Invalid Linux channel')
+    build = value.get('linux_build_number')
+    require((type(build) is int and build > 0)
+            or (build is None and value['linux_channel'] == 'nightly'), 'Invalid linux_build_number')
     for key in ('uf2_name', 'table_name'):
         name = value.get(key)
         require(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.-]+\.uf2', name), 'Invalid ' + key)
@@ -112,8 +115,8 @@ def prepare(value, output):
     images = read_images(content, value)
     tool = mcu.converter()
     require(value['table_sha256'] == tool['policy']['partition_table_sha256'], 'Unqualified MCU partition table')
-    # PR Linux is a deliberately pinned RC by default. RC metadata still verifies
-    # the exact build, manifests and hashes, without nightly's freshness policy.
+    # Resolve latest nightly only once; the selected build and hashes stay fixed
+    # for all subsequent downloads, preparation and checks in this run.
     candidate, provenance = candidates.resolve(candidates.Client(), value['linux_build_number'],
                                                channel=value['linux_channel'])
     output.mkdir(parents=True, exist_ok=True)
