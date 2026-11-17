@@ -724,6 +724,10 @@ class NativeNightly(unittest.TestCase):
                 native = run.read_json(output / 'native-checks.json')
                 self.assertEqual(native['expected_cases'], count)
                 if mode in ('ufs-failed', 'removable-failed'):
+                    phases = {row['name']: row['status'] for row in summary['phases']}
+                    self.assertEqual(phases['ufs-file-integrity'], 'failed' if mode == 'ufs-failed' else 'passed')
+                    self.assertEqual(phases['removable-file-integrity'],
+                                     'passed' if mode == 'ufs-failed' else 'failed')
                     storage = {row['nodeid'].split('::')[-1].split('[')[0]: row['status']
                                for row in native['checks'] if '/storage/test_integrity.py::' in row['nodeid']}
                     self.assertEqual(storage, {

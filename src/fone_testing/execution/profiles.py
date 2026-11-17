@@ -11,6 +11,7 @@ EXPECTED_COUNTS = {
     'functional-features': 12,
 }
 REQUIRED_PHASES = tuple(EXPECTED_COUNTS)
+REMOVABLE_STORAGE_PHASE = 'removable-file-integrity'
 PROFILE_COUNTS = {
     'qualification': EXPECTED_COUNTS,
     'qualification-linux': {
@@ -29,10 +30,14 @@ def removable_mount():
 
 def expected_profile_counts(profile):
     counts = PROFILE_COUNTS[profile]
-    phase = 'ufs-file-integrity'
-    if phase in counts and removable_mount():
-        return {**counts, phase: counts[phase] + 1}
-    return counts
+    if 'ufs-file-integrity' not in counts or not removable_mount():
+        return counts
+    configured = {}
+    for phase, count in counts.items():
+        configured[phase] = count
+        if phase == 'ufs-file-integrity':
+            configured[REMOVABLE_STORAGE_PHASE] = 1
+    return configured
 
 
 REPORT_SUITES = {

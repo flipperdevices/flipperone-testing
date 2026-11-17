@@ -1,5 +1,5 @@
 """Qualification selections; test bodies and product metadata belong to domains."""
-from fone_testing.execution.profiles import Selection, removable_mount
+from fone_testing.execution.profiles import REMOVABLE_STORAGE_PHASE, Selection, removable_mount
 
 DEVICES = (
     'tests/product/audio/test_initialization.py::TestAudioInitialization',
@@ -26,7 +26,7 @@ COMPUTE = 'tests/product/compute/'
 BOOT = 'tests/product/boot/test_recovery.py::'
 STORAGE = 'tests/product/storage/test_integrity.py::TestStorageIntegrity::'
 REMOVABLE_STORAGE = (
-    Selection('ufs-file-integrity', ('tests/product/storage/test_integrity.py::TestRemovableStorageIntegrity',),
+    Selection(REMOVABLE_STORAGE_PHASE, ('tests/product/storage/test_integrity.py::TestRemovableStorageIntegrity',),
               requires=('workload-baseline', 'workloads-safe', 'linux-online')),
 ) if removable_mount() else ()
 TOOLS = 'tests/support/test_workloads.py::'

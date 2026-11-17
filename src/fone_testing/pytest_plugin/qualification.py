@@ -5,7 +5,7 @@ import signal
 from types import SimpleNamespace
 import pytest
 from fone_testing.execution.qualification import Suite
-from fone_testing.execution.profiles import PROFILE_COUNTS, QUALIFICATION_SECONDS
+from fone_testing.execution.profiles import QUALIFICATION_SECONDS, expected_profile_counts
 from fone_testing.execution.qualification_state import PREREQUISITES, NightlyState, prerequisites
 from fone_testing.runtime.errors import Failure
 
@@ -29,7 +29,7 @@ def pytest_configure(config):
 def pytest_collection_modifyitems(config, items):
     if not getattr(config, '_fone_profile', None):
         return
-    phases = tuple(PROFILE_COUNTS[config.getoption('--fone-profile')])
+    phases = tuple(expected_profile_counts(config.getoption('--fone-profile')))
     providers = {}
     previous = -1
     for item in items:
