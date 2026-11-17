@@ -323,12 +323,20 @@ class DutRunnerTests(unittest.TestCase):
             path = Path(reference["path"])
             self.assertEqual(path.stat().st_ino, fio_inode)
             self.assertEqual((reference["boot_id"], reference["sha256"]), ("before", digest))
+            first_inode = fio_inode
+            with mock.patch.object(runner, "run_command", side_effect=runner.StageFailure("fio failed")):
+                with self.assertRaisesRegex(runner.StageFailure, "fio failed"):
+                    runner.workload(args, None)
+            self.assertEqual(path.stat().st_ino, first_inode)
+            reference = runner.workload(args, None)["reference"]
+            self.assertEqual(path.stat().st_ino, fio_inode)
+            self.assertNotEqual(fio_inode, first_inode)
 
             after = runner.parse_args(["--output", str(self.root), "storage-after-reboot",
                 "--expected-boot-id", "after", "--expected-sha256", digest, "--size-mib", "1"])
             with self.assertRaisesRegex(runner.StageFailure, "Expected boot after"):
                 runner.storage_after_reboot(after)
-            self.assertEqual(execute.call_count, 2)
+            self.assertEqual(execute.call_count, 4)
             boot.return_value = "after"
             self.assertEqual(runner.storage_after_reboot(after)["sha256"], digest)
             self.assertEqual(path.stat().st_ino, fio_inode)

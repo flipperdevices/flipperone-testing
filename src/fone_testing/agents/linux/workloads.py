@@ -578,8 +578,8 @@ def workload(args, monitor):
                     raise StageFailure("Storage stage exceeded its verification budget", "timeout")
                 digest = storage_checksum(path, output, args.stage, remaining, monitor)
                 retained = output / STORAGE_REFERENCE
-                # Keep the verified inode when the temporary directory is removed.
-                retained.hardlink_to(path)
+                # Publish the verified inode atomically, including on a retry.
+                path.replace(retained)
                 reference = {"path": str(retained), "boot_id": boot_id(), "sha256": digest,
                              "size_mib": args.size_mib}
         result = {"storage": verified, "command": command_result, "verification": checked}
