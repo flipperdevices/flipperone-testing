@@ -53,8 +53,9 @@ USB-C mux, fuel gauge, and charger. It runs only with Linux stopped,
 when the MCU alone drives the shared bus.
 
 A required transition returns to `linux` and refreshes SSH connection data,
-including after a standalone check fails. The MCU job uses the lab's existing
-Linux image for checks with the CPU app running. Linux qualification checks
+including after a standalone check fails. The MCU job installs the explicitly
+selected Linux image and verifies its live build, kernel and profile after
+returning from standalone mode. Linux qualification checks
 MCU continuity across reboots of the selected Linux image.
 
 Runtime identity must match the selected firmware and original hardware UID.
@@ -78,6 +79,79 @@ The firmware's aggregate `unit_tests` command reports executed case names
 and a final status. Retain both in the run evidence.
 NVM tests write and remove `ut_*` keys;
 fo-lab restores the baseline NVM snapshot after the job.
+
+The shared MCU profile also checks two live Linux/MCU operations:
+
+- Read interconnect protocol register `0x0080` over I2C and require version 1.
+- Set the link RGB LED off and red through `flipper-one-leds`, then read its
+  volatile MCU register `0x0310` and require `0x0000` and `0xf800`. Restore the
+  original intensity, brightness and trigger in `finally`; cleanup failure fails
+  the case. This checks register control, not emitted light.
+
+The helper uses `/dev/i2c-N` and one combined `I2C_RDWR` transaction per read.
+It identifies the bound MCU from device tree, never unbinds the kernel driver,
+and reads only the version and LED registers, not read-to-clear interrupts or
+power/reset controls. The pinned Linux needs i2c-dev and the MCU/LED drivers.
+Both live firmware identities are rechecked before each interconnect operation.
+
+## External MCU PR builds
+
+`pr-mcu-smoke.yml` receives a `workflow_dispatch` request and calls
+`nightly-mcu.yml`. Both run `qualification-mcu`: the same 26 selected checks,
+including embedded unit tests, standalone checks, Linux identity, I2C exchange
+and device control. There is no shortened copy of the suite.
+
+The MCU Build workflow waits for its f2 artifact, passes the immutable GitHub
+artifact ID plus UF2/partition-table hashes, and waits for the system run.
+The receiver validates the build workflow, source SHA/attempt, current internal
+PR head, artifact ownership, ZIP digest when supplied by GitHub, selected file
+hashes, and qualified partition-table policy before conversion or flashing.
+The exact UF2 goes through the same fo-lab converter as nightly; its embedded
+commit must match the full PR head. The Linux bundle is resolved by an explicit
+successful build number and its manifests/hashes, never `latest` for a PR.
+
+Configuration before enabling the MCU caller:
+
+| Repository | Setting | Purpose |
+| --- | --- | --- |
+| MCU | Secret `FONE_SYSTEM_TESTS_TOKEN` | Token with Actions write on system-testing: dispatch, read runs/artifacts, cancel |
+| MCU | Variable `FONE_MCU_LINUX_BUILD` | Required compatible update-bundle build number, not a rootfs build number |
+| MCU | Variable `FONE_MCU_LINUX_CHANNEL` | Defaults to `release-candidate`; explicit `nightly` retains its 48-hour freshness limit |
+| MCU | Variable `FONE_SYSTEM_TESTS_REF` | Defaults to `main`; branch/ref containing the receiver and shared changes |
+| system-testing | Secret `FONE_MCU_ARTIFACTS_TOKEN` | Actions read and Pull requests read on MCU for source validation/artifact download |
+| system-testing | Existing `QA_AWS_ACCESS_KEY_ID`, `QA_AWS_SECRET_ACCESS_KEY` | HTML report publication |
+
+Use fine-grained PATs scoped to those repositories. An App-based setup must mint
+and refresh installation tokens for the wait (installation tokens expire after
+one hour); do not store a one-time installation token as a permanent secret.
+The ordinary repository `GITHUB_TOKEN` does not
+grant the caller access to the other private repository. The dispatched workflow
+must first exist on the system-testing default branch; see GitHub's
+[workflow dispatch API](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).
+Select and hardware-qualify a compatible RC bundle before setting the Linux pin;
+this draft does not invent a compatibility pin or configure credentials.
+
+The request JSON has `schema: 1`, `request_id: mcu-<run_id>-<run_attempt>`,
+positive integer `run_id`, `run_attempt`, `artifact_id`, `pr_number`,
+`linux_build_number`, `linux_channel`, full `firmware_commit` and `source_sha`,
+and `uf2_name`, `uf2_sha256`, `table_name`, `table_sha256`.
+The source script builds it from the current PR event and downloaded f2 files.
+
+The caller matches the unique request ID, then follows that run ID through its
+queue and completion. Its PR check links the system run, artifacts and Allure
+HTML. A result receipt must match source run/attempt, full commit, UF2 hash and
+system run ID; both workflow and test outcomes must be successful. Failure,
+cancelled/skipped tests, missing results, and timeout fail the MCU check and the
+existing aggregate `build` check. Cancelling the caller requests cancellation of
+its system run. The caller waits at most three hours, including queue time;
+the system job has a separate 110-minute budget including downloads and reports.
+An accepted dispatch whose run cannot be discovered has no cancellable run ID;
+the remote job timeout still applies.
+
+PR reports use `pr-mcu-smoke` with no history restore or TestOps upload. Nightly
+keeps its existing reporting. Fork PRs remain excluded from secret/hardware jobs.
+Both jobs declare `FO_SUITE=integration` because they now install both components,
+so fo-lab restores the full baseline on teardown.
 
 The runtime checks collect `dmesg` once per MCU checkpoint as diagnostic evidence.
 Log messages and collection failures are attached without a separate log-health

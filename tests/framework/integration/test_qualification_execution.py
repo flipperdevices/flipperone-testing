@@ -32,13 +32,13 @@ os.environ['GITHUB_RUN_ID'] = 'synthetic-local-preview'
 os.environ['FONE_NIGHTLY_WIFI_OUTCOME'] = 'failure' if mode == 'wifi-setup-failed' else 'success'
 os.environ['FONE_NIGHTLY_TOOLS_OUTCOME'] = 'failure' if mode == 'tools-build-failed' else 'success'
 candidate = output / 'candidate'
-candidate_spec = {'mcu': {'sha256': 'e'*64, 'expect': {'rp2350_firmware_commit': 'fake'}}}
-if profile != 'qualification-mcu':
-    candidate_spec['linux'] = {'expect': {'BUILD_ID': 'fake', 'kernel': 'fake', 'profile': 'fake'}}
-else:
+candidate_spec = {'mcu': {'sha256': 'e'*64, 'expect': {'rp2350_firmware_commit': 'fake'}},
+                  'linux': {'sha256': 'f'*64, 'expect': {'BUILD_ID': 'fake', 'kernel': 'fake', 'profile': 'fake'}}}
+if profile == 'qualification-mcu':
     candidate.mkdir(parents=True)
     uf2 = b'synthetic MCU image'
     (candidate / 'mcu-swd.uf2').write_bytes(uf2)
+    (candidate / 'bundle.tar.zst').write_bytes(b'synthetic Linux bundle')
     candidate_spec['mcu']['sha256'] = hashlib.sha256(uf2).hexdigest()
 run.write_json(candidate / 'candidate.json', candidate_spec)
 run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
@@ -169,6 +169,7 @@ class FakeSuite(run.Suite):
         self.dut.linux.identity = lambda label: self.identity(self.expected, label)
         self.dut.boot.reboot = self.reboot
         self.dut.firmware.identity = self.check_mcu_identity
+        self.dut.firmware.interconnect = self.interconnect
         self.dut.mcu._check = self.mcu_check
         self.dut.hardware.snapshot = self.device_inventory
         self.dut.workloads.validate_bundle = self.validate_tools
@@ -217,6 +218,11 @@ class FakeSuite(run.Suite):
         if str(kwargs.get('checkpoint', '')).startswith('functional-'):
             self.event('functional-mcu-' + kwargs['checkpoint'].removeprefix('functional-'))
         if mode == 'candidate-identity-failed': raise AssertionError('Synthetic MCU identity mismatch')
+    def interconnect(self, action, checkpoint='before'):
+        assert self.runtime_state == 'linux'
+        self.event('interconnect-' + action)
+        if mode == 'interconnect-failed': raise run.Failure('Synthetic I2C exchange failure')
+        return {'protocol_version': 1, 'register_values': [0, 0xf800], 'restored': True}
     def mcu_check(self, command, parser, *args, **kwargs):
         self.event('mcu-'+command)
         outputs = {
@@ -313,19 +319,21 @@ class FakeSuite(run.Suite):
             os.environ['FO_LEASE'] = str(self.output / 'lease.json')
             run.write_json(Path(os.environ['FO_LEASE']), lease)
         elif profile == 'qualification-mcu' and argv[:2] == ['fo', 'upload']:
-            assert Path(argv[2]).name == 'mcu-swd.uf2'
+            assert Path(argv[2]).name in ('mcu-swd.uf2', 'bundle.tar.zst')
             self.event(label)
         elif profile == 'qualification-mcu' and argv[:2] == ['fo', 'prepare']:
             manifest = run.read_json(Path(argv[argv.index('--manifest') + 1]))
-            assert manifest == self.candidate and 'linux' not in manifest
+            assert manifest == self.candidate and 'linux' in manifest
             assert argv[argv.index('--state') + 1] == 'linux'
             self.runtime_state = 'linux'
             lease = run.read_json(Path(os.environ['FO_LEASE']))
             lease['duts'][0]['state'] = self.runtime_state
             run.write_json(Path(os.environ['FO_LEASE']), lease)
             run.write_json(Path(argv[argv.index('--report') + 1]), {'ok': True, 'report': {
-                'ok': True, 'manifest': manifest, 'versions': {'mcu': manifest['mcu']['expect']},
-                'steps': [{'name': 'flash-mcu', 'result': {'verified': True, 'sha256': manifest['mcu']['sha256']}}],
+                'ok': True, 'state': 'linux', 'manifest': manifest,
+                'versions': {'mcu': manifest['mcu']['expect'], 'linux': manifest['linux']['expect']},
+                'steps': [{'name': 'flash-mcu', 'result': {'verified': True, 'sha256': manifest['mcu']['sha256']}},
+                          {'name': 'flash-linux', 'result': {'verified': True, 'sha256': manifest['linux']['sha256']}}],
             }})
             self.event(label)
         else:
@@ -404,8 +412,8 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if expected_pass else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 245)
-                    self.assertEqual(len(native), 245)
+                    self.assertEqual(len(checks), 248)
+                    self.assertEqual(len(native), 248)
                     # The only cases not passed are the expected failures of a reported defect.
                     known = [row for row in native if row['status'] != 'passed']
                     self.assertEqual(len(known), 3)
@@ -553,7 +561,7 @@ class NativeNightly(unittest.TestCase):
                     usb = next(row for row in native if row['fullName'].endswith('#test_dut_usb_returns_after_reboot'))
                     self.assertEqual(usb['status'], 'passed')
                 elif mode == 'filtered-case':
-                    self.assertEqual(len(checks), 244)
+                    self.assertEqual(len(checks), 247)
                     self.assertIn('cpu', calls)
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
@@ -683,10 +691,10 @@ class NativeNightly(unittest.TestCase):
     def test_split_profiles_cover_every_combined_checkpoint_and_gate_completion(self):
         cases = {}
         runs = (
-            ('qualification', 'passed', 245),
+            ('qualification', 'passed', 248),
             ('qualification-linux', 'passed', 226),
-            ('qualification-mcu', 'passed', 23),
-            ('qualification-mcu', 'filtered', 23),
+            ('qualification-mcu', 'passed', 26),
+            ('qualification-mcu', 'filtered', 26),
         )
         for profile, mode, count in runs:
             with self.subTest(profile=profile, mode=mode), tempfile.TemporaryDirectory() as directory:
@@ -704,7 +712,7 @@ class NativeNightly(unittest.TestCase):
                     cases[profile] = {row['nodeid'] for row in native['checks']}
                     if profile == 'qualification-mcu':
                         calls = [json.loads(row) for row in (output / 'fake-calls.jsonl').read_text().splitlines()]
-                        self.assertEqual(calls[:4], ['state-mcu', 'upload-mcu', 'prepare', 'state-mcu-standalone'])
+                        self.assertEqual(calls[:5], ['state-linux', 'upload-mcu', 'upload', 'prepare', 'state-mcu-standalone'])
                 self.assertEqual((output / 'fake-measurements-called').exists(), profile != 'qualification-mcu')
         self.assertEqual(cases['qualification'], cases['qualification-linux'] | cases['qualification-mcu'])
 

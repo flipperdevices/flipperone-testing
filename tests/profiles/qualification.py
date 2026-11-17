@@ -62,6 +62,10 @@ MCU_UPTIME = Selection('mcu-runtime', ('tests/support/test_mcu.py::test_mcu_upti
                        requires=('candidate-ready',), provides=('mcu-uptime',))
 MCU_RUNTIME = (
     MCU_IDENTITY,
+    Selection('mcu-runtime', ('tests/product/firmware/test_identity.py::test_prepared_linux_identity',),
+              'mcu-before', requires=('mcu-written', 'linux-online')),
+    Selection('mcu-runtime', ('tests/product/controls/test_mcu_interconnect.py::TestMcuInterconnect',),
+              'mcu-before', requires=('mcu-written', 'linux-online')),
     Selection('mcu-runtime', (MCU + 'test_mcu_runtime',), 'mcu-before',
               requires=('candidate-ready',)),
     MCU_UPTIME,

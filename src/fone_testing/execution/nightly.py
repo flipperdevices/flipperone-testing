@@ -14,6 +14,8 @@ from fone_testing.execution.profiles import (
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=tuple(REPORT_SUITES), default='qualification')
+    parser.add_argument('--report-suite', choices=('pr-mcu-smoke',),
+                        help='Separate external MCU PR report/history from nightly results')
     parser.add_argument('--candidate-dir', required=True)
     parser.add_argument('--tools-dir', default='workload-tools')
     parser.add_argument('--output', default='test-results')
@@ -29,9 +31,12 @@ def main(argv=None):
         sys.path.insert(0, str(root))
     from fone_testing.reporting.allure.run import main as pytest_main
     mcu = args.profile == 'qualification-mcu'
+    if args.report_suite and not mcu:
+        parser.error('--report-suite requires --profile qualification-mcu')
     default_timeout = MCU_QUALIFICATION_SECONDS if mcu else QUALIFICATION_SECONDS
     timeout = default_timeout if args.timeout_seconds is None else args.timeout_seconds
-    options = ['--suite', REPORT_SUITES[args.profile], '--results', str(Path(args.output).resolve()), '--full-profile']
+    options = ['--suite', args.report_suite or REPORT_SUITES[args.profile],
+               '--results', str(Path(args.output).resolve()), '--full-profile']
     if args.no_html:
         options += ['--no-html']
     options += ['--',

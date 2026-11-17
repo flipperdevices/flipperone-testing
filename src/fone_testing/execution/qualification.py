@@ -79,11 +79,9 @@ class Suite(RunContext):
         candidate_dir = Path(self.args.candidate_dir)
         self.candidate = read_json(candidate_dir / 'candidate.json')
         self.provenance = read_json(candidate_dir / 'provenance.json')
-        if self.profile == 'qualification-mcu':
-            if 'linux' in self.candidate:
-                raise Failure('MCU qualification requires an MCU-only candidate')
-        else:
-            self.expected = self.candidate['linux']['expect']
+        if 'linux' not in self.candidate:
+            raise Failure('Qualification requires an explicitly pinned Linux candidate')
+        self.expected = self.candidate['linux']['expect']
         if 'mcu' not in self.candidate:
             raise Failure('Nightly requires an explicitly selected MCU candidate')
         for name in ('candidate.json', 'provenance.json'):

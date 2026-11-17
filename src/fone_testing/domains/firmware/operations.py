@@ -3,10 +3,12 @@ import hashlib
 from pathlib import Path
 
 from fone_testing.infrastructure.lab.contracts import network_from_lease
+from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.infrastructure.lab.lease import read_lease
 from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 from . import parsers
 from .contracts import check_mcu_prepare, check_prepare
@@ -41,6 +43,24 @@ class Firmware(Component):
     def haptic(self, effect, duration_ms, checkpoint='before'):
         return self.context.dut.mcu._check(f'hmi_test haptic {effect} {duration_ms}', parsers.verdict,
                                            checkpoint=checkpoint)
+
+    @step('Verify Linux to MCU interconnect: {action}')
+    def interconnect(self, action, checkpoint='before'):
+        if action not in ('exchange', 'led'):
+            raise ValueError('Unknown MCU interconnect check')
+        ctx = self.context
+        # Read both live identities before every bus operation, even if another
+        # identity testcase failed. Never exercise an unverified Linux/MCU pair.
+        from fone_testing.domains.boot.contracts import require_identity
+        require_identity(ctx.expected, ctx.dut.linux.identity(checkpoint + '-' + action).as_dict())
+        self.identity(checkpoint=checkpoint + '-' + action)
+        script = (AGENTS_ROOT / 'mcu_interconnect.py').read_text()
+        response = ctx.shell.run(['sudo', '-n', 'timeout', '--kill-after=5', '20',
+                                  'python3', '-c', script, action],
+                                 checkpoint + '-interconnect-' + action, timeout=30)
+        value = json_reply(response.stdout, 'MCU interconnect')
+        self.attach('MCU interconnect observation', value)
+        return value
 
 
     @step('Install and verify the selected firmware images')

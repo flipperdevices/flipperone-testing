@@ -1,6 +1,9 @@
 name: Finish and publish Allure
 description: Generate the final report inside the existing local job without another DUT lease
 inputs:
+  restore_history:
+    default: 'true'
+    description: Restore and save history for stable scheduled suites
   upload_testops:
     default: 'true'
     description: Upload product results; framework reports stay in HTML and artifacts
@@ -61,7 +64,7 @@ runs:
         "$RUNNER_TEMP/fone-report-venv/bin/pip" install --disable-pip-version-check boto3==1.40.49
     - name: Restore earlier history for this workflow and branch
       id: history
-      if: always()
+      if: always() && inputs.restore_history == 'true'
       continue-on-error: true
       shell: bash
       env:
@@ -76,6 +79,7 @@ runs:
         REPORT_SUITE: ${{ inputs.suite }}
         RESULTS: ${{ inputs.results }}
         SOURCE_STATUS: ${{ inputs.source_status }}
+        RESTORE_HISTORY: ${{ inputs.restore_history }}
       run: |
         mkdir -p "$RESULTS"
         python3 - <<'PY'
@@ -93,7 +97,7 @@ runs:
           --run-id "$GITHUB_RUN_ID" \
           --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
           --report-url "$(cat "$RUNNER_TEMP/allure-report-url")"
-        if [ -f "$RUNNER_TEMP/allure-history/history.jsonl" ]; then
+        if [ "$RESTORE_HISTORY" = 'true' ] && [ -f "$RUNNER_TEMP/allure-history/history.jsonl" ]; then
           set -- "$@" --history "$RUNNER_TEMP/allure-history/history.jsonl"
         fi
         python3 -m fone_testing.reporting.allure.finish "$@"

@@ -63,8 +63,10 @@ Choose an [execution profile](docs/automation/runs.md):
 The Nightly workflow pins one bundle at 03:00 UTC and calls Linux tests and
 MCU tests on separate leases. Both suites can also run manually and report the
 selected firmware versions and verified installation. Linux tests include all
-11 functional cases alongside the workloads and reboot checks. MCU tests flash
-only the selected MCU image and check it with Linux stopped and running.
+11 functional cases alongside the workloads and reboot checks. MCU tests install
+the selected Linux/MCU pair and check MCU operation with Linux stopped and running.
+[MCU PR smoke](docs/automation/mcu.md#external-mcu-pr-builds) uses the same full
+MCU qualification profile with the PR's exact UF2 and a pinned Linux bundle.
 See the [qualification inputs](docs/automation/runs.md#candidate-qualification)
 for the older update source, reserved network peers and runtime requirements.
 

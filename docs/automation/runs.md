@@ -12,7 +12,8 @@ Profiles select tests and define device preparation.
 | Device baseline | Observe the current device runtime | Existing Linux runtime, associated Wi-Fi, USB to the test host | Local execution |
 | Nightly | Run Linux tests and MCU tests for one bundle | Separate managed leases | `nightly.yml` |
 | Linux tests | Qualify Linux, workloads, reboot and functional features | Install the selected Linux image and paired MCU | `nightly-linux.yml` |
-| MCU tests | Qualify the selected MCU with Linux stopped and running | Install only the selected MCU image | `nightly-mcu.yml` |
+| MCU tests | Qualify the selected MCU with Linux stopped and running | Install the selected Linux/MCU pair | `nightly-mcu.yml` |
+| PR MCU smoke | Full MCU qualification of the exact PR UF2 | Install a pinned Linux bundle and the PR MCU image | `pr-mcu-smoke.yml` |
 
 ## Inspect selected tests
 
@@ -237,7 +238,7 @@ See [TestOps execution scope](reports.md#start-a-profile-from-testops).
 
 ~~~sh
 python3 tools/resolve_candidate.py --with-mcu --output selection
-python3 tools/resolve_candidate.py --mcu-only --download --output mcu-candidate
+python3 tools/resolve_candidate.py --with-mcu --download --output mcu-candidate
 python3 tools/build_workloads.py --help
 python3 tools/run_nightly.py --help
 ~~~
