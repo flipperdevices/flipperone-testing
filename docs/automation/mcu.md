@@ -134,6 +134,7 @@ Configuration before enabling the MCU caller:
 | MCU | Variable `FONE_MCU_LINUX_BUILD` | Required compatible update-bundle build number, not a rootfs build number |
 | MCU | Variable `FONE_MCU_LINUX_CHANNEL` | Defaults to `release-candidate`; explicit `nightly` retains its 48-hour freshness limit |
 | MCU | Variable `FONE_SYSTEM_TESTS_REF` | Defaults to `main`; branch/ref containing the receiver and shared changes |
+| MCU | Variable `FONE_SYSTEM_TESTS_WORKFLOW` | Defaults to `pr-mcu-smoke.yml`; use `nightly-mcu.yml` to validate a draft receiver before merging |
 | system-testing | Secret `FONE_MCU_ARTIFACTS_TOKEN` | Actions read and Pull requests read on MCU for source validation/artifact download |
 | system-testing | Existing `QA_AWS_ACCESS_KEY_ID`, `QA_AWS_SECRET_ACCESS_KEY` | HTML report publication |
 
@@ -146,6 +147,15 @@ must first exist on the system-testing default branch; see GitHub's
 [workflow dispatch API](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).
 Select and hardware-qualify a compatible RC bundle before setting the Linux pin;
 this draft does not invent a compatibility pin or configure credentials.
+
+To validate this pair of draft PRs without merging, set the MCU repository's
+`FONE_SYSTEM_TESTS_WORKFLOW` to `nightly-mcu.yml` and `FONE_SYSTEM_TESTS_REF` to
+`ssecsd/issue-10-mcu-system-smoke`. That workflow already exists on the default
+branch; the selected draft ref supplies the new external-request input and run
+name. After the receiver is available on the default branch, remove those two
+overrides. Both paths invoke the same hardware job with `mcu_stage=all` by default.
+The `framework-validation` PR workflow checks Python behavior and product
+collection on a hosted runner, independently of hardware credentials.
 
 The request JSON has `schema: 1`, `request_id: mcu-<run_id>-<run_attempt>`,
 positive integer `run_id`, `run_attempt`, `artifact_id`, `pr_number`,

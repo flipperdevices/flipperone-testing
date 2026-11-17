@@ -1,4 +1,5 @@
 name: MCU tests
+run-name: ${{ inputs.mcu_request != '' && format('PR MCU smoke · {0}', fromJSON(inputs.mcu_request).request_id) || 'MCU tests' }}
 
 on:
   workflow_call:
@@ -44,6 +45,10 @@ on:
         value: ${{ jobs.mcu-nightly.outputs.report_url }}
   workflow_dispatch:
     inputs:
+      mcu_request:
+        description: Optional external MCU request; supports validating a draft receiver branch
+        type: string
+        default: ''
       mcu_stage:
         description: MCU test stage
         type: choice
