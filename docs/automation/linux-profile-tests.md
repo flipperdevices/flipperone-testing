@@ -90,9 +90,12 @@ the scenario. These cases run on demand outside scheduled qualification.
 
 `tests/product/profiles/test_user_update.py` contains two independent cases for
 issue #34. Select the latest release's numeric rootfs build as the source and
-freeze a newer published target. The selected release Desktop stock must already
-be installed on the DUT as a read-only `@stock-snapshots/@Desktop_<build>_stock`.
-The source is checked against its actual `BUILD_ID` before creating a profile.
+freeze a newer published target. The selected release Desktop stock is checked
+against its actual `BUILD_ID` and read-only property before creating a profile.
+If missing, preparation runs the shipped updater on an owned, stopped clone to
+fetch the source stock, then discards that clone and creates a pristine one from
+the verified release. Only preparation uses `--force`; the measured update does
+not. The original running profile is not updated.
 The running original profile may have package changes. Each case creates and
 boots its own Desktop clone from the selected release stock.
 
@@ -128,7 +131,7 @@ This prevents an installed stock from turning the rejection case into a no-op.
 The selected manifest, actual corrupt digest and command output are attached.
 
 Finalization returns to the exact original root, removes owned profiles, restore
-points, data and newly downloaded target stocks, and checks protected state.
+points, data and newly downloaded source/target stocks, and checks protected state.
 When the original image fails to bless its boot, finalization restores only the
 original filenames of byte-identical BLS entries whose tries were spent by the
 test. Failed-unit observations remain in the case evidence.
@@ -144,3 +147,10 @@ addresses through the leased CPU console.
 These cases cover the shipped CLI and explicit selection of the updated profile.
 The FlipCTL button path and firmware's cold-boot media selection are recorded
 separately in the manual acceptance evidence.
+
+For a managed hardware run, dispatch the existing `test-features` workflow with
+`scope=user-update`, `linux_update_source_build=1371` and
+`linux_update_build=1386`, selecting the branch or commit under test. This scope
+runs exactly the two cases, skips unrelated AP/topology setup, and retains the
+native results, diagnostics and Allure report. The job uses the normal `fone-lab`
+lease and Linux baseline restoration.

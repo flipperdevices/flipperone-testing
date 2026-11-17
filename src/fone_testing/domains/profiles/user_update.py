@@ -27,7 +27,7 @@ class UserUpdateScenario(ProfileScenario):
 
     def _probe(self, action):
         label = 'user-update-' + action
-        timeout = 1650 if action in ('update', 'reject') else 90
+        timeout = 1650 if action in ('create', 'update', 'reject') else 90
         if action == 'cleanup':
             timeout = 210
         # /var/tmp belongs to each profile root. Upload again after a handover,
@@ -51,6 +51,16 @@ class UserUpdateScenario(ProfileScenario):
         if self.context.remaining(1900) < 1900:
             raise Failure('A live user update case needs at least 1900 seconds remaining')
         return super().begin()
+
+    @step('Prepare and create a pristine profile from the selected release stock')
+    def create(self):
+        self.mutated = True
+        self.target = self._probe('create')
+        self.request['target_uuid'] = self.target['subvolume']['UUID']
+        stock = self.target['source_stock']
+        self.original.update(stock_subvolume=stock['subvolume'], stock_release={'BUILD_ID': stock['build']},
+                             stock_kernels=stock['kernels'], stock_default_target=stock['default_target'])
+        return self.target
 
     def _await_handover(self):
         if not self.local:

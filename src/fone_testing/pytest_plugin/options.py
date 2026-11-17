@@ -13,7 +13,7 @@ def pytest_addoption(parser):
     group.addoption('--dut-user', default='user', help='Direct DUT SSH username')
     group.addoption('--dut-port', type=int, default=22, help='Direct DUT SSH port')
     group.addoption('--dut-identity', help='OpenSSH identity file for direct key authentication')
-    group.addoption('--user-update-source-build', help='Rootfs build of the latest release; Desktop stock must be installed')
+    group.addoption('--user-update-source-build', help='Rootfs build of the latest release for the user-update source')
     group.addoption('--user-update-target-build', help='Newer published rootfs build for the live user update tests')
 
 

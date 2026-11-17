@@ -15,7 +15,7 @@ def update_builds(request):
     target = request.config.getoption('--user-update-target-build') or os.getenv('FO_TEST_LINUX_UPDATE_BUILD')
     if not source or not target:
         pytest.fail('Select the latest release rootfs with --user-update-source-build and the current '
-                    'target with --user-update-target-build; install the release Desktop stock first')
+                    'target with --user-update-target-build')
     return source, target
 
 

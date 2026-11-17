@@ -82,13 +82,10 @@ def preflight(s):
             raise RuntimeError('Missing product update tool: ' + tool)
     value = profile.preflight(s)
     stock = s.top / '@stock-snapshots' / ('@Desktop_' + s.request['source_build'] + '_stock')
-    if profile.output(['btrfs', 'property', 'get', str(stock), 'ro']) != 'ro=true':
-        raise RuntimeError('Install the selected release Desktop stock before this test')
-    if profile_build(stock) != s.request['source_build']:
-        raise RuntimeError('Release stock identity differs from the selected source build')
-    value.update(source='@stock-snapshots/' + stock.name, stock_subvolume=profile.subvolume(stock),
-                 stock_release={'BUILD_ID': s.request['source_build']},
-                 stock_kernels=describe(stock)['kernels'])
+    value['bootstrap_source'] = value['source']
+    value['source'] = '@stock-snapshots/' + stock.name
+    if stock.exists():
+        source_stock(s, stock)
     value['update_guard'] = connections(s.origin)
     value['entry_names'] = {entry['name']: entry['sha256']
                             for entry in profile.boot_entries(s.top / 'boot/loader/entries', s.top)}
@@ -97,14 +94,41 @@ def preflight(s):
     return value
 
 
+def source_stock(s, stock):
+    if profile.output(['btrfs', 'property', 'get', str(stock), 'ro']) != 'ro=true':
+        raise RuntimeError('Selected release Desktop stock must be read-only')
+    value = describe(stock)
+    if value['build'] != s.request['source_build']:
+        raise RuntimeError('Release stock identity differs from the selected source build')
+    return value
+
+
 def create(s):
+    stock = s.top / s.original['source']
+    if not stock.exists():
+        # Bootstrap only an owned, stopped clone. The measured update starts
+        # later from a new pristine release clone and never uses --force.
+        bootstrap = profile.Scenario(
+            {**s.request, 'original': {**s.original, 'source': s.original['bootstrap_source']}}, s.root, s.top)
+        profile.create(bootstrap)
+        profile.output(['update-profile', '--progress', '--force', s.request['source_build'], s.name],
+                       timeout=UPDATE_BUDGET)
+        source_stock(s, stock)
+        profile.output(['delete-profile', '-y', s.name], timeout=profile.SLOW)
+        for name in profile.inventory(s.top):
+            if name.startswith(s.name + '_old_'):
+                profile.output(['delete-profile', '-y', name], timeout=profile.SLOW)
+        if s.sentinel.read_text() != 'original-' + s.token + '\n':
+            raise RuntimeError('Bootstrap changed the original sentinel')
+        s.sentinel.unlink()
+    release = source_stock(s, stock)
     profile.create(s)
     # The clone needs the same network on the same hardware to survive a handover.
     for name in connections(s.origin):
         destination = s.target / 'etc/NetworkManager/system-connections' / name
         shutil.copyfile(s.origin / 'etc/NetworkManager/system-connections' / name, destination)
         destination.chmod(0o600)
-    return describe(s.target)
+    return {**describe(s.target), 'source_stock': release}
 
 
 def seed(s):
@@ -237,7 +261,8 @@ def cleanup(s):
     # no surviving profile or restore point refers to them.
     additions = set(profile.inventory(s.top)) - set(s.original['catalog'])
     for name in sorted(additions):
-        if not re.fullmatch(r'@stock-snapshots/@(?:Desktop|Minimal)_' + s.request['target_build'] + '_stock', name):
+        builds = '(?:' + s.request['source_build'] + '|' + s.request['target_build'] + ')'
+        if not re.fullmatch(r'@stock-snapshots/@(?:Desktop|Minimal)_' + builds + '_stock', name):
             continue
         for root in list(s.top.glob('@*')) + list((s.top / '@snapshots').glob('*')):
             origin = root / 'etc/profile_origin'
@@ -259,7 +284,7 @@ def main(argv, request):
         action = argv[1]
         profile.clone_name(request)
         profile.require_private_root()
-        budget = UPDATE_BUDGET + 100 if action in ('update', 'reject') else profile.LIVE_BUDGET
+        budget = UPDATE_BUDGET + 100 if action in ('create', 'update', 'reject') else profile.LIVE_BUDGET
         profile.start_budget(180 if action == 'cleanup' else budget)
         root = profile.root_identity()
         original = request.get('original')

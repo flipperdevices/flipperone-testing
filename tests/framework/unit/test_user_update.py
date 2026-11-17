@@ -151,7 +151,7 @@ def test_cleanup_restores_only_byte_identical_original_boot_entry_names(agent, m
     monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'absent-home-fixture')
     scenario = SimpleNamespace(top=tmp_path, origin=tmp_path / '@Original',
         original={'entry_names': {original_name: hashlib.sha256(original).hexdigest()}, 'catalog': {}},
-        request={'target_build': '1200'})
+        request={'source_build': '1199', 'target_build': '1200'})
     if modified:
         with pytest.raises(RuntimeError, match='unambiguously'):
             agent.cleanup(scenario)
@@ -160,3 +160,32 @@ def test_cleanup_restores_only_byte_identical_original_boot_entry_names(agent, m
         result = agent.cleanup(scenario)
         assert (entries / original_name).read_bytes() == original and not spent.exists()
         assert result['home_fixture_removed']
+
+
+def test_missing_release_is_bootstrapped_only_on_a_disposable_clone(agent, monkeypatch, tmp_path):
+    request = {'token': 'a' * 32, 'kind': 'Desktop', 'source_build': '1199', 'target_build': '1200',
+               'original': {'source': '@stock-snapshots/@Desktop_1199_stock',
+                            'bootstrap_source': '@stock-snapshots/@Desktop_1100_stock', 'name': '@Desktop'}}
+    s = agent.profile.Scenario(request, {'fsroot': '/@Desktop'}, tmp_path)
+    calls = []
+    def create(scenario):
+        calls.append(('create', scenario.original['source']))
+        scenario.sentinel.parent.mkdir(parents=True, exist_ok=True)
+        assert not scenario.sentinel.exists()
+        scenario.sentinel.write_text('original-' + scenario.token + '\n')
+    def output(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[0] == 'update-profile':
+            assert argv[-2:] == ['1199', s.name]
+            assert s.original['source'] == '@stock-snapshots/@Desktop_1199_stock'
+    monkeypatch.setattr(agent.profile, 'create', create)
+    monkeypatch.setattr(agent.profile, 'output', output)
+    monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
+    monkeypatch.setattr(agent, 'connections', lambda _: {})
+    release = {'build': '1199', 'subvolume': {'UUID': 'release'}}
+    monkeypatch.setattr(agent, 'source_stock', lambda *_: release)
+    monkeypatch.setattr(agent, 'describe', lambda _: {'subvolume': {'UUID': 'fresh-clone'}})
+    assert agent.create(s)['source_stock'] == release
+    assert calls == [('create', request['original']['bootstrap_source']),
+                     ('update-profile', '--progress', '--force', '1199', s.name),
+                     ('delete-profile', '-y', s.name), ('create', request['original']['source'])]
