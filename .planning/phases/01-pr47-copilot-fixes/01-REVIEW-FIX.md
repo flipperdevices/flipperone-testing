@@ -1,11 +1,12 @@
 ---
 phase: 01-pr47-copilot-fixes
-fixed: 2026-11-18
+fixed_at: 2026-11-18
+review_path: .planning/phases/01-pr47-copilot-fixes/01-REVIEW.md
 iteration: 1
 findings_in_scope: 10
-fixed_count: 10
-skipped_count: 0
-status: awaiting_hardware_verification
+fixed: 10
+skipped: 0
+status: all_fixed
 ---
 
 # Phase 1: Code Review Fix Report
