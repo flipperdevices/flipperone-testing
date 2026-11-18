@@ -382,6 +382,48 @@ class DutRunnerTests(unittest.TestCase):
             result = runner.verify_storage(self.root, self.root, removable=True)
             self.assertEqual(result["removable_disks"], ["/dev/sda"])
 
+    def test_storage_retry_preserves_reference_when_final_monitor_sample_fails(self):
+        args = ["--output", str(self.root), "storage", "--retain-reference", "--size-mib", "1"]
+        runner.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "before"})
+        mount = {"uuid": "11111111-1111-1111-1111-111111111111", "fsroot": "/@linux"}
+        real_command = runner.run_command
+        attempt = 0
+
+        def command(argv, *positional, **kwargs):
+            nonlocal attempt
+            if argv[0] != "fio":
+                return real_command(argv, *positional, **kwargs)
+            attempt += 1
+            path = Path(kwargs["cwd"]) / "data.bin"
+            path.write_bytes(bytes([attempt]) * 1048576)
+            runner.write_json(self.root / "storage-fio.json", {"jobs": [
+                {"error": 0, "write": {"io_bytes": 1048576}, "read": {"io_bytes": 1048576}}]})
+            return {"returncode": 0}
+
+        with mock.patch.object(runner, "boot_id", return_value="before"), \
+                mock.patch.object(runner, "verify_ufs_storage", return_value={"root": str(self.root), "mount": mount}), \
+                mock.patch.object(runner, "run_command", side_effect=command), \
+                mock.patch.object(runner.Monitor, "sample") as sample, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.main(args), 0)
+            retained = self.root / runner.STORAGE_REFERENCE
+            original = json.loads((self.root / "storage.json").read_text())["reference"]
+            sample.side_effect = [None, runner.StageFailure("Final thermal sample failed")]
+            self.assertEqual(runner.main(args), 1)
+            failed = json.loads((self.root / "storage.json").read_text())
+            self.assertIn("Final thermal sample failed", failed["error"])
+            self.assertNotIn("reference", failed)
+            self.assertEqual(retained.stat().st_ino, original["inode"])
+            self.assertEqual(hashlib.sha256(retained.read_bytes()).hexdigest(), original["sha256"])
+            self.assertEqual(list(self.root.glob(".storage-reference-*")), [])
+            sample.side_effect = None
+            self.assertEqual(runner.main(args), 0)
+            replacement = json.loads((self.root / "storage.json").read_text())["reference"]
+            self.assertEqual(replacement["path"], str(retained.resolve()))
+            self.assertEqual(replacement["inode"], retained.stat().st_ino)
+            self.assertNotEqual(replacement["inode"], original["inode"])
+            self.assertEqual(list(self.root.glob(".storage-reference-*")), [])
+
     def test_removable_storage_refuses_replaced_mount_before_creating_scratch(self):
         args = runner.parse_args(["--output", str(self.root), "storage-removable",
                                  "--storage-root", str(self.root)])

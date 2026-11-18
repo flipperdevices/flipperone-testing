@@ -521,7 +521,7 @@ def load_baseline(output):
         raise StageFailure("A successful baseline stage is required") from exc
 
 
-def workload(args, monitor):
+def workload(args, monitor, *, reference_path=None):
     output = args.output
     log = output / (args.stage + ".log")
     if args.stage == "cpu":
@@ -596,7 +596,7 @@ def workload(args, monitor):
                     raise StageFailure("Storage stage exceeded its verification budget", "timeout")
                 identity = storage_file_identity(verified["mount"], path.lstat().st_ino)
                 digest = storage_checksum(path, output, args.stage, remaining, monitor)
-                retained = output / STORAGE_REFERENCE
+                retained = reference_path if reference_path is not None else output / STORAGE_REFERENCE
                 # Publish the verified inode atomically, including on a retry.
                 path.replace(retained)
                 reference = {"path": str(retained), "boot_id": boot_id(), "sha256": digest,
@@ -810,16 +810,28 @@ def main(argv=None):
         else:
             base = load_baseline(args.output)
             monitor = Monitor(args.output, args.stage, base["boot_id"], args.max_temp_mc)
-            with monitor:
-                result.update(workload(args, monitor))
-            if monitor.error:
-                raise StageFailure(monitor.error)
+            with ExitStack() as resources:
+                reference_path = None
+                if getattr(args, "retain_reference", False):
+                    pending = resources.enter_context(tempfile.TemporaryDirectory(
+                        prefix=".storage-reference-", dir=args.output))
+                    reference_path = Path(pending) / "data.bin"
+                with monitor:
+                    result.update(workload(args, monitor, reference_path=reference_path))
+                if monitor.error:
+                    raise StageFailure(monitor.error)
+                if reference_path is not None:
+                    retained = args.output / STORAGE_REFERENCE
+                    reference_path.replace(retained)
+                    result["reference"]["path"] = str(retained)
         result["status"] = "pass"
     except StageFailure as exc:
         result.update(status=exc.status, error=str(exc))
     except (OSError, ValueError, KeyError) as exc:
         result.update(status="error", error=f"{type(exc).__name__}: {exc}")
     finally:
+        if result["status"] != "pass":
+            result.pop("reference", None)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
         result.update(finished_at=timestamp(), duration_seconds=round(time.monotonic() - started, 3))
