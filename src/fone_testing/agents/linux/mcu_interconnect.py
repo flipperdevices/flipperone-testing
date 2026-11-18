@@ -1,7 +1,7 @@
 """Bounded MCU bus reads and reversible LED control; runs as root on the DUT.
 
 Only version and LED registers are read. Never scan/dump read-to-clear IRQ or
-power/reset registers. Writes go through the existing blocking Linux LED driver.
+power/reset registers. Writes go through the existing Linux LED driver; its sysfs path queues work.
 I2C_RDWR uses one combined, adapter-locked transaction without unbinding drivers.
 """
 import ctypes
@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import signal
 import sys
+import time
 
 
 class Message(ctypes.Structure):
@@ -48,6 +49,19 @@ def read_register(device, register):
     return int.from_bytes(bytes(value), 'little')
 
 
+def wait_register(device, expected, read, timeout=1.0):
+    # brightness_set_blocking is run asynchronously by the LED core. Sysfs
+    # returning does not mean regmap_write has reached the MCU yet.
+    deadline = time.monotonic() + timeout
+    while True:
+        observed = read(device, 0x0310)
+        if observed == expected:
+            return observed
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f'MCU LED register did not reach {expected:#06x}; last value {observed:#06x}')
+        time.sleep(0.01)
+
+
 def control_led(device, led=Path('/sys/class/leds/flipper-one:rgb:link'), read=read_register):
     if (led / 'device').resolve().parent != device.resolve():
         raise RuntimeError('LED does not belong to the selected MCU')
@@ -63,9 +77,9 @@ def control_led(device, led=Path('/sys/class/leds/flipper-one:rgb:link'), read=r
     try:
         trigger.write_text('none')
         intensity.write_text('255 0 0')
-        for level in (0, 255):
+        for level, expected in ((0, 0), (255, 0xf800)):
             brightness.write_text(str(level))
-            values.append(read(device, 0x0310))
+            values.append(wait_register(device, expected, read))
     finally:
         # Attempt every restoration even when one attribute write fails.
         errors = []
@@ -82,7 +96,7 @@ def control_led(device, led=Path('/sys/class/leds/flipper-one:rgb:link'), read=r
                 and f"[{before['trigger']}]" in trigger.read_text())
     # Active triggers may immediately resume changing the register.
     if before['trigger'] == 'none':
-        restored = restored and read(device, 0x0310) == before['register']
+        restored = restored and wait_register(device, before['register'], read) == before['register']
     return {'register_values': values, 'restored': restored}
 
 

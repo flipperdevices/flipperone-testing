@@ -88,6 +88,8 @@ The shared MCU profile also checks two live Linux/MCU operations:
   original intensity, brightness and trigger in `finally`; cleanup failure fails
   the case. This checks register control, not emitted light.
 
+LED readback waits up to one second for the Linux LED workqueue to apply each
+requested value; a sysfs write alone is not proof that the MCU received it.
 The helper uses `/dev/i2c-N` and one combined `I2C_RDWR` transaction per read.
 It identifies the bound MCU from device tree, never unbinds the kernel driver,
 and reads only the version and LED registers, not read-to-clear interrupts or

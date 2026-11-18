@@ -234,3 +234,32 @@ def test_led_success_checks_both_mcu_values_and_restores_the_register(tmp_path, 
     assert observed == {'register_values': [0, 0xf800], 'restored': True}
     assert (led / 'brightness').read_text() == '40'
     assert (led / 'multi_intensity').read_text() == '10 20 30'
+
+
+def test_led_readback_waits_for_the_kernel_workqueue_without_weakening_the_value(monkeypatch):
+    clock = [0.0]
+    sleeps = []
+    monkeypatch.setattr(agent.time, 'monotonic', lambda: clock[0])
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+    monkeypatch.setattr(agent.time, 'sleep', sleep)
+    replies = iter([0, 0, 0xf800])
+    assert agent.wait_register(Path('0-0069'), 0xf800, lambda *args: next(replies)) == 0xf800
+    assert len(sleeps) == 2
+    clock[0] = 0
+    with pytest.raises(RuntimeError, match='did not reach 0xf800'):
+        agent.wait_register(Path('0-0069'), 0xf800, lambda *args: 0, timeout=0.03)
+
+
+def test_led_timeout_still_restores_every_original_attribute(tmp_path, monkeypatch):
+    _, led = led_tree(tmp_path)
+    device = tmp_path / '0-0069'
+    clock = [0.0]
+    monkeypatch.setattr(agent.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(agent.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    with pytest.raises(RuntimeError, match='did not reach 0xf800'):
+        agent.control_led(device, led, lambda *args: 0)
+    assert (led / 'brightness').read_text() == '40'
+    assert (led / 'multi_intensity').read_text() == '10 20 30'
+    assert (led / 'trigger').read_text() == 'none'
