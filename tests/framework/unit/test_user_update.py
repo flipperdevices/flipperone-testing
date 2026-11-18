@@ -402,3 +402,14 @@ def test_successful_update_requests_a_new_kernel_boot_even_for_compatible_kernel
     product.TestUserUpdate().test_release_update_boot_and_persistence(
         dut, ('1190', '1200'), SimpleNamespace(step=lambda _: nullcontext()))
     assert boot_calls == [False, True]
+
+
+def test_mismatched_passwd_home_is_rejected_before_shared_writes(agent, monkeypatch, tmp_path, scenario):
+    home = tmp_path / 'home/user'
+    home.mkdir(parents=True)
+    monkeypatch.setattr(agent.profile, 'ROOT', tmp_path)
+    monkeypatch.setattr(agent.pwd if hasattr(agent, 'pwd') else __import__('pwd'), 'getpwnam',
+                        lambda _: SimpleNamespace(pw_dir=str(tmp_path / 'actual-home')))
+    with pytest.raises(RuntimeError, match='passwd home'):
+        agent.home_file(scenario)
+    assert not agent.state_path(scenario).exists()

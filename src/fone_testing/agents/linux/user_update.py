@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import stat
@@ -86,6 +87,8 @@ def home_file(s):
     if not re.fullmatch('[a-z_][a-z0-9_-]*', username):
         raise ValueError('Invalid test account')
     home = profile.ROOT / 'home' / username
+    if Path(pwd.getpwnam(username).pw_dir) != home:
+        raise RuntimeError('Test account passwd home differs from the supported product home')
     if not home.is_dir() or home.is_symlink():
         raise RuntimeError('Expected an existing product home directory')
     return home / ('fone-update-' + s.token + '.txt')
