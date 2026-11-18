@@ -1,15 +1,17 @@
 """Qualification selection records, phases and workload parameters."""
 from dataclasses import dataclass
+import os
 
 
 EXPECTED_COUNTS = {
     'tools-preflight': 1, 'install-candidate': 2, 'mcu-standalone': 12, 'mcu-runtime': 9,
     'smoke-and-tools': 61, 'cpu-stress': 1, 'memory-integrity': 1, 'ufs-file-integrity': 1,
     'ethernet-bidirectional': 2, 'wifi-connectivity': 8, 'kernel-selftests': 4,
-    'post-stress-health': 61, 'planned-reboot': 62, 'mcu-after-reboot': 8,
+    'post-stress-health': 61, 'planned-reboot': 63, 'mcu-after-reboot': 8,
     'functional-features': 12,
 }
 REQUIRED_PHASES = tuple(EXPECTED_COUNTS)
+REMOVABLE_STORAGE_PHASE = 'removable-file-integrity'
 PROFILE_COUNTS = {
     'qualification': EXPECTED_COUNTS,
     'qualification-linux': {
@@ -20,6 +22,24 @@ PROFILE_COUNTS = {
         phase: EXPECTED_COUNTS[phase] for phase in ('install-candidate', 'mcu-standalone', 'mcu-runtime')
     },
 }
+
+
+def removable_mount():
+    return os.getenv('FONE_NIGHTLY_REMOVABLE_MOUNT')
+
+
+def expected_profile_counts(profile):
+    counts = PROFILE_COUNTS[profile]
+    if 'ufs-file-integrity' not in counts or not removable_mount():
+        return counts
+    configured = {}
+    for phase, count in counts.items():
+        configured[phase] = count
+        if phase == 'ufs-file-integrity':
+            configured[REMOVABLE_STORAGE_PHASE] = 1
+    return configured
+
+
 REPORT_SUITES = {
     'qualification': 'nightly-linux',
     'qualification-linux': 'nightly-linux',
