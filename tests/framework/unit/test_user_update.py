@@ -181,11 +181,14 @@ def test_missing_release_is_bootstrapped_only_on_a_disposable_clone(agent, monke
     s = agent.profile.Scenario(request, {'fsroot': '/@Desktop'}, tmp_path)
     (s.origin / 'etc').mkdir(parents=True)
     calls = []
-    def create(scenario):
+    def create(scenario, *, preserve_sentinel=False):
         calls.append(('create', scenario.original['source']))
         scenario.sentinel.parent.mkdir(parents=True, exist_ok=True)
-        assert not scenario.sentinel.exists()
-        scenario.sentinel.write_text('original-' + scenario.token + '\n')
+        if preserve_sentinel:
+            assert scenario.sentinel.read_text() == 'original-' + scenario.token + '\n'
+        else:
+            assert not scenario.sentinel.exists()
+            scenario.sentinel.write_text('original-' + scenario.token + '\n')
     def output(argv, **kwargs):
         calls.append(tuple(argv))
         if argv[0] == 'update-profile':
@@ -413,3 +416,29 @@ def test_mismatched_passwd_home_is_rejected_before_shared_writes(agent, monkeypa
     with pytest.raises(RuntimeError, match='passwd home'):
         agent.home_file(scenario)
     assert not agent.state_path(scenario).exists()
+
+
+def test_release_requery_failure_keeps_original_sentinel(agent, monkeypatch, scenario):
+    scenario.original.update(source='@stock-snapshots/@Desktop_1190_stock', bootstrap_source='bootstrap')
+    def initial_clone(s):
+        s.sentinel.write_text('original-' + s.token + '\n')
+    monkeypatch.setattr(agent.profile, 'create', initial_clone)
+    monkeypatch.setattr(agent.profile, 'output', lambda *_, **__: '')
+    monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
+    queries = Mock(side_effect=[{}, RuntimeError('source query failed')])
+    monkeypatch.setattr(agent, 'source_stock', queries)
+    with pytest.raises(RuntimeError, match='source query failed'):
+        agent.create(scenario)
+    assert scenario.sentinel.read_text() == 'original-' + scenario.token + '\n'
+
+
+def test_pristine_clone_creation_reuses_only_verified_sentinel(agent, monkeypatch, scenario):
+    scenario.original['source'] = 'release-stock'
+    scenario.sentinel.write_text('original-' + scenario.token + '\n')
+    monkeypatch.setattr(agent.profile, 'output', lambda *_, **__: '')
+    monkeypatch.setattr(agent.profile, 'inspect', lambda *_: {})
+    agent.profile.create(scenario, preserve_sentinel=True)
+    assert scenario.sentinel.exists()
+    scenario.sentinel.write_text('wrong')
+    with pytest.raises(RuntimeError, match='sentinel'):
+        agent.profile.create(scenario, preserve_sentinel=True)

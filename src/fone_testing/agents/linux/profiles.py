@@ -379,10 +379,17 @@ def preflight(s):
             'name_new': s.name}
 
 
-def create(s):
-    if s.root['fsroot'] != '/' + s.original['name'] or s.target.exists() or s.sentinel.exists():
+def create(s, *, preserve_sentinel=False):
+    if s.root['fsroot'] != '/' + s.original['name'] or s.target.exists():
         raise RuntimeError('Creation must start from the original root with absent test paths')
-    s.sentinel.write_text('original-' + s.token + '\n')
+    expected = 'original-' + s.token + '\n'
+    if preserve_sentinel:
+        if not s.sentinel.is_file() or s.sentinel.read_text() != expected:
+            raise RuntimeError('Original profile sentinel was changed or missing')
+    else:
+        if s.sentinel.exists():
+            raise RuntimeError('Creation must start from the original root with absent test paths')
+        s.sentinel.write_text(expected)
     output(['create-profile', '-y', s.original['source'], s.name], timeout=SLOW)
     return inspect(s, s.target)
 

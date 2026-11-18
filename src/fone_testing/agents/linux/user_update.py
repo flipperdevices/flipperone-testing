@@ -217,10 +217,9 @@ def create(s):
                 profile.output(['delete-profile', '-y', name], timeout=profile.SLOW)
         if s.sentinel.read_text() != 'original-' + s.token + '\n':
             raise RuntimeError('Bootstrap changed the original sentinel')
-        s.sentinel.unlink()
     release = source_stock(s, stock)
     if bootstrap_needed:
-        profile.create(s)
+        profile.create(s, preserve_sentinel=True)
     # The clone needs the same network on the same hardware to survive a handover.
     for name in connections(s.origin):
         destination = s.target / 'etc/NetworkManager/system-connections' / name
