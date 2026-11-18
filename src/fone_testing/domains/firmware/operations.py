@@ -73,14 +73,8 @@ class Firmware(Component):
         ctx = self.context
         directory = Path(directory)
         lease = read_lease()
-        binding = read_json(directory / 'lease-summary.json')
-        if (not isinstance(binding.get('lease'), str) or not binding['lease']
-                or binding['lease'] != lease.get('lease')):
-            raise Failure('Prepared candidate belongs to a different or unknown lease')
-        prepared = read_json(directory / 'prepared.json')
-        check_prepare(ctx.candidate, prepared)
-        check_mcu_prepare(ctx.candidate, prepared)
-        ctx.initial = read_json(directory / 'initial.json')
+        from .preparation import verified_preparation
+        ctx.initial, _, _ = verified_preparation(ctx.candidate, directory, lease)
         ctx.network = network_from_lease(lease)
         for name in ('initial.json', 'prepared.json', 'lease-summary.json'):
             shutil.copyfile(directory / name, ctx.output / name)

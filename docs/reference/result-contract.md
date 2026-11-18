@@ -60,7 +60,9 @@ The adapter records execution in `native-checks.json`; the controller
 retains phase outcomes in `summary.json` and `nightly.xml`.
 All mandatory items must complete: pass, or end as an expected failure of a
 reported defect. Filtering, missing items, mandatory skips, preparation failures,
-and interruption fail the completion gate.
+and interruption fail the completion gate. Candidate installation or write/readback
+verification failure also stops further hardware cases; unprepared hardware is
+never exercised merely to produce more testcase failures. Diagnostics still run.
 
 Linux tests require 227 executions, including all 12 feature cases in the
 final `functional-features` phase. MCU tests require 26 executions. Each job

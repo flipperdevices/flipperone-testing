@@ -59,7 +59,14 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     state = getattr(item.config, '_nightly_state', None)
     if state is not None:
-        state.record(item, outcome.get_result(), call.excinfo.value if call.excinfo else None)
+        report = outcome.get_result()
+        state.record(item, report, call.excinfo.value if call.excinfo else None)
+        if report.when == 'teardown':
+            row = state.checks.get(item.nodeid, {})
+            preparation = {'candidate-installed', 'mcu-written'} & set(row.get('provides', ()))
+            if preparation and row.get('status') != 'passed':
+                state.halted = 'Candidate preparation failed; hardware checks were not started'
+                item.session.shouldfail = state.halted
 
 
 @pytest.hookimpl(tryfirst=True)
