@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -90,6 +91,51 @@ def home_file(s):
     return home / ('fone-update-' + s.token + '.txt')
 
 
+def desktop_file(s):
+    directory = home_file(s).parent / '.config'
+    path = directory / 'kdeglobals'
+    if directory.is_symlink() or path.is_symlink():
+        raise RuntimeError('Expected regular shared desktop configuration')
+    return path
+
+
+def seed_desktop(s):
+    path = desktop_file(s)
+    state = read_state(s)
+    if 'desktop' in state:
+        raise RuntimeError('Desktop fixture was already seeded')
+    saved = {'exists': path.exists(), 'directory_exists': path.parent.exists()}
+    if path.exists():
+        info = path.stat()
+        saved.update(sha256=digest(path), mode=stat.S_IMODE(info.st_mode), uid=info.st_uid, gid=info.st_gid)
+        shutil.copy2(path, state_path(s) / 'kdeglobals.original')
+    state['desktop'] = saved
+    write_state(s, state)  # Recovery receipt precedes the first shared-home write.
+    profile.output(['sudo', '-n', '-H', '-u', s.request['username'], 'kwriteconfig6',
+                    '--file', 'kdeglobals', '--group', 'KDE', '--key', 'SingleClick', '--type', 'bool', 'true'])
+
+
+def restore_desktop(s):
+    saved = read_state(s).get('desktop')
+    if saved is None:
+        return True
+    path = desktop_file(s)
+    if saved['exists']:
+        backup = state_path(s) / 'kdeglobals.original'
+        if digest(backup) != saved['sha256']:
+            raise RuntimeError('Original desktop configuration backup changed')
+        shutil.copy2(backup, path)
+        os.chmod(path, saved['mode'])
+        os.chown(path, saved['uid'], saved['gid'])
+        if digest(path) != saved['sha256']:
+            raise RuntimeError('Original desktop configuration was not restored')
+    else:
+        path.unlink(missing_ok=True)
+        if not saved['directory_exists'] and path.parent.exists() and not any(path.parent.iterdir()):
+            path.parent.rmdir()
+    return True
+
+
 def observation(s):
     runtime = profile.runtime(s)
     active = s.top / runtime['fsroot'].removeprefix('/')
@@ -115,7 +161,7 @@ def preflight(s):
             raise ValueError('Source and target builds must be positive numeric rootfs builds')
     if int(s.request['source_build']) >= int(s.request['target_build']):
         raise ValueError('The release source build must be older than the target build')
-    for tool in ('update-profile', 'nmcli', 'curl', 'kreadconfig6'):
+    for tool in ('update-profile', 'nmcli', 'curl', 'kreadconfig6', 'kwriteconfig6'):
         if not shutil.which(tool):
             raise RuntimeError('Missing product update tool: ' + tool)
     value = profile.preflight(s)
@@ -131,6 +177,7 @@ def preflight(s):
         raise RuntimeError('Owned update home fixture already exists')
     if state_path(s).exists():
         raise RuntimeError('Owned update recovery state already exists')
+    desktop_file(s)
     return value
 
 
@@ -183,6 +230,7 @@ def seed(s):
     # This real snapshot also retains a reference to the release stock while the
     # updater prunes stocks no remaining profile/restore point is built from.
     result = profile.seed(s)
+    seed_desktop(s)
     profile.output(['nmcli', 'connection', 'add', 'type', 'ethernet', 'ifname', '*',
                     'con-name', 'fone-update-' + s.token, 'connection.autoconnect', 'no'])
     fixture = home_file(s)
@@ -295,6 +343,7 @@ def reject(s):
 def cleanup(s):
     # Profile cleanup first verifies we are back on the exact original root.
     result = profile.cleanup(s)
+    result['desktop_restored'] = restore_desktop(s)
     for name in profile.inventory(s.top):
         if re.fullmatch(re.escape(s.name) + r'_keep_[0-9]+', name):
             profile.output(['delete-profile', '-y', name], timeout=profile.SLOW)
@@ -363,7 +412,7 @@ def main(argv, request):
             work = lambda s: profile.perform(action, s)
         else:
             work = actions[action]
-        value = profile.on_top_level('UUID=' + root['uuid'], action in ('create', 'reject', 'cleanup'),
+        value = profile.on_top_level('UUID=' + root['uuid'], action in ('create', 'seed', 'reject', 'cleanup'),
                                      'fone-user-update-', lambda top: work(profile.Scenario(request, root, top)))
         return 0, {'status': 'passed', 'value': value}
     except Exception as error:

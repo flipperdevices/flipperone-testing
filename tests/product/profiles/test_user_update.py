@@ -24,7 +24,7 @@ def verify_persistence(before, after, reporting):
         assert before['home_sha256'] is not None
         assert after['home_sha256'] == before['home_sha256']
         assert after['config'] == before['config']
-        assert after['desktop_single_click'] == before['desktop_single_click']
+        assert before['desktop_single_click'] == after['desktop_single_click'] == 'true'
         assert after['runtime']['hostname'] == before['runtime']['hostname']
         assert after['runtime']['profile']['machine_id'] == before['runtime']['profile']['machine_id']
         assert before['connections'], 'No saved connection was seeded for persistence verification'
@@ -73,6 +73,7 @@ class TestUserUpdate:
         restored(scenario.restored, scenario.original, reporting=reporting)
         with reporting.step('Verify update fixtures and protected network configuration were cleaned up'):
             assert scenario.restored['home_fixture_removed']
+            assert scenario.restored['desktop_restored']
             assert scenario.restored['update_guard'] == scenario.original['update_guard']
 
     @allure.title('Reject a corrupted real update package, reboot the unchanged profile and preserve data')
@@ -103,4 +104,5 @@ class TestUserUpdate:
         restored(scenario.restored, scenario.original, reporting=reporting)
         with reporting.step('Verify failure-case fixtures and protected network configuration were cleaned up'):
             assert scenario.restored['home_fixture_removed']
+            assert scenario.restored['desktop_restored']
             assert scenario.restored['update_guard'] == scenario.original['update_guard']

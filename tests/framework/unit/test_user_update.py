@@ -3,6 +3,7 @@ from contextlib import nullcontext
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import time
@@ -236,6 +237,34 @@ def test_updater_cannot_prune_an_unreferenced_preexisting_stock(agent, monkeypat
     assert all((p / 'identity').read_text() == p.name for p in stocks)
 
 
+@pytest.mark.parametrize('source_present', [True, False])
+def test_desktop_fixture_restores_original_shared_home_bytes_and_mode(agent, monkeypatch, scenario, tmp_path, source_present):
+    home = tmp_path / 'home'
+    home.mkdir()
+    config = home / '.config/kdeglobals'
+    if source_present:
+        config.parent.mkdir()
+        config.write_bytes(b'[KDE]\nSingleClick=false\nOther=keep\n')
+        config.chmod(0o640)
+    original = config.read_bytes() if source_present else None
+    monkeypatch.setattr(agent, 'home_file', lambda _: home / 'owned-fixture.txt')
+    agent.write_state(scenario, {})
+    def write_setting(argv, **_):
+        config.parent.mkdir(exist_ok=True)
+        config.write_bytes(b'[KDE]\nSingleClick=true\n')
+    monkeypatch.setattr(agent.profile, 'output', write_setting)
+    agent.seed_desktop(scenario)
+    assert b'SingleClick=true' in config.read_bytes()
+    assert agent.restore_desktop(scenario)
+    if source_present:
+        assert config.read_bytes() == original
+        assert config.stat().st_mode & 0o777 == 0o640
+        assert config.stat().st_uid == os.getuid()
+    else:
+        assert not config.exists()
+        assert not config.parent.exists()
+
+
 def test_windows_password_transport_is_rejected_before_mutation(tmp_path):
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host='192.0.2.1'),
         network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None,
@@ -270,7 +299,7 @@ def test_expired_case_keeps_cleanup_allowance_until_probe_removal(monkeypatch, t
     assert context.deadline == 100
 
 
-@pytest.mark.parametrize('fault', ['missing-connection'])
+@pytest.mark.parametrize('fault', ['missing-setting', 'missing-connection'])
 def test_persistence_cannot_pass_on_empty_or_default_reference_values(fault):
     from tests.product.profiles.test_user_update import verify_persistence
     value = {'home_sha256': 'digest', 'config': {}, 'desktop_single_click': 'true',
