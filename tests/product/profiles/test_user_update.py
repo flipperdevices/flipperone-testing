@@ -35,6 +35,19 @@ def verify_persistence(before, after, reporting):
         assert after['active_wifi'] == before['active_wifi']
 
 
+def verify_updated_boot(booted, original, updated, target, baseline, reporting):
+    stock = updated['stock']
+    assert stock['build'] == target
+    expected = {**original, 'stock_release': {'BUILD_ID': target},
+                'stock_kernels': stock['kernels'], 'stock_default_target': stock['default_target']}
+    active(booted, expected, updated['target'], reporting=reporting)
+    with reporting.step('Verify the updated root, new boot, target build, kernel and running services'):
+        assert booted['profile']['release']['BUILD_ID'] == target
+        assert booted['kernel'] in stock['kernels']
+        assert booted['boot_id'] != baseline['runtime']['boot_id']
+        assert booted['ssh_active'] == booted['default_target_active'] == 'active'
+
+
 @allure.epic('Boot & Profiles')
 @allure.feature('User update and recovery')
 @allure.issue('https://github.com/flipperdevices/flipperone-system-testing/issues/34')
@@ -60,15 +73,7 @@ class TestUserUpdate:
                 stock = '@stock-snapshots/@Desktop_' + target + '_stock'
                 assert updated['target']['subvolume']['Parent UUID'] == updated['observation']['catalog'][stock]['uuid']
             booted = scenario.boot(updated['target']['name'], updated['target']['subvolume'], cold=True)
-            expected = {**scenario.original, 'stock_release': {'BUILD_ID': target},
-                        'stock_kernels': updated['target']['kernels'],
-                        'stock_default_target': updated['target']['default_target']}
-            active(booted, expected, updated['target'], reporting=reporting)
-            with reporting.step('Verify the updated root, new boot, target build, kernel and running services'):
-                assert booted['profile']['release']['BUILD_ID'] == target
-                assert booted['kernel'] in updated['target']['kernels']
-                assert booted['boot_id'] != baseline['runtime']['boot_id']
-                assert booted['ssh_active'] == booted['default_target_active'] == 'active'
+            verify_updated_boot(booted, scenario.original, updated, target, baseline, reporting)
             verify_persistence(baseline, scenario.observe(), reporting)
         restored(scenario.restored, scenario.original, reporting=reporting)
         with reporting.step('Verify update fixtures and protected network configuration were cleaned up'):

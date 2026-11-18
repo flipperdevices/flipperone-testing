@@ -366,6 +366,18 @@ def test_failed_rejection_probe_still_cleans_stocks_of_its_actual_alternate_buil
     assert not partial.exists()
 
 
+def test_source_kernel_is_rejected_even_when_retained_in_the_updated_profile():
+    from tests.product.profiles.test_user_update import verify_updated_boot
+    root = {'UUID': 'updated'}
+    booted = {'fstype': 'btrfs', 'uuid': 'filesystem', 'fsroot': '/@Clone', 'kernel': 'source-kernel',
+              'profile': {'subvolume': root, 'release': {'BUILD_ID': '1200'}}}
+    updated = {'target': {'name': '@Clone', 'subvolume': root, 'kernels': ['source-kernel', 'target-kernel']},
+               'stock': {'build': '1200', 'kernels': ['target-kernel'], 'default_target': 'graphical.target'}}
+    with pytest.raises(AssertionError, match='outside the selected golden base'):
+        verify_updated_boot(booted, {'filesystem_uuid': 'filesystem'}, updated, '1200', {},
+                            SimpleNamespace(step=lambda _: nullcontext()))
+
+
 def test_successful_update_requests_a_new_kernel_boot_even_for_compatible_kernels(monkeypatch):
     from tests.product.profiles import test_user_update as product
     created = {'name': '@Clone', 'subvolume': {'UUID': 'source'}}

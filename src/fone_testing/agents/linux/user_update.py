@@ -247,7 +247,15 @@ def update(s):
     argv = ['update-profile', '--progress', s.request['target_build'], s.name]
     result = profile.run_command(argv, timeout=UPDATE_BUDGET, check=False)
     result['argv'] = argv
-    return {'command': result, 'target': describe(s.target), 'observation': observation(s)}
+    stock = s.top / '@stock-snapshots' / ('@Desktop_' + s.request['target_build'] + '_stock')
+    expected = None
+    if stock.exists():
+        if profile.output(['btrfs', 'property', 'get', str(stock), 'ro']) != 'ro=true':
+            raise RuntimeError('Target stock is not read-only')
+        expected = describe(stock)
+        if expected['build'] != s.request['target_build']:
+            raise RuntimeError('Target stock identity differs from the pinned build')
+    return {'command': result, 'target': describe(s.target), 'stock': expected, 'observation': observation(s)}
 
 
 def metadata(url):
