@@ -10,9 +10,8 @@ from fone_testing.execution.qualification_state import EXPECTED_COUNTS
 
 ROOT = Path(__file__).resolve().parents[3]
 COLLECT = r'''
-import inspect, json, os, sys
+import inspect, json, sys
 from pathlib import Path
-os.environ.pop('FONE_NIGHTLY_REMOVABLE_MOUNT', None)
 import pytest
 from allure_pytest.utils import allure_full_name
 from fone_testing.pytest_plugin.taxonomy import case_metadata
@@ -45,6 +44,8 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     rows = json.loads(destination.read_text())
+    if profile == 'qualification' and removable_mount:
+        count += 1
     assert len(rows) == count
     assert all(row['title'] for row in rows)
     if profile == 'product':
@@ -56,7 +57,13 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
                          'networking', 'power', 'storage', 'system'}
     else:
         assert sum(row['support'] for row in rows) == 5
-        assert {phase: sum(row['phase'] == phase for row in rows) for phase in EXPECTED_COUNTS} == EXPECTED_COUNTS
+        phase_counts = dict(EXPECTED_COUNTS)
+        if removable_mount:
+            phase_counts['removable-file-integrity'] = 1
+        assert {phase: sum(row['phase'] == phase for row in rows) for phase in phase_counts} == phase_counts
+        removable = [row for row in rows if 'TestRemovableStorageIntegrity::' in row['nodeid']]
+        assert len(removable) == int(bool(removable_mount))
+        assert all(row['phase'] == 'removable-file-integrity' for row in removable)
         assert all('qualification' not in row['fullName'] for row in rows)
         functional = [row for row in rows if row['phase'] == 'functional-features']
         assert len(functional) == 12
