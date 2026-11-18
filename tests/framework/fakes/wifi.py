@@ -8,7 +8,7 @@ import subprocess
 from types import SimpleNamespace
 
 from fone_testing.infrastructure.equipment.mikrotik import RouterError
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 
 PAYLOAD_BYTES = 256 * 1024
@@ -118,11 +118,13 @@ class FakeStationDut:
     is wrong, ``sticky_link`` keeps the association while the AP is disabled,
     ``never_returns`` keeps it down after the AP is enabled, ``fail_begin`` and
     ``fail_release`` make those agent calls fail, ``fail_remove`` makes ``rm`` exit
-    nonzero and leave the files in place.
+    nonzero and leave the files in place. ``connection_lost`` names the commands at
+    which the SSH transport is gone: an agent mode (``begin`` for the stdin-only
+    call), ``cat`` or ``rm``.
     """
 
     def __init__(self, broker, *, log=None, corrupt=(), sticky_link=False, never_returns=False,
-                 fail_begin=False, fail_release=False, fail_remove=False):
+                 fail_begin=False, fail_release=False, fail_remove=False, connection_lost=()):
         broker.station = self
         self.broker = broker
         self.log = [] if log is None else log
@@ -132,6 +134,7 @@ class FakeStationDut:
         self.fail_begin = fail_begin
         self.fail_release = fail_release
         self.fail_remove = fail_remove
+        self.connection_lost = set(connection_lost)
         self.calls = []
         self.files = {}
         self.sessions = {}
@@ -150,6 +153,11 @@ class FakeStationDut:
 
     def run(self, argv, label, timeout=60, input=None, check=True):
         self.calls.append({'kind': 'run', 'argv': list(argv), 'stdin': input, 'label': label, 'timeout': timeout})
+        agent = argv[:3] == ['sudo', '-n', 'python3'] and argv[3].endswith('/wifi_client.py')
+        point = (argv[4] if len(argv) > 4 else 'begin') if agent else argv[0]
+        if point in self.connection_lost:
+            # Like the real shell: SSH exit 255 raises whatever ``check`` says.
+            raise ConnectionLost('DUT SSH connection failed (exit 255); see sanitized command evidence')
         if argv[:3] == ['sudo', '-n', 'python3'] and argv[3].endswith('/wifi_client.py'):
             if self.files.get(argv[3]) != (AGENTS_ROOT / 'wifi.py').read_bytes():
                 return self._reply({'status': 'failed', 'error': 'python3: agent not uploaded'})

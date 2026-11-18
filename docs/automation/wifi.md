@@ -64,7 +64,8 @@ deletes its temporary profile and restores the previous connection, radio and
 device autoconnect flag, as after any other scenario. The payload helper and
 its result files are then removed from the DUT. A failed release or removal is
 reported together with the scenario's own failure, and fails a scenario that
-otherwise passed.
+otherwise passed. A DUT SSH connection lost during the scenario or its cleanup is
+reported as a lost connection, so the next case acquires readiness again.
 
 The case covers one band and security mode, an outage of seconds and a
 test-owned NetworkManager profile with a pinned BSSID. It needs the broker

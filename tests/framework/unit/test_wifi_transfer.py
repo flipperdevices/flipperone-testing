@@ -24,7 +24,7 @@ from fone_testing.infrastructure.equipment.mikrotik import MikroTik, RouterError
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext as Suite
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import ConnectionLost, Failure
 from tests.framework.fakes.wifi import FakeBroker, FakeStationDut
 
 
@@ -420,6 +420,54 @@ def test_files_left_on_the_dut_fail_the_case(tmp_path):
                                sticky_link=True, fail_remove=True)
     # A scenario failure stays first and the leftover files are reported with it.
     assert isinstance(error.__cause__, Failure) and 'stayed up' in str(error.__cause__)
+
+
+def lost_connection(tmp_path, match, *points):
+    """Run the scenario with the DUT SSH transport gone at ``points``; it must raise ConnectionLost."""
+    # The recovery hooks look only at the raised exception: a plain Failure would
+    # let the next case reuse the stale DUT address.
+    with pytest.raises(ConnectionLost, match=match) as raised:
+        with station_transfer(tmp_path, connection_lost=points) as bench:
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+    assert bench.broker.owner is None and bench.broker.aps == {}
+    return bench, raised.value
+
+
+def test_connection_lost_in_scenario_and_cleanup_stays_connection_lost(tmp_path):
+    bench, error = lost_connection(tmp_path, 'exit 255.*restoration.*payload helper files were not removed',
+                                   '--wait-down', '--release', 'rm')
+    assert isinstance(error.__cause__, ConnectionLost)
+    assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'ap-disabled']
+    assert len(agent_calls(bench.dut, '--release')) == 1
+
+
+def test_connection_lost_in_scenario_with_clean_restoration_stays_connection_lost(tmp_path):
+    bench, error = lost_connection(tmp_path, 'exit 255', '--wait-down')
+    assert 'restoration' not in str(error)
+    assert semantic(bench.log)[-1] == 'release'
+
+
+@pytest.mark.parametrize('point,match', [('--release', 'restoration.*exit 255'),
+                                         ('rm', 'payload helper files were not removed.*exit 255')])
+def test_connection_lost_only_during_cleanup_is_connection_lost(tmp_path, point, match):
+    bench, error = lost_connection(tmp_path, match, point)
+    # The scenario itself passed.
+    assert bench.dut.exchanges == 2 and error.__cause__ is None
+
+
+def test_connection_lost_during_cleanup_wins_over_another_scenario_failure(tmp_path):
+    with pytest.raises(ConnectionLost, match='stayed up.*restoration.*exit 255') as raised:
+        with station_transfer(tmp_path, sticky_link=True, connection_lost={'--release'}) as bench:
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+    assert type(raised.value.__cause__) is Failure and 'stayed up' in str(raised.value.__cause__)
+    assert bench.broker.owner is None
+
+
+def test_failures_without_a_lost_connection_do_not_claim_one(tmp_path):
+    for index, knobs in enumerate(({'sticky_link': True, 'fail_release': True}, {'fail_release': True},
+                                   {'fail_remove': True}, {'sticky_link': True})):
+        _, error = run_failing(tmp_path / str(index), '.', **knobs)
+        assert type(error) is Failure, knobs
 
 
 def test_stage_timeouts_are_capped_by_the_time_left(tmp_path, monkeypatch):

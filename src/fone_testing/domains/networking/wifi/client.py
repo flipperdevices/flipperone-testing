@@ -10,7 +10,7 @@ import uuid
 from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.artifacts import write_json
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
@@ -157,14 +157,16 @@ class WifiClient(Component):
         try:
             transfer = self._interrupted_transfer(router, ap, run)
         except BaseException as error:
-            problems = self._restore(run)
+            problems, lost = self._restore(run)
             if problems and isinstance(error, Exception):
                 # The scenario verdict stays first; the restoration result is never hidden.
-                raise Failure(str(error) + '; ' + '; '.join(problems)) from error
+                # A lost DUT transport keeps its type: the recovery hooks read only this exception.
+                kind = ConnectionLost if lost or isinstance(error, ConnectionLost) else Failure
+                raise kind(str(error) + '; ' + '; '.join(problems)) from error
             raise
-        problems = self._restore(run)
+        problems, lost = self._restore(run)
         if problems:
-            raise Failure('; '.join(problems))
+            raise (ConnectionLost if lost else Failure)('; '.join(problems))
         return transfer
 
     def _interrupted_transfer(self, router, ap, run):
@@ -296,12 +298,13 @@ class WifiClient(Component):
         return transfer
 
     def _restore(self, run):
-        """Release the held DUT session and remove this run's files; returns the problems found.
+        """Release the held DUT session and remove this run's files.
 
+        Returns the problems found and whether any of them was a lost DUT transport.
         Runs once the begin call was attempted, outside the scenario budget.
         """
         ctx = self.context
-        problems = []
+        problems, lost = [], False
         if run['begun']:
             try:
                 with self.step('Release the held Wi-Fi session and verify the DUT Wi-Fi settings are restored'):
@@ -319,10 +322,12 @@ class WifiClient(Component):
                             raise Failure('the held session was not released')
                         self.attach('Restored DUT Wi-Fi state', restoration)
             except Failure as error:
+                lost = lost or isinstance(error, ConnectionLost)
                 problems.append('DUT did not confirm complete Wi-Fi restoration: ' + str(error))
         try:
             with self.step('Remove the payload helper and its results from the DUT'):
                 ctx.shell.run(['rm', '-f', *run['files']], run['label'] + '-cleanup', timeout=10)
         except Failure as error:
+            lost = lost or isinstance(error, ConnectionLost)
             problems.append('DUT payload helper files were not removed: ' + str(error))
-        return problems
+        return problems, lost
