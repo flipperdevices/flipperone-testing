@@ -234,3 +234,11 @@ def test_updater_cannot_prune_an_unreferenced_preexisting_stock(agent, monkeypat
     agent.update(scenario)
     assert all(p.is_dir() for p in stocks), 'Updater pruned a pre-existing stock'
     assert all((p / 'identity').read_text() == p.name for p in stocks)
+
+
+def test_windows_password_transport_is_rejected_before_mutation(tmp_path):
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host='192.0.2.1'),
+        network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None,
+        shell=SimpleNamespace(plink='plink.exe'))
+    with pytest.raises(Exception, match='Windows password/PuTTY is unsupported'):
+        UserUpdateScenario(context, '1190', '1200')

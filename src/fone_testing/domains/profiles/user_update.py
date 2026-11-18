@@ -24,6 +24,8 @@ class UserUpdateScenario(ProfileScenario):
                             username=context.network['username'])
         self.remote = context.remote + '/user-update-' + self.request['token']
         self.local = bool(getattr(context.args, 'dut_host', None))
+        if self.local and getattr(context.shell, 'plink', None):
+            raise Failure('Live user updates require OpenSSH per-profile host keys; Windows password/PuTTY is unsupported')
 
     def _probe(self, action):
         label = 'user-update-' + action
