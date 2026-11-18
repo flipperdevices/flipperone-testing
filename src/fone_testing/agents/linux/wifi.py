@@ -168,6 +168,152 @@ def profile_text(ap, interface, profile):
     return text
 
 
+SESSION = re.compile(r'[0-9a-f]{32}')
+
+
+def session_root(value):
+    # The token names a root-owned directory and a systemd unit: validate before any path.
+    if not isinstance(value, str) or not SESSION.fullmatch(value):
+        raise RuntimeError('Invalid Wi-Fi session token')
+    return Path('/run/fone-wifi-' + value)
+
+
+def carrier(interface):
+    try:
+        return Path('/sys/class/net/' + interface + '/carrier').read_text().strip()
+    except OSError:
+        # The kernel refuses the read while the interface is down or absent.
+        return '0'
+
+
+def device_state(interface):
+    try:
+        return nm('-g', 'GENERAL.STATE,GENERAL.REASON', 'device', 'show', interface)
+    except Exception:
+        return 'unavailable'
+
+
+def observe_link(session):
+    """Association facts of the held profile; each unreadable fact stays empty."""
+    interface = session['interface']
+    seen = {'carrier': carrier(interface), 'active_connection': '', 'bssid': '', 'channel': 0, 'addresses': []}
+    try:
+        seen['active_connection'] = nm('-g', 'GENERAL.CON-UUID', 'device', 'show', interface)
+    except RuntimeError:
+        pass
+    try:
+        rows = nm('-t', '--escape', 'no', '-f', 'IN-USE,BSSID,CHAN',
+                  'device', 'wifi', 'list', 'ifname', interface, '--rescan', 'no').splitlines()
+        row = next((value for value in rows if value.startswith('*:')), '')
+        if row and row[20:].isdigit():
+            seen['bssid'], seen['channel'] = row[2:19].lower(), int(row[20:])
+    except RuntimeError:
+        pass
+    try:
+        subnet = ipaddress.ip_network(session['subnet'])
+        addresses = json.loads(command(['ip', '-j', '-4', 'address', 'show', 'dev', interface]))
+        seen['addresses'] = [value['local'] for device in addresses for value in device.get('addr_info', [])
+                             if ipaddress.ip_address(value['local']) in subnet]
+    except (RuntimeError, ValueError):
+        pass
+    return seen
+
+
+def load_session(request):
+    root = session_root(request.get('session'))
+    timeout = request.get('timeout')
+    if type(timeout) is not int or not 1 <= timeout <= 120:
+        raise RuntimeError('Invalid Wi-Fi wait timeout')
+    try:
+        session = json.loads((root / 'session.json').read_text())
+    except OSError:
+        raise RuntimeError('No held Wi-Fi session') from None
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', session['interface']):
+        raise RuntimeError('Invalid held Wi-Fi interface')
+    return session, timeout
+
+
+def wait_link(request, expected):
+    """Observe the held link go down or come back; never activates a connection."""
+    session, timeout = load_session(request)
+    interface = session['interface']
+    started = time.monotonic()
+    deadline = started + timeout
+    if expected == 'down':
+        while True:
+            value = carrier(interface)
+            if value != '1':
+                return {'status': 'passed', 'link': 'down', 'carrier': value,
+                        'seconds': round(time.monotonic() - started, 3), 'device_state': device_state(interface)}
+            if time.monotonic() >= deadline:
+                seen = observe_link(session)
+                raise WifiFailure(f'Wi-Fi link stayed up for {timeout} seconds after the access point was disabled',
+                                  {'carrier': seen['carrier'], 'active_connection': seen['active_connection'],
+                                   'bssid': seen['bssid'], 'device_state': device_state(interface)})
+            time.sleep(0.2)
+    subnet = ipaddress.ip_network(session['subnet'])
+    gateway = str(ipaddress.ip_address(session['gateway']))
+    requests = 0
+    next_scan = started + 10
+    while True:
+        seen = observe_link(session)
+        if (seen['carrier'] == '1' and seen['active_connection'] == session['profile']
+                and seen['bssid'] == session['bssid'].lower() and seen['channel'] > 0
+                and (seen['channel'] > 14) == (session['band'] == '5ghz') and seen['addresses']):
+            break
+        now = time.monotonic()
+        if now >= deadline:
+            raise WifiFailure(f'Wi-Fi did not rejoin the same network within {timeout} seconds',
+                              {'carrier': seen['carrier'], 'active_connection': seen['active_connection'],
+                               'bssid': seen['bssid'], 'channel': seen['channel'],
+                               'device_state': device_state(interface), 'rescan_requests': requests})
+        if now >= next_scan:
+            # The same directed scan request as directed_scan(); a refused request is not fatal.
+            requests += 1
+            next_scan = now + 10
+            try:
+                nm('device', 'wifi', 'rescan', 'ifname', interface, 'ssid', session['ssid'],
+                   timeout=max(3, min(15, int(deadline - now))))
+            except RuntimeError:
+                pass
+        time.sleep(0.5)
+    seconds = round(time.monotonic() - started, 3)
+    # Association alone is not recovery: traffic must pass and the management route must stay.
+    try:
+        command(['ping', '-I', interface, '-c', '3', '-W', '2', gateway], timeout=12)
+    except RuntimeError:
+        raise WifiFailure('Wi-Fi rejoined but the gateway did not answer ICMP on ' + interface,
+                          {'bssid': seen['bssid'], 'device_state': device_state(interface)}) from None
+    if json.loads(command(['ip', '-j', '-4', 'route', 'show', 'default'])) != session['routes']:
+        raise WifiFailure('Wi-Fi changed the default route after rejoining', {'bssid': seen['bssid']})
+    return {'status': 'passed', 'link': 'up', 'seconds': seconds, 'rescan_requests': requests,
+            'connection': {'ssid': session['ssid'], 'security': session['security'], 'band': session['band'],
+                           'bssid': session['bssid'], 'interface': interface, 'address': seen['addresses'][0],
+                           'channel': seen['channel'], 'seconds': seconds, 'gateway_ping': 'passed',
+                           'default_route_unchanged': True}}
+
+
+def release(request):
+    """Restore the Wi-Fi settings a held run left, then disarm its cleanup timer."""
+    token = request.get('session')
+    root = session_root(token)
+    if not root.exists():
+        return {'status': 'passed', 'session': 'absent'}
+    state_path = root / 'state.json'
+    try:
+        state = json.loads(state_path.read_text())
+    except OSError:
+        raise RuntimeError('Held Wi-Fi session has no saved state') from None
+    # A cleanup error raises here: the timer stays armed for an independent retry.
+    cleanup(state_path)
+    command(['systemctl', 'stop', 'fone-wifi-cleanup-' + token + '.timer'], check=False)
+    shutil.rmtree(root)
+    return {'status': 'passed', 'session': 'released',
+            'restoration': {'connection_uuid': state['previous'], 'radio': state['radio'],
+                            'autoconnect': state['autoconnect'],
+                            'temporary_profiles_removed': len(state['profiles'])}}
+
+
 def run(request):
     if os.geteuid() != 0:
         raise RuntimeError('Wi-Fi check requires sudo')
@@ -186,8 +332,18 @@ def run(request):
     for ap in aps:
         if not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', ap['bssid']):
             raise RuntimeError('Invalid AP BSSID')
-    token = uuid.uuid4().hex
-    root = Path('/run/fone-wifi-' + token)
+    # A held run keeps one connection after it returns; the controller names the session.
+    hold = request.get('hold', False)
+    if type(hold) is not bool:
+        raise RuntimeError('Invalid Wi-Fi hold flag')
+    if hold:
+        if len(aps) != 1:
+            raise RuntimeError('A held Wi-Fi session needs exactly one AP')
+        root = session_root(request.get('session'))
+        token = request['session']
+    else:
+        token = uuid.uuid4().hex
+        root = Path('/run/fone-wifi-' + token)
     root.mkdir(mode=0o700)
     state_path, watchdog = root / 'state.json', root / 'cleanup.py'
     profiles = [str(uuid.uuid4()) for _ in aps]
@@ -201,6 +357,7 @@ def run(request):
     watchdog.write_bytes(Path(__file__).read_bytes())
     unit = 'fone-wifi-cleanup-' + token
     timer_armed = False
+    held = False
     before_routes = command(['ip', '-j', '-4', 'route', 'show', 'default'])
     results = []
     scans = []
@@ -252,6 +409,22 @@ def run(request):
                             'bssid': ap['bssid'], 'interface': interface, 'address': assigned[0],
                             'channel': channel, 'seconds': round(time.monotonic() - started, 3),
                             'gateway_ping': 'passed', 'default_route_unchanged': True})
+        if hold:
+            # Rejoining after an outage is NetworkManager's job, not ours: no activation
+            # command follows. The change is in memory only and dies with the profile.
+            stage = 'enabling autoconnect'
+            nm('connection', 'modify', '--temporary', 'uuid', profiles[0],
+               'connection.autoconnect', 'yes', 'connection.autoconnect-retries', '0')
+            if nm('-g', 'connection.autoconnect', 'connection', 'show', 'uuid', profiles[0]) != 'yes':
+                raise RuntimeError('Temporary Wi-Fi profile did not accept autoconnect')
+            # Never the passphrase: later modes read this file and report from it.
+            session = {'interface': interface, 'profile': profiles[0], 'ssid': aps[0]['ssid'],
+                       'security': aps[0]['security'], 'band': aps[0]['band'], 'bssid': aps[0]['bssid'],
+                       'gateway': gateway, 'subnet': str(subnet), 'routes': json.loads(before_routes)}
+            (root / 'session.json').write_text(json.dumps(session))
+            held = True
+            # The armed timer restores everything if --release never arrives.
+            return {'status': 'held', 'session': token, 'connections': results, 'scans': scans}
         # This value reaches stdout only after the finally block restores state.
         return {'status': 'passed', 'connections': results, 'scans': scans,
                 'restoration': {'connection_uuid': state['previous'],
@@ -270,10 +443,16 @@ def run(request):
     finally:
         # Stop the timer only after successful cleanup. If restoration fails it
         # remains armed and gets an independent retry after this SSH exits.
-        cleanup(state_path)
-        if timer_armed:
-            command(['systemctl', 'stop', unit + '.timer'], check=False)
-        shutil.rmtree(root)
+        if not held:
+            cleanup(state_path)
+            if timer_armed:
+                command(['systemctl', 'stop', unit + '.timer'], check=False)
+            shutil.rmtree(root)
+
+
+MODES = {'--wait-down': lambda request: wait_link(request, 'down'),
+         '--wait-up': lambda request: wait_link(request, 'up'),
+         '--release': release}
 
 
 def main():
@@ -281,15 +460,16 @@ def main():
         cleanup(sys.argv[2])
         shutil.rmtree(Path(sys.argv[2]).parent, ignore_errors=True)
         return 0
+    handler = MODES[sys.argv[1]] if len(sys.argv) == 2 and sys.argv[1] in MODES else run
     try:
-        result = run(json.load(sys.stdin))
+        result = handler(json.load(sys.stdin))
     except Exception as error:
         # Only our fixed exceptions escape command(); do not dump traceback/args.
         result = {'status': 'failed', 'error': type(error).__name__ + ': ' + str(error)}
         if isinstance(error, WifiFailure):
             result['diagnostics'] = error.diagnostics
     print(json.dumps(result))
-    return 0 if result['status'] == 'passed' else 1
+    return 0 if result['status'] in ('passed', 'held') else 1
 
 
 if __name__ == '__main__':

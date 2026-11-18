@@ -32,7 +32,7 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 117), ('qualification', 246)])
+@pytest.mark.parametrize('profile,count', [('product', 118), ('qualification', 246)])
 @pytest.mark.parametrize('removable_mount', [None, '/mnt/test-sd'])
 def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, count, removable_mount):
     if removable_mount is None:

@@ -1,6 +1,10 @@
 """Wi-Fi component; SSH framing and file transfer belong to the transport."""
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
+import hashlib
 import json
+import shlex
+import time
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
@@ -9,6 +13,23 @@ from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
+
+# The http-server mode of agents/linux/network_link.py: 16 chunks of 16 KiB each way.
+PAYLOAD_BYTES = 256 * 1024
+CHUNK_BYTES = 16 * 1024
+# Begin to second exchange; below the 300 s DUT cleanup timer armed at begin.
+SCENARIO_SECONDS = 240
+# Time an agent mode may need beyond its own wait: SSH setup, ping and route checks.
+SSH_MARGIN = 20
+
+
+def reference_digests(nonce):
+    """SHA-256 of the upload and of the download stream the link helper exchanges for ``nonce``."""
+    upload, download = hashlib.sha256(), hashlib.sha256()
+    for index in range(PAYLOAD_BYTES // CHUNK_BYTES):
+        upload.update((f'{nonce}u{index}:'.encode() * 512)[:CHUNK_BYTES])
+        download.update((f'{nonce}d{index}:'.encode() * 512)[:CHUNK_BYTES])
+    return upload.hexdigest(), download.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -23,6 +44,35 @@ class WifiConnection:
     seconds: float
     gateway_ping: str
     default_route_unchanged: bool
+
+
+@dataclass(frozen=True)
+class PayloadTransfer:
+    nonce: str
+    address: str
+    upload_bytes: int
+    download_bytes: int
+    upload_sha256: str
+    download_sha256: str
+    reference_upload_sha256: str
+    reference_download_sha256: str
+
+
+@dataclass(frozen=True)
+class LinkInterruption:
+    carrier: str
+    down_seconds: float
+    recovery_seconds: float
+    rescan_requests: int
+
+
+@dataclass(frozen=True)
+class InterruptedTransfer:
+    before: WifiConnection
+    first: PayloadTransfer
+    interruption: LinkInterruption
+    after: WifiConnection
+    second: PayloadTransfer
 
 
 class WifiClient(Component):
@@ -78,3 +128,167 @@ class WifiClient(Component):
                 raise Failure('DUT did not confirm complete Wi-Fi restoration')
             self.attach('Restored DUT Wi-Fi state', restoration)
         return tuple(WifiConnection(**row) for row in result['connections'])
+
+    @step('Transfer reference data over Wi-Fi before and after an access point interruption')
+    def transfer_across_interruption(self, ap):
+        """Two checksummed exchanges with the AP's router around an AP-side outage.
+
+        The DUT keeps one held connection; the AP is disabled until the link is seen
+        down, then enabled, and the DUT must rejoin the same SSID and BSSID without
+        an activation command. The held session is released in every outcome.
+        """
+        ctx = self.context
+        router = getattr(ap, '_controller', None)
+        if router is None:
+            raise ValueError('Access point has no active controller')
+        router._owned(ap)
+        # A broker without the operation fails here, before the DUT is touched.
+        router.require_ap_exchange()
+        self.attach('Requested Wi-Fi connection', router._public_settings(ap))
+        self.sequence += 1
+        label = f'wifi-transfer-{self.id}-{self.sequence}'
+        agent = ctx.remote + '/wifi_client.py'
+        helper = ctx.remote + '/wifi-link-' + self.id + '-' + str(self.sequence) + '.py'
+        session = uuid.uuid4().hex
+        files = [helper]
+        held = {'begun': False, 'held': False}
+        try:
+            if not self.uploaded:
+                script = (AGENTS_ROOT / 'wifi.py').read_bytes()
+                with self.step('Upload the bounded Wi-Fi scenario runner'):
+                    ctx.shell.upload(agent, script, 'wifi-upload')
+                self.uploaded = True
+            with self.step('Upload the interface-bound payload helper'):
+                ctx.shell.upload(helper, (AGENTS_ROOT / 'network_link.py').read_bytes(), label + '-upload')
+            router.renew()
+            deadline = time.monotonic() + SCENARIO_SECONDS
+            request = {'gateway': router.info['gateway'], 'subnet': router.info['subnet'],
+                       'aps': [asdict(ap)], 'hold': True, 'session': session}
+            with self.step('Join the network on the DUT and hold the connection'):
+                held['begun'] = True
+                result = self._agent(agent, None, request, label + '-begin', self._budget(deadline, 'begin', 150))
+                if result.get('status') != 'held' or result.get('session') != session:
+                    raise Failure('Wi-Fi scenario failed: ' + str(result.get('error', 'DUT helper failed')))
+                held['held'] = True
+                before = WifiConnection(**result['connections'][0])
+            first = self._exchange(router, helper, before, label + '-first', deadline, files)
+            with self.step('Disable the access point'):
+                router.update(ap, enabled=False)
+            with self.step('Wait until the DUT reports the Wi-Fi link down'):
+                seconds = self._budget(deadline, 'wait-down', 30)
+                down = self._agent(agent, '--wait-down', {'session': session, 'timeout': seconds},
+                                   label + '-wait-down', seconds + SSH_MARGIN)
+                if down.get('status') != 'passed' or down.get('link') != 'down' or down.get('carrier') == '1':
+                    raise Failure(str(down.get('error', 'DUT did not report the link down')))
+            with self.step('Enable the access point again'):
+                bssid = ap.bssid
+                router.update(ap, enabled=True)
+                if ap.bssid != bssid:
+                    raise Failure('The access point came back with another BSSID')
+            with self.step('Wait until the DUT rejoins the same network by itself'):
+                seconds = self._budget(deadline, 'wait-up', 90)
+                up = self._agent(agent, '--wait-up', {'session': session, 'timeout': seconds},
+                                 label + '-wait-up', seconds + SSH_MARGIN)
+                if up.get('status') != 'passed' or up.get('link') != 'up':
+                    raise Failure(str(up.get('error', 'DUT did not report the link up')))
+                after = WifiConnection(**up['connection'])
+            router.renew()
+            second = self._exchange(router, helper, after, label + '-second', deadline, files)
+            interruption = LinkInterruption(carrier=down['carrier'], down_seconds=down['seconds'],
+                                            recovery_seconds=up['seconds'], rescan_requests=up['rescan_requests'])
+            self.attach('Wi-Fi link interruption', asdict(interruption))
+            return InterruptedTransfer(before=before, first=first, interruption=interruption,
+                                       after=after, second=second)
+        finally:
+            problem = self._finish(agent, session, label, held) if held['begun'] else None
+            with self.step('Remove the payload helper and its results from the DUT'):
+                ctx.shell.run(['rm', '-f', *files], label + '-cleanup', timeout=10, check=False)
+            if problem:
+                raise Failure(problem)
+
+    @staticmethod
+    def _budget(deadline, stage, cap):
+        return max(1, int(min(cap, deadline - time.monotonic())))
+
+    def _agent(self, agent, mode, request, label, timeout):
+        """One call of the uploaded Wi-Fi agent; only the begin request carries a credential."""
+        ctx = self.context
+        argv = ['sudo', '-n', 'python3', agent] + ([mode] if mode else [])
+        response = ctx.shell.run(argv, label, input=json.dumps(request).encode(), timeout=timeout, check=False)
+        result = json_reply(response.stdout, label)
+        write_json(ctx.output / (label + '.json'), result)
+        self.attach('Wi-Fi agent reply: ' + (mode or 'begin').removeprefix('--'), result)
+        if response.returncode and result.get('status') in ('passed', 'held'):
+            return {'status': 'failed', 'error': 'DUT helper exited ' + str(response.returncode)}
+        return result
+
+    def _exchange(self, router, helper, connection, label, deadline, files):
+        """One fresh-nonce exchange: the DUT listens on its Wi-Fi address, the router fetches."""
+        ctx = self.context
+        nonce = uuid.uuid4().hex
+        result_path = ctx.remote + '/wifi-link-' + nonce + '.jsonl'
+        files.append(result_path)
+        request = {'interface': connection.interface, 'address': connection.address,
+                   'remote_address': router.info['gateway'], 'nonce': nonce}
+        command = shlex.join(['sudo', '-n', 'python3', helper, 'http-server', json.dumps(request)])
+        command += ' > ' + shlex.quote(result_path)
+        with self.step('Exchange 256 KiB of reference data in each direction with the access point router'):
+            with ExitStack() as stack:
+                with self.step('Start the interface-bound listener on the DUT and wait until it accepts connections'):
+                    process = stack.enter_context(ctx.shell.background(['sh', '-c', command], label + '-server',
+                                                                        timeout=35))
+                    ready = time.monotonic() + self._budget(deadline, 'listener', 8)
+                    while True:
+                        output = ctx.shell.run(['cat', result_path], label + '-listener', check=False).stdout
+                        try:
+                            status = json_reply(output, label + '-listener')
+                        except Failure:
+                            status = {}
+                        if status.get('status') == 'listening':
+                            break
+                        if process.poll() is not None or time.monotonic() >= ready:
+                            raise Failure('DUT Wi-Fi payload listener did not become ready')
+                        time.sleep(0.2)
+                client = router.ap_exchange(address=connection.address, port=status['port'], nonce=nonce)
+                with self.step('Read the listener result on the DUT'):
+                    process.wait(timeout=8)
+                    server = json_reply(ctx.shell.run(['cat', result_path], label + '-result').stdout,
+                                        label + '-result')
+            write_json(ctx.output / (label + '.json'), {'router': client, 'dut': server})
+            reference = reference_digests(nonce)
+            transfer = PayloadTransfer(nonce=nonce, address=connection.address,
+                                       upload_bytes=server.get('upload_bytes'),
+                                       download_bytes=server.get('download_bytes'),
+                                       upload_sha256=server.get('upload_sha256'),
+                                       download_sha256=server.get('download_sha256'),
+                                       reference_upload_sha256=reference[0], reference_download_sha256=reference[1])
+            self.attach('Wi-Fi payload exchange', {'router': client, 'dut': server, 'reference': reference})
+            with self.step('Verify both ends confirm the complete exchange and the DUT checksums match the reference'):
+                if (client.get('status') != 'passed' or server.get('status') != 'passed'
+                        or client.get('nonce') != nonce or server.get('nonce') != nonce
+                        or client.get('address') != connection.address
+                        or {client.get(key) for key in ('upload_bytes', 'download_bytes')} != {PAYLOAD_BYTES}
+                        or {transfer.upload_bytes, transfer.download_bytes} != {PAYLOAD_BYTES}
+                        or (transfer.upload_sha256, transfer.download_sha256) != reference):
+                    raise Failure('Wi-Fi payload checksum mismatch or incomplete exchange')
+        return transfer
+
+    def _finish(self, agent, session, label, held):
+        """Release the held DUT session; returns a restoration problem or None."""
+        with self.step('Release the held Wi-Fi session and verify the DUT Wi-Fi settings are restored'):
+            try:
+                result = self._agent(agent, '--release', {'session': session}, label + '-release', 120)
+            except Failure as error:
+                return 'DUT did not confirm complete Wi-Fi restoration: ' + str(error)
+            if result.get('status') != 'passed':
+                return 'DUT did not confirm complete Wi-Fi restoration: ' + str(result.get('error', 'release failed'))
+            if result.get('session') == 'absent' and not held['held']:
+                return None
+            restoration = result.get('restoration')
+            if (result.get('session') != 'released' or not isinstance(restoration, dict)
+                    or restoration.get('temporary_profiles_removed') != 1
+                    or restoration.get('radio') not in ('enabled', 'disabled')
+                    or restoration.get('autoconnect') not in ('yes', 'no')):
+                return 'DUT did not confirm complete Wi-Fi restoration'
+            self.attach('Restored DUT Wi-Fi state', restoration)
+        return None
