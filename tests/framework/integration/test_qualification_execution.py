@@ -65,6 +65,17 @@ def wifi_connect(self, *aps):
     return tuple(WifiConnection(ap.ssid, ap.security, ap.band, ap.bssid, 'wlan0', '172.31.250.10', 36 if ap.band == '5ghz' else 1, 0.01, 'passed', True) for ap in aps)
 WifiClient._scenario = wifi_connect
 
+from fone_testing.domains.networking.wifi.client import (InterruptedTransfer, LinkInterruption, PayloadTransfer,
+                                                         reference_digests)
+def wifi_transfer(self, ap):
+    self.context.event('wifi-transfer')
+    connection = WifiConnection(ap.ssid, ap.security, ap.band, ap.bssid, 'wlan0', '172.31.250.10', 36 if ap.band == '5ghz' else 1, 0.01, 'passed', True)
+    # Real reference digests of two different nonces, so the product assertions compare real values.
+    first, second = (PayloadTransfer(nonce, '172.31.250.10', 262144, 262144, *reference_digests(nonce), *reference_digests(nonce))
+                     for nonce in ('a' * 32, 'b' * 32))
+    return InterruptedTransfer(connection, first, LinkInterruption('0', 0.5, 5.0, 0), connection, second)
+WifiClient.transfer_across_interruption = wifi_transfer
+
 def application_observation(self, action, port=8899):
     self.context.event('functional-app-' + action)
     if action == 'apps-lifecycle' and mode == 'hello-close-timeout':
@@ -419,8 +430,8 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if expected_pass else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 246)
-                    self.assertEqual(len(native), 246)
+                    self.assertEqual(len(checks), 247)
+                    self.assertEqual(len(native), 247)
                     # The only cases not passed are the expected failures of a reported defect.
                     known = [row for row in native if row['status'] != 'passed']
                     self.assertEqual(len(known), 3)
@@ -453,11 +464,12 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('reboot-from-after-1', calls)
                     self.assertEqual(calls.count('network-forward'), 1)
                     self.assertEqual(calls.count('network-reverse'), 1)
-                    self.assertEqual(calls.count('wifi-acquire'), 9)
-                    self.assertEqual(calls.count('wifi-release'), 9)
+                    self.assertEqual(calls.count('wifi-acquire'), 10)
+                    self.assertEqual(calls.count('wifi-release'), 10)
                     self.assertEqual(calls.count('wifi-connect'), 10)
+                    self.assertEqual(calls.count('wifi-transfer'), 1)
                     functional = [row for row in checks if row['phase'] == 'functional-features']
-                    self.assertEqual(len(functional), 12)
+                    self.assertEqual(len(functional), 13)
                     for row in functional:
                         name = row['nodeid'].split('::')[-1].split('[')[0]
                         self.assertIn('functional-' + name, calls)
@@ -575,12 +587,12 @@ class NativeNightly(unittest.TestCase):
                     usb = next(row for row in native if row['fullName'].endswith('#test_dut_usb_returns_after_reboot'))
                     self.assertEqual(usb['status'], 'passed')
                 elif mode == 'filtered-case':
-                    self.assertEqual(len(checks), 245)
+                    self.assertEqual(len(checks), 246)
                     self.assertIn('cpu', calls)
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
                 elif mode == 'wifi-setup-failed':
-                    self.assertEqual(calls.count('wifi-acquire'), 9)
+                    self.assertEqual(calls.count('wifi-acquire'), 10)
                     self.assertEqual(calls.count('selftests'), 4)
                 elif mode == 'load-monitor-failed':
                     self.assertNotIn('memory', calls)
@@ -668,8 +680,8 @@ class NativeNightly(unittest.TestCase):
                 elif mode in ('functional-application-failed', 'functional-profile-failed',
                               'functional-network-setup-failed', 'wrong-live-functional-identity'):
                     functional = [row for row in checks if row['phase'] == 'functional-features']
-                    self.assertEqual(len(functional), 12)
-                    self.assertEqual(sum(row['status'] == 'passed' for row in functional), 11)
+                    self.assertEqual(len(functional), 13)
+                    self.assertEqual(sum(row['status'] == 'passed' for row in functional), 12)
                     failed = [row for row in functional if row['status'] == 'failed']
                     expected = {
                         'functional-application-failed': 'test_flipctl_ipc',
@@ -687,8 +699,8 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('functional-boot-Router', calls)
                     self.assertIn('functional-profile-linux-update', calls)
                     self.assertIn('functional-network-ap', calls)
-                    self.assertEqual(calls.count('wifi-acquire'), 9)
-                    self.assertEqual(calls.count('wifi-release'), 9)
+                    self.assertEqual(calls.count('wifi-acquire'), 10)
+                    self.assertEqual(calls.count('wifi-release'), 10)
                     self.assertEqual(calls.count('wifi-connect'), 10)
                     if mode == 'wrong-live-functional-identity':
                         self.assertNotIn('functional-app-ipc', calls)
@@ -705,10 +717,10 @@ class NativeNightly(unittest.TestCase):
     def test_split_profiles_cover_every_combined_checkpoint_and_gate_completion(self):
         cases = {}
         runs = (
-            ('qualification', 'passed', 247),
-            ('qualification-linux', 'passed', 228),
-            ('qualification-linux', 'ufs-failed', 228),
-            ('qualification-linux', 'removable-failed', 228),
+            ('qualification', 'passed', 248),
+            ('qualification-linux', 'passed', 229),
+            ('qualification-linux', 'ufs-failed', 229),
+            ('qualification-linux', 'removable-failed', 229),
             ('qualification-mcu', 'passed', 23),
             ('qualification-mcu', 'filtered', 23),
         )

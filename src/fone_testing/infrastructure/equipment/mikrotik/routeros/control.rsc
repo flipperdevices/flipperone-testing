@@ -17,7 +17,7 @@
     :if ([/system script job print count-only where script="fo-wifi-control"] > 1) do={:error "concurrent request"}
     :if ([/system script job print count-only where script="fo-wifi-gc"] > 0) do={:error "watchdog cleanup in progress"}
     :local op ($q->"operation")
-    :if (!($op="acquire" || $op="renew" || $op="release" || $op="create" || $op="update" || $op="remove" || $op="status" || $op="station-connect" || $op="station-status" || $op="station-ping" || $op="station-exchange")) do={:error "unknown operation"}
+    :if (!($op="acquire" || $op="renew" || $op="release" || $op="create" || $op="update" || $op="remove" || $op="status" || $op="station-connect" || $op="station-status" || $op="station-ping" || $op="station-exchange" || $op="ap-exchange")) do={:error "unknown operation"}
     :set stage "watchdog-validation"
     :local timer [/tool netwatch find where name="fo-wifi-watchdog"]
     :if ([:len $timer] != 1 || [/tool netwatch get $timer disabled]) do={:error "watchdog unavailable"}
@@ -32,6 +32,7 @@
     :local staName ("fo-sta-" . [:pick $token 0 8])
     :local vrfName ("fo-vrf-" . [:pick $token 0 8])
     :local staTag ("fo-system-testing/station/" . $token)
+    :local apxTag ("fo-system-testing/ap-exchange/" . $token)
     :local result [:toarray ""]
     :set stage "lease"
     :if ($op="acquire") do={
@@ -39,7 +40,7 @@
         :local ttl ($q->"ttl")
         :if ([:typeof $ttl] != "num" || $ttl < 30 || $ttl > 900) do={:error "invalid TTL"}
         /tool netwatch set $timer comment=[:serialize to=json value={token=$token;expires=($now+$ttl);uptime=$uptime;until=($uptime+$ttl)} options=json.no-string-conversion]
-        :set result {gateway="172.31.250.1";subnet="172.31.250.0/24";schema=1;station=true;fetch=[/system device-mode get fetch]}
+        :set result {gateway="172.31.250.1";subnet="172.31.250.0/24";schema=1;station=true;"ap_exchange"=true;fetch=[/system device-mode get fetch]}
     } else={
         # Release is idempotent after a lost acquire/release response or expiry.
         :if ($op="release" && [:len $owner]=0) do={
@@ -197,6 +198,43 @@
                     :set result {status="passed";nonce=$flow;"upload_bytes"=262144;"download_bytes"=262144;bssid=$bssid;"dhcp_server"=$server;address=$addr}
                 }
             }
+            :if ($op="ap-exchange") do={
+                # The router fetches from a station of its own test AP, never from another host.
+                :set stage "ap-exchange-validation"
+                :if (![/system device-mode get fetch]) do={:error "Fetch disabled in Device Mode"}
+                :local flow ($q->"nonce")
+                :local port ($q->"port")
+                :local target ($q->"address")
+                :if ([:typeof $flow]!="str" || [:len $flow]!=32 || !($flow ~ "^[0-9a-f]+\$") || [:typeof $port]!="num" || $port<1024 || $port>65535) do={:error "invalid exchange"}
+                :if ([:typeof $target]!="str") do={:error "invalid exchange address"}
+                :set stage "ap-exchange-client"
+                :local client ""
+                :local matches 0
+                :foreach leaseId in=[/ip dhcp-server lease find where server="fo-wifi-test" and dynamic] do={
+                    :if ([:tostr [/ip dhcp-server lease get $leaseId address]]=$target && [/ip dhcp-server lease get $leaseId status]="bound") do={
+                        :set client $leaseId
+                        :set matches ($matches + 1)
+                    }
+                }
+                :if ($matches!=1) do={:error "exchange address is not one bound test lease"}
+                :set stage "ap-exchange-firewall"
+                :if ([:len [/ip firewall filter find where comment=$apxTag]]=0) do={
+                    /ip firewall filter add chain=input action=accept in-interface=fo-wifi-test connection-state=established,related comment=$apxTag place-before=[:pick [/ip firewall filter find where dynamic=no] 0]
+                }
+                :for idx from=0 to=15 do={
+                    :local up ($flow . "u" . $idx . ":")
+                    :local down ($flow . "d" . $idx . ":")
+                    :for round from=1 to=9 do={:set up ($up . $up); :set down ($down . $down)}
+                    :local url ("http://" . $target . ":" . $port . "/" . $flow . "/" . $idx)
+                    :set stage "ap-exchange-fetch"
+                    :local response [/tool fetch url=$url src-address=172.31.250.1 http-method=post http-data=[:pick $up 0 16384] http-header-field="Content-Type:application/octet-stream" http-max-redirect-count=0 idle-timeout=2s output=user as-value]
+                    :set stage "ap-exchange-download-validation"
+                    :if (($response->"status")!="finished" || ($response->"data")!=[:pick $down 0 16384]) do={:error "access point payload mismatch"}
+                }
+                :set stage "ap-exchange-final-identity"
+                :if ([:tostr [/ip dhcp-server lease get $client address]]!=$target || [/ip dhcp-server lease get $client status]!="bound") do={:error "station lease changed"}
+                :set result {status="passed";nonce=$flow;"upload_bytes"=262144;"download_bytes"=262144;address=$target}
+            }
             :if ($op="remove" || $op="release") do={
                 :set stage "ap-cleanup"
                 :foreach apId in=[/interface wifi find where comment=$tag] do={
@@ -208,6 +246,8 @@
                     }
                 }
                 :if ($op="release") do={
+                    :set stage "ap-exchange-cleanup"
+                    /ip firewall filter remove [find where comment=$apxTag]
                     :set stage "station-cleanup"
                     :local sta [/interface wifi find where name=$staName and comment=$staTag and master=no]
                     :if ([:len $sta]>0) do={/interface wifi disable $sta}

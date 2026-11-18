@@ -150,9 +150,17 @@ rotate credentials, reject incorrect credentials, test AP isolation or prove WAN
 routing. These lifecycle and routing cases remain explicit coverage gaps.
 
 Wi-Fi station coverage remains in `test_connectivity.py`: open/WPA2/WPA3 across
-2.4 and 5 GHz, A→B→A switching, SSID/password rotation, and a separate hidden-SSID
-scenario. Each uses temporary owned APs and restores the original DUT Wi-Fi
-state through the existing cleanup watchdog.
+2.4 and 5 GHz, A→B→A switching, SSID/password rotation, a hidden-SSID scenario
+and a [station transfer across an interruption](wifi.md#station-transfer-across-an-interruption).
+Each uses temporary owned APs and restores the original DUT Wi-Fi state through
+the existing cleanup watchdog. The transfer case runs in `functional-features`:
+it exchanges 256 KiB each way with the router hosting the AP, with the DUT end
+bound to its Wi-Fi interface and SHA-256 compared with a reference, before and
+after the AP is disabled and enabled again. The link must be observed down and
+the DUT must rejoin the same SSID and BSSID without an activation command. It
+covers one band and security mode (2.4 GHz WPA2), an outage of seconds and a
+test-owned NetworkManager profile; RouterOS byte-compares the downloaded chunks
+but computes no digest, so both SHA-256 values come from the DUT.
 
 The product contracts used here are owned by
 [USB gadget setup](https://github.com/flipperdevices/flipperone-linux-build-scripts/blob/dev/overlays/usr/local/bin/usb-gadget-setup.sh),
