@@ -96,92 +96,72 @@ Both live firmware identities are rechecked before each interconnect operation.
 
 ## External MCU PR builds
 
-`pr-mcu-smoke.yml` receives a `workflow_dispatch` request and calls
-`nightly-mcu.yml`. Its one hardware job holds one runner/lease across two test
-steps: `qualification-mcu-system` (25 checks, including installation and
-standalone embedded units), then `qualification-mcu-units` (the Linux-online
-embedded unit command). Their disjoint selections cover exactly the same 26
-cases as the complete `qualification-mcu` profile. Test bodies are shared.
+The MCU Build workflow calls `pr-mcu-smoke.yml` through native `workflow_call`,
+pinned to a reviewed system-testing commit. It calls the same `nightly-mcu.yml`
+as Nightly MCU. No dispatch, polling, cross-repository PAT or result receipt is
+needed: the hardware job and its artifacts belong to the caller's Build run,
+and GitHub propagates its outcome directly to the MCU PR check.
 
-The units step consumes the first step's verified preparation, checks its lease
-ID against the current lease, rechecks both live identities, and does not flash
-or allocate another runner. A failed system case does not suppress units when
-the prepared pair is still valid. Both step outcomes must pass the final gate;
-missing, skipped, failed or cancelled steps cannot produce a successful PR check.
-Separate result directories are merged into one Allure report.
+Enable Settings → Actions → General → Access → Accessible from repositories in
+`flipperdevices` on system-testing. GitHub supplies its own short-lived scoped
+installation token to download the private shared action. The shared
+`.github/actions/system-testing-source` action materializes the test package
+from that pinned action archive into `system-testing/`. It does not check out
+the other private repository with the caller's repository-scoped token.
+Both workflow and source-action references are pinned to full commit SHAs;
+when updating test implementation, update the source-action pin first, then the
+MCU caller's workflow pin. Relative nested workflow references resolve from the
+same system-testing commit as the PR entry workflow.
 
-The reusable `workflow_call` exposes `mcu_stage: all | system | units`; `all` is
-the default and the PR receiver always uses it. Later callers can schedule the
-stages on separate runners. A standalone units stage installs/verifies the same
-selected pair on its own lease; preparation from another lease is rejected.
-The MCU Build workflow has no separate hardware unit job on PRs. Direct units
-remain available for non-PR builds.
+One hardware job holds one runner allocation and lease across two separate steps:
+`qualification-mcu-system` (25 checks, including installation and standalone
+embedded units), then `qualification-mcu-units` (the Linux-online embedded unit
+command). Their disjoint selections cover the same 26 cases as the complete
+`qualification-mcu` profile. Test bodies are shared with nightly.
+The second step validates the preparation's lease ID, rechecks both live
+identities, and uses that prepared pair without another flash. It still runs
+after a system testcase failure when preparation is valid. Both step outcomes
+must pass; missing, skipped, failed or cancelled tests cannot pass the final gate.
+Separate result directories feed one Allure report.
 
-The MCU Build workflow waits for its f2 artifact, passes the immutable GitHub
-artifact ID plus UF2/partition-table hashes, and waits for the system run.
-The receiver validates the build workflow, source SHA/attempt, current internal
-PR head, artifact ownership, ZIP digest when supplied by GitHub, selected file
-hashes, and qualified partition-table policy before conversion or flashing.
-The exact UF2 goes through the same fo-lab converter as nightly; its embedded
-commit must match the full PR head. By default, select the latest successful
-nightly Linux bundle once, before preparation, and pin its build number,
-manifests, runtime identities and hashes in this run's provenance. Downloads and
-tests use that exact selection; a later nightly publication cannot change it.
-An explicit bundle build number remains available as an override.
+The common workflow retains `mcu_stage: all | system | units` for future
+separate-runner scheduling. Current PR calls always use `all`. A standalone units
+stage prepares its own pair and lease; another lease's preparation is rejected.
+MCU Build no longer schedules a separate hardware unit job for PRs. Non-PR unit
+runs keep their existing behavior.
 
-Configuration before enabling the MCU caller:
+`actions/download-artifact` downloads only `firmware-f2` from the current caller
+run (no repository, run-id or token override). The preparer validates the internal
+PR event and full head commit, exact firmware and partition-table filenames,
+file bounds and qualified partition-table hash. It records source run/attempt,
+PR commit and input hashes. The same fo-lab converter used by nightly validates
+UF2 layout and its embedded commit before flashing. Both firmware identities
+must match before product testing.
 
-| Repository | Setting | Purpose |
-| --- | --- | --- |
-| MCU | Secret `FONE_SYSTEM_TESTS_TOKEN` | Token with Actions write on system-testing: dispatch, read runs/artifacts, cancel |
-| MCU | Variable `FONE_MCU_LINUX_BUILD` | Optional exact update-bundle build number; empty selects the latest successful nightly |
-| MCU | Variable `FONE_MCU_LINUX_CHANNEL` | Defaults to `nightly` with a 48-hour freshness limit; `release-candidate` requires an explicit build number |
-| MCU | Variable `FONE_SYSTEM_TESTS_REF` | Defaults to `main`; branch/ref containing the receiver and shared changes |
-| MCU | Variable `FONE_SYSTEM_TESTS_WORKFLOW` | Defaults to `pr-mcu-smoke.yml`; use `nightly-mcu.yml` to validate a draft receiver before merging |
-| system-testing | Secret `FONE_MCU_ARTIFACTS_TOKEN` | Actions read and Pull requests read on MCU for source validation/artifact download |
-| system-testing | Existing `QA_AWS_ACCESS_KEY_ID`, `QA_AWS_SECRET_ACCESS_KEY` | HTML report publication |
+By default the Linux resolver selects the latest successful nightly once, with
+its coherence and 48-hour freshness policy. Its exact bundle number, manifests,
+runtime identities and hashes are pinned in provenance for the remainder of the
+run. A later publication cannot change the selected pair. MCU repository
+variable `FONE_MCU_LINUX_BUILD` optionally fixes an exact update-bundle build;
+`FONE_MCU_LINUX_CHANNEL` defaults to `nightly`. `release-candidate` requires an
+explicit build. No dispatch-ref/workflow variables or cross-repository secrets
+are used.
 
-Use fine-grained PATs scoped to those repositories. An App-based setup must mint
-and refresh installation tokens for the wait (installation tokens expire after
-one hour); do not store a one-time installation token as a permanent secret.
-The ordinary repository `GITHUB_TOKEN` does not
-grant the caller access to the other private repository. The dispatched workflow
-must first exist on the system-testing default branch; see GitHub's
-[workflow dispatch API](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).
-The selected bundle must satisfy the resolver's coherence and freshness policy;
-the run records and verifies both live identities before exercising the pair.
+PR reports use `pr-mcu-smoke`, without history or TestOps. Allure HTML and sanitized
+evidence are stored as a GitHub artifact in the MCU Build run and linked in its
+job summary; report-generation or upload errors fail the job. Native reusable
+workflows receive secrets from the caller, not from system-testing, so PR runs
+do not require the system repository's S3 credentials. Nightly keeps its S3,
+history and TestOps publication. The existing aggregate MCU `build` check also
+requires system qualification to pass. Caller concurrency/cancellation applies
+to this native job; fo-lab owns lease cleanup and baseline restoration.
+Fork PRs are excluded from the hardware path.
 
-To validate this pair of draft PRs without merging, set the MCU repository's
-`FONE_SYSTEM_TESTS_WORKFLOW` to `nightly-mcu.yml` and `FONE_SYSTEM_TESTS_REF` to
-`ssecsd/issue-10-mcu-system-smoke`. That workflow already exists on the default
-branch; the selected draft ref supplies the new external-request input and run
-name. After the receiver is available on the default branch, remove those two
-overrides. Both paths invoke the same hardware job with `mcu_stage=all` by default.
-The `framework-validation` PR workflow checks Python behavior and product
-collection on a hosted runner, independently of hardware credentials.
-
-The request JSON has `schema: 1`, `request_id: mcu-<run_id>-<run_attempt>`,
-positive integer `run_id`, `run_attempt`, `artifact_id`, `pr_number`,
-`linux_build_number` (positive integer, or null for automatic nightly selection),
-`linux_channel`, full `firmware_commit` and `source_sha`,
-and `uf2_name`, `uf2_sha256`, `table_name`, `table_sha256`.
-The source script builds it from the current PR event and downloaded f2 files.
-
-The caller matches the unique request ID, then follows that run ID through its
-queue and completion. Its PR check links the system run, artifacts and Allure
-HTML. A result receipt must match source run/attempt, full commit, UF2 hash and
-system run ID; both workflow and test outcomes must be successful. Failure,
-cancelled/skipped tests, missing results, and timeout fail the MCU check and the
-existing aggregate `build` check. Cancelling the caller requests cancellation of
-its system run. The caller waits at most three hours, including queue time;
-the system job has a separate 110-minute budget including downloads and reports.
-An accepted dispatch whose run cannot be discovered has no cancellable run ID;
-the remote job timeout still applies.
-
-PR reports use `pr-mcu-smoke` with no history restore or TestOps upload. Nightly
-keeps its existing reporting. Fork PRs remain excluded from secret/hardware jobs.
-Nightly and external runs declare `FO_SUITE=integration` because they install both components,
-so fo-lab restores the full baseline on teardown.
+The hosted `framework-validation` workflow checks the source materializer,
+artifact preparation, qualification behavior and product collection without a
+DUT. Hosted checks do not establish hardware compatibility.
+Nightly and PR jobs declare `FO_SUITE=integration` because both images are
+installed, so fo-lab restores the full baseline after lease release.
 
 The runtime checks collect `dmesg` once per MCU checkpoint as diagnostic evidence.
 Log messages and collection failures are attached without a separate log-health
