@@ -113,11 +113,21 @@ target observed on 17 November 2026. Resolve later release and target identities
 from their manifests before selecting new values.
 
 The positive case uses the shipped `update-profile` CLI, boots the updated root
-with `boot-profile`, and checks the target build, kernel, stock ancestry, user
+with `boot-profile --no-pivot`, and checks the target build, kernel, stock ancestry, user
 configuration, home file digest and saved NetworkManager connections. The clone
 inherits the original network profiles so that its real boot uses the same
 hardware and connection. A real source snapshot retains the release stock while
-the updater prunes unused stocks.
+the updater prunes unused stocks. Before any updater call, real stopped protection
+profiles retain references to every pre-existing stock build, including unused
+builds. The expected kernel set and default target come from the independently
+identified read-only target stock, rather than the updated profile under test.
+
+Each source clone receives an owned saved Ethernet connection with autoconnect
+disabled, so the connection-persistence assertion cannot pass on an empty baseline.
+The scenario also sets the real shared `kdeglobals` SingleClick key to non-default
+`true` and explicitly requires that value after reboot. Original configuration
+bytes, permissions and ownership are backed up on-device and restored during
+cleanup; neither backup contents nor connection secrets become report evidence.
 
 The negative case verifies a real published Minimal package, flips its last byte,
 and serves that copy with the unchanged build manifest on an ephemeral localhost
@@ -129,9 +139,16 @@ data. If the target stocks are already present, it selects another missing build
 from the same channel, newer than the source and no newer than the pinned target.
 This prevents an installed stock from turning the rejection case into a no-op.
 The selected manifest, actual corrupt digest and command output are attached.
+Pinned builds remain discoverable beyond the newest 60 artifact directories;
+selection does not assume modification-time order matches numeric build order.
+The actual rejection build is journaled on the original root before invoking the
+updater, so even a failed probe can clean partial stocks for an alternate build.
 
 Finalization returns to the exact original root, removes owned profiles, restore
-points, data and newly downloaded source/target stocks, and checks protected state.
+points, protection profiles, data and newly downloaded source/target/rejection
+stocks, and checks protected state. Long remote actions start only with their full
+SSH, agent and shutdown allowances available. The separate cleanup allowance stays
+in effect through final uploaded-probe removal, including after a test timeout.
 When the original image fails to bless its boot, finalization restores only the
 original filenames of byte-identical BLS entries whose tries were spent by the
 test. Failed-unit observations remain in the case evidence.
@@ -142,7 +159,10 @@ profile. For password authentication set `FONE_DUT_PASSWORD` privately and insta
 `sshpass` on the test host. Add `--dut-host <IP>` and, if needed, `--dut-user`,
 `--dut-port` or `--dut-identity` to the invocation. Run the test host on `avha` to
 use its direct Wi-Fi address to Flipper One. Managed runs continue to rediscover
-addresses through the leased CPU console.
+addresses through the leased CPU console. Windows password/PuTTY connections are
+rejected before profile mutation because their single pinned host key cannot
+follow per-profile host-key changes; Windows OpenSSH key authentication remains
+supported.
 
 These cases cover the shipped CLI and explicit selection of the updated profile.
 The FlipCTL button path and firmware's cold-boot media selection are recorded
