@@ -242,3 +242,14 @@ def test_windows_password_transport_is_rejected_before_mutation(tmp_path):
         shell=SimpleNamespace(plink='plink.exe'))
     with pytest.raises(Exception, match='Windows password/PuTTY is unsupported'):
         UserUpdateScenario(context, '1190', '1200')
+
+
+def test_shortened_host_budget_never_launches_a_remote_updater(tmp_path):
+    shell = SimpleNamespace(upload=Mock(), run=Mock(return_value=SimpleNamespace(
+        returncode=0, stdout=b'{"status":"passed","value":{}}')))
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None,
+        shell=shell, remaining=lambda limit: min(limit, 500))
+    with pytest.raises(Exception, match='full user-update probe'):
+        UserUpdateScenario(context, '1190', '1200')._probe('update')
+    shell.run.assert_not_called()

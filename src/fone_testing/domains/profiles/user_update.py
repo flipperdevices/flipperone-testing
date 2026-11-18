@@ -38,6 +38,11 @@ class UserUpdateScenario(ProfileScenario):
             for name in ('user_update.py', 'profiles.py', 'profile_features.py'):
                 self.context.shell.upload(self.remote + '/' + name, (AGENTS_ROOT / name).read_bytes(),
                                           'user-update-upload-' + name.removesuffix('.py'))
+        # Commands.run clamps its timeout to the overall deadline. Do not
+        # start an independently budgeted remote writer if that would shorten
+        # the 1600 s agent budget plus process shutdown and mount release.
+        if action in ('create', 'update', 'reject') and self.context.remaining(timeout + 30) < timeout + 30:
+            raise Failure('Not enough time for the full user-update probe and shutdown allowance')
         response = self.context.shell.run([
             'sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
             'python3', '-B', self.remote + '/user_update.py', action], label,
