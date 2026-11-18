@@ -22,6 +22,25 @@ SCRATCH = '/var/tmp'
 LOCK = '/run/flipper-btrfs.lock'
 
 
+def protect_stocks(s):
+    # The shipped updater prunes by numeric build, retaining every stock kind
+    # of a build referenced by a profile or restore point. Keep one real,
+    # stopped product profile per pre-existing build until every updater ends.
+    builds = {}
+    for name in sorted(s.original['catalog']):
+        match = re.fullmatch(r'@stock-snapshots/@[A-Za-z0-9_-]+_([0-9]+)_stock', name)
+        if match:
+            builds.setdefault(match[1], name)
+    for build, source in builds.items():
+        name = s.name + '_keep_' + build
+        if (s.top / name).exists():
+            raise RuntimeError('Stock protection profile already exists')
+        profile.output(['create-profile', '-y', source, name], timeout=profile.SLOW)
+        origin = (s.top / name / 'etc/profile_origin').read_text().splitlines()
+        if 'origin_stock_name=' + Path(source).name not in origin:
+            raise RuntimeError('Protection profile does not reference the original stock')
+
+
 def digest(path):
     with Path(path).open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -105,12 +124,18 @@ def source_stock(s, stock):
 
 def create(s):
     stock = s.top / s.original['source']
-    if not stock.exists():
+    bootstrap_needed = not stock.exists()
+    if bootstrap_needed:
         # Bootstrap only an owned, stopped clone. The measured update starts
         # later from a new pristine release clone and never uses --force.
         bootstrap = profile.Scenario(
             {**s.request, 'original': {**s.original, 'source': s.original['bootstrap_source']}}, s.root, s.top)
         profile.create(bootstrap)
+    else:
+        profile.create(s)
+    # The original sentinel now exists even if protection setup fails halfway.
+    protect_stocks(s)
+    if bootstrap_needed:
         profile.output(['update-profile', '--progress', '--force', s.request['source_build'], s.name],
                        timeout=UPDATE_BUDGET)
         source_stock(s, stock)
@@ -122,7 +147,8 @@ def create(s):
             raise RuntimeError('Bootstrap changed the original sentinel')
         s.sentinel.unlink()
     release = source_stock(s, stock)
-    profile.create(s)
+    if bootstrap_needed:
+        profile.create(s)
     # The clone needs the same network on the same hardware to survive a handover.
     for name in connections(s.origin):
         destination = s.target / 'etc/NetworkManager/system-connections' / name
@@ -240,6 +266,9 @@ def reject(s):
 def cleanup(s):
     # Profile cleanup first verifies we are back on the exact original root.
     result = profile.cleanup(s)
+    for name in profile.inventory(s.top):
+        if re.fullmatch(re.escape(s.name) + r'_keep_[0-9]+', name):
+            profile.output(['delete-profile', '-y', name], timeout=profile.SLOW)
     # Our return boot spends a try when the original image cannot bless its
     # boot. Restore only the original filenames of byte-identical entries.
     # Health observations retain the failed units from the measured boot.

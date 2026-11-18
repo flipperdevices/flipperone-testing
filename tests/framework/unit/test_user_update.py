@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -24,6 +25,16 @@ def agent(monkeypatch, tmp_path):
     spec.loader.exec_module(module)
     module.SCRATCH = str(tmp_path)
     return module
+
+
+@pytest.fixture
+def scenario(agent, tmp_path):
+    request = {'token': 'b' * 32, 'kind': 'Desktop', 'username': 'user',
+               'source_build': '1190', 'target_build': '1200',
+               'original': {'name': '@Original', 'catalog': {}}}
+    value = agent.profile.Scenario(request, {'fsroot': '/@Original'}, tmp_path)
+    (value.origin / 'etc').mkdir(parents=True)
+    return value
 
 
 def test_invalid_package_uses_real_digest_and_keeps_manifest_unchanged(agent, monkeypatch, tmp_path):
@@ -149,7 +160,7 @@ def test_cleanup_restores_only_byte_identical_original_boot_entry_names(agent, m
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
     monkeypatch.setattr(agent, 'connections', lambda _: {})
     monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'absent-home-fixture')
-    scenario = SimpleNamespace(top=tmp_path, origin=tmp_path / '@Original',
+    scenario = SimpleNamespace(top=tmp_path, origin=tmp_path / '@Original', name='@Desktop_FoTest_' + 'a' * 32, token='a' * 32,
         original={'entry_names': {original_name: hashlib.sha256(original).hexdigest()}, 'catalog': {}},
         request={'source_build': '1199', 'target_build': '1200'})
     if modified:
@@ -165,8 +176,9 @@ def test_cleanup_restores_only_byte_identical_original_boot_entry_names(agent, m
 def test_missing_release_is_bootstrapped_only_on_a_disposable_clone(agent, monkeypatch, tmp_path):
     request = {'token': 'a' * 32, 'kind': 'Desktop', 'source_build': '1199', 'target_build': '1200',
                'original': {'source': '@stock-snapshots/@Desktop_1199_stock',
-                            'bootstrap_source': '@stock-snapshots/@Desktop_1100_stock', 'name': '@Desktop'}}
+                            'bootstrap_source': '@stock-snapshots/@Desktop_1100_stock', 'name': '@Desktop', 'catalog': {}}}
     s = agent.profile.Scenario(request, {'fsroot': '/@Desktop'}, tmp_path)
+    (s.origin / 'etc').mkdir(parents=True)
     calls = []
     def create(scenario):
         calls.append(('create', scenario.original['source']))
@@ -189,3 +201,36 @@ def test_missing_release_is_bootstrapped_only_on_a_disposable_clone(agent, monke
     assert calls == [('create', request['original']['bootstrap_source']),
                      ('update-profile', '--progress', '--force', '1199', s.name),
                      ('delete-profile', '-y', s.name), ('create', request['original']['source'])]
+
+
+def test_updater_cannot_prune_an_unreferenced_preexisting_stock(agent, monkeypatch, scenario):
+    stocks = [scenario.top / '@stock-snapshots' / f'@Desktop_{build}_stock' for build in ('1100', '1190', '1200')]
+    for path in stocks:
+        path.mkdir(parents=True)
+        (path / 'identity').write_text(path.name)
+    scenario.original.update(source=str(stocks[1].relative_to(scenario.top)),
+                             catalog={str(p.relative_to(scenario.top)): {'uuid': p.name} for p in stocks})
+    def create_profile(source, name):
+        directory = scenario.top / name / 'etc'
+        directory.mkdir(parents=True)
+        (directory / 'profile_origin').write_text('origin_stock_name=' + Path(source).name + '\n')
+    def output(argv, **_):
+        if argv[0] == 'create-profile': create_profile(argv[-2], argv[-1])
+        return 'ro=true'
+    monkeypatch.setattr(agent.profile, 'output', output)
+    monkeypatch.setattr(agent.profile, 'create', lambda s: create_profile(s.original['source'], s.name))
+    monkeypatch.setattr(agent, 'connections', lambda _: {})
+    monkeypatch.setattr(agent, 'source_stock', lambda *_: {})
+    monkeypatch.setattr(agent, 'describe', lambda p: {'build': '1200', 'subvolume': {'UUID': p.name}})
+    monkeypatch.setattr(agent.profile, 'require_booted_clone', lambda _: None)
+    monkeypatch.setattr(agent, 'observation', lambda _: {})
+    def updater(*_, **__):
+        used = {p.read_text().strip().split('_')[-2] for p in scenario.top.glob('@*/etc/profile_origin')}
+        for p in stocks:
+            if p.name.split('_')[-2] not in used: shutil.rmtree(p)
+        return {'returncode': 0, 'stdout': '', 'stderr': ''}
+    monkeypatch.setattr(agent.profile, 'run_command', updater)
+    agent.create(scenario)
+    agent.update(scenario)
+    assert all(p.is_dir() for p in stocks), 'Updater pruned a pre-existing stock'
+    assert all((p / 'identity').read_text() == p.name for p in stocks)
