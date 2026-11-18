@@ -32,6 +32,9 @@ os.environ['FONE_REPORT_SUITE'] = 'synthetic-nightly-framework'
 os.environ['GITHUB_RUN_ID'] = 'synthetic-local-preview'
 os.environ['FONE_NIGHTLY_WIFI_OUTCOME'] = 'failure' if mode == 'wifi-setup-failed' else 'success'
 os.environ['FONE_NIGHTLY_TOOLS_OUTCOME'] = 'failure' if mode == 'tools-build-failed' else 'success'
+os.environ.pop('FONE_NIGHTLY_REMOVABLE_MOUNT', None)
+if len(sys.argv) > 3 and profile != 'qualification-mcu':
+    os.environ['FONE_NIGHTLY_REMOVABLE_MOUNT'] = '/mnt/test-sd'
 candidate = output / 'candidate'
 candidate_spec = {'mcu': {'sha256': 'e'*64, 'expect': {'rp2350_firmware_commit': 'fake'}},
                   'linux': {'sha256': 'f'*64, 'expect': {'BUILD_ID': 'fake', 'kernel': 'fake', 'profile': 'fake'}}}
@@ -289,6 +292,9 @@ class FakeSuite(run.Suite):
             if mode == 'interrupted' and name == 'cpu': raise KeyboardInterrupt()
             if mode == 'baseline-failed' and name == 'baseline': raise run.Failure('Synthetic baseline failure')
             if mode == 'cpu-failed' and name == 'cpu': raise run.Failure('Synthetic CPU computation failure')
+            if mode == 'ufs-failed' and name == 'storage': raise run.Failure('Synthetic UFS CRC32C failure')
+            if mode == 'removable-failed' and name == 'storage-removable':
+                raise run.Failure('Synthetic removable CRC32C failure')
             if mode == 'load-monitor-failed' and name == 'cpu':
                 self.thermal_fault = True
                 raise LoadMonitoringFailed('Synthetic thermal limit')
@@ -296,6 +302,15 @@ class FakeSuite(run.Suite):
                 raise ConnectionLost('Synthetic lost DUT SSH')
             if mode == 'expired-after-cpu' and name == 'cpu': self.deadline = 0
         if name == 'baseline': self.baseline_available = True
+        if name == 'storage':
+            return {'reference': {'boot_id': self.current_boot, 'sha256': 'a' * 64, 'size_mib': 128,
+                                  'filesystem_uuid': 'fake-ufs', 'filesystem_root': '/@linux', 'inode': 42}}
+        if name == 'storage-after-reboot':
+            assert args == ('--expected-boot-id', self.current_boot,
+                            '--expected-sha256', 'a' * 64, '--size-mib', '128',
+                            '--expected-uuid', 'fake-ufs', '--expected-fsroot', '/@linux', '--expected-inode', '42')
+        if name == 'storage-removable':
+            assert args == ('--storage-root', '/mnt/test-sd')
         return SimpleNamespace(stdout=b'{}')
     def network_test(self, direction=None): self.event('network-'+str(direction))
     def reboot(self, expected, old_boot):
@@ -424,8 +439,8 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if expected_pass else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 248)
-                    self.assertEqual(len(native), 248)
+                    self.assertEqual(len(checks), 249)
+                    self.assertEqual(len(native), 249)
                     # The only cases not passed are the expected failures of a reported defect.
                     known = [row for row in native if row['status'] != 'passed']
                     self.assertEqual(len(known), 3)
@@ -503,7 +518,11 @@ class NativeNightly(unittest.TestCase):
                     commands = [json.loads(row) for row in (output / 'fake-commands.jsonl').read_text().splitlines()]
                     self.assertIn({'stage': 'cpu', 'args': ['--seconds', '120'], 'timeout': 160}, commands)
                     self.assertIn({'stage': 'memory', 'args': ['--memory', '16M', '--iterations', '1', '--timeout', '60'], 'timeout': 90}, commands)
-                    self.assertIn({'stage': 'storage', 'args': ['--size-mib', '128', '--timeout', '60'], 'timeout': 90}, commands)
+                    self.assertIn({'stage': 'storage', 'args': ['--size-mib', '128', '--timeout', '60',
+                                                               '--retain-reference'], 'timeout': 90}, commands)
+                    self.assertLess(calls.index('storage'), calls.index('reboot'))
+                    self.assertLess(calls.index('reboot'), calls.index('storage-after-reboot'))
+                    self.assertNotIn('storage-removable', calls)
                 elif mode == 'install-failed':
                     self.assertIn('state-linux', calls)
                     self.assertIn('before-devices', calls)
@@ -566,6 +585,9 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('cpu', calls)
                     self.assertIn('selftests', calls)
                 elif mode == 'reboot-failed':
+                    self.assertNotIn('storage-after-reboot', calls)
+                    self.assertTrue(any('test_ufs_file_persists_after_reboot' in row['nodeid']
+                                        and row['status'] == 'failed' for row in checks))
                     self.assertIn('after-reboot-devices', calls)
                     self.assertIn('mcu-unit_tests', calls)
                     self.assertEqual(calls.count('reboot'), 2)
@@ -573,7 +595,7 @@ class NativeNightly(unittest.TestCase):
                     usb = next(row for row in native if row['fullName'].endswith('#test_dut_usb_returns_after_reboot'))
                     self.assertEqual(usb['status'], 'passed')
                 elif mode == 'filtered-case':
-                    self.assertEqual(len(checks), 247)
+                    self.assertEqual(len(checks), 248)
                     self.assertIn('cpu', calls)
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
@@ -703,8 +725,10 @@ class NativeNightly(unittest.TestCase):
     def test_split_profiles_cover_every_combined_checkpoint_and_gate_completion(self):
         cases = {}
         runs = (
-            ('qualification', 'passed', 248),
-            ('qualification-linux', 'passed', 226),
+            ('qualification', 'passed', 250),
+            ('qualification-linux', 'passed', 228),
+            ('qualification-linux', 'ufs-failed', 228),
+            ('qualification-linux', 'removable-failed', 228),
             ('qualification-mcu', 'passed', 26),
             ('qualification-mcu', 'filtered', 26),
         )
@@ -719,9 +743,25 @@ class NativeNightly(unittest.TestCase):
                 self.assertEqual(summary['status'], 'passed' if passed else 'failed')
                 native = run.read_json(output / 'native-checks.json')
                 self.assertEqual(native['expected_cases'], count)
+                if mode in ('ufs-failed', 'removable-failed'):
+                    phases = {row['name']: row['status'] for row in summary['phases']}
+                    self.assertEqual(phases['ufs-file-integrity'], 'failed' if mode == 'ufs-failed' else 'passed')
+                    self.assertEqual(phases['removable-file-integrity'],
+                                     'passed' if mode == 'ufs-failed' else 'failed')
+                    storage = {row['nodeid'].split('::')[-1].split('[')[0]: row['status']
+                               for row in native['checks'] if '/storage/test_integrity.py::' in row['nodeid']}
+                    self.assertEqual(storage, {
+                        'test_ufs_file_write_and_crc32c_read': 'failed' if mode == 'ufs-failed' else 'passed',
+                        'test_ufs_file_persists_after_reboot': 'failed' if mode == 'ufs-failed' else 'passed',
+                        'test_removable_file_write_and_crc32c_read': 'passed' if mode == 'ufs-failed' else 'failed',
+                    })
                 if passed:
                     self.assertEqual(len(native['checks']), count)
                     cases[profile] = {row['nodeid'] for row in native['checks']}
+                    calls = [json.loads(row) for row in (output / 'fake-calls.jsonl').read_text().splitlines()]
+                    if profile == 'qualification-linux':
+                        self.assertLess(calls.index('storage'), calls.index('storage-removable'))
+                        self.assertLess(calls.index('storage-removable'), calls.index('reboot'))
                     if profile == 'qualification-mcu':
                         calls = [json.loads(row) for row in (output / 'fake-calls.jsonl').read_text().splitlines()]
                         self.assertEqual(calls[:5], ['state-linux', 'upload-mcu', 'upload', 'prepare', 'state-mcu-standalone'])

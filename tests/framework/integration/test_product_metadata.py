@@ -32,13 +32,20 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 117), ('qualification', 248)])
-def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
+@pytest.mark.parametrize('profile,count', [('product', 119), ('qualification', 249)])
+@pytest.mark.parametrize('removable_mount', [None, '/mnt/test-sd'])
+def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, count, removable_mount):
+    if removable_mount is None:
+        monkeypatch.delenv('FONE_NIGHTLY_REMOVABLE_MOUNT', raising=False)
+    else:
+        monkeypatch.setenv('FONE_NIGHTLY_REMOVABLE_MOUNT', removable_mount)
     destination = tmp_path / 'collection.json'
     proc = subprocess.run([sys.executable, '-c', COLLECT, str(destination), profile], cwd=ROOT,
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     rows = json.loads(destination.read_text())
+    if profile == 'qualification' and removable_mount:
+        count += 1
     assert len(rows) == count
     assert all(row['title'] for row in rows)
     if profile == 'product':
@@ -50,7 +57,13 @@ def test_product_metadata_and_profile_ownership(tmp_path, profile, count):
                          'networking', 'power', 'storage', 'system'}
     else:
         assert sum(row['support'] for row in rows) == 5
-        assert {phase: sum(row['phase'] == phase for row in rows) for phase in EXPECTED_COUNTS} == EXPECTED_COUNTS
+        phase_counts = dict(EXPECTED_COUNTS)
+        if removable_mount:
+            phase_counts['removable-file-integrity'] = 1
+        assert {phase: sum(row['phase'] == phase for row in rows) for phase in phase_counts} == phase_counts
+        removable = [row for row in rows if 'TestRemovableStorageIntegrity::' in row['nodeid']]
+        assert len(removable) == int(bool(removable_mount))
+        assert all(row['phase'] == 'removable-file-integrity' for row in removable)
         assert all('qualification' not in row['fullName'] for row in rows)
         functional = [row for row in rows if row['phase'] == 'functional-features']
         assert len(functional) == 12
