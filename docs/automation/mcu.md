@@ -96,25 +96,17 @@ Both live firmware identities are rechecked before each interconnect operation.
 
 ## External MCU PR builds
 
-The MCU Build workflow calls `pr-mcu-smoke.yml` through native `workflow_call`,
-pinned to a reviewed system-testing commit. It calls the same `nightly-mcu.yml`
-as Nightly MCU. No dispatch, polling, cross-repository PAT or result receipt is
-needed: the hardware job and its artifacts belong to the caller's Build run,
-and GitHub propagates its outcome directly to the MCU PR check.
+The MCU Build workflow dispatches `pr-mcu-smoke.yml` here and waits for its exact
+result receipt. That entry calls `nightly-mcu.yml` with the complete MCU profile.
+The hardware job, Allure report and diagnostics appear in system-testing Actions;
+the source MCU PR check links the run and propagates its outcome.
 
-MCU and system-testing are public, so the reusable workflow and shared action
-are downloaded directly without PATs, GitHub Apps or cross-repository secrets.
-GitHub requires public callers to use public reusable workflows/actions;
-organization sharing alone cannot enable public → private calls. See
-[GitHub access rules](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#access-to-reusable-workflows).
-
-The shared `.github/actions/system-testing-source` action materializes the test
-package from its pinned archive into `system-testing/`, avoiding cross-repository
-checkout with the caller's repository-scoped token.
-Both workflow and source-action references are pinned to full commit SHAs;
-when updating test implementation, update the source-action pin first, then the
-MCU caller's workflow pin. Relative nested workflow references resolve from the
-same system-testing commit as the PR entry workflow.
+Configure the same fine-grained PAT as `MCU_PR_TEST_TOKEN` in both repositories:
+owner `flipperdevices`, selected repositories MCU firmware and system-testing,
+`Actions: write` (includes read). One PAT has the same permissions on both
+selected repositories. It dispatches/polls/cancels in system-testing and reads
+the source MCU artifact. No token is passed in request JSON or sent to signed
+artifact storage URLs.
 
 One hardware job holds one runner allocation and lease across two separate steps:
 `qualification-mcu-system` (25 checks, including installation and standalone
@@ -137,13 +129,15 @@ stage prepares its own pair and lease; another lease's preparation is rejected.
 MCU Build no longer schedules a separate hardware unit job for PRs. Non-PR unit
 runs keep their existing behavior.
 
-`actions/download-artifact` downloads only `firmware-f2` from the current caller
-run (no repository, run-id or token override). The preparer validates the internal
-PR event and full head commit, exact firmware and partition-table filenames,
-file bounds and qualified partition-table hash. It records source run/attempt,
-PR commit and input hashes. The same fo-lab converter used by nightly validates
-UF2 layout and its embedded commit before flashing. Both firmware identities
-must match before product testing.
+The caller sends source run/attempt, PR commit, immutable `firmware-f2` artifact
+ID and UF2/table hashes. The receiver validates the internal PR head, Build
+workflow and artifact ownership, ZIP/file hashes and qualified partition table.
+The fo-lab converter validates layout and embedded commit before preparation.
+Both live firmware identities must match before product testing. The returned
+receipt binds system/unit outcomes and the report URL to that exact source run,
+attempt, full commit, UF2 hash and system run. Missing, skipped, cancelled or
+failed tests cannot pass the source check. Caller timeout/cancellation requests
+cancellation of its particular remote run; fo-lab owns cleanup/restoration.
 
 By default the Linux resolver selects the latest successful nightly once, with
 its coherence and 48-hour freshness policy. Its exact bundle number, manifests,
@@ -151,20 +145,26 @@ runtime identities and hashes are pinned in provenance for the remainder of the
 run. A later publication cannot change the selected pair. MCU repository
 variable `FONE_MCU_LINUX_BUILD` optionally fixes an exact update-bundle build;
 `FONE_MCU_LINUX_CHANNEL` defaults to `nightly`. `release-candidate` requires an
-explicit build. No dispatch-ref/workflow variables or cross-repository secrets
-are used.
+explicit build. The receiver ref is `FONE_SYSTEM_TESTS_REF` (normally `main`) and its workflow
+is `FONE_SYSTEM_TESTS_WORKFLOW` (normally `pr-mcu-smoke.yml`). Before either draft
+PR is merged, use ref `ssecsd/issue-10-mcu-system-smoke` and workflow
+`nightly-mcu.yml`: that registered workflow accepts `mcu_request` and uses the
+same PR run name, full profile and receipt. Remove overrides after registration
+of the dedicated PR entry on the default branch.
 
-PR reports use `pr-mcu-smoke`, without history or TestOps. Allure HTML and sanitized
-evidence are stored as a GitHub artifact in the MCU Build run and linked in its
-job summary; report-generation or upload errors fail the job. Native reusable
-workflows receive secrets from the caller, not from system-testing, so PR runs
-do not require the system repository's S3 credentials. Nightly keeps its S3,
-history and TestOps publication. The existing aggregate MCU `build` check also
-requires system qualification to pass. Caller concurrency/cancellation applies
-to this native job; fo-lab owns lease cleanup and baseline restoration.
-Fork PRs are excluded from the hardware path.
+PR reports use `pr-mcu-smoke` without history or TestOps. Allure HTML is published
+using system-testing's existing S3 secrets and archived with sanitized evidence.
+The result and report links return to the MCU check. Nightly retains its existing
+reporting. Fork PRs are excluded from the secret/hardware path.
 
-The hosted `framework-validation` workflow checks the source materializer,
+For manual qualification of a newer MCU against a known Linux bundle, the
+Nightly MCU input `mcu_revision` accepts a full published dev revision. It verifies
+the successful component build and manifest, firmware/table hashes, qualified
+converter and both live identities; Linux remains independently pinned by its
+bundle. This explicit selection does not alter ordinary nightly bundle pairing
+or the PR artifact path. Use one MCU source per run (`mcu_request` or `mcu_revision`).
+
+The hosted `framework-validation` workflow checks the dispatch source validation,
 artifact preparation, qualification behavior and product collection without a
 DUT. Hosted checks do not establish hardware compatibility.
 Nightly and PR jobs declare `FO_SUITE=integration` because both images are

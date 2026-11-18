@@ -1,19 +1,19 @@
 name: MCU tests
-run-name: ${{ inputs.mcu_commit != '' && 'PR MCU smoke' || 'MCU tests' }}
+run-name: ${{ inputs.mcu_request != '' && format('PR MCU smoke · {0}', fromJSON(inputs.mcu_request).request_id) || 'MCU tests' }}
 
 on:
   workflow_call:
     inputs:
+      mcu_revision:
+        description: Optional full published dev MCU revision, paired with the selected Linux bundle
+        type: string
+        default: ''
       mcu_stage:
         description: Reusable stage; all keeps system and units on one runner/lease
         type: string
         default: all
-      mcu_commit:
-        description: Exact internal MCU PR head; empty selects the bundle MCU
-        type: string
-        default: ''
-      artifact_suffix:
-        description: Filename suffix from the caller firmware build
+      mcu_request:
+        description: Exact external MCU build request; empty selects the bundle MCU
         type: string
         default: ''
       bundle_channel:
@@ -35,18 +35,28 @@ on:
         type: string
         default: ''
     secrets:
+      MCU_PR_TEST_TOKEN:
+        required: false
       ALLURE_TOKEN:
         required: false
       QA_AWS_ACCESS_KEY_ID:
-        required: false
+        required: true
       QA_AWS_SECRET_ACCESS_KEY:
-        required: false
+        required: true
     outputs:
       report_url:
-        description: Published HTML report, or GitHub artifact for native PR runs
+        description: Verified HTML report in the BSB S3 bucket
         value: ${{ jobs.mcu-nightly.outputs.report_url }}
   workflow_dispatch:
     inputs:
+      mcu_revision:
+        description: Optional full published dev MCU revision, paired with the selected Linux bundle
+        type: string
+        default: ''
+      mcu_request:
+        description: Optional external MCU request; supports validating a draft receiver branch
+        type: string
+        default: ''
       mcu_stage:
         description: MCU test stage
         type: choice
@@ -72,16 +82,16 @@ permissions:
   actions: read
 
 concurrency:
-  group: fone-mcu-${{ inputs.mcu_commit != '' && github.run_id || 'nightly' }}-${{ inputs.mcu_stage || 'all' }}
+  group: fone-mcu-${{ inputs.mcu_request != '' && github.run_id || 'nightly' }}-${{ inputs.mcu_stage || 'all' }}
   cancel-in-progress: false
 
 jobs:
   mcu-nightly:
-    name: ${{ inputs.mcu_commit != '' && 'PR MCU smoke' || 'MCU tests' }}
+    name: ${{ inputs.mcu_request != '' && 'PR MCU smoke' || 'MCU tests' }}
     runs-on: [fone-lab]
     timeout-minutes: 110
     outputs:
-      report_url: ${{ steps.allure.outputs.report_url || steps.allure.outputs.artifact_url }}
+      report_url: ${{ steps.allure.outputs.report_url }}
     container:
       image: fo-test:runtime
       env:
@@ -91,29 +101,21 @@ jobs:
         FO_USB: probe,dut
         FO_SUITE: integration
         FO_STATE: linux
-    defaults:
-      run:
-        working-directory: system-testing
     steps:
-      - name: Checkout system-testing for its own nightly runs
-        if: github.repository == 'flipperdevices/flipperone-system-testing'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          path: system-testing
           persist-credentials: false
-      - name: Materialize the pinned shared test package for external callers
-        if: github.repository != 'flipperdevices/flipperone-system-testing'
-        uses: flipperdevices/flipperone-system-testing/.github/actions/system-testing-source@48b6401ea9369dd795d68460b275a59e7efdf1ad
-      - uses: ./system-testing/.github/actions/setup-tests
-        with:
-          working_directory: system-testing
+      - uses: ./.github/actions/setup-tests
       - name: Validate the requested MCU stage
         env:
           MCU_STAGE: ${{ inputs.mcu_stage || 'all' }}
+          MCU_REQUEST: ${{ inputs.mcu_request }}
+          MCU_REVISION: ${{ inputs.mcu_revision }}
         run: |
+          if [ -n "$MCU_REQUEST" ] && [ -n "$MCU_REVISION" ]; then echo 'Select one MCU source'; exit 1; fi
           case "$MCU_STAGE" in all|system|units) ;; *) echo 'Unknown MCU stage'; exit 1 ;; esac
       - name: Select, download and verify the paired Linux and MCU images
-        if: inputs.mcu_commit == ''
+        if: inputs.mcu_request == '' && inputs.mcu_revision == ''
         timeout-minutes: 15
         env:
           BUILD_NUMBER: ${{ inputs.build_number }}
@@ -122,30 +124,30 @@ jobs:
           set -- --channel "$BUNDLE_CHANNEL" --with-mcu --download --output "$RUNNER_TEMP/nightly-candidate"
           if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
           python3 tools/resolve_candidate.py "$@" --github-summary "$GITHUB_STEP_SUMMARY"
-      - name: Download the f2 artifact from this caller workflow run
-        if: inputs.mcu_commit != ''
-        uses: actions/download-artifact@v4
-        with:
-          name: firmware-f2
-          path: ${{ runner.temp }}/mcu-artifact
-      - name: Verify the exact PR UF2 and pin one Linux candidate
-        if: inputs.mcu_commit != ''
+      - name: Prepare the explicitly pinned published MCU with Linux
+        if: inputs.mcu_request == '' && inputs.mcu_revision != ''
         timeout-minutes: 15
         env:
-          MCU_COMMIT: ${{ inputs.mcu_commit }}
-          MCU_ARTIFACT_SUFFIX: ${{ inputs.artifact_suffix }}
+          MCU_REVISION: ${{ inputs.mcu_revision }}
           BUILD_NUMBER: ${{ inputs.build_number }}
           BUNDLE_CHANNEL: ${{ inputs.bundle_channel || 'nightly' }}
-        run: python3 tools/pr_mcu_smoke.py --artifact-dir "$RUNNER_TEMP/mcu-artifact" --output "$RUNNER_TEMP/nightly-candidate"
+        run: python3 tools/prepare_mcu_revision.py --output "$RUNNER_TEMP/nightly-candidate"
+      - name: Verify the external MCU build and pinned Linux candidate
+        if: inputs.mcu_request != ''
+        timeout-minutes: 15
+        env:
+          MCU_REQUEST: ${{ inputs.mcu_request }}
+          MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
+        run: python3 tools/pr_mcu_smoke.py prepare --output "$RUNNER_TEMP/nightly-candidate"
       - name: Run MCU system tests in standalone mode and with Linux running
         id: system_tests
         if: inputs.mcu_stage != 'units'
         continue-on-error: true
         env:
-          MCU_COMMIT: ${{ inputs.mcu_commit }}
+          MCU_REQUEST: ${{ inputs.mcu_request }}
         run: |
           set --
-          if [ -n "$MCU_COMMIT" ]; then set -- --report-suite pr-mcu-smoke; fi
+          if [ -n "$MCU_REQUEST" ]; then set -- --report-suite pr-mcu-smoke; fi
           python3 tools/run_nightly.py --profile qualification-mcu-system --no-html \
             --output test-results/system \
             --candidate-dir "$RUNNER_TEMP/nightly-candidate" "$@"
@@ -159,10 +161,10 @@ jobs:
         continue-on-error: true
         env:
           MCU_STAGE: ${{ inputs.mcu_stage || 'all' }}
-          MCU_COMMIT: ${{ inputs.mcu_commit }}
+          MCU_REQUEST: ${{ inputs.mcu_request }}
         run: |
           set --
-          if [ -n "$MCU_COMMIT" ]; then set -- --report-suite pr-mcu-smoke; fi
+          if [ -n "$MCU_REQUEST" ]; then set -- --report-suite pr-mcu-smoke; fi
           if [ "$MCU_STAGE" = all ]; then set -- "$@" --prepared-dir test-results/system; fi
           python3 tools/run_nightly.py --profile qualification-mcu-units --no-html \
             --output test-results/units \
@@ -185,7 +187,6 @@ jobs:
         if: always()
         run: |
           mkdir -p test-results
-          if [ -f system-testing-source.json ]; then cp system-testing-source.json test-results/; fi
           for name in candidate.json provenance.json; do
             source="$RUNNER_TEMP/nightly-candidate/$name"
             if [ -f "$source" ]; then cp "$source" test-results/; fi
@@ -196,20 +197,18 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: nightly-mcu-${{ github.run_id }}-${{ github.run_attempt }}
-          path: system-testing/test-results/
+          path: test-results/
           retention-days: 14
           if-no-files-found: warn
       - name: Finish Allure report
         id: allure
         if: always()
         timeout-minutes: 12
-        uses: ./system-testing/.github/actions/allure-report
+        uses: ./.github/actions/allure-report
         with:
-          working_directory: system-testing
-          publish_html: ${{ inputs.mcu_commit == '' && 'true' || 'false' }}
-          suite: ${{ inputs.mcu_commit != '' && 'pr-mcu-smoke' || 'nightly-mcu' }}
-          restore_history: ${{ inputs.mcu_commit == '' && 'true' || 'false' }}
-          upload_testops: ${{ inputs.mcu_commit == '' && 'true' || 'false' }}
+          suite: ${{ inputs.mcu_request != '' && 'pr-mcu-smoke' || 'nightly-mcu' }}
+          restore_history: ${{ inputs.mcu_request == '' && 'true' || 'false' }}
+          upload_testops: ${{ inputs.mcu_request == '' && 'true' || 'false' }}
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}
@@ -217,3 +216,20 @@ jobs:
           testops_username: ${{ inputs.ALLURE_USERNAME }}
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+      - name: Record the result for the source MCU PR
+        if: always() && inputs.mcu_request != ''
+        env:
+          MCU_REQUEST: ${{ inputs.mcu_request }}
+          TEST_OUTCOME: ${{ steps.tests.outcome }}
+          SYSTEM_OUTCOME: ${{ steps.system_tests.outcome }}
+          UNITS_OUTCOME: ${{ steps.unit_tests.outcome }}
+          REPORT_URL: ${{ steps.allure.outputs.report_url }}
+        run: python3 tools/pr_mcu_smoke.py receipt --output "$RUNNER_TEMP/mcu-smoke-result.json"
+      - name: Return the result to the source workflow
+        if: always() && inputs.mcu_request != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: mcu-smoke-result-${{ fromJSON(inputs.mcu_request).request_id }}
+          path: ${{ runner.temp }}/mcu-smoke-result.json
+          retention-days: 14
+          if-no-files-found: error

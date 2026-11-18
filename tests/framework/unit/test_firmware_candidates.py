@@ -400,3 +400,20 @@ def test_mcu_only_candidate_download_preserves_provenance_without_a_linux_archiv
     assert provenance['mcu']['image']['verified_local']
     assert 'MCU build: `240`' in summary.read_text()
     assert provenance['mcu']['revision'] in summary.read_text()
+
+
+def test_explicit_mcu_revision_is_qualified_independently_of_the_linux_bundle(fixture, monkeypatch):
+    from fone_testing.domains.firmware import mcu
+    mcu_fixture(fixture)
+    monkeypatch.setattr(mcu, 'converter', lambda: {'sha256': 'e'*64, 'policy': {
+        'schema': 1, 'layout': 'qualified-f1-f2-ab', 'flash_end': '0x10f02000',
+        'partition_table_sha256': 'f'*64}})
+    revision = next(s for s in fixture['manifest']['sourcestamps'] if s['codebase']=='mcu-firmware')['revision']
+    # An explicit MCU publication can differ from Linux's bundled component,
+    # but its own successful build and full source identity remain mandatory.
+    fixture['manifest']['files'][-1]['sha256'] = 'd'*64
+    selected = mcu.resolve_revision(fixture['client'], revision)
+    assert selected['revision'] == revision and selected['firmware']['sha256'] == 'c'*64
+    fixture['documents'][f'{resolver.BUILDBOT}/builders/12/builds/240']['builds'][0]['results'] = 2
+    with pytest.raises(ValueError, match='not successful'):
+        mcu.resolve_revision(fixture['client'], revision)
