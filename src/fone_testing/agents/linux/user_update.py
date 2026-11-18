@@ -209,7 +209,7 @@ def metadata(url):
 
 def published_builds():
     listing = metadata(SERVER + 'manifest.json')
-    for entry in sorted(listing['directories'], key=lambda row: row['mtime'], reverse=True)[:60]:
+    for entry in sorted(listing['directories'], key=lambda row: row['mtime'], reverse=True):
         name = entry['name']
         if not re.fullmatch('[A-Za-z0-9_=.-]+/', name):
             raise RuntimeError('Unexpected rootfs artifact directory')
@@ -219,20 +219,16 @@ def published_builds():
 def invalid_candidate(s):
     # An already installed stock skips download entirely. Select a real missing
     # build from the target's channel, so running the positive case first is safe.
-    builds = published_builds()
     target_channel = None
-    for url, manifest in builds:
+    candidates = []
+    for url, manifest in published_builds():
         number = str(manifest['build']['number'])
         if int(number) > int(s.request['target_build']):
             continue
         channel = next(row['branch'] for row in manifest['sourcestamps'] if row['codebase'] == 'buildscripts')
         if number == s.request['target_build']:
             target_channel = channel
-        if target_channel is None:
-            continue
         if int(number) <= int(s.request['source_build']):
-            continue
-        if channel != target_channel:
             continue
         stocks = s.top / '@stock-snapshots'
         if any((stocks / ('@' + kind + '_' + number + '_stock')).exists() for kind in ('Minimal', 'Desktop')):
@@ -240,7 +236,13 @@ def invalid_candidate(s):
         files = {row['path']: row for row in manifest['files']}
         pack = 'Minimal_' + number + '_stock_pack.zst'
         if pack in files and 'Desktop_' + number + '_stock_inc_pack.zst' in files:
-            return url, manifest, files[pack]
+            candidate = (url, manifest, files[pack])
+            if number == s.request['target_build']:
+                return candidate
+            candidates.append((int(number), channel, candidate))
+    eligible = [row for row in candidates if row[1] == target_channel]
+    if eligible:
+        return max(eligible, key=lambda row: row[0])[2]
     raise RuntimeError('No missing published update build is available for the invalid-package case')
 
 

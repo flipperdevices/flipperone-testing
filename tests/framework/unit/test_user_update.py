@@ -266,6 +266,31 @@ def test_persistence_cannot_pass_on_empty_or_default_reference_values(fault):
         verify_persistence(value, value, SimpleNamespace(step=lambda _: nullcontext()))
 
 
+def rootfs_manifest(number, branch='dev'):
+    return {'build': {'number': number}, 'sourcestamps': [{'codebase': 'buildscripts', 'branch': branch}],
+            'files': [{'path': f'{kind}_{number}_stock{suffix}_pack.zst'}
+                      for kind, suffix in [('Minimal', ''), ('Desktop', '_inc')]]}
+
+
+@pytest.mark.parametrize('order', [(1199, 1200, 1198), (1198, 1200, 1199)])
+def test_candidate_selection_is_independent_of_manifest_mtime_order(agent, monkeypatch, scenario, order):
+    stocks = scenario.top / '@stock-snapshots'
+    stocks.mkdir()
+    (stocks / '@Minimal_1200_stock').mkdir()
+    monkeypatch.setattr(agent, 'published_builds', lambda: iter([('url/', rootfs_manifest(n)) for n in order]))
+    assert agent.invalid_candidate(scenario)[1]['build']['number'] == 1199
+
+
+def test_pinned_target_remains_selectable_beyond_sixty_newer_directories(agent, monkeypatch, scenario):
+    rows = [{'name': f'build{i}/', 'mtime': i} for i in range(70)]
+    def metadata(url):
+        if url == agent.SERVER + 'manifest.json': return {'directories': rows}
+        index = int(url.split('/build')[1].split('/')[0])
+        return rootfs_manifest(1200 if index == 0 else 1000 + index)
+    monkeypatch.setattr(agent, 'metadata', metadata)
+    assert agent.invalid_candidate(scenario)[1]['build']['number'] == 1200
+
+
 def test_failed_rejection_probe_still_cleans_stocks_of_its_actual_alternate_build(agent, monkeypatch, scenario, tmp_path):
     payload = b'published payload'
     pack = {'path': 'Minimal_1198_stock_pack.zst', 'size': len(payload),
