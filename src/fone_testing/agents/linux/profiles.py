@@ -435,7 +435,7 @@ def rollback(s):
     return inspect(s, s.target)
 
 
-def cleanup(s):
+def cleanup(s, *, preserve_sentinel=False):
     if s.root['fsroot'] != '/' + s.original['name'] or subvolume(s.origin) != s.original['subvolume']:
         raise RuntimeError('Cleanup requires the exact original mounted profile')
     # A reboot can leave no source test directory. Never recursively delete roots.
@@ -449,7 +449,8 @@ def cleanup(s):
     if s.sentinel.exists():
         if s.sentinel.read_text() != 'original-' + s.token + '\n':
             raise RuntimeError('Original profile sentinel was changed')
-        s.sentinel.unlink()
+        if not preserve_sentinel:
+            s.sentinel.unlink()
     return {'runtime': runtime(s), 'guard': protected_profiles(s), 'catalog': inventory(s.top),
             'entries': canonical_entries(s.top, list(s.original.get('catalog', {})))}
 

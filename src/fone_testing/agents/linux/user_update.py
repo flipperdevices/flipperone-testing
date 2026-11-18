@@ -353,10 +353,35 @@ def reject(s):
                 'target_build': str(manifest['build']['number'])}
 
 
+def require_original(s):
+    if (s.root['fsroot'] != '/' + s.original['name']
+            or profile.subvolume(s.origin) != s.original['subvolume']):
+        raise RuntimeError('Cleanup requires the exact original mounted profile')
+    if not s.sentinel.is_file() or s.sentinel.read_text() != 'original-' + s.token + '\n':
+        raise RuntimeError('Original profile sentinel was changed or missing')
+
+
 def cleanup(s):
-    # Profile cleanup first verifies we are back on the exact original root.
-    result = profile.cleanup(s)
-    result['desktop_restored'] = restore_desktop(s)
+    require_original(s)
+    # Shared home is restored even if an owned profile cannot be deleted.
+    # Neither failure may discard the durable recovery receipt or sentinel.
+    errors = []
+    result = {}
+    try:
+        result['desktop_restored'] = restore_desktop(s)
+        fixture = home_file(s)
+        if fixture.is_symlink():
+            raise RuntimeError('Owned home fixture was replaced with a symlink')
+        fixture.unlink(missing_ok=True)
+        result['home_fixture_removed'] = not fixture.exists()
+    except Exception as error:
+        errors.append('shared home: ' + str(error))
+    try:
+        result.update(profile.cleanup(s, preserve_sentinel=True))
+    except Exception as error:
+        errors.append('profiles: ' + str(error))
+    if errors:
+        raise RuntimeError('; '.join(errors))
     for name in profile.inventory(s.top):
         if re.fullmatch(re.escape(s.name) + r'_keep_[0-9]+', name):
             profile.output(['delete-profile', '-y', name], timeout=profile.SLOW)
@@ -396,15 +421,13 @@ def cleanup(s):
             if origin.is_file() and ('origin_stock_name=' + Path(name).name) in origin.read_text().splitlines():
                 raise RuntimeError('A surviving profile still uses a test-added stock')
         profile.output(['delete-snapshot', '-y', name], timeout=profile.SLOW)
-    fixture = home_file(s)
-    if fixture.is_symlink():
-        raise RuntimeError('Owned home fixture was replaced with a symlink')
-    fixture.unlink(missing_ok=True)
     result['update_guard'] = connections(s.origin)
-    result['home_fixture_removed'] = not fixture.exists()
     result['catalog'] = profile.inventory(s.top)
     if state_path(s).exists():
         shutil.rmtree(state_path(s))
+    s.sentinel.unlink()
+    if 'runtime' in result:
+        result['runtime']['origin_sentinel'] = None
     return result
 
 

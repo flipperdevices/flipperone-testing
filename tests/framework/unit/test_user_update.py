@@ -157,13 +157,15 @@ def test_cleanup_restores_only_byte_identical_original_boot_entry_names(agent, m
     original = b'linux /kernel\noptions rootflags=subvol=@Original\n'
     spent.write_bytes(original + (b'changed\n' if modified else b''))
     monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'writers.lock'))
-    monkeypatch.setattr(agent.profile, 'cleanup', lambda _: {})
+    monkeypatch.setattr(agent.profile, 'cleanup', lambda _, **__: {})
+    monkeypatch.setattr(agent, 'require_original', lambda _: None)
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
     monkeypatch.setattr(agent, 'connections', lambda _: {})
     monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'absent-home-fixture')
-    scenario = SimpleNamespace(top=tmp_path, origin=tmp_path / '@Original', name='@Desktop_FoTest_' + 'a' * 32, token='a' * 32,
+    scenario = SimpleNamespace(sentinel=tmp_path / 'sentinel', top=tmp_path, origin=tmp_path / '@Original', name='@Desktop_FoTest_' + 'a' * 32, token='a' * 32,
         original={'entry_names': {original_name: hashlib.sha256(original).hexdigest()}, 'catalog': {}},
         request={'source_build': '1199', 'target_build': '1200'})
+    scenario.sentinel.write_text('original-' + scenario.token + '\n')
     if modified:
         with pytest.raises(RuntimeError, match='unambiguously'):
             agent.cleanup(scenario)
@@ -359,12 +361,14 @@ def test_failed_rejection_probe_still_cleans_stocks_of_its_actual_alternate_buil
     scenario.original['entry_names'] = {}
     (scenario.top / 'boot/loader/entries').mkdir(parents=True)
     monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'writer.lock'))
-    monkeypatch.setattr(agent.profile, 'cleanup', lambda _: {})
+    monkeypatch.setattr(agent.profile, 'cleanup', lambda _, **__: {})
+    monkeypatch.setattr(agent, 'require_original', lambda _: None)
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {str(p.relative_to(scenario.top)): {}
                                                            for p in partial.parent.iterdir()})
     monkeypatch.setattr(agent.profile, 'output', lambda argv, **_: shutil.rmtree(scenario.top / argv[-1]))
     monkeypatch.setattr(agent, 'connections', lambda _: {})
     monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'absent-fixture')
+    scenario.sentinel.write_text('original-' + scenario.token + '\n')
     assert agent.cleanup(scenario)['catalog'] == {}
     assert not partial.exists()
 
@@ -456,3 +460,44 @@ def test_wrong_parent_with_matching_release_build_is_rejected(agent, monkeypatch
         'UUID': 'clone', 'Parent UUID': 'another-root'}})
     with pytest.raises(RuntimeError, match='does not descend'):
         agent.create(scenario)
+
+
+@pytest.mark.parametrize('desktop_fails', [False, True])
+def test_delete_failure_does_not_skip_shared_home_restore_or_erase_receipts(
+        agent, monkeypatch, scenario, tmp_path, desktop_fails):
+    scenario.original['subvolume'] = {'UUID': 'original'}
+    scenario.sentinel.write_text('original-' + scenario.token + '\n')
+    monkeypatch.setattr(agent.profile, 'subvolume', lambda _: {'UUID': 'original'})
+    config = tmp_path / 'home/.config/kdeglobals'
+    config.parent.mkdir(parents=True)
+    config.write_bytes(b'original desktop')
+    fixture = config.parent.parent / 'owned.txt'
+    monkeypatch.setattr(agent, 'home_file', lambda _: fixture)
+    monkeypatch.setattr(agent.profile, 'output', lambda *_, **__: config.write_bytes(b'modified'))
+    agent.write_state(scenario, {})
+    agent.seed_desktop(scenario)
+    fixture.write_text('owned data')
+    if desktop_fails:
+        (agent.state_path(scenario) / 'kdeglobals.original').write_bytes(b'corrupted backup')
+    deletion = Mock(side_effect=RuntimeError('delete failed'))
+    monkeypatch.setattr(agent.profile, 'cleanup', deletion)
+    with pytest.raises(RuntimeError, match='profiles: delete failed') as error:
+        agent.cleanup(scenario)
+    if desktop_fails:
+        assert 'shared home:' in str(error.value)
+    else:
+        assert config.read_bytes() == b'original desktop'
+        assert not fixture.exists()
+    deletion.assert_called_once_with(scenario, preserve_sentinel=True)
+    assert scenario.sentinel.exists()
+    assert (agent.state_path(scenario) / 'state.json').exists()
+
+
+def test_shared_home_restore_requires_exact_original_uuid(agent, monkeypatch, scenario):
+    scenario.original['subvolume'] = {'UUID': 'original'}
+    monkeypatch.setattr(agent.profile, 'subvolume', lambda _: {'UUID': 'replacement'})
+    restore = Mock()
+    monkeypatch.setattr(agent, 'restore_desktop', restore)
+    with pytest.raises(RuntimeError, match='exact original'):
+        agent.cleanup(scenario)
+    restore.assert_not_called()
