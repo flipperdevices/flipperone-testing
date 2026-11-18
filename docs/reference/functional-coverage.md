@@ -35,9 +35,9 @@ whether this testcase executes. An absent peer or service fails the selected
 case's setup or action; it does not create a success or a cascade of skips.
 
 Nightly qualifies one candidate with separate Linux and MCU leases. The Linux
-profile includes all 12 feature cases in its final phase. Each feature case
+profile includes all 13 feature cases in its final phase. Each feature case
 checks live Linux and MCU identity before its operation. Together the two
-profiles cover 105 unique product variants. The separate baseline complement
+profiles cover 108 unique product variants. The separate baseline complement
 adds five read-only variants. Another four
 [opt-in profile checks](../automation/linux-profile-tests.md) cover the boot catalog,
 clone isolation and rollback.
@@ -55,7 +55,7 @@ not establish successful behavior on the device.
 | MCU | Runtime CLI, embedded tests, resources, power and identity | Linux/installer-driven update when a writer is implemented |
 | Linux initialization | Board-specific software-visible devices, bindings and values | Actual input, audio/video output and useful application actions |
 | Compute and storage | Verified computation, memory/file integrity, health and continuity | Product performance budgets and prolonged operation |
-| Wi-Fi STA | Band/security combinations, addressing, bound-interface traffic, roaming and credential changes | Additional peers, loss/recovery and concurrent STA/AP |
+| Wi-Fi STA | Band/security combinations, addressing, bound-interface traffic, roaming and credential changes; 256 KiB each way with SHA-256 against a reference before and after an access-point-side outage, with the link observed down and the same SSID/BSSID rejoined without an activation command | Additional peers, Wi-Fi loss/recovery beyond one band and security mode (2.4 GHz WPA2), outages longer than seconds, recovery of profiles the product owns rather than a test-owned NetworkManager profile, recovery without scan requests, a router-side digest, and concurrent STA/AP |
 | Ethernet | Bidirectional workload and runtime health | Routed/bridged client traffic, DHCP/DNS, isolation and transparency |
 | USB | Composite enumeration, link descriptions, own reboot recovery and finite NCM traffic with a configured peer | The declared adapter uplink/forwarding path and reconnect addressing |
 

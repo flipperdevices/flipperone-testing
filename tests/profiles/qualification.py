@@ -125,6 +125,7 @@ LINUX_RUNTIME = (
         'tests/product/networking/links/test_functional_links.py',
     ), requires=('linux-online',)),
     Selection('functional-features', (
+        'tests/product/networking/wifi/test_connectivity.py::TestWifiStationTransfer',
         'tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity',
     ), requires=('linux-online', 'wifi-control')),
 )

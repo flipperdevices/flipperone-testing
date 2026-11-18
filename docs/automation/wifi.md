@@ -24,6 +24,49 @@ is still absent after 10 seconds, it requests another scan within the original
 deadline: the first scan may have preceded AP readiness. Results record visibility,
 wait time, scan request count and poll count. Activation failures are not retried.
 
+### Station transfer across an interruption
+
+`TestWifiStationTransfer` checks that the DUT, as a Wi-Fi station, transfers
+reference data before an interruption of the same network and again after it has
+rejoined by itself. `dut.wifi.transfer_across_interruption(ap)` joins one owned
+WPA2 2.4 GHz AP and keeps the connection held, then:
+
+1. Exchanges 256 KiB in each direction with the router hosting the AP. The DUT
+   runs the `http-server` mode of the
+   [link helper](../../src/fone_testing/agents/linux/network_link.py), bound with
+   `SO_BINDTODEVICE` to the Wi-Fi interface and its DHCP address; the broker's
+   `ap-exchange` operation posts 16 KiB chunks with RouterOS `/tool fetch` and
+   compares every returned chunk with the expected bytes.
+2. Disables the AP (`wifi_aps.update(ap, enabled=False)`) and waits up to 30
+   seconds until the DUT reports the interface carrier down.
+3. Enables the AP again and requires the same BSSID from the router.
+4. Waits up to 90 seconds until the DUT is associated again with the same
+   profile, SSID, BSSID and band, has an address in the test subnet, pings the
+   gateway on the Wi-Fi interface and keeps the Ethernet default route. No
+   activation command is sent: NetworkManager must rejoin by itself. After 10
+   seconds without recovery, and every 10 seconds after that, the DUT requests the
+   same directed scan as before activation; the evidence records how many were sent.
+5. Exchanges fresh data again, against the address observed after recovery.
+
+Each exchange uses a new nonce. The DUT byte-compares every uploaded chunk and
+reports SHA-256 of what it received and sent; the controller requires both
+digests to equal its own references for that nonce and both ends to report
+262,144 bytes. RouterOS computes no digest: downloaded chunks are byte-compared
+by the router only. A checksum mismatch, a link that stays up while the AP is
+disabled, a DUT that does not rejoin, an exhausted budget and a router without
+the operation each fail the case with their own message; none of them skips.
+
+The scenario has a 240-second budget from the start of the held connection; a
+stage that would start with less than 10 seconds left fails and names itself.
+The held session is released in every outcome, outside that budget: the DUT
+deletes its temporary profile and restores the previous connection, radio and
+device autoconnect flag, as after any other scenario. A failed release is
+reported together with the scenario's own failure.
+
+The case covers one band and security mode, an outage of seconds and a
+test-owned NetworkManager profile with a pinned BSSID. It needs the broker
+upgrade and Fetch described in [administrator setup](#administrator-setup).
+
 The checks run in qualification or independently through `test-linux.yml` with
 `suite=wifi`. For local execution, configure the router identity below and use
 the command in [execution profiles](runs.md#smoke-execution).
@@ -48,7 +91,10 @@ def test_network_change(wifi_aps, dut):
 
 This excerpt shows AP operations; product tests also declare the metadata in
 [pytest metadata](../reference/pytest-metadata.md). `dut.wifi.connect(ap)` returns a `WifiConnection`;
-`dut.wifi.switch(a, b, a)` returns observations for the sequence. Operations,
+`dut.wifi.switch(a, b, a)` returns observations for the sequence.
+`dut.wifi.transfer_across_interruption(ap)` returns an `InterruptedTransfer`
+with the connection before and after, both `PayloadTransfer` results with their
+reference digests, and the observed `LinkInterruption`. Operations,
 shared comparisons and cleanup emit steps through the [reporting facade](../reference/dut-api.md).
 
 The controller accepts:
@@ -69,6 +115,17 @@ the handler's allowlist. Physical radios, channels, country, bridges, VLANs,
 routing and firewall settings are outside the per-test API. Moving an AP between
 bands selects the other physical radio; APs on one radio share its channel. The
 handler checks available radio capacity before creating or moving an AP.
+
+The allowlist also contains the data operation `ap-exchange`, advertised as
+`ap_exchange` in the `acquire` result. It fetches only from the address of
+exactly one bound dynamic lease of DHCP server `fo-wifi-test`, with a fixed URL
+shape, a port of 1024–65535 and a 32-hex nonce, using source address
+`172.31.250.1` in the main routing table. The input chain drops traffic from the
+test bridge, so the operation adds one input accept for
+`in-interface=fo-wifi-test connection-state=established,related` ahead of the
+static rules, commented `fo-system-testing/ap-exchange/<lease token>`. Lease
+release and watchdog expiry remove it. `MikroTik.require_ap_exchange()` checks the
+capability and Fetch before any DUT action.
 
 ## Permanent router resources
 
@@ -146,13 +203,20 @@ render a script-only upgrade with
 `python3 -m fone_testing.infrastructure.equipment.mikrotik.provision --upgrade --output upgrade.rsc`.
 Apply it with the same SSH helper and require `FO_WIFI_UPGRADED`. It refuses an
 active lease and updates the control and cleanup scripts together.
+A router whose broker predates `ap-exchange` keeps serving every other case, but
+the station transfer case fails with a prerequisite message naming the missing
+operation until an administrator applies this upgrade.
 
 The Netwatch probe uses `host=127.0.0.1`, `type=simple`, `interval=15s`, `timeout=1s`,
 `start-delay=1s` and `startup-delay=15s`. Its test script invokes
 `/system script run fo-wifi-gc use-script-permissions` after every probe. The
 controller requires the enabled probe, at least one completed test and the valid
 GC script before granting a lease. Keep the watchdog active before creating APs.
-This setup uses Netwatch without a Scheduler entry or a Device Mode change.
+This setup uses Netwatch without a Scheduler entry. The AP controller itself
+needs no Device Mode change. Both payload exchanges, `station-exchange` for the
+Router AP case and `ap-exchange` for the Wi-Fi station transfer, need Fetch
+enabled in RouterOS Device Mode; without it those cases fail with a prerequisite
+message.
 
 After setup, verify the restricted account, network isolation, AP ownership,
 connection cleanup and watchdog expiry on hardware. Compare private exports
@@ -187,8 +251,8 @@ temporary developer source addresses after verification.
 The fixture releases only its token, including after a lost acquire response.
 A second caller cannot acquire or release the active owner's lease. AP mutation
 requires the owner comment, virtual-interface type and expected parent radio.
-Cleanup removes owned APs, dynamic bridge ports and test DHCP leases, then clears
-the lock. It preserves configuration outside the test infrastructure.
+Cleanup removes owned APs, dynamic bridge ports, the lease-tagged `ap-exchange`
+accept and test DHCP leases, then clears the lock. It preserves configuration outside the test infrastructure.
 
 Router cleanup has its own SSH timeout, independent of the qualification deadline.
 The watchdog uses wall-clock and uptime deadlines and detects reboot. Handler/GC
@@ -199,6 +263,19 @@ On the DUT, temporary NetworkManager profiles use UUID ownership, root-only file
 under `/run`, autoconnect off and no default-route or DNS changes. An independent
 300-second cleanup timer is armed before mutation. Teardown restores the original
 connection, radio and device autoconnect flag.
+
+The station transfer holds its connection across several SSH calls. The begin
+call receives a controller-generated 32-hex session token, which names the
+`/run` directory and the cleanup unit; the passphrase travels only in that call's
+stdin. After the usual connection checks pass, the agent switches its own
+temporary profile to autoconnect in memory (`nmcli connection modify --temporary`)
+so NetworkManager can rejoin after the outage, saves the session's network facts
+without the passphrase and returns without restoring. Later `--wait-down`,
+`--wait-up` and `--release` calls read only that token and a timeout. `--release`
+runs the same restoration, stops the timer and removes the directory; a second
+release reports the session as absent. The 300-second timer stays armed for the
+whole held session and still restores the DUT if `--release` never arrives or
+fails.
 
 Permanent infrastructure removal is administrator-only.
 [uninstall.rsc](../../src/fone_testing/infrastructure/equipment/mikrotik/routeros/uninstall.rsc)
