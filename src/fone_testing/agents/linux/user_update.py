@@ -102,6 +102,8 @@ def observation(s):
             'desktop_single_click': profile.output([
                 'sudo', '-n', '-H', '-u', s.request['username'], 'kreadconfig6',
                 '--file', 'kdeglobals', '--group', 'KDE', '--key', 'SingleClick', '--default', 'false']),
+            'saved_connection_uuid': profile.output(['nmcli', '-g', 'connection.uuid', 'connection',
+                                                   'show', 'fone-update-' + s.token]),
             'connections': connections(active), 'active_wifi': active_wifi,
             'entries': profile.canonical_entries(s.top, profile.inventory(s.top)),
             'catalog': profile.inventory(s.top)}
@@ -181,6 +183,8 @@ def seed(s):
     # This real snapshot also retains a reference to the release stock while the
     # updater prunes stocks no remaining profile/restore point is built from.
     result = profile.seed(s)
+    profile.output(['nmcli', 'connection', 'add', 'type', 'ethernet', 'ifname', '*',
+                    'con-name', 'fone-update-' + s.token, 'connection.autoconnect', 'no'])
     fixture = home_file(s)
     with fixture.open('x', encoding='utf-8') as stream:
         stream.write('user update data ' + s.token + '\n')

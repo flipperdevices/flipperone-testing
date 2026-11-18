@@ -27,6 +27,9 @@ def verify_persistence(before, after, reporting):
         assert after['desktop_single_click'] == before['desktop_single_click']
         assert after['runtime']['hostname'] == before['runtime']['hostname']
         assert after['runtime']['profile']['machine_id'] == before['runtime']['profile']['machine_id']
+        assert before['connections'], 'No saved connection was seeded for persistence verification'
+        assert before['saved_connection_uuid']
+        assert after['saved_connection_uuid'] == before['saved_connection_uuid']
         for name, digest in before['connections'].items():
             assert after['connections'].get(name) == digest
         assert after['active_wifi'] == before['active_wifi']

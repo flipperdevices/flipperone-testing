@@ -254,6 +254,18 @@ def test_shortened_host_budget_never_launches_a_remote_updater(tmp_path):
     shell.run.assert_not_called()
 
 
+@pytest.mark.parametrize('fault', ['missing-connection'])
+def test_persistence_cannot_pass_on_empty_or_default_reference_values(fault):
+    from tests.product.profiles.test_user_update import verify_persistence
+    value = {'home_sha256': 'digest', 'config': {}, 'desktop_single_click': 'true',
+             'runtime': {'hostname': 'same', 'profile': {'machine_id': 'same'}},
+             'connections': {'owned.nmconnection': 'digest'}, 'active_wifi': [], 'saved_connection_uuid': 'uuid'}
+    if fault == 'missing-setting': value['desktop_single_click'] = 'false'
+    else: value['connections'] = {}
+    with pytest.raises(AssertionError):
+        verify_persistence(value, value, SimpleNamespace(step=lambda _: nullcontext()))
+
+
 def test_failed_rejection_probe_still_cleans_stocks_of_its_actual_alternate_build(agent, monkeypatch, scenario, tmp_path):
     payload = b'published payload'
     pack = {'path': 'Minimal_1198_stock_pack.zst', 'size': len(payload),
