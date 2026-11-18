@@ -59,7 +59,7 @@ class TestUserUpdate:
                 assert updated['target']['subvolume']['UUID'] != created['subvolume']['UUID']
                 stock = '@stock-snapshots/@Desktop_' + target + '_stock'
                 assert updated['target']['subvolume']['Parent UUID'] == updated['observation']['catalog'][stock]['uuid']
-            booted = scenario.boot(updated['target']['name'], updated['target']['subvolume'])
+            booted = scenario.boot(updated['target']['name'], updated['target']['subvolume'], cold=True)
             expected = {**scenario.original, 'stock_release': {'BUILD_ID': target},
                         'stock_kernels': updated['target']['kernels'],
                         'stock_default_target': updated['target']['default_target']}

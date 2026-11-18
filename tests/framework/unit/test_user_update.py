@@ -364,3 +364,29 @@ def test_failed_rejection_probe_still_cleans_stocks_of_its_actual_alternate_buil
     monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'absent-fixture')
     assert agent.cleanup(scenario)['catalog'] == {}
     assert not partial.exists()
+
+
+def test_successful_update_requests_a_new_kernel_boot_even_for_compatible_kernels(monkeypatch):
+    from tests.product.profiles import test_user_update as product
+    created = {'name': '@Clone', 'subvolume': {'UUID': 'source'}}
+    target = {'name': '@Clone', 'subvolume': {'UUID': 'target', 'Parent UUID': 'stock'},
+              'build': '1200', 'kernels': ['compatible-kernel'], 'default_target': 'graphical.target'}
+    boot_calls = []
+    def boot(name, subvolume, *, cold=False):
+        boot_calls.append(cold)
+        return {'profile': {'release': {'BUILD_ID': '1200'}}, 'kernel': 'compatible-kernel',
+                'boot_id': 'new-kernel-boot' if cold else 'before',
+                'ssh_active': 'active', 'default_target_active': 'active'}
+    updated = {'command': {'returncode': 0}, 'target': target,
+               'stock': {'build': '1200', 'kernels': ['compatible-kernel'], 'default_target': 'graphical.target'},
+               'observation': {'catalog': {'@stock-snapshots/@Desktop_1200_stock': {'uuid': 'stock'}}}}
+    scenario = SimpleNamespace(create=lambda: created, boot=boot, original={'update_guard': {}},
+        snapshot=lambda: {'observation': {'runtime': {'boot_id': 'before'}}}, update=lambda: updated,
+        observe=lambda: {}, restored={'home_fixture_removed': True, 'desktop_restored': True, 'update_guard': {}})
+    monkeypatch.setattr(product, 'active', Mock())
+    monkeypatch.setattr(product, 'restored', Mock())
+    monkeypatch.setattr(product, 'verify_persistence', Mock())
+    dut = SimpleNamespace(profiles=SimpleNamespace(user_update=lambda *_: nullcontext(scenario)))
+    product.TestUserUpdate().test_release_update_boot_and_persistence(
+        dut, ('1190', '1200'), SimpleNamespace(step=lambda _: nullcontext()))
+    assert boot_calls == [False, True]
