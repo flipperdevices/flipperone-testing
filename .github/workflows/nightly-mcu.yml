@@ -102,7 +102,7 @@ jobs:
           persist-credentials: false
       - name: Materialize the pinned shared test package for external callers
         if: github.repository != 'flipperdevices/flipperone-system-testing'
-        uses: flipperdevices/flipperone-system-testing/.github/actions/system-testing-source@83c4754efee79783b97dbc40783bc84b8434e98f
+        uses: flipperdevices/flipperone-system-testing/.github/actions/system-testing-source@601b6d8ca39efbaec3b9013d9da8294e94ef84c6
       - uses: ./system-testing/.github/actions/setup-tests
         with:
           working_directory: system-testing
