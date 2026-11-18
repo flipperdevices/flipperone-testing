@@ -147,7 +147,8 @@ class Ssh:
         if not ctx.network:
             raise Failure('no prepared SSH lease')
         network = ctx.network
-        argv = ['ssh', '-o', 'StrictHostKeyChecking=accept-new', '-o',
+        policy = 'yes' if getattr(ctx, 'ssh_strict_host_keys', False) else 'accept-new'
+        argv = ['ssh', '-o', 'StrictHostKeyChecking=' + policy, '-o',
                 f'UserKnownHostsFile={ctx.known_hosts}', '-o', 'ConnectTimeout=10',
                 '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3',
                 '-p', str(network.get('port', 22)), network['username'] + '@' + network['address'], command]

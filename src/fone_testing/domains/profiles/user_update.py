@@ -6,7 +6,7 @@ import socket
 import time
 
 from fone_testing.infrastructure.transports.commands import json_reply
-from fone_testing.runtime.errors import ConnectionLost, Failure
+from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 from .lifecycle import HANDOVER_START, ProfileScenario
@@ -121,13 +121,51 @@ class UserUpdateScenario(ProfileScenario):
     def observe(self):
         return self._probe('observe')
 
+    def _recover_runtime(self):
+        # Only keys established earlier in this scenario are trusted here.
+        trusted = self.context.output / ('.known_hosts-recovery-' + self.request['token'])
+        keys = {p.read_text() for p in {self.old_hosts, *self.hosts.values()}
+                if p.is_file() and p.read_text().strip()}
+        if not keys:
+            raise Failure('No established scenario SSH host keys for recovery')
+        trusted.write_text('\n'.join(sorted(keys)) + '\n')
+        trusted.chmod(0o600)
+        self.context.known_hosts = trusted
+        old_strict = getattr(self.context, 'ssh_strict_host_keys', False)
+        self.context.ssh_strict_host_keys = True
+        original_deadline = self.context.deadline
+        deadline = min(original_deadline, time.time() + 120)
+        self.context.deadline = deadline
+        error = None
+        try:
+            while time.time() < deadline:
+                try:
+                    active = self._probe('runtime')
+                except (ConnectionLost, CommandTimeout) as failure:
+                    error = failure
+                    time.sleep(min(2, max(0, deadline - time.time())))
+                    continue
+                if (active['uuid'] != self.original['filesystem_uuid']
+                        or active['fsroot'] not in ('/' + self.original['name'], '/' + self.original['name_new'])
+                        or active['origin_sentinel'] != 'original-' + self.request['token'] + '\n'):
+                    raise Failure('Recovery found a root outside this user-update scenario')
+                if (active['fsroot'] == '/' + self.original['name']
+                        and active['profile']['subvolume'] != self.original['subvolume']):
+                    raise Failure('Recovery found a replaced original profile')
+                self.last = active
+                return active
+            raise Failure('Scenario SSH recovery did not finish within 120 seconds') from error
+        finally:
+            self.context.ssh_strict_host_keys = old_strict
+            self.context.deadline = original_deadline
+
     @step('Return to the exact original root and remove owned update artifacts')
     def restore(self):
         if not self.local:
             return super().restore()
         if not self.mutated:
             return None
-        current = self._probe('runtime')
+        current = self._recover_runtime()
         if current['profile']['subvolume'] != self.original['subvolume']:
             current = self.boot(self.original['name'], self.original['subvolume'])
         if current['origin_sentinel'] != 'original-' + self.request['token'] + '\n':

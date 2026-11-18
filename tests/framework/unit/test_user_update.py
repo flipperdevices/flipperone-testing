@@ -501,3 +501,45 @@ def test_shared_home_restore_requires_exact_original_uuid(agent, monkeypatch, sc
     with pytest.raises(RuntimeError, match='exact original'):
         agent.cleanup(scenario)
     restore.assert_not_called()
+
+
+@pytest.mark.parametrize('fallback', [False, True])
+def test_direct_recovery_retries_with_only_established_scenario_keys(monkeypatch, tmp_path, fallback):
+    from fone_testing.domains.profiles import user_update
+    from fone_testing.runtime.errors import ConnectionLost
+    hosts, clone_hosts = tmp_path / 'hosts', tmp_path / 'clone_hosts'
+    hosts.write_text('dut ssh-ed25519 original-key\n')
+    clone_hosts.write_text('dut ssh-ed25519 clone-key\n')
+    context = SimpleNamespace(known_hosts=clone_hosts, output=tmp_path, deadline=time.time() + 200,
+        args=SimpleNamespace(dut_host='dut'), network={'username': 'user'}, remote='/var/tmp/owned', reporting=None, shell=SimpleNamespace())
+    s = UserUpdateScenario(context, '1190', '1200')
+    s.old_hosts = hosts
+    s.hosts = {'original': hosts, 'clone': clone_hosts}
+    s.original = {'name': '@Original', 'name_new': '@Owned', 'filesystem_uuid': 'fs', 'subvolume': {'UUID': 'original'}}
+    active = {'fsroot': '/@Original' if fallback else '/@Owned', 'uuid': 'fs',
+        'origin_sentinel': 'original-' + s.request['token'] + '\n',
+        'profile': {'subvolume': {'UUID': 'original' if fallback else 'clone'}}}
+    calls = []
+    def probe(action):
+        assert context.ssh_strict_host_keys is True
+        assert 'original-key' in context.known_hosts.read_text()
+        assert 'clone-key' in context.known_hosts.read_text()
+        calls.append(action)
+        if len(calls) == 1:
+            raise ConnectionLost('boot still in progress')
+        return active
+    monkeypatch.setattr(s, '_probe', probe)
+    monkeypatch.setattr(user_update.time, 'sleep', lambda _: None)
+    assert s._recover_runtime() == active
+    assert calls == ['runtime', 'runtime']
+    assert context.ssh_strict_host_keys is False
+    active['fsroot'] = '/@Unrelated'
+    with pytest.raises(Exception, match='outside this user-update scenario'):
+        s._recover_runtime()
+
+
+def test_recovery_ssh_rejects_unknown_host_keys(tmp_path):
+    from fone_testing.infrastructure.transports.commands import Ssh
+    context = SimpleNamespace(network={'username': 'user', 'address': 'dut'}, known_hosts=tmp_path / 'keys',
+                              ssh_strict_host_keys=True)
+    assert 'StrictHostKeyChecking=yes' in Ssh(context)._argv('true')
