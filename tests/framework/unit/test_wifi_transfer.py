@@ -568,6 +568,38 @@ def test_agent_wait_up_requires_same_network_without_activation_command(monkeypa
         agent.wait_link({'session': session, 'timeout': 30}, 'up')
 
 
+def test_agent_wait_ignores_an_observation_that_completes_after_its_window(monkeypatch, tmp_path):
+    # Rejoin: the matching observation itself takes 8 s of a 5 s window.
+    clock = [0.0]
+    fake, session, _ = held_session(monkeypatch, tmp_path, clock=clock)
+    monkeypatch.setattr(agent, 'carrier', lambda interface: '1')
+    observe = agent.observe_link
+
+    def slow(held):
+        seen = observe(held)
+        clock[0] += 8
+        return seen
+    monkeypatch.setattr(agent, 'observe_link', slow)
+    begin_calls = len(fake.calls)
+    with pytest.raises(agent.WifiFailure, match='did not rejoin the same network within 5 seconds'):
+        agent.wait_link({'session': session, 'timeout': 5}, 'up')
+    assert not [call for call in fake.calls[begin_calls:] if call[0] == 'ping']
+    # The same observation inside the window passes.
+    clock[0] = 0.0
+    monkeypatch.setattr(agent, 'observe_link', observe)
+    assert agent.wait_link({'session': session, 'timeout': 5}, 'up')['status'] == 'passed'
+
+    # Link-down: the carrier is first read as down after the window.
+    clock[0] = 0.0
+
+    def late(interface):
+        clock[0] += 6
+        return '0'
+    monkeypatch.setattr(agent, 'carrier', late)
+    with pytest.raises(agent.WifiFailure, match='stayed up for 5 seconds'):
+        agent.wait_link({'session': session, 'timeout': 5}, 'down')
+
+
 def test_agent_hold_keeps_session_and_release_restores(monkeypatch, tmp_path):
     fake, session, root = held_session(monkeypatch, tmp_path)
     profile = fake.active

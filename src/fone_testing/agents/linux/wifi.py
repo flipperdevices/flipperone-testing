@@ -239,13 +239,15 @@ def wait_link(request, expected):
     interface = session['interface']
     started = time.monotonic()
     deadline = started + timeout
+    # An observation counts only if it completes inside the window; a later one is a timeout.
     if expected == 'down':
         while True:
             value = carrier(interface)
-            if value != '1':
+            now = time.monotonic()
+            if value != '1' and now <= deadline:
                 return {'status': 'passed', 'link': 'down', 'carrier': value,
-                        'seconds': round(time.monotonic() - started, 3), 'device_state': device_state(interface)}
-            if time.monotonic() >= deadline:
+                        'seconds': round(now - started, 3), 'device_state': device_state(interface)}
+            if now >= deadline:
                 seen = observe_link(session)
                 raise WifiFailure(f'Wi-Fi link stayed up for {timeout} seconds after the access point was disabled',
                                   {'carrier': seen['carrier'], 'active_connection': seen['active_connection'],
@@ -257,11 +259,11 @@ def wait_link(request, expected):
     next_scan = started + 10
     while True:
         seen = observe_link(session)
-        if (seen['carrier'] == '1' and seen['active_connection'] == session['profile']
+        now = time.monotonic()
+        if (now <= deadline and seen['carrier'] == '1' and seen['active_connection'] == session['profile']
                 and seen['bssid'] == session['bssid'].lower() and seen['channel'] > 0
                 and (seen['channel'] > 14) == (session['band'] == '5ghz') and seen['addresses']):
             break
-        now = time.monotonic()
         if now >= deadline:
             raise WifiFailure(f'Wi-Fi did not rejoin the same network within {timeout} seconds',
                               {'carrier': seen['carrier'], 'active_connection': seen['active_connection'],
@@ -277,8 +279,9 @@ def wait_link(request, expected):
             except RuntimeError:
                 pass
         time.sleep(0.5)
-    seconds = round(time.monotonic() - started, 3)
+    seconds = round(now - started, 3)
     # Association alone is not recovery: traffic must pass and the management route must stay.
+    # These two checks have their own bounds and run after the rejoin window.
     try:
         command(['ping', '-I', interface, '-c', '3', '-W', '2', gateway], timeout=12)
     except RuntimeError:
