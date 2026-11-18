@@ -37,12 +37,11 @@ def scenario(agent, tmp_path):
     return value
 
 
-def test_invalid_package_uses_real_digest_and_keeps_manifest_unchanged(agent, monkeypatch, tmp_path):
+def test_invalid_package_uses_real_digest_and_keeps_manifest_unchanged(agent, monkeypatch, tmp_path, scenario):
     payload = b'real test stream ending in a checksum'
     pack = {'path': 'Minimal_1200_stock_pack.zst', 'size': len(payload),
             'sha256': hashlib.sha256(payload).hexdigest()}
     manifest = {'build': {'number': 1200, 'timestamp': '2026-11-17T00:00:00Z'}, 'files': [pack]}
-    scenario = SimpleNamespace(name='@Desktop_FoTest_abc', request={})
     before, after = {'catalog': {'root': 'uuid'}}, {'catalog': {'root': 'uuid'}}
     observed = iter([before, after])
     monkeypatch.setattr(agent.profile, 'require_booted_clone', lambda _: None)
@@ -74,15 +73,15 @@ def test_invalid_package_uses_real_digest_and_keeps_manifest_unchanged(agent, mo
     assert '--force' not in calls[0]
 
 
-def test_bad_original_download_never_reaches_the_product_updater(agent, monkeypatch):
+def test_bad_original_download_never_reaches_the_product_updater(agent, monkeypatch, scenario):
     pack = {'path': 'Minimal_1200_stock_pack.zst', 'size': 4, 'sha256': '0' * 64}
     monkeypatch.setattr(agent.profile, 'require_booted_clone', lambda _: None)
-    monkeypatch.setattr(agent, 'invalid_candidate', lambda _: ('https://example.invalid/', {}, pack))
+    monkeypatch.setattr(agent, 'invalid_candidate', lambda _: ('https://example.invalid/', {'build': {'number': 1200}}, pack))
     monkeypatch.setattr(agent.profile, 'output', lambda argv, **_: Path(argv[argv.index('-o') + 1]).write_bytes(b'bad!'))
     command = Mock(side_effect=AssertionError('Updater must not run'))
     monkeypatch.setattr(agent.profile, 'run_command', command)
     with pytest.raises(RuntimeError, match='Original published package'):
-        agent.reject(SimpleNamespace())
+        agent.reject(scenario)
     command.assert_not_called()
 
 
@@ -253,3 +252,33 @@ def test_shortened_host_budget_never_launches_a_remote_updater(tmp_path):
     with pytest.raises(Exception, match='full user-update probe'):
         UserUpdateScenario(context, '1190', '1200')._probe('update')
     shell.run.assert_not_called()
+
+
+def test_failed_rejection_probe_still_cleans_stocks_of_its_actual_alternate_build(agent, monkeypatch, scenario, tmp_path):
+    payload = b'published payload'
+    pack = {'path': 'Minimal_1198_stock_pack.zst', 'size': len(payload),
+            'sha256': hashlib.sha256(payload).hexdigest()}
+    manifest = {'build': {'number': 1198, 'timestamp': 'now'}, 'files': [pack]}
+    partial = scenario.top / '@stock-snapshots/@Minimal_1198_stock'
+    monkeypatch.setattr(agent.profile, 'require_booted_clone', lambda _: None)
+    monkeypatch.setattr(agent, 'invalid_candidate', lambda _: ('https://example.invalid/', manifest, pack))
+    monkeypatch.setattr(agent, 'observation', lambda _: {})
+    monkeypatch.setattr(agent.profile, 'output', lambda argv, **_: Path(argv[argv.index('-o') + 1]).write_bytes(payload))
+    def updater(*_, **__):
+        assert agent.read_state(scenario)['rejection_build'] == '1198'
+        partial.mkdir(parents=True)
+        raise RuntimeError('probe failed before returning a receipt')
+    monkeypatch.setattr(agent.profile, 'run_command', updater)
+    with pytest.raises(RuntimeError, match='before returning'):
+        agent.reject(scenario)
+    scenario.original['entry_names'] = {}
+    (scenario.top / 'boot/loader/entries').mkdir(parents=True)
+    monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'writer.lock'))
+    monkeypatch.setattr(agent.profile, 'cleanup', lambda _: {})
+    monkeypatch.setattr(agent.profile, 'inventory', lambda _: {str(p.relative_to(scenario.top)): {}
+                                                           for p in partial.parent.iterdir()})
+    monkeypatch.setattr(agent.profile, 'output', lambda argv, **_: shutil.rmtree(scenario.top / argv[-1]))
+    monkeypatch.setattr(agent, 'connections', lambda _: {})
+    monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'absent-fixture')
+    assert agent.cleanup(scenario)['catalog'] == {}
+    assert not partial.exists()

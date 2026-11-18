@@ -22,6 +22,23 @@ SCRATCH = '/var/tmp'
 LOCK = '/run/flipper-btrfs.lock'
 
 
+def state_path(s):
+    return s.origin / ('etc/fone-user-update-' + s.token)
+
+
+def read_state(s):
+    path = state_path(s) / 'state.json'
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def write_state(s, value):
+    directory = state_path(s)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    temporary = directory / 'state.tmp'
+    temporary.write_text(json.dumps(value))
+    temporary.replace(directory / 'state.json')
+
+
 def protect_stocks(s):
     # The shipped updater prunes by numeric build, retaining every stock kind
     # of a build referenced by a profile or restore point. Keep one real,
@@ -110,6 +127,8 @@ def preflight(s):
                             for entry in profile.boot_entries(s.top / 'boot/loader/entries', s.top)}
     if home_file(s).exists():
         raise RuntimeError('Owned update home fixture already exists')
+    if state_path(s).exists():
+        raise RuntimeError('Owned update recovery state already exists')
     return value
 
 
@@ -134,6 +153,7 @@ def create(s):
     else:
         profile.create(s)
     # The original sentinel now exists even if protection setup fails halfway.
+    write_state(s, {})
     protect_stocks(s)
     if bootstrap_needed:
         profile.output(['update-profile', '--progress', '--force', s.request['source_build'], s.name],
@@ -223,6 +243,9 @@ def invalid_candidate(s):
 def reject(s):
     profile.require_booted_clone(s)
     url, manifest, pack = invalid_candidate(s)
+    state = read_state(s)
+    state['rejection_build'] = str(manifest['build']['number'])
+    write_state(s, state)
     with tempfile.TemporaryDirectory(prefix='fone-update-invalid-', dir=SCRATCH) as directory:
         root = Path(directory)
         mirror = root / 'build'
@@ -289,9 +312,16 @@ def cleanup(s):
     # the test clone. Remove only this target's additions, after checking that
     # no surviving profile or restore point refers to them.
     additions = set(profile.inventory(s.top)) - set(s.original['catalog'])
+    builds = {s.request['source_build'], s.request['target_build']}
+    rejected = read_state(s).get('rejection_build')
+    if rejected is not None:
+        if not re.fullmatch('[1-9][0-9]*', rejected) or not (
+                int(s.request['source_build']) < int(rejected) <= int(s.request['target_build'])):
+            raise RuntimeError('Unexpected recorded rejection build')
+        builds.add(rejected)
     for name in sorted(additions):
-        builds = '(?:' + s.request['source_build'] + '|' + s.request['target_build'] + ')'
-        if not re.fullmatch(r'@stock-snapshots/@(?:Desktop|Minimal)_' + builds + '_stock', name):
+        pattern = r'@stock-snapshots/@(?:Desktop|Minimal)_(?:' + '|'.join(sorted(builds)) + ')_stock'
+        if not re.fullmatch(pattern, name):
             continue
         for root in list(s.top.glob('@*')) + list((s.top / '@snapshots').glob('*')):
             origin = root / 'etc/profile_origin'
@@ -305,6 +335,8 @@ def cleanup(s):
     result['update_guard'] = connections(s.origin)
     result['home_fixture_removed'] = not fixture.exists()
     result['catalog'] = profile.inventory(s.top)
+    if state_path(s).exists():
+        shutil.rmtree(state_path(s))
     return result
 
 
@@ -325,7 +357,7 @@ def main(argv, request):
             work = lambda s: profile.perform(action, s)
         else:
             work = actions[action]
-        value = profile.on_top_level('UUID=' + root['uuid'], action in ('create', 'cleanup'),
+        value = profile.on_top_level('UUID=' + root['uuid'], action in ('create', 'reject', 'cleanup'),
                                      'fone-user-update-', lambda top: work(profile.Scenario(request, root, top)))
         return 0, {'status': 'passed', 'value': value}
     except Exception as error:
