@@ -8,7 +8,7 @@ EXPECTED_COUNTS = {
     'smoke-and-tools': 61, 'cpu-stress': 1, 'memory-integrity': 1, 'ufs-file-integrity': 1,
     'ethernet-bidirectional': 2, 'wifi-connectivity': 8, 'kernel-selftests': 4,
     'post-stress-health': 61, 'planned-reboot': 63, 'mcu-after-reboot': 8,
-    'functional-features': 12,
+    'functional-features': 13,
 }
 REQUIRED_PHASES = tuple(EXPECTED_COUNTS)
 REMOVABLE_STORAGE_PHASE = 'removable-file-integrity'
@@ -47,7 +47,7 @@ REPORT_SUITES = {
 }
 MCU_QUALIFICATION_SECONDS = 45 * 60
 WORKLOAD_PROFILE = 'peak-smoke'
-# Keep time for the independent app, profile, USB/AP and hidden-Wi-Fi cases
+# Keep time for the independent app, profile, USB/AP, Wi-Fi transfer and hidden-Wi-Fi cases
 # after the original workload/recovery allowance. Each operation remains bounded.
 FUNCTIONAL_BUDGET_SECONDS = 80 * 60
 CPU_ADMISSION_SECONDS = 15 * 60 + 240 + FUNCTIONAL_BUDGET_SECONDS

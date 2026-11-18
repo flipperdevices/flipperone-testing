@@ -106,7 +106,7 @@ Results from a TestOps-triggered run return to its existing job run and launch.
 Nightly runs both workflows for one pinned bundle. The Linux and MCU jobs
 publish separate Allure reports and retain separate artifacts. Each reports
 its selected firmware in the GitHub job summary and its verified installation
-in the native Allure results. The Linux job includes the mandatory 11-case
+in the native Allure results. The Linux job includes the mandatory 13-case
 `functional-features` tail. Each feature case verifies the current Linux and
 MCU identities against the selected candidate. Scheduled runs and empty resource inputs use repository variables
 `FONE_LINUX_UPDATE_SOURCE_BUILD` and `FONE_NETWORK_LINKS_JSON`. The update source

@@ -38,11 +38,11 @@ Repeated checkpoints count as executions of the same case.
 Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
-Linux qualification includes all 12 feature cases as a mandatory final phase
+Linux qualification includes all 13 feature cases as a mandatory final phase
 in the same lease as Linux workloads and reboot checks. Together the Linux and
-MCU profiles cover the same 105 unique product variants as the combined local
+MCU profiles cover the same 108 unique product variants as the combined local
 profile. Repeated checkpoints are separate executions of the same case. The product
-collection has 115 variants, including four [opt-in profile checks](linux-profile-tests.md).
+collection has 118 variants, including four [opt-in profile checks](linux-profile-tests.md).
 To run the five additional read-only baseline variants, use
 `suite=baseline` in `test-linux.yml`. That separate selection uses
 `device_baseline and not linux_smoke`: the baseline-only RAM, Wi-Fi, battery,
@@ -152,11 +152,13 @@ python3 -m fone_testing.reporting.allure.run --suite mcu-smoke-mcu-standalone \
 
 python3 -m fone_testing.reporting.allure.run --suite wifi-connectivity \
   --results test-results/wifi -- tests/product/networking/wifi/test_connectivity.py \
-  --system-output test-results/wifi -v
+  --system-timeout-seconds 900 --system-output test-results/wifi -v
 ~~~
 
 These commands render HTML; install the [report runtime](reports.md#local-execution).
 Wi-Fi also needs the [restricted router identity](wifi.md#ci-identity).
+The Wi-Fi file includes the station transfer case, so `suite=wifi` runs it with a
+900-second execution budget inside a 30-minute job timeout.
 
 ## Candidate qualification
 
@@ -205,7 +207,8 @@ in its Allure results. Linux tests run with the paired MCU and retain its
 identity and continuity checks around Linux reboot.
 
 The final `functional-features` phase runs applications, MediaBox, profiles,
-Linux profile update, USB/AP peer traffic and hidden Wi-Fi without using earlier
+Linux profile update, USB/AP peer traffic, Wi-Fi station transfer across an
+access point interruption and hidden Wi-Fi without using earlier
 testcase verdicts as gates. Each new case checks live Linux and MCU identity
 against the selected candidate before its own action. A failure in this phase
 fails qualification; unavailable implementations or peers are not skipped.

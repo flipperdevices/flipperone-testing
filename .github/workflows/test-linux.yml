@@ -87,7 +87,7 @@ jobs:
   wifi:
     if: inputs.suite == 'wifi'
     runs-on: [fone-lab]
-    timeout-minutes: 20
+    timeout-minutes: 30
     container:
       image: fo-test:runtime
       env:
@@ -104,7 +104,7 @@ jobs:
         with:
           key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       - name: Run the shared Wi-Fi connectivity scenarios
-        run: python3 -m fone_testing.reporting.allure.run --suite wifi-connectivity --results test-results --no-html --full-profile -- tests/product/networking/wifi/test_connectivity.py -v --system-output test-results
+        run: python3 -m fone_testing.reporting.allure.run --suite wifi-connectivity --results test-results --no-html --full-profile -- tests/product/networking/wifi/test_connectivity.py -v --system-timeout-seconds 900 --system-output test-results
       - name: Remove the Wi-Fi controller private key
         if: always()
         run: rm -f "$RUNNER_TEMP/fone-wifi/id_ed25519"

@@ -264,6 +264,34 @@ class MikroTik(Component):
         if self.info.get('fetch') is not True:
             raise RouterError('MikroTik station payload check requires Fetch enabled in RouterOS Device Mode')
 
+    @step('Verify the MikroTik broker can exchange payloads with a station of its access point')
+    def require_ap_exchange(self):
+        self._require_lease()
+        if self.info.get('ap_exchange') is not True:
+            raise RouterError('MikroTik broker lacks the ap-exchange operation; an administrator must upgrade '
+                              'it with provision --upgrade (see docs/automation/wifi.md)')
+        if self.info.get('fetch') is not True:
+            raise RouterError('MikroTik access point payload check requires Fetch enabled in RouterOS Device Mode')
+
+    @step('Exchange finite payloads with a station of the leased access point')
+    def ap_exchange(self, *, address, port, nonce):
+        self.require_ap_exchange()
+        if type(port) is not int or not 1024 <= port <= 65535:
+            raise ValueError('Invalid access point exchange port')
+        if not isinstance(nonce, str) or not re.fullmatch(r'[a-f0-9]{32}', nonce):
+            raise ValueError('Invalid access point exchange nonce')
+        if not isinstance(address, str):
+            raise ValueError('Invalid access point exchange address')
+        try:
+            station = ipaddress.IPv4Address(address)
+        except ValueError:
+            raise ValueError('Invalid access point exchange address') from None
+        subnet = ipaddress.IPv4Network(self.info['subnet'])
+        if (station not in subnet or station in (subnet.network_address, subnet.broadcast_address)
+                or station == ipaddress.IPv4Address(self.info['gateway'])):
+            raise ValueError('Access point exchange address must be a station in the test subnet')
+        return self._call('ap-exchange', address=str(station), port=port, nonce=nonce)
+
     @step('Ping the DUT DHCP server through the leased MikroTik station')
     def station_ping(self):
         self._require_lease()

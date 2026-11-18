@@ -106,6 +106,7 @@ jobs:
             all)
               set -- tests/product/applications tests/product/profiles/test_lifecycle.py \
                 tests/product/networking/links \
+                tests/product/networking/wifi/test_connectivity.py::TestWifiStationTransfer \
                 tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity
               ;;
             app-manager-lifecycle)
