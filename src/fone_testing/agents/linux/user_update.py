@@ -225,7 +225,10 @@ def create(s):
         destination = s.target / 'etc/NetworkManager/system-connections' / name
         shutil.copyfile(s.origin / 'etc/NetworkManager/system-connections' / name, destination)
         destination.chmod(0o600)
-    return {**describe(s.target), 'source_stock': release}
+    created = describe(s.target)
+    if created['subvolume']['Parent UUID'] != release['subvolume']['UUID']:
+        raise RuntimeError('Pristine profile does not descend from the selected release stock')
+    return {**created, 'source_stock': release}
 
 
 def seed(s):

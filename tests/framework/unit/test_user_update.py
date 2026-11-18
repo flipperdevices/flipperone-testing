@@ -200,7 +200,7 @@ def test_missing_release_is_bootstrapped_only_on_a_disposable_clone(agent, monke
     monkeypatch.setattr(agent, 'connections', lambda _: {})
     release = {'build': '1199', 'subvolume': {'UUID': 'release'}}
     monkeypatch.setattr(agent, 'source_stock', lambda *_: release)
-    monkeypatch.setattr(agent, 'describe', lambda _: {'subvolume': {'UUID': 'fresh-clone'}})
+    monkeypatch.setattr(agent, 'describe', lambda _: {'subvolume': {'UUID': 'fresh-clone', 'Parent UUID': 'release'}})
     assert agent.create(s)['source_stock'] == release
     assert calls == [('create', request['original']['bootstrap_source']),
                      ('update-profile', '--progress', '--force', '1199', s.name),
@@ -224,8 +224,8 @@ def test_updater_cannot_prune_an_unreferenced_preexisting_stock(agent, monkeypat
     monkeypatch.setattr(agent.profile, 'output', output)
     monkeypatch.setattr(agent.profile, 'create', lambda s: create_profile(s.original['source'], s.name))
     monkeypatch.setattr(agent, 'connections', lambda _: {})
-    monkeypatch.setattr(agent, 'source_stock', lambda *_: {})
-    monkeypatch.setattr(agent, 'describe', lambda p: {'build': '1200', 'subvolume': {'UUID': p.name}})
+    monkeypatch.setattr(agent, 'source_stock', lambda *_: {'subvolume': {'UUID': 'release'}})
+    monkeypatch.setattr(agent, 'describe', lambda p: {'build': '1200', 'subvolume': {'UUID': p.name, 'Parent UUID': 'release'}})
     monkeypatch.setattr(agent.profile, 'require_booted_clone', lambda _: None)
     monkeypatch.setattr(agent, 'observation', lambda _: {})
     def updater(*_, **__):
@@ -442,3 +442,17 @@ def test_pristine_clone_creation_reuses_only_verified_sentinel(agent, monkeypatc
     scenario.sentinel.write_text('wrong')
     with pytest.raises(RuntimeError, match='sentinel'):
         agent.profile.create(scenario, preserve_sentinel=True)
+
+
+def test_wrong_parent_with_matching_release_build_is_rejected(agent, monkeypatch, scenario):
+    stock = scenario.top / '@stock-snapshots/@Desktop_1190_stock'
+    stock.mkdir(parents=True)
+    scenario.original['source'] = str(stock.relative_to(scenario.top))
+    monkeypatch.setattr(agent.profile, 'create', lambda _: None)
+    monkeypatch.setattr(agent, 'protect_stocks', lambda _: None)
+    monkeypatch.setattr(agent, 'connections', lambda _: {})
+    monkeypatch.setattr(agent, 'source_stock', lambda *_: {'build': '1190', 'subvolume': {'UUID': 'release'}})
+    monkeypatch.setattr(agent, 'describe', lambda _: {'build': '1190', 'subvolume': {
+        'UUID': 'clone', 'Parent UUID': 'another-root'}})
+    with pytest.raises(RuntimeError, match='does not descend'):
+        agent.create(scenario)
