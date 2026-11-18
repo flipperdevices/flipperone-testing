@@ -1,7 +1,7 @@
 """Apply an explicit profile with native pytest parametrization."""
 import pytest
 
-from fone_testing.execution.profiles import PROFILE_COUNTS
+from fone_testing.execution.profiles import PROFILE_COUNTS, expected_profile_counts
 from fone_testing.runtime.paths import PROJECT_ROOT
 
 
@@ -21,7 +21,7 @@ def pytest_configure(config):
         raise pytest.UsageError('--fone-profile selects test paths; use the checkout root as the collection anchor')
     if config.getoption('--dut-host'):
         raise pytest.UsageError('Qualification uses fo-lab; direct DUT access is baseline-only')
-    phases = tuple(PROFILE_COUNTS[config.getoption('--fone-profile')])
+    phases = tuple(expected_profile_counts(config.getoption('--fone-profile')))
     paths = []
     previous = -1
     for selection in selections:

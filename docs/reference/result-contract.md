@@ -62,16 +62,19 @@ All mandatory items must complete: pass, or end as an expected failure of a
 reported defect. Filtering, missing items, mandatory skips, preparation failures,
 and interruption fail the completion gate.
 
-Linux tests require 226 executions, including all 12 feature cases in the
+Linux tests require 227 executions, including all 12 feature cases in the
 final `functional-features` phase. MCU tests require 23 executions. Each job
 records its own phase counts and must satisfy its own completion gate. The
-combined local profile retains 245 executions. Across the split profiles,
+combined local profile retains 246 executions. Across the split profiles,
 some installation and continuity checks repeat because the jobs use separate
 leases. The five baseline-only read-only variants are selected separately. Every new
 feature case re-reads live Linux build/kernel/profile and MCU identity before
 its action; only the selected candidate is applicable to that qualification
 result. A mismatched image fails that case's setup even when SSH is available.
 No earlier install verdict substitutes for the current identity observation.
+
+A selected removable mount adds the `removable-file-integrity` phase with
+one case to each Linux qualification profile.
 
 Profile selections declare `requires` and `provides`; the adapter attaches
 `nightly_requires(*names)` and `nightly_provides(*names)` to the selected items.

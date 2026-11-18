@@ -1,11 +1,10 @@
 """Product checks for storage."""
 import allure
 import pytest
+from fone_testing.execution.profiles import removable_mount
 
 
-@allure.epic('Platform')
-@allure.feature('UFS file integrity')
-@pytest.mark.fone_metadata(
+storage_metadata = pytest.mark.fone_metadata(
     component='Storage',
     suite='Integrity',
     level='Component',
@@ -16,7 +15,32 @@ import pytest
     release_lanes=('Nightly', 'Regression'),
     criticality='Core',
 )
+
+
+@allure.epic('Platform')
+@allure.feature('UFS file integrity')
+@storage_metadata
 class TestStorageIntegrity:
     @allure.title('Verify UFS file write and CRC32C readback')
-    def test_ufs_file_write_and_crc32c_read(self, reporting, dut):
-        dut.storage.integrity(size_mib=128, seconds=60)
+    def test_ufs_file_write_and_crc32c_read(self, suite, reporting, dut):
+        result = dut.storage.integrity(size_mib=128, seconds=60, retain_reference=True)
+        suite.storage_reference = result['reference']
+
+    @allure.title('Verify the original UFS file checksum after the planned reboot')
+    def test_ufs_file_persists_after_reboot(self, suite, reporting, dut):
+        with reporting.step('Require the original UFS reference and the boot recovered after restart'):
+            reference = getattr(suite, 'storage_reference', None)
+            assert reference is not None, 'No verified UFS reference file from before the reboot'
+            reboot = getattr(suite, 'after_reboot', None)
+            assert reboot is not None, 'The planned reboot did not return the selected Linux candidate'
+        dut.storage.verify_after_reboot(reference, reboot.boot_id)
+
+
+@allure.epic('Platform')
+@allure.feature('Removable storage integrity')
+@storage_metadata
+@pytest.mark.skipif(not removable_mount(), reason='Baseline has no selected removable mount')
+class TestRemovableStorageIntegrity:
+    @allure.title('Verify file write and CRC32C readback on selected removable storage')
+    def test_removable_file_write_and_crc32c_read(self, reporting, dut):
+        dut.storage.removable_integrity(removable_mount())

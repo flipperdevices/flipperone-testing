@@ -151,6 +151,7 @@ jobs:
         env:
           FONE_NIGHTLY_WIFI_OUTCOME: ${{ steps.wifi.outcome }}
           FONE_NIGHTLY_TOOLS_OUTCOME: ${{ steps.tools.outcome }}
+          FONE_NIGHTLY_REMOVABLE_MOUNT: ${{ vars.FONE_NIGHTLY_REMOVABLE_MOUNT }}
           FO_TEST_LINUX_UPDATE_SOURCE_BUILD: ${{ inputs.linux_update_source_build || vars.FONE_LINUX_UPDATE_SOURCE_BUILD }}
         run: |
           python3 tools/run_nightly.py --profile qualification-linux --no-html \
