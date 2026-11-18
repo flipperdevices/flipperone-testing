@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -252,6 +253,21 @@ def test_shortened_host_budget_never_launches_a_remote_updater(tmp_path):
     with pytest.raises(Exception, match='full user-update probe'):
         UserUpdateScenario(context, '1190', '1200')._probe('update')
     shell.run.assert_not_called()
+
+
+def test_expired_case_keeps_cleanup_allowance_until_probe_removal(monkeypatch, tmp_path):
+    from fone_testing.domains.profiles import user_update
+    context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts')
+    def remove(*_, **__):
+        assert context.deadline > time.time() + 15
+    context.shell = SimpleNamespace(run=remove)
+    scenario = SimpleNamespace(begin=Mock(), restore=Mock(), old_hosts=context.known_hosts,
+                               remote='/var/tmp/owned-update', step=lambda _: nullcontext())
+    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: scenario)
+    with pytest.raises(AssertionError, match='original failure'):
+        with user_update.user_update_scenario(context, '1190', '1200'):
+            raise AssertionError('original failure')
+    assert context.deadline == 100
 
 
 @pytest.mark.parametrize('fault', ['missing-connection'])

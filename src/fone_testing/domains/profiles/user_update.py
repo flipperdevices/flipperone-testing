@@ -151,9 +151,11 @@ def user_update_scenario(context, source_build, target_build):
         deadline = context.deadline
         try:
             context.deadline = max(deadline, time.time() + 480)
-            scenario.restore()
+            try:
+                scenario.restore()
+            finally:
+                context.known_hosts = scenario.old_hosts
+                with scenario.step('Remove uploaded user update probe files'):
+                    context.shell.run(['sudo', '-n', 'rm', '-rf', scenario.remote], 'user-update-remove-probes', timeout=15)
         finally:
             context.deadline = deadline
-            context.known_hosts = scenario.old_hosts
-            with scenario.step('Remove uploaded user update probe files'):
-                context.shell.run(['sudo', '-n', 'rm', '-rf', scenario.remote], 'user-update-remove-probes', timeout=15)
