@@ -363,8 +363,36 @@ def require_original(s):
         raise RuntimeError('Original profile sentinel was changed or missing')
 
 
+def added_stocks(s, catalog):
+    additions = set(catalog) - set(s.original['catalog'])
+    builds = {s.request['source_build'], s.request['target_build']}
+    rejected = read_state(s).get('rejection_build')
+    if rejected is not None:
+        if not re.fullmatch('[1-9][0-9]*', rejected) or not (
+                int(s.request['source_build']) < int(rejected) <= int(s.request['target_build'])):
+            raise RuntimeError('Unexpected recorded rejection build')
+        builds.add(rejected)
+    pattern = r'@stock-snapshots/@(?:Desktop|Minimal)_(?:' + '|'.join(sorted(builds)) + ')_stock'
+    return sorted(name for name in additions if re.fullmatch(pattern, name))
+
+
+def cleanup_plan(s):
+    require_original(s)
+    catalog = profile.inventory(s.top)
+    owned = sorted(name for name in catalog if name == s.name or name.startswith(s.name + '_old_')
+                   or profile.owned_snapshot(s, name)
+                   or re.fullmatch(re.escape(s.name) + r'_keep_[0-9]+', name))
+    stocks = added_stocks(s, catalog)
+    # One complete product-tool allowance per deletion, plus bounded queries,
+    # desktop restoration, boot-entry verification and mount shutdown.
+    return {'owned': owned, 'stocks': stocks, 'budget': 180 + profile.SLOW * (len(owned) + len(stocks))}
+
+
 def cleanup(s):
     require_original(s)
+    planned = s.request.get('cleanup_plan')
+    if planned is not None and planned != cleanup_plan(s):
+        raise RuntimeError('Cleanup workload changed after its allowance was reserved')
     # Shared home is restored even if an owned profile cannot be deleted.
     # Neither failure may discard the durable recovery receipt or sentinel.
     errors = []
@@ -406,18 +434,7 @@ def cleanup(s):
     # Successful updates may leave newly fetched golden bases after deleting
     # the test clone. Remove only this target's additions, after checking that
     # no surviving profile or restore point refers to them.
-    additions = set(profile.inventory(s.top)) - set(s.original['catalog'])
-    builds = {s.request['source_build'], s.request['target_build']}
-    rejected = read_state(s).get('rejection_build')
-    if rejected is not None:
-        if not re.fullmatch('[1-9][0-9]*', rejected) or not (
-                int(s.request['source_build']) < int(rejected) <= int(s.request['target_build'])):
-            raise RuntimeError('Unexpected recorded rejection build')
-        builds.add(rejected)
-    for name in sorted(additions):
-        pattern = r'@stock-snapshots/@(?:Desktop|Minimal)_(?:' + '|'.join(sorted(builds)) + ')_stock'
-        if not re.fullmatch(pattern, name):
-            continue
+    for name in added_stocks(s, profile.inventory(s.top)):
         for root in list(s.top.glob('@*')) + list((s.top / '@snapshots').glob('*')):
             origin = root / 'etc/profile_origin'
             if origin.is_file() and ('origin_stock_name=' + Path(name).name) in origin.read_text().splitlines():
@@ -439,13 +456,17 @@ def main(argv, request):
         profile.clone_name(request)
         profile.require_private_root()
         budget = UPDATE_BUDGET + 100 if action in ('create', 'update', 'reject') else profile.LIVE_BUDGET
-        profile.start_budget(180 if action == 'cleanup' else budget)
+        if action == 'cleanup':
+            budget = request['cleanup_plan']['budget']
+            if not isinstance(budget, int) or budget < 180:
+                raise ValueError('Missing or invalid cleanup workload allowance')
+        profile.start_budget(budget)
         root = profile.root_identity()
         original = request.get('original')
         if original and root['uuid'] != original['filesystem_uuid']:
             raise RuntimeError('DUT filesystem changed')
         actions = {'preflight': preflight, 'create': create, 'seed': seed, 'update': update,
-                   'reject': reject, 'observe': observation, 'cleanup': cleanup}
+                   'reject': reject, 'observe': observation, 'cleanup_plan': cleanup_plan, 'cleanup': cleanup}
         if action in ('runtime', 'rollback', 'change'):
             work = lambda s: profile.perform(action, s)
         else:

@@ -33,7 +33,10 @@ class UserUpdateScenario(ProfileScenario):
         label = 'user-update-' + action
         timeout = 1650 if action in ('create', 'update', 'reject') else 90
         if action == 'cleanup':
-            timeout = 210
+            plan = self._probe('cleanup_plan')
+            self.request['cleanup_plan'] = plan
+            timeout = plan['budget'] + 40
+            self.context.deadline = max(self.context.deadline, time.time() + timeout + 90)
         # /var/tmp belongs to each profile root. Upload again after a handover,
         # including the original root when returning for cleanup.
         with self.step('Install the probe in the currently running profile'):

@@ -626,3 +626,44 @@ def test_control_fences_late_launch_and_checks_descendants_after_stop(monkeypatc
     assert control.stop(unit, boot)['stopped']
     assert (tmp_path / 'run' / (unit + '.cancelled')).exists()
     assert control.stop(unit, '00000000-0000-0000-0000-000000000002')['new_kernel']
+
+
+def test_cleanup_allowance_covers_every_owned_deletion(agent, monkeypatch, scenario):
+    monkeypatch.setattr(agent, 'require_original', lambda _: None)
+    names = {scenario.name + '_keep_' + str(n): {} for n in range(5)}
+    names.update({scenario.name: {}, scenario.name + '_old_1': {},
+                  '@snapshots/' + scenario.name + '_123_fone-' + scenario.token: {},
+                  '@stock-snapshots/@Desktop_1200_stock': {}})
+    monkeypatch.setattr(agent.profile, 'inventory', lambda _: names)
+    plan = agent.cleanup_plan(scenario)
+    assert len(plan['owned']) == 8 and len(plan['stocks']) == 1
+    assert plan['budget'] == 180 + 9 * agent.profile.SLOW
+    assert plan['budget'] > 5 * 40 + 180
+    scenario.request['cleanup_plan'] = plan
+    names[scenario.name + '_keep_9999'] = {}
+    restore = Mock()
+    monkeypatch.setattr(agent, 'restore_desktop', restore)
+    with pytest.raises(RuntimeError, match='workload changed'):
+        agent.cleanup(scenario)
+    restore.assert_not_called()
+
+
+def test_host_cleanup_timeout_includes_planned_work_and_drain(tmp_path, monkeypatch):
+    calls = []
+    def run(argv, label, **kwargs):
+        calls.append((label, kwargs['timeout']))
+        if label == 'user-update-cleanup_plan':
+            return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{"budget":630,"owned":[],"stocks":[]}}')
+        if label == 'user-update-cleanup':
+            assert context.deadline > time.time() + 759
+            assert '--property=RuntimeMaxSec=660' in argv
+            return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{}}')
+        return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{"stopped":true}}')
+    context = SimpleNamespace(deadline=time.time() + 1, known_hosts=tmp_path / 'hosts',
+        args=SimpleNamespace(dut_host=None), network={'username': 'user'}, remote='/var/tmp/owned',
+        reporting=None, shell=SimpleNamespace(upload=Mock(), run=run))
+    s = UserUpdateScenario(context, '1190', '1200')
+    s.last = {'boot_id': '00000000-0000-0000-0000-000000000001'}
+    s._probe('cleanup')
+    assert ('user-update-cleanup', 670) in calls
+    assert ('user-update-drain-writer', 55) in calls
