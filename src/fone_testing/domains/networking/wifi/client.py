@@ -290,6 +290,9 @@ class WifiClient(Component):
                         or {transfer.upload_bytes, transfer.download_bytes} != {PAYLOAD_BYTES}
                         or (transfer.upload_sha256, transfer.download_sha256) != reference):
                     raise Failure('Wi-Fi payload checksum mismatch or incomplete exchange in the ' + stage)
+            # The budget bounds the end of an exchange too: one that completes late does not pass.
+            if time.monotonic() > deadline:
+                raise Failure(f'Wi-Fi transfer scenario budget of {SCENARIO_SECONDS} s exhausted during the {stage}')
         return transfer
 
     def _restore(self, run):
@@ -319,7 +322,7 @@ class WifiClient(Component):
                 problems.append('DUT did not confirm complete Wi-Fi restoration: ' + str(error))
         try:
             with self.step('Remove the payload helper and its results from the DUT'):
-                ctx.shell.run(['rm', '-f', *run['files']], run['label'] + '-cleanup', timeout=10, check=False)
+                ctx.shell.run(['rm', '-f', *run['files']], run['label'] + '-cleanup', timeout=10)
         except Failure as error:
             problems.append('DUT payload helper files were not removed: ' + str(error))
         return problems

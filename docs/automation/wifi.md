@@ -57,11 +57,14 @@ disabled, a DUT that does not rejoin, an exhausted budget and a router without
 the operation each fail the case with their own message; none of them skips.
 
 The scenario has a 240-second budget from the start of the held connection; a
-stage that would start with less than 10 seconds left fails and names itself.
+stage that would start with less than 10 seconds left fails and names itself,
+and so does an exchange that completes after the budget has run out.
 The held session is released in every outcome, outside that budget: the DUT
 deletes its temporary profile and restores the previous connection, radio and
-device autoconnect flag, as after any other scenario. A failed release is
-reported together with the scenario's own failure.
+device autoconnect flag, as after any other scenario. The payload helper and
+its result files are then removed from the DUT. A failed release or removal is
+reported together with the scenario's own failure, and fails a scenario that
+otherwise passed.
 
 The case covers one band and security mode, an outage of seconds and a
 test-owned NetworkManager profile with a pinned BSSID. It needs the broker

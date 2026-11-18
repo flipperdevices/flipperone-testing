@@ -8,6 +8,7 @@ import subprocess
 from types import SimpleNamespace
 
 from fone_testing.infrastructure.equipment.mikrotik import RouterError
+from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 
 PAYLOAD_BYTES = 256 * 1024
@@ -116,11 +117,12 @@ class FakeStationDut:
     contract: ``corrupt`` holds (exchange, 'upload'|'download') pairs whose DUT digest
     is wrong, ``sticky_link`` keeps the association while the AP is disabled,
     ``never_returns`` keeps it down after the AP is enabled, ``fail_begin`` and
-    ``fail_release`` make those agent calls fail.
+    ``fail_release`` make those agent calls fail, ``fail_remove`` makes ``rm`` exit
+    nonzero and leave the files in place.
     """
 
     def __init__(self, broker, *, log=None, corrupt=(), sticky_link=False, never_returns=False,
-                 fail_begin=False, fail_release=False):
+                 fail_begin=False, fail_release=False, fail_remove=False):
         broker.station = self
         self.broker = broker
         self.log = [] if log is None else log
@@ -129,6 +131,7 @@ class FakeStationDut:
         self.never_returns = never_returns
         self.fail_begin = fail_begin
         self.fail_release = fail_release
+        self.fail_remove = fail_remove
         self.calls = []
         self.files = {}
         self.sessions = {}
@@ -159,6 +162,11 @@ class FakeStationDut:
             data = self.files.get(argv[1])
             return SimpleNamespace(returncode=0 if data is not None else 1, stdout=data or b'')
         if argv[:2] == ['rm', '-f']:
+            if self.fail_remove:
+                # Like the real shell: a checked command that exits nonzero raises.
+                if check:
+                    raise Failure(label + ': exit 1: rm: cannot remove: Read-only file system')
+                return SimpleNamespace(returncode=1, stdout=b'')
             for path in argv[2:]:
                 self.files.pop(path, None)
             return SimpleNamespace(returncode=0, stdout=b'')

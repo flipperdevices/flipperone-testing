@@ -359,16 +359,22 @@ def test_broker_without_ap_exchange_fails_before_touching_the_dut(tmp_path, flag
 
 
 class Clock(list):
-    """A scenario log that moves the controller clock when a chosen DUT event happens."""
+    """A scenario log that moves the controller clock when a chosen DUT event happens.
 
-    def __init__(self, event, seconds):
+    ``occurrence`` selects which appearance of the event moves the clock.
+    """
+
+    def __init__(self, event, seconds, occurrence=1):
         super().__init__()
         self.now, self.event, self.seconds = 0.0, event, seconds
+        self.occurrence, self.seen = occurrence, 0
 
     def append(self, value):
         super().append(value)
         if value == self.event:
-            self.now = self.seconds
+            self.seen += 1
+            if self.seen == self.occurrence:
+                self.now = self.seconds
 
 
 @pytest.mark.parametrize('after,stage', [('begin hold', 'first exchange'), ('wait-down', 'wait-up'),
@@ -385,6 +391,35 @@ def test_scenario_budget_expiry_fails_and_still_releases(tmp_path, monkeypatch, 
     # The release is outside the budget: it keeps its own cap.
     assert agent_calls(bench.dut, '--release')[0]['timeout'] == 120
     assert bench.broker.owner is None
+
+
+@pytest.mark.parametrize('occurrence,stage', [(1, 'first exchange'), (2, 'second exchange')])
+def test_exchange_that_ends_after_the_budget_fails_and_still_releases(tmp_path, monkeypatch, occurrence, stage):
+    # The exchange itself succeeds, checksums included, but only after the deadline.
+    clock = Clock('exchange', wifi_client.SCENARIO_SECONDS + 5, occurrence)
+    monkeypatch.setattr(wifi_client, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda _: None))
+    with pytest.raises(Failure, match=f'budget of 240 s exhausted during the {stage}') as raised:
+        with station_transfer(tmp_path, log=clock) as bench:
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+    assert 'checksum' not in str(raised.value)
+    events = semantic(clock)
+    assert events.count('exchange') == occurrence
+    # Nothing follows the late exchange except the release.
+    assert events[-2:] == ['exchange', 'release']
+    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert bench.broker.owner is None
+
+
+def test_files_left_on_the_dut_fail_the_case(tmp_path):
+    bench, error = run_failing(tmp_path, 'payload helper files were not removed.*exit 1', fail_remove=True)
+    # The scenario itself passed: the leftover files alone fail it.
+    assert bench.dut.exchanges == 2 and error.__cause__ is None
+    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert any('/wifi-link-' in path for path in bench.dut.files)
+    bench, error = run_failing(tmp_path / 'failed', 'stayed up.*payload helper files were not removed',
+                               sticky_link=True, fail_remove=True)
+    # A scenario failure stays first and the leftover files are reported with it.
+    assert isinstance(error.__cause__, Failure) and 'stayed up' in str(error.__cause__)
 
 
 def test_stage_timeouts_are_capped_by_the_time_left(tmp_path, monkeypatch):
