@@ -91,7 +91,9 @@ the scenario. These cases run on demand outside scheduled qualification.
 `tests/product/profiles/test_user_update.py` contains two independent cases for
 issue #34. Select the latest release's numeric rootfs build as the source and
 freeze a newer published target. The selected release Desktop stock is checked
-against its actual `BUILD_ID` and read-only property before creating a profile.
+against its actual `BUILD_ID` and read-only property; the pristine clone must
+have that stock as its Btrfs parent. The original sentinel remains in place
+through bootstrap and pristine clone creation.
 If missing, preparation runs the shipped updater on an owned, stopped clone to
 fetch the source stock, then discards that clone and creates a pristine one from
 the verified release. Only preparation uses `--force`; the measured update does
@@ -127,7 +129,9 @@ disabled, so the connection-persistence assertion cannot pass on an empty baseli
 The scenario also sets the real shared `kdeglobals` SingleClick key to non-default
 `true` and explicitly requires that value after reboot. Original configuration
 bytes, permissions and ownership are backed up on-device and restored during
-cleanup; neither backup contents nor connection secrets become report evidence.
+cleanup before profile deletion, including when deletion subsequently fails.
+The account passwd home must match the supported product home before any fixture
+write. Neither backup contents nor connection secrets become report evidence.
 
 The negative case verifies a real published Minimal package, flips its last byte,
 and serves that copy with the unchanged build manifest on an ephemeral localhost
@@ -149,6 +153,17 @@ points, protection profiles, data and newly downloaded source/target/rejection
 stocks, and checks protected state. Long remote actions start only with their full
 SSH, agent and shutdown allowances available. The separate cleanup allowance stays
 in effect through final uploaded-probe removal, including after a test timeout.
+Cleanup plans enumerate owned profiles, snapshots, keepers and added stocks, with
+one full product-tool timeout per deletion plus query/restoration allowance.
+A changed plan is rejected before cleanup writes; host and agent share the plan.
+Mutating probes run as bounded systemd services with `KillMode=control-group`.
+After SSH loss, recovery first fences delayed launches and synchronously drains
+the service, checking its cgroup is empty before booting or deleting any profile.
+The launch fence stays in `/run` until the kernel exits. If cleanup itself loses
+SSH, finalization drains that writer too before ending the case. Reconnection
+retries only established scenario host keys with strict host-key checking.
+The sentinel and on-device recovery journal remain until protected-state checks
+pass. Failure to confirm writer shutdown blocks further boot/deletion actions.
 When the original image fails to bless its boot, finalization restores only the
 original filenames of byte-identical BLS entries whose tries were spent by the
 test. Failed-unit observations remain in the case evidence.

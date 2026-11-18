@@ -129,7 +129,7 @@ def test_new_profile_gets_helper_files_before_its_first_observation(tmp_path):
                                   returncode=0, stdout=b'{"status":"passed","value":{}}')))
     scenario = UserUpdateScenario(context, '1199', '1200')
     scenario._probe('observe')
-    assert calls == ['upload', 'upload', 'upload', 'upload', 'run']
+    assert calls == ['upload', 'upload', 'upload', 'run']
 
 
 def test_finalizer_runs_on_product_assertion_failure(monkeypatch, tmp_path):
@@ -159,6 +159,7 @@ def test_cleanup_restores_only_byte_identical_original_boot_entry_names(agent, m
     monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'writers.lock'))
     monkeypatch.setattr(agent.profile, 'cleanup', lambda _, **__: {})
     monkeypatch.setattr(agent, 'require_original', lambda _: None)
+    monkeypatch.setattr(agent, 'verify_cleanup', lambda *_: None)
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
     monkeypatch.setattr(agent, 'connections', lambda _: {})
     monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'absent-home-fixture')
@@ -363,6 +364,7 @@ def test_failed_rejection_probe_still_cleans_stocks_of_its_actual_alternate_buil
     monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'writer.lock'))
     monkeypatch.setattr(agent.profile, 'cleanup', lambda _, **__: {})
     monkeypatch.setattr(agent, 'require_original', lambda _: None)
+    monkeypatch.setattr(agent, 'verify_cleanup', lambda *_: None)
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {str(p.relative_to(scenario.top)): {}
                                                            for p in partial.parent.iterdir()})
     monkeypatch.setattr(agent.profile, 'output', lambda argv, **_: shutil.rmtree(scenario.top / argv[-1]))
@@ -571,6 +573,7 @@ def test_disconnected_writer_is_drained_before_restore_can_boot(tmp_path, monkey
     with pytest.raises(ConnectionLost):
         s._probe(action)
     assert len(s.pending) == 1
+    monkeypatch.setattr(s, '_drain_pending', s._stop_pending)
     monkeypatch.setattr(s, '_recover_runtime', lambda: {'profile': {'subvolume': {'UUID': 'clone'}}})
     def boot(*_):
         assert not s.pending
@@ -590,6 +593,7 @@ def test_unconfirmed_remote_writer_blocks_boot_and_cleanup(tmp_path, monkeypatch
     s = UserUpdateScenario(context, '1190', '1200')
     s.mutated = True
     s.pending['owned.service'] = 'boot'
+    monkeypatch.setattr(s, '_drain_pending', s._stop_pending)
     monkeypatch.setattr(s, '_recover_runtime', lambda: {})
     boot, cleanup = Mock(), Mock()
     monkeypatch.setattr(s, 'boot', boot)
@@ -630,6 +634,7 @@ def test_control_fences_late_launch_and_checks_descendants_after_stop(monkeypatc
 
 def test_cleanup_allowance_covers_every_owned_deletion(agent, monkeypatch, scenario):
     monkeypatch.setattr(agent, 'require_original', lambda _: None)
+    monkeypatch.setattr(agent, 'verify_cleanup', lambda *_: None)
     names = {scenario.name + '_keep_' + str(n): {} for n in range(5)}
     names.update({scenario.name: {}, scenario.name + '_old_1': {},
                   '@snapshots/' + scenario.name + '_123_fone-' + scenario.token: {},
@@ -667,3 +672,41 @@ def test_host_cleanup_timeout_includes_planned_work_and_drain(tmp_path, monkeypa
     s._probe('cleanup')
     assert ('user-update-cleanup', 670) in calls
     assert ('user-update-drain-writer', 55) in calls
+
+
+def test_cleanup_disconnect_drains_writer_before_finalizer_removes_helpers(monkeypatch, tmp_path):
+    from fone_testing.domains.profiles import user_update
+    from fone_testing.runtime.errors import ConnectionLost
+    calls = []
+    context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts',
+        shell=SimpleNamespace(run=lambda *_, **__: calls.append('remove-probes')))
+    pending = {'cleanup': 'boot'}
+    def drain():
+        assert context.deadline > time.time() + 170
+        calls.append('drain-cleanup')
+        pending.clear()
+    s = SimpleNamespace(begin=Mock(), restore=Mock(side_effect=ConnectionLost('cleanup disconnected')),
+        old_hosts=context.known_hosts, remote='/var/tmp/owned-update', step=lambda _: nullcontext(),
+        pending=pending, _drain_pending=drain)
+    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: s)
+    with pytest.raises(ConnectionLost, match='cleanup disconnected'):
+        with user_update.user_update_scenario(context, '1190', '1200'):
+            pass
+    assert calls == ['drain-cleanup', 'remove-probes']
+    assert context.deadline == 100
+
+
+def test_cleanup_catalog_mismatch_retains_recovery_receipts(agent, monkeypatch, scenario, tmp_path):
+    scenario.original.update(subvolume={'UUID': 'original'}, entry_names={}, guard={}, entries=[], update_guard={})
+    scenario.sentinel.write_text('original-' + scenario.token + '\n')
+    agent.write_state(scenario, {})
+    monkeypatch.setattr(agent.profile, 'subvolume', lambda _: scenario.original['subvolume'])
+    monkeypatch.setattr(agent.profile, 'cleanup', lambda *_, **__: {'guard': {'changed': True}, 'entries': []})
+    monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
+    monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'lock'))
+    monkeypatch.setattr(agent, 'connections', lambda _: {})
+    monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'fixture')
+    with pytest.raises(RuntimeError, match='Protected state differs'):
+        agent.cleanup(scenario)
+    assert scenario.sentinel.exists()
+    assert (agent.state_path(scenario) / 'state.json').exists()

@@ -40,14 +40,9 @@ class UserUpdateScenario(ProfileScenario):
         # /var/tmp belongs to each profile root. Upload again after a handover,
         # including the original root when returning for cleanup.
         with self.step('Install the probe in the currently running profile'):
-            for name in ('user_update.py', 'profiles.py', 'profile_features.py', 'user_update_control.py'):
+            for name in ('user_update.py', 'profiles.py', 'profile_features.py'):
                 self.context.shell.upload(self.remote + '/' + name, (AGENTS_ROOT / name).read_bytes(),
                                           'user-update-upload-' + name.removesuffix('.py'))
-        # Commands.run clamps its timeout to the overall deadline. Do not
-        # start an independently budgeted remote writer if that would shorten
-        # the 1600 s agent budget plus process shutdown and mount release.
-        if action in ('create', 'update', 'reject') and self.context.remaining(timeout + 30) < timeout + 30:
-            raise Failure('Not enough time for the full user-update probe and shutdown allowance')
         command = ['unshare', '--mount', '--propagation', 'private',
                    'python3', '-B', self.remote + '/user_update.py', action]
         payload = json.dumps(self.request).encode()
@@ -56,6 +51,11 @@ class UserUpdateScenario(ProfileScenario):
             unit = 'fone-user-update-' + self.request['token'] + '-' + uuid.uuid4().hex + '.service'
             request_file = self.remote + '/' + unit + '.json'
             self.context.shell.upload(request_file, payload, label + '-request')
+            # Commands.run clamps its timeout to the overall deadline. Do not
+            # start an independently budgeted remote writer if that would shorten
+            # the 1600 s agent budget plus process shutdown and mount release.
+            if action in ('create', 'update', 'reject') and self.context.remaining(timeout + 30) < timeout + 30:
+                raise Failure('Not enough time for the full user-update probe and shutdown allowance')
             # Record ownership BEFORE an SSH command can enqueue the service.
             self.pending[unit] = self.last['boot_id']
             budget = 1620 if action in ('create', 'update', 'reject') else timeout - 10
@@ -79,7 +79,7 @@ class UserUpdateScenario(ProfileScenario):
     def _stop_pending(self):
         for unit, boot_id in list(self.pending.items()):
             response = self.context.shell.run([
-                'sudo', '-n', 'python3', '-B', self.remote + '/user_update_control.py', unit, boot_id],
+                'sudo', '-n', 'python3', '-B', '-c', (AGENTS_ROOT / 'user_update_control.py').read_text(), unit, boot_id],
                 'user-update-drain-writer', timeout=55, check=False)
             result = json_reply(response.stdout, 'user-update-drain-writer')
             self.attach('User update writer completion', result)
@@ -155,7 +155,7 @@ class UserUpdateScenario(ProfileScenario):
     def observe(self):
         return self._probe('observe')
 
-    def _recover_runtime(self):
+    def _trusted_recovery(self, work):
         # Only keys established earlier in this scenario are trusted here.
         trusted = self.context.output / ('.known_hosts-recovery-' + self.request['token'])
         keys = {p.read_text() for p in {self.old_hosts, *self.hosts.values()}
@@ -174,31 +174,38 @@ class UserUpdateScenario(ProfileScenario):
         try:
             while time.time() < deadline:
                 try:
-                    active = self._probe('runtime')
+                    return work()
                 except (ConnectionLost, CommandTimeout) as failure:
                     error = failure
                     time.sleep(min(2, max(0, deadline - time.time())))
                     continue
-                if (active['uuid'] != self.original['filesystem_uuid']
-                        or active['fsroot'] not in ('/' + self.original['name'], '/' + self.original['name_new'])
-                        or active['origin_sentinel'] != 'original-' + self.request['token'] + '\n'):
-                    raise Failure('Recovery found a root outside this user-update scenario')
-                if (active['fsroot'] == '/' + self.original['name']
-                        and active['profile']['subvolume'] != self.original['subvolume']):
-                    raise Failure('Recovery found a replaced original profile')
-                self.last = active
-                return active
             raise Failure('Scenario SSH recovery did not finish within 120 seconds') from error
         finally:
             self.context.ssh_strict_host_keys = old_strict
             self.context.deadline = original_deadline
 
+    def _drain_pending(self):
+        if self.pending:
+            self._trusted_recovery(self._stop_pending)
+
+    def _recover_runtime(self):
+        active = self._trusted_recovery(lambda: self._probe('runtime'))
+        if (active['uuid'] != self.original['filesystem_uuid']
+                or active['fsroot'] not in ('/' + self.original['name'], '/' + self.original['name_new'])
+                or active['origin_sentinel'] != 'original-' + self.request['token'] + '\n'):
+            raise Failure('Recovery found a root outside this user-update scenario')
+        if (active['fsroot'] == '/' + self.original['name']
+                and active['profile']['subvolume'] != self.original['subvolume']):
+            raise Failure('Recovery found a replaced original profile')
+        self.last = active
+        return active
+
     @step('Return to the exact original root and remove owned update artifacts')
     def restore(self):
         if not self.mutated:
             return None
+        self._drain_pending()
         current = self._recover_runtime()
-        self._stop_pending()
         if current['profile']['subvolume'] != self.original['subvolume']:
             current = self.boot(self.original['name'], self.original['subvolume'])
         if current['origin_sentinel'] != 'original-' + self.request['token'] + '\n':
@@ -225,9 +232,13 @@ def user_update_scenario(context, source_build, target_build):
             try:
                 scenario.restore()
             finally:
+                if getattr(scenario, 'pending', {}):
+                    context.deadline = max(context.deadline, time.time() + 180)
+                    scenario._drain_pending()
                 context.known_hosts = scenario.old_hosts
                 if not getattr(scenario, 'pending', {}):
                     with scenario.step('Remove uploaded user update probe files'):
                         context.shell.run(['sudo', '-n', 'rm', '-rf', scenario.remote], 'user-update-remove-probes', timeout=15)
         finally:
+            context.known_hosts = scenario.old_hosts
             context.deadline = deadline

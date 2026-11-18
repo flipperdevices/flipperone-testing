@@ -388,6 +388,12 @@ def cleanup_plan(s):
     return {'owned': owned, 'stocks': stocks, 'budget': 180 + profile.SLOW * (len(owned) + len(stocks))}
 
 
+def verify_cleanup(s, result):
+    if (result['guard'] != s.original['guard'] or result['catalog'] != s.original['catalog']
+            or result['entries'] != s.original['entries'] or result['update_guard'] != s.original['update_guard']):
+        raise RuntimeError('Protected state differs after user-update cleanup; recovery receipts retained')
+
+
 def cleanup(s):
     require_original(s)
     planned = s.request.get('cleanup_plan')
@@ -442,6 +448,7 @@ def cleanup(s):
         profile.output(['delete-snapshot', '-y', name], timeout=profile.SLOW)
     result['update_guard'] = connections(s.origin)
     result['catalog'] = profile.inventory(s.top)
+    verify_cleanup(s, result)
     if state_path(s).exists():
         shutil.rmtree(state_path(s))
     s.sentinel.unlink()
