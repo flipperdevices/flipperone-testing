@@ -4,6 +4,7 @@ import json
 import re
 import socket
 import time
+import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure
@@ -23,6 +24,7 @@ class UserUpdateScenario(ProfileScenario):
         self.request.update(source_build=source_build, target_build=target_build,
                             username=context.network['username'])
         self.remote = context.remote + '/user-update-' + self.request['token']
+        self.pending = {}
         self.local = bool(getattr(context.args, 'dut_host', None))
         if self.local and getattr(context.shell, 'plink', None):
             raise Failure('Live user updates require OpenSSH per-profile host keys; Windows password/PuTTY is unsupported')
@@ -35,7 +37,7 @@ class UserUpdateScenario(ProfileScenario):
         # /var/tmp belongs to each profile root. Upload again after a handover,
         # including the original root when returning for cleanup.
         with self.step('Install the probe in the currently running profile'):
-            for name in ('user_update.py', 'profiles.py', 'profile_features.py'):
+            for name in ('user_update.py', 'profiles.py', 'profile_features.py', 'user_update_control.py'):
                 self.context.shell.upload(self.remote + '/' + name, (AGENTS_ROOT / name).read_bytes(),
                                           'user-update-upload-' + name.removesuffix('.py'))
         # Commands.run clamps its timeout to the overall deadline. Do not
@@ -43,15 +45,44 @@ class UserUpdateScenario(ProfileScenario):
         # the 1600 s agent budget plus process shutdown and mount release.
         if action in ('create', 'update', 'reject') and self.context.remaining(timeout + 30) < timeout + 30:
             raise Failure('Not enough time for the full user-update probe and shutdown allowance')
-        response = self.context.shell.run([
-            'sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
-            'python3', '-B', self.remote + '/user_update.py', action], label,
-            timeout=timeout, input=json.dumps(self.request).encode(), check=False)
+        command = ['unshare', '--mount', '--propagation', 'private',
+                   'python3', '-B', self.remote + '/user_update.py', action]
+        payload = json.dumps(self.request).encode()
+        unit = None
+        if action in ('create', 'seed', 'update', 'reject', 'cleanup'):
+            unit = 'fone-user-update-' + self.request['token'] + '-' + uuid.uuid4().hex + '.service'
+            request_file = self.remote + '/' + unit + '.json'
+            self.context.shell.upload(request_file, payload, label + '-request')
+            # Record ownership BEFORE an SSH command can enqueue the service.
+            self.pending[unit] = self.last['boot_id']
+            budget = 1620 if action in ('create', 'update', 'reject') else timeout - 10
+            command = ['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit=' + unit,
+                       '--property=Type=exec', '--property=Slice=system.slice',
+                       '--property=KillMode=control-group', '--property=SendSIGKILL=yes',
+                       '--property=TimeoutStopSec=10s', '--property=RuntimeMaxSec=' + str(budget),
+                       '--property=ExecCondition=/usr/bin/test ! -e /run/' + unit + '.cancelled',
+                       *command, request_file]
+            payload = None
+        response = self.context.shell.run(['sudo', '-n', *command], label,
+            timeout=timeout, input=payload, check=False)
+        if unit is not None:
+            self._stop_pending()
         result = json_reply(response.stdout, label)
         self.attach('User update ' + action, result)
         if response.returncode or result.get('status') != 'passed':
             raise Failure('User update ' + action + ': ' + str(result.get('error', response.returncode)))
         return result['value']
+
+    def _stop_pending(self):
+        for unit, boot_id in list(self.pending.items()):
+            response = self.context.shell.run([
+                'sudo', '-n', 'python3', '-B', self.remote + '/user_update_control.py', unit, boot_id],
+                'user-update-drain-writer', timeout=55, check=False)
+            result = json_reply(response.stdout, 'user-update-drain-writer')
+            self.attach('User update writer completion', result)
+            if response.returncode or result.get('status') != 'passed' or not result.get('value', {}).get('stopped'):
+                raise Failure('Cannot confirm the user-update writer has stopped: ' + str(result))
+            del self.pending[unit]
 
     @step('Record the selected release stock and original bootable root before updates')
     def begin(self):
@@ -161,11 +192,10 @@ class UserUpdateScenario(ProfileScenario):
 
     @step('Return to the exact original root and remove owned update artifacts')
     def restore(self):
-        if not self.local:
-            return super().restore()
         if not self.mutated:
             return None
         current = self._recover_runtime()
+        self._stop_pending()
         if current['profile']['subvolume'] != self.original['subvolume']:
             current = self.boot(self.original['name'], self.original['subvolume'])
         if current['origin_sentinel'] != 'original-' + self.request['token'] + '\n':
@@ -193,7 +223,8 @@ def user_update_scenario(context, source_build, target_build):
                 scenario.restore()
             finally:
                 context.known_hosts = scenario.old_hosts
-                with scenario.step('Remove uploaded user update probe files'):
-                    context.shell.run(['sudo', '-n', 'rm', '-rf', scenario.remote], 'user-update-remove-probes', timeout=15)
+                if not getattr(scenario, 'pending', {}):
+                    with scenario.step('Remove uploaded user update probe files'):
+                        context.shell.run(['sudo', '-n', 'rm', '-rf', scenario.remote], 'user-update-remove-probes', timeout=15)
         finally:
             context.deadline = deadline

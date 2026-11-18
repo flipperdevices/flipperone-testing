@@ -167,6 +167,8 @@ def preflight(s):
     for tool in ('update-profile', 'nmcli', 'curl', 'kreadconfig6', 'kwriteconfig6'):
         if not shutil.which(tool):
             raise RuntimeError('Missing product update tool: ' + tool)
+    if not Path('/sys/fs/cgroup/cgroup.controllers').is_file():
+        raise RuntimeError('Tracked user-update probes require cgroup v2')
     value = profile.preflight(s)
     stock = s.top / '@stock-snapshots' / ('@Desktop_' + s.request['source_build'] + '_stock')
     value['bootstrap_source'] = value['source']
@@ -459,6 +461,11 @@ if __name__ == '__main__':
     # SSH forwards stdout/stderr independently. Keep diagnostics and the final
     # JSON reply on one channel so a late stderr packet cannot break framing.
     sys.stderr = sys.stdout
-    code, reply = main(sys.argv, json.load(sys.stdin))
+    if len(sys.argv) > 2:
+        with open(sys.argv[2]) as request_file:
+            request = json.load(request_file)
+    else:
+        request = json.load(sys.stdin)
+    code, reply = main(sys.argv, request)
     print(json.dumps(reply))
     raise SystemExit(code)

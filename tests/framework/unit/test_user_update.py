@@ -129,7 +129,7 @@ def test_new_profile_gets_helper_files_before_its_first_observation(tmp_path):
                                   returncode=0, stdout=b'{"status":"passed","value":{}}')))
     scenario = UserUpdateScenario(context, '1199', '1200')
     scenario._probe('observe')
-    assert calls == ['upload', 'upload', 'upload', 'run']
+    assert calls == ['upload', 'upload', 'upload', 'upload', 'run']
 
 
 def test_finalizer_runs_on_product_assertion_failure(monkeypatch, tmp_path):
@@ -543,3 +543,86 @@ def test_recovery_ssh_rejects_unknown_host_keys(tmp_path):
     context = SimpleNamespace(network={'username': 'user', 'address': 'dut'}, known_hosts=tmp_path / 'keys',
                               ssh_strict_host_keys=True)
     assert 'StrictHostKeyChecking=yes' in Ssh(context)._argv('true')
+
+
+@pytest.mark.parametrize('action', ['create', 'seed', 'update', 'reject'])
+def test_disconnected_writer_is_drained_before_restore_can_boot(tmp_path, monkeypatch, action):
+    from fone_testing.runtime.errors import ConnectionLost
+    calls = []
+    def run(argv, label, **kwargs):
+        if label == 'user-update-' + action:
+            calls.append('launch')
+            assert '--property=KillMode=control-group' in argv
+            assert '--property=TimeoutStopSec=10s' in argv
+            assert any('ExecCondition=/usr/bin/test ! -e /run/' in x for x in argv)
+            raise ConnectionLost('lost SSH while child keeps writing')
+        if label == 'user-update-drain-writer':
+            calls.append('drained')
+            return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{"stopped":true}}')
+        raise AssertionError(label)
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username': 'user'}, remote='/var/tmp/test', reporting=None, remaining=lambda n: n,
+        shell=SimpleNamespace(upload=Mock(), run=run))
+    s = UserUpdateScenario(context, '1190', '1200')
+    s.last = {'boot_id': '00000000-0000-0000-0000-000000000001'}
+    s.original = {'name': '@Original', 'name_new': '@Owned', 'subvolume': {'UUID': 'original'},
+                  'guard': {}, 'catalog': {}, 'entries': {}}
+    s.mutated = True
+    with pytest.raises(ConnectionLost):
+        s._probe(action)
+    assert len(s.pending) == 1
+    monkeypatch.setattr(s, '_recover_runtime', lambda: {'profile': {'subvolume': {'UUID': 'clone'}}})
+    def boot(*_):
+        assert not s.pending
+        calls.append('boot')
+        return {'origin_sentinel': 'original-' + s.request['token'] + '\n'}
+    monkeypatch.setattr(s, 'boot', boot)
+    monkeypatch.setattr(s, '_probe', lambda name: {'guard': {}, 'catalog': {}, 'entries': {}} if name == 'cleanup' else None)
+    s.restore()
+    assert calls == ['launch', 'drained', 'boot']
+
+
+def test_unconfirmed_remote_writer_blocks_boot_and_cleanup(tmp_path, monkeypatch):
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username': 'user'}, remote='/var/tmp/test', reporting=None,
+        shell=SimpleNamespace(run=lambda *_, **__: SimpleNamespace(returncode=1,
+            stdout=b'{"status":"failed","error":"cgroup still populated"}')))
+    s = UserUpdateScenario(context, '1190', '1200')
+    s.mutated = True
+    s.pending['owned.service'] = 'boot'
+    monkeypatch.setattr(s, '_recover_runtime', lambda: {})
+    boot, cleanup = Mock(), Mock()
+    monkeypatch.setattr(s, 'boot', boot)
+    monkeypatch.setattr(s, '_probe', cleanup)
+    with pytest.raises(Exception, match='Cannot confirm'):
+        s.restore()
+    boot.assert_not_called()
+    cleanup.assert_not_called()
+    assert s.pending
+
+
+def test_control_fences_late_launch_and_checks_descendants_after_stop(monkeypatch, tmp_path):
+    spec = importlib.util.spec_from_file_location('update_control', AGENTS_ROOT / 'user_update_control.py')
+    control = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(control)
+    monkeypatch.setattr(control, 'Path', lambda p: tmp_path / p.lstrip('/'))
+    unit = 'fone-user-update-' + 'a' * 32 + '-' + 'b' * 32 + '.service'
+    boot = '00000000-0000-0000-0000-000000000001'
+    for name, value in [('proc/sys/kernel/random/boot_id', boot), ('sys/fs/cgroup/cgroup.controllers', 'cpu')]:
+        p = tmp_path / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(value)
+    (tmp_path / 'run').mkdir()
+    events = tmp_path / 'sys/fs/cgroup/system.slice' / unit / 'cgroup.events'
+    events.parent.mkdir(parents=True)
+    events.write_text('populated 1\n')  # A setsid child can outlive the agent's MainPID.
+    def systemctl(argv, **kwargs):
+        assert (tmp_path / 'run' / (unit + '.cancelled')).exists(), 'Fence must precede stop'
+        return SimpleNamespace(stdout=b'LoadState=not-found\nActiveState=inactive\nMainPID=0\nControlPID=0\nJob=\n')
+    monkeypatch.setattr(control.subprocess, 'run', systemctl)
+    with pytest.raises(RuntimeError, match='still has processes'):
+        control.stop(unit, boot)
+    events.write_text('populated 0\n')
+    assert control.stop(unit, boot)['stopped']
+    assert (tmp_path / 'run' / (unit + '.cancelled')).exists()
+    assert control.stop(unit, '00000000-0000-0000-0000-000000000002')['new_kernel']
