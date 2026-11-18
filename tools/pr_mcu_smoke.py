@@ -1,4 +1,4 @@
-"""Prepare an exact MCU PR artifact with a pinned Linux candidate, without a DUT."""
+"""Prepare the current workflow's f2 artifact and one pinned Linux candidate."""
 import argparse
 import hashlib
 import io
@@ -6,13 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
-import zipfile
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from fone_testing.domains.firmware import candidates, mcu
 
 SOURCE = 'flipperdevices/flipperone-mcu-firmware'
-MAX_ZIP = 64 * 1024**2
 
 
 def require(ok, message):
@@ -20,108 +17,53 @@ def require(ok, message):
         raise ValueError(message)
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
+def source_identity(commit, suffix, environment):
+    """The reusable workflow retains its caller's PR event and run identity."""
+    require(environment['GITHUB_REPOSITORY'] == SOURCE
+            and environment['GITHUB_EVENT_NAME'] == 'pull_request', 'Expected the MCU PR workflow')
+    event = json.loads(Path(environment['GITHUB_EVENT_PATH']).read_text())
+    pr = event['pull_request']
+    require(pr['head']['repo']['full_name'] == SOURCE and not pr['head']['repo']['fork']
+            and pr['head']['sha'] == commit and re.fullmatch(r'[0-9a-f]{40}', commit),
+            'Expected the exact internal PR head commit')
+    require(isinstance(suffix, str) and 0 < len(suffix) <= 200
+            and not any(c in suffix for c in '/\\')
+            and not any(ord(c) < 32 or ord(c) == 127 for c in suffix), 'Invalid artifact suffix')
+    for key in ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT'):
+        require(re.fullmatch(r'[1-9][0-9]*', environment[key]), 'Invalid ' + key)
+    return {'source_repository': SOURCE, 'run_id': int(environment['GITHUB_RUN_ID']),
+            'run_attempt': int(environment['GITHUB_RUN_ATTEMPT']), 'pr_number': pr['number'],
+            'firmware_commit': commit, 'source_sha': environment['GITHUB_SHA'],
+            'artifact_name': 'firmware-f2',
+            'uf2_name': f'flipper-one-mcu-f2-firmware-{suffix}.uf2',
+            'table_name': f'flipper-one-mcu-partition-table-{suffix}.uf2',
+            'source_run_url': f"https://github.com/{SOURCE}/actions/runs/{environment['GITHUB_RUN_ID']}"}
 
 
-def api(path):
-    token = os.environ['FONE_MCU_ARTIFACTS_TOKEN']
-    require(bool(token), 'FONE_MCU_ARTIFACTS_TOKEN is required')
-    request = Request('https://api.github.com/repos/' + SOURCE + path, headers={
-        'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28'})
-    with urlopen(request, timeout=30) as response:
-        return json.load(response)
+def read_images(directory, value):
+    images = {}
+    for field, hash_field in (('uf2_name', 'uf2_sha256'), ('table_name', 'table_sha256')):
+        path = directory / value[field]
+        require(not path.is_symlink() and path.is_file()
+                and 0 < path.stat().st_size <= mcu.MAX_UF2_BYTES, 'Missing or oversized ' + value[field])
+        data = path.read_bytes()
+        images[value[field]] = data
+        value[hash_field] = hashlib.sha256(data).hexdigest()
+    return images
 
 
-def validate_request(value):
-    require(isinstance(value, dict) and value.get('schema') == 1, 'Invalid MCU smoke request schema')
-    for key in ('run_id', 'run_attempt', 'artifact_id', 'pr_number'):
-        require(type(value.get(key)) is int and value[key] > 0, 'Invalid ' + key)
-    for key, size in (('firmware_commit', 40), ('source_sha', 40), ('uf2_sha256', 64),
-                      ('table_sha256', 64)):
-        require(isinstance(value.get(key), str) and re.fullmatch('[0-9a-f]{' + str(size) + '}', value[key]),
-                'Invalid ' + key)
-    require(value.get('request_id') == f"mcu-{value['run_id']}-{value['run_attempt']}", 'Invalid request ID')
-    require(value.get('linux_channel') in candidates.CHANNELS, 'Invalid Linux channel')
-    build = value.get('linux_build_number')
-    require((type(build) is int and build > 0)
-            or (build is None and value['linux_channel'] == 'nightly'), 'Invalid linux_build_number')
-    for key in ('uf2_name', 'table_name'):
-        name = value.get(key)
-        require(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.-]+\.uf2', name), 'Invalid ' + key)
-    require(value['uf2_name'].startswith('flipper-one-mcu-f2-firmware-'), 'Only f2 firmware is supported')
-    require(value['table_name'].startswith('flipper-one-mcu-partition-table-'), 'Invalid partition table name')
-    return value
-
-
-def verify_source(value, get=api):
-    run = get(f"/actions/runs/{value['run_id']}")
-    require(run['event'] == 'pull_request' and run['path'] == '.github/workflows/build.yml'
-            and run['head_sha'] in (value['source_sha'], value['firmware_commit'])
-            and run['run_attempt'] == value['run_attempt'], 'Source build does not match the request')
-    pr = get(f"/pulls/{value['pr_number']}")
-    require(pr['state'] == 'open' and pr['head']['sha'] == value['firmware_commit']
-            and pr['head']['repo']['full_name'] == SOURCE, 'PR is stale, closed or from a fork')
-    artifact = get(f"/actions/artifacts/{value['artifact_id']}")
-    require(artifact['name'] == 'firmware-f2' and artifact['expired'] is False
-            and artifact['workflow_run']['id'] == value['run_id']
-            and 0 < artifact['size_in_bytes'] <= MAX_ZIP, 'Artifact does not belong to the requested f2 build')
-    return artifact
-
-
-def artifact_zip(artifact_id):
-    # GitHub redirects to a signed storage URL. Never forward the API token to it.
-    from urllib.error import HTTPError
-    request = Request(f'https://api.github.com/repos/{SOURCE}/actions/artifacts/{artifact_id}/zip',
-                      headers={'Authorization': 'Bearer ' + os.environ['FONE_MCU_ARTIFACTS_TOKEN']})
-    try:
-        build_opener(NoRedirect()).open(request, timeout=30)
-    except HTTPError as error:
-        require(error.code == 302, 'GitHub did not return an artifact download redirect')
-        location = error.headers['Location']
-    else:
-        raise ValueError('Expected a signed artifact download redirect')
-    require(location.startswith('https://'), 'Artifact download must use HTTPS')
-    with urlopen(location, timeout=60) as response:
-        content = response.read(MAX_ZIP + 1)
-    require(len(content) <= MAX_ZIP, 'MCU artifact ZIP exceeds the limit')
-    return content
-
-
-def read_images(content, value):
-    result = {}
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        for name, field in ((value['uf2_name'], 'uf2_sha256'), (value['table_name'], 'table_sha256')):
-            matches = [item for item in archive.infolist() if item.filename == name]
-            require(len(matches) == 1 and 0 < matches[0].file_size <= mcu.MAX_UF2_BYTES,
-                    'Missing, repeated or oversized ' + name)
-            # Read only the two selected members; no paths from the ZIP are extracted.
-            with archive.open(matches[0]) as stream:
-                data = stream.read(mcu.MAX_UF2_BYTES + 1)
-            require(hashlib.sha256(data).hexdigest() == value[field], 'Artifact SHA-256 mismatch: ' + name)
-            result[name] = data
-    return result
-
-
-def prepare(value, output):
-    value = validate_request(value)
-    artifact = verify_source(value)
-    content = artifact_zip(value['artifact_id'])
-    digest = artifact.get('digest')
-    if digest:
-        require(digest == 'sha256:' + hashlib.sha256(content).hexdigest(), 'Artifact ZIP digest mismatch')
-    images = read_images(content, value)
+def prepare(value, artifact_dir, output, *, build_number=None, channel='nightly'):
+    # Only download-artifact's same-run path supplies these files. No external
+    # repository/run-id/token inputs are accepted by the workflow.
+    images = read_images(artifact_dir, value)
     tool = mcu.converter()
     require(value['table_sha256'] == tool['policy']['partition_table_sha256'], 'Unqualified MCU partition table')
-    # Resolve latest nightly only once; the selected build and hashes stay fixed
-    # for all subsequent downloads, preparation and checks in this run.
-    candidate, provenance = candidates.resolve(candidates.Client(), value['linux_build_number'],
-                                               channel=value['linux_channel'])
+    require(channel in candidates.CHANNELS, 'Invalid Linux channel')
+    require((type(build_number) is int and build_number > 0)
+            or (build_number is None and channel == 'nightly'), 'An explicit Linux build is required outside nightly')
+    candidate, provenance = candidates.resolve(candidates.Client(), build_number, channel=channel)
     output.mkdir(parents=True, exist_ok=True)
-    provenance['mcu_pr'] = {**value, 'source_repository': SOURCE,
-        'source_run_url': f"https://github.com/{SOURCE}/actions/runs/{value['run_id']}"}
+    provenance['mcu_pr'] = value
     candidates.write_json(output / 'provenance.json', provenance)
     candidates.download_archive(provenance['archive'], output)
     provenance['archive']['verified_local'] = True
@@ -136,30 +78,20 @@ def prepare(value, output):
     candidates.write_json(output / 'provenance.json', provenance)
     with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as stream:
         stream.write(f"MCU PR #{value['pr_number']} · `{value['firmware_commit']}`\n\n"
-                     f"[Source build]({provenance['mcu_pr']['source_run_url']})\n\n"
+                     f"[Source build]({value['source_run_url']}) · artifact `{value['artifact_name']}`\n\n"
+                     f"UF2 SHA-256: `{value['uf2_sha256']}`\n\n"
                      f"Pinned Linux: `{candidate['linux']['expect']}`\n\n")
-
-
-def receipt(value, output):
-    validate_request(value)
-    result = {'schema': 1, 'request_id': value['request_id'], 'firmware_commit': value['firmware_commit'],
-              'source_run_id': value['run_id'], 'source_run_attempt': value['run_attempt'],
-              'uf2_sha256': value['uf2_sha256'], 'run_id': os.environ['GITHUB_RUN_ID'],
-              'test_outcome': os.environ['TEST_OUTCOME'], 'report_url': os.getenv('REPORT_URL', '')}
-    result.update(system_outcome=os.environ['SYSTEM_OUTCOME'], units_outcome=os.environ['UNITS_OUTCOME'])
-    candidates.write_json(output, result)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('prepare', 'receipt'))
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--artifact-dir', type=Path, required=True)
     args = parser.parse_args()
-    value = json.loads(os.environ['MCU_REQUEST'])
-    if args.command == 'prepare':
-        prepare(value, args.output)
-    else:
-        receipt(value, args.output)
+    value = source_identity(os.environ['MCU_COMMIT'], os.environ['MCU_ARTIFACT_SUFFIX'], os.environ)
+    build = os.getenv('BUILD_NUMBER', '')
+    prepare(value, args.artifact_dir, args.output, build_number=int(build) if build else None,
+            channel=os.getenv('BUNDLE_CHANNEL', 'nightly'))
 
 
 if __name__ == '__main__':

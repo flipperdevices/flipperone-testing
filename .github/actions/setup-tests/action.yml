@@ -1,6 +1,9 @@
 name: Install native pytest reporting
 description: Install pinned test dependencies in an isolated environment on the local job container
 inputs:
+  working_directory:
+    description: Directory containing the test package
+    default: .
   python:
     description: Existing Python with labgrid available
     default: python3
@@ -8,6 +11,7 @@ runs:
   using: composite
   steps:
     - name: Install pinned pytest and Allure dependencies
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       env:
         TEST_PYTHON: ${{ inputs.python }}

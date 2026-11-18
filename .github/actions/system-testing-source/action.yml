@@ -1,0 +1,13 @@
+name: Materialize system-testing sources
+description: Use the private action archive supplied by GitHub organization sharing; no cross-repository checkout token
+runs:
+  using: composite
+  steps:
+    - name: Copy the pinned test package into the job workspace
+      working-directory: ${{ github.workspace }}
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}
+        SOURCE_REPOSITORY: ${{ github.action_repository }}
+        SOURCE_REF: ${{ github.action_ref }}
+      run: python3 "$ACTION_ROOT/../../../tools/materialize_source.py"

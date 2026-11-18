@@ -1,6 +1,12 @@
 name: Finish and publish Allure
 description: Generate the final report inside the existing local job without another DUT lease
 inputs:
+  working_directory:
+    default: .
+    description: Directory containing the test package
+  publish_html:
+    default: 'true'
+    description: Publish HTML to S3; false keeps the report in the GitHub artifact
   restore_history:
     default: 'true'
     description: Restore and save history across workflow runs
@@ -26,15 +32,18 @@ inputs:
     default: ''
     description: TestOps user who requested the run
   testops_token:
-    required: true
+    default: ''
     description: TestOps upload credential, exposed only to the upload step
   aws_access_key_id:
-    required: true
+    default: ''
     description: S3 publisher credential, exposed only in its publication step
   aws_secret_access_key:
-    required: true
+    default: ''
     description: S3 publisher credential, exposed only in its publication step
 outputs:
+  artifact_url:
+    description: GitHub artifact containing HTML and sanitized evidence
+    value: ${{ steps.artifact.outputs.artifact-url }}
   report_url:
     description: Public HTML URL after anonymous content verification
     value: ${{ steps.publish.outputs.report_url }}
@@ -46,8 +55,9 @@ runs:
   steps:
     - name: Make the source package available for early-failure reporting
       if: always()
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
-      run: echo "PYTHONPATH=$GITHUB_WORKSPACE/src${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+      run: echo "PYTHONPATH=$PWD/src${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
     - name: Set up Node for report generation
       id: node
       if: always()
@@ -56,16 +66,22 @@ runs:
         node-version: '24'
     - name: Install the locked report runtime
       id: install
+      env:
+        PUBLISH_HTML: ${{ inputs.publish_html }}
       if: always() && steps.node.outcome == 'success'
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       run: |
         npm ci --prefix src/fone_testing/reporting/allure/assets --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
         python3 -m venv --system-site-packages "$RUNNER_TEMP/fone-report-venv"
-        "$RUNNER_TEMP/fone-report-venv/bin/pip" install --disable-pip-version-check boto3==1.40.49
+        if [ "$PUBLISH_HTML" = true ]; then
+          "$RUNNER_TEMP/fone-report-venv/bin/pip" install --disable-pip-version-check boto3==1.40.49
+        fi
     - name: Restore earlier history for this workflow and branch
       id: history
       if: always() && inputs.restore_history == 'true'
       continue-on-error: true
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github_token }}
@@ -74,12 +90,14 @@ runs:
     - name: Generate the final Allure report
       id: render
       if: always()
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       env:
         REPORT_SUITE: ${{ inputs.suite }}
         RESULTS: ${{ inputs.results }}
         SOURCE_STATUS: ${{ inputs.source_status }}
         RESTORE_HISTORY: ${{ inputs.restore_history }}
+        PUBLISH_HTML: ${{ inputs.publish_html }}
       run: |
         mkdir -p "$RESULTS"
         python3 - <<'PY'
@@ -90,13 +108,15 @@ runs:
         e = os.environ
         url = public_url(DEFAULT_BUCKET, DEFAULT_REGION, None, object_key(
             report_prefix(e['REPORT_SUITE']), e['GITHUB_RUN_ID'], e['GITHUB_RUN_ATTEMPT']))
-        Path(e['RUNNER_TEMP'], 'allure-report-url').write_text(url)
+        Path(e['RUNNER_TEMP'], 'allure-report-url').write_text(url if e['PUBLISH_HTML'] == 'true' else '')
         PY
         set -- --results "$RESULTS" --output "$RUNNER_TEMP/allure-report" \
           --suite "$REPORT_SUITE" --source-status "$SOURCE_STATUS" \
           --run-id "$GITHUB_RUN_ID" \
-          --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-          --report-url "$(cat "$RUNNER_TEMP/allure-report-url")"
+          --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        if [ "$PUBLISH_HTML" = true ]; then
+          set -- "$@" --report-url "$(cat "$RUNNER_TEMP/allure-report-url")"
+        fi
         if [ "$RESTORE_HISTORY" = true ] && [ -f "$RUNNER_TEMP/allure-history/history.jsonl" ]; then
           set -- "$@" --history "$RUNNER_TEMP/allure-history/history.jsonl"
         fi
@@ -104,6 +124,7 @@ runs:
     - name: Select product results for TestOps
       id: testops_export
       if: always() && inputs.upload_testops == 'true' && steps.render.outcome == 'success'
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       run: |
         python3 -m fone_testing.reporting.testops.results \
@@ -112,6 +133,7 @@ runs:
     - name: Resolve the GitHub workflow and TestOps run context
       id: testops_context
       if: always() && steps.testops_export.outcome == 'success'
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github_token }}
@@ -121,6 +143,7 @@ runs:
     - name: Install the pinned TestOps uploader
       id: testops_setup
       if: always() && steps.testops_context.outcome == 'success'
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       run: |
         timeout 180 python3 - <<'PY'
@@ -140,6 +163,7 @@ runs:
     - name: Upload sanitized results to TestOps
       id: testops
       if: always() && steps.render.outcome == 'success' && steps.testops_setup.outcome == 'success'
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       env:
         ALLURE_ENDPOINT: https://flipper.testops.cloud
@@ -172,6 +196,7 @@ runs:
         PY
     - name: Preserve report pipeline outcomes
       if: always()
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       env:
         SOURCE_STATUS: ${{ inputs.source_status }}
@@ -202,6 +227,7 @@ runs:
     - name: Bind history to this workflow and branch
       id: seal
       if: always() && steps.render.outcome == 'success' && steps.history.outcome == 'success'
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       run: |
         python3 -m fone_testing.reporting.allure.history seal \
@@ -209,7 +235,8 @@ runs:
           --context "$RUNNER_TEMP/allure-history/selection.json"
     - name: Publish the Allure HTML
       id: publish
-      if: always() && steps.render.outcome == 'success' && steps.install.outcome == 'success'
+      if: always() && inputs.publish_html == 'true' && steps.render.outcome == 'success' && steps.install.outcome == 'success'
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       env:
         AWS_ACCESS_KEY_ID: ${{ inputs.aws_access_key_id }}
@@ -227,12 +254,14 @@ runs:
     - name: Publish workload metrics as TestOps launch attachments
       id: testops_metrics
       if: always() && inputs.suite == 'nightly-linux' && steps.testops.outcome == 'success'
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       env:
         ALLURE_TOKEN: ${{ inputs.testops_token }}
       run: timeout 240 python3 -m fone_testing.reporting.testops.metrics --report "$RUNNER_TEMP/allure-report"
     - name: Record TestOps metric publication outcome
       if: always()
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       env:
         TESTOPS_METRICS_OUTCOME: ${{ steps.testops_metrics.outcome }}
@@ -265,6 +294,7 @@ runs:
         if-no-files-found: error
     - name: Link the final report artifact
       if: always()
+      working-directory: ${{ inputs.working_directory }}
       shell: bash
       env:
         REPORT_SUITE: ${{ inputs.suite }}
