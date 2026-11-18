@@ -77,6 +77,7 @@ concurrency:
 
 jobs:
   mcu-nightly:
+    name: ${{ inputs.mcu_commit != '' && 'PR MCU smoke' || 'MCU tests' }}
     runs-on: [fone-lab]
     timeout-minutes: 110
     outputs:
@@ -102,7 +103,7 @@ jobs:
           persist-credentials: false
       - name: Materialize the pinned shared test package for external callers
         if: github.repository != 'flipperdevices/flipperone-system-testing'
-        uses: flipperdevices/flipperone-system-testing/.github/actions/system-testing-source@601b6d8ca39efbaec3b9013d9da8294e94ef84c6
+        uses: flipperdevices/flipperone-system-testing/.github/actions/system-testing-source@48b6401ea9369dd795d68460b275a59e7efdf1ad
       - uses: ./system-testing/.github/actions/setup-tests
         with:
           working_directory: system-testing
@@ -148,9 +149,13 @@ jobs:
           python3 tools/run_nightly.py --profile qualification-mcu-system --no-html \
             --output test-results/system \
             --candidate-dir "$RUNNER_TEMP/nightly-candidate" "$@"
+      - name: Require verified same-lease preparation before units
+        id: preparation
+        if: ${{ !cancelled() && (inputs.mcu_stage || 'all') == 'all' }}
+        run: python3 tools/check_mcu_preparation.py --candidate-dir "$RUNNER_TEMP/nightly-candidate" --prepared-dir test-results/system
       - name: Run MCU unit tests on the same prepared device
         id: unit_tests
-        if: ${{ !cancelled() && inputs.mcu_stage != 'system' }}
+        if: ${{ !cancelled() && (inputs.mcu_stage == 'units' || steps.preparation.outputs.ready == 'true') }}
         continue-on-error: true
         env:
           MCU_STAGE: ${{ inputs.mcu_stage || 'all' }}
