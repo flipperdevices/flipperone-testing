@@ -102,18 +102,12 @@ as Nightly MCU. No dispatch, polling, cross-repository PAT or result receipt is
 needed: the hardware job and its artifacts belong to the caller's Build run,
 and GitHub propagates its outcome directly to the MCU PR check.
 
-GitHub requires compatible repository visibility: a public caller can only
-call public reusable workflows/actions; a private caller can use private or
-public ones. Organization sharing alone does **not** permit public → private.
-MCU is currently public and system-testing private, so that mismatch blocks the
-native call before runner allocation. The repository owners must resolve it
-before end-to-end qualification can execute; these PRs do not change visibility.
-See [GitHub access rules](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#access-to-reusable-workflows).
+MCU and system-testing are public, so the reusable workflow and shared action
+are downloaded directly without PATs, GitHub Apps or cross-repository secrets.
+GitHub requires public callers to use public reusable workflows/actions;
+organization sharing alone cannot enable public → private calls. See
+[GitHub access rules](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#access-to-reusable-workflows).
 
-For private callers of private system-testing, enable Settings → Actions →
-General → Access → Accessible from repositories in `flipperdevices`. GitHub
-supplies its own short-lived scoped installation token for the private action.
-For public system-testing, ordinary public action download needs no PAT.
 The shared `.github/actions/system-testing-source` action materializes the test
 package from its pinned archive into `system-testing/`, avoiding cross-repository
 checkout with the caller's repository-scoped token.
