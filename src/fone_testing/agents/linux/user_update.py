@@ -186,6 +186,13 @@ def preflight(s):
     value['source'] = '@stock-snapshots/' + stock.name
     if stock.exists():
         source_stock(s, stock)
+    if s.request.get('managed'):
+        rows = json.loads(profile.output(['ip', '-j', '-4', 'address', 'show']))
+        links = [row for row in rows if any(a.get('local') == s.request['ssh_address']
+                 for a in row.get('addr_info', []))]
+        if len(links) != 1:
+            raise RuntimeError('Cannot identify the leased SSH network interface')
+        value['network_link'] = {'ifname': links[0]['ifname'], 'address': links[0].get('address')}
     value['host_keys'] = public_host_keys(s.origin)
     value['update_guard'] = connections(s.origin)
     value['entry_names'] = entry_fingerprints(s)

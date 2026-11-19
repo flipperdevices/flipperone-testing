@@ -7,6 +7,7 @@ below, so this file is the whole contract with the runner.
 from pathlib import Path
 import base64
 import json
+import ipaddress
 import re
 import shlex
 import uuid
@@ -182,6 +183,29 @@ class Lab(Component):
             except Failure as error:
                 # Unit shutdown is already attested; fo state can also use an existing shell.
                 self.attach('CPU console logout diagnostic', {'error': str(error)})
+
+    @step('Discover the current address of the leased Linux network interface without resetting it')
+    def discover_network(self, network, link):
+        rows = self.console_probe(
+            "import json,subprocess\nvalue=json.loads(subprocess.check_output("
+            "['ip','-j','-4','address','show'],timeout=10))", network, timeout=20)
+        if not isinstance(link, dict) or not isinstance(rows, list):
+            raise Failure('Missing original leased network interface identity')
+        matches = [row for row in rows if link.get('address') and row.get('address') == link['address']]
+        if len(matches) > 1:
+            matches = [row for row in matches if row.get('ifname') == link.get('ifname')]
+        if not matches:
+            matches = [row for row in rows if row.get('ifname') == link.get('ifname')]
+        if len(matches) != 1:
+            raise Failure('Cannot uniquely rediscover the leased Linux network interface')
+        addresses = [row['local'] for row in matches[0].get('addr_info', [])
+                     if row.get('family') == 'inet' and row.get('scope') == 'global'
+                     and not ipaddress.ip_address(row['local']).is_loopback
+                     and not ipaddress.ip_address(row['local']).is_link_local]
+        if not addresses:
+            raise Failure('The leased Linux network interface has no usable IPv4 address')
+        address = network['address'] if network.get('address') in addresses else addresses[0]
+        return {**network, 'address': address}
 
     @step('Upload {what} to fo-lab')
     def upload(self, what, path, label, timeout):

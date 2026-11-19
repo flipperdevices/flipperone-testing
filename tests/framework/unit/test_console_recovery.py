@@ -81,3 +81,26 @@ def test_shipping_shutdown_probe_fits_the_tty_bound():
     with pytest.raises(Failure, match='fixture UART intercept'):
         Lab(context).console_probe(source, {'username': 'user', 'password': 'private'})
     context.commands.run.assert_called_once()
+
+
+@pytest.mark.parametrize('changed_mac', [False, True])
+def test_nonreset_network_discovery_uses_recorded_interface_even_after_dhcp(changed_mac):
+    context=SimpleNamespace(reporting=None)
+    lab=Lab(context)
+    lab.console_probe=Mock(return_value=[
+        {'ifname':'wifi','address':'other','addr_info':[{'family':'inet','scope':'global','local':'192.168.1.2'}]},
+        {'ifname':'eth0','address':'new-mac' if changed_mac else 'original-mac',
+         'addr_info':[{'family':'inet','scope':'global','local':'192.0.2.2'}]}])
+    network={'address':'192.0.2.1','username':'user','password':'private'}
+    observed=lab.discover_network(network,{'ifname':'eth0','address':'original-mac'})
+    assert observed=={**network,'address':'192.0.2.2'}
+    assert 'ip' in lab.console_probe.call_args.args[0]
+
+
+def test_network_discovery_distinguishes_a_bridge_sharing_its_port_mac():
+    lab=Lab(SimpleNamespace(reporting=None))
+    lab.console_probe=Mock(return_value=[
+        {'ifname':'eth0','address':'shared','addr_info':[]},
+        {'ifname':'br0','address':'shared','addr_info':[{'family':'inet','scope':'global','local':'192.0.2.2'}]}])
+    assert lab.discover_network({'address':'192.0.2.1','username':'user'},
+        {'ifname':'br0','address':'shared'})['address']=='192.0.2.2'

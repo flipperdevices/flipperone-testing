@@ -28,7 +28,9 @@ class UserUpdateScenario(ProfileScenario):
         self.pending = {}
         self.old_strict = getattr(context, 'ssh_strict_host_keys', False)
         self.last_network = dict(context.network)
+        self.console_network = False
         self.local = bool(getattr(context.args, 'dut_host', None))
+        self.request.update(managed=not self.local, ssh_address=context.network.get('address'))
         if self.local and getattr(context.shell, 'plink', None):
             raise Failure('Live user updates require OpenSSH per-profile host keys; Windows password/PuTTY is unsupported')
 
@@ -126,13 +128,15 @@ class UserUpdateScenario(ProfileScenario):
             raise Failure('Profile boot did not terminate the original SSH session')
 
     def _rediscover(self):
-        # fo state may reset the DUT. First cancel/drain the boot request using
-        # pinned keys and the lease transport, without invoking readiness.
+        # Cancel/drain through UART before non-reset address discovery. The
+        # leased console also works when DHCP invalidated the old SSH address.
         self._drain_pending()
         if not self.local:
-            value = super()._rediscover()
+            self.context.network = self.context.dut.lab.discover_network(
+                self.last_network, self.original['network_link'])
             self.last_network = dict(self.context.network)
-            return value
+            self.console_network = True
+            return
         # Direct access uses an explicit stable network address. The full root,
         # UUID and new SSH invocation are still checked by ProfileScenario.boot.
         network = self.context.network
@@ -242,7 +246,11 @@ class UserUpdateScenario(ProfileScenario):
                 try:
                     if not self.local:
                         network = self.context.dut.lab.refresh_network()
-                        if network is None:
+                        if self.console_network:
+                            # The lease may still contain its pre-handover IP.
+                            # Address discovery came directly from the leased DUT.
+                            self.context.network = dict(self.last_network)
+                        elif network is None:
                             # The lease still grants this DUT, but a failed
                             # transition can omit its network. This is only a
                             # candidate address; pinned keys and root UUIDs

@@ -174,13 +174,18 @@ clone and their public halves are read through the trusted running root. The
 first connection after handover therefore uses pinned keys and strict checking;
 private keys remain on the DUT. Pending boot timers and their services use the
 same launch fences and are stopped before readiness calls or cleanup.
-Managed recovery refreshes the current lease transport without requesting a
-state/reset while a writer or boot operation remains pending. If a failed state
+Managed recovery proves unit shutdown through the leased CPU console without
+using the old SSH address. It then reads IPv4 addresses over that same non-reset
+console path and selects the interface/MAC recorded by preflight. It does not
+call the resetting lab-readiness operation during profile handover. Both shipped
+`user@host` and default `-bash-5.2$` console prompts are supported. If a failed state
 request omits the network, the still-authorized lease permits trying the previous
 address only under pinned keys; runtime identity is verified separately.
 Wi-Fi persistence waits up to 60 seconds for baseline active connection UUIDs.
 Rejection and cleanup compare the complete BLS entry name/hash set, including
-entries pointing to removed roots.
+entries pointing to removed roots. Shared home is restored by a separate bounded
+action before inventory planning, and again before any deletion-plan mismatch
+can be reported. Original profile pins remain selected through final probe removal.
 The sentinel and on-device recovery journal remain until protected-state checks
 pass. Failure to confirm writer shutdown blocks further boot/deletion actions.
 When the original image fails to bless its boot, finalization restores only the

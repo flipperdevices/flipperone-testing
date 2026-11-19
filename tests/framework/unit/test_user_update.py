@@ -941,11 +941,15 @@ def test_rediscovery_cannot_reset_before_pending_boot_is_drained(tmp_path, monke
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
         network={'username': 'user', 'address': '192.0.2.1'}, remote='/var/tmp/test', reporting=None)
     s = UserUpdateScenario(context, '1190', '1200')
+    s.original = {'network_link': {'ifname': 'eth0'}}
     events = []
     monkeypatch.setattr(s, '_drain_pending', lambda: events.append('drain'))
-    context.dut = SimpleNamespace(lab=SimpleNamespace(switch_runtime=lambda _: events.append('state')))
+    def discover(network, link):
+        events.append('console-network');return network
+    context.dut = SimpleNamespace(lab=SimpleNamespace(discover_network=discover,
+        switch_runtime=Mock(side_effect=AssertionError('No managed reset may be requested'))))
     s._rediscover()
-    assert events == ['drain', 'state']
+    assert events == ['drain', 'console-network']
 
 
 def test_failed_managed_state_can_recover_when_lease_temporarily_omits_network(monkeypatch, tmp_path):
@@ -1235,14 +1239,16 @@ def test_managed_boot_drains_via_console_before_dhcp_rediscovery(tmp_path, monke
         assert unit in source and network['address']=='192.0.2.1'
         events.append('console-stop')
         return [{'unit':unit,'stopped':True}]
-    def rediscover(state):
+    s.original={'network_link':{'ifname':'eth0'}}
+    def rediscover(network, link):
         assert not s.pending
-        events.append('state-discovery')
-        context.network={**context.network,'address':'192.0.2.2'}
-    context.dut=SimpleNamespace(lab=SimpleNamespace(console_probe=console,switch_runtime=rediscover))
+        events.append('console-network')
+        return {**network,'address':'192.0.2.2'}
+    context.dut=SimpleNamespace(lab=SimpleNamespace(console_probe=console,discover_network=rediscover,
+        switch_runtime=Mock(side_effect=AssertionError('No reset is permitted'))))
     monkeypatch.setattr(s,'_stop_pending',Mock(side_effect=AssertionError('Must not use stale SSH before draining')))
     s._rediscover()
-    assert events==['console-stop','state-discovery']
+    assert events==['console-stop','console-network']
     assert s.last_network['address']=='192.0.2.2'
 
 
@@ -1275,3 +1281,39 @@ def test_retry_cannot_launch_while_the_same_scenario_has_an_unconfirmed_writer(t
     with pytest.raises(Exception,match='Drain the pending'):
         s._probe('update')
     context.shell.run.assert_not_called();context.shell.upload.assert_not_called()
+
+
+def test_console_discovered_address_is_not_replaced_by_a_stale_lease(monkeypatch,tmp_path):
+    hosts=tmp_path/'hosts';hosts.write_text('* ssh-ed25519 original-key\n')
+    context=SimpleNamespace(known_hosts=hosts,output=tmp_path,deadline=time.time()+120,
+        args=SimpleNamespace(dut_host=None),network={'username':'user','address':'192.0.2.1'},
+        remote='/var/tmp/test',reporting=None)
+    s=UserUpdateScenario(context,'1190','1200');s.console_network=True
+    s.last_network={**context.network,'address':'192.0.2.2'}
+    def refresh():
+        context.network={'username':'user','address':'192.0.2.1'};return context.network
+    context.dut=SimpleNamespace(lab=SimpleNamespace(refresh_network=refresh))
+    assert s._trusted_recovery(lambda:context.network['address'])=='192.0.2.2'
+
+
+@pytest.mark.parametrize('found',[True,False])
+def test_preflight_records_the_current_leased_network_interface(agent,monkeypatch,scenario,tmp_path,found):
+    scenario.request.update(managed=True,ssh_address='192.0.2.2')
+    real_path=Path
+    monkeypatch.setattr(agent,'Path',lambda p:SimpleNamespace(is_file=lambda:True)
+        if p=='/sys/fs/cgroup/cgroup.controllers' else real_path(p))
+    monkeypatch.setattr(agent.shutil,'which',lambda _: '/usr/bin/tool')
+    monkeypatch.setattr(agent.profile,'preflight',lambda _:{'source':'@stock-snapshots/@Desktop_1100_stock'})
+    rows=[{'ifname':'wrong','address':'wrong','addr_info':[{'local':'192.168.1.2'}]},
+          {'ifname':'eth0','address':'device-mac','addr_info':[{'local':'192.0.2.2' if found else '192.0.2.3'}]}]
+    monkeypatch.setattr(agent.profile,'output',lambda _:json.dumps(rows))
+    monkeypatch.setattr(agent,'public_host_keys',lambda _:['ssh-ed25519 YWJj'])
+    monkeypatch.setattr(agent,'connections',lambda _: {})
+    monkeypatch.setattr(agent,'entry_fingerprints',lambda _: {})
+    monkeypatch.setattr(agent,'home_file',lambda _:tmp_path/'fixture')
+    if found:
+        assert agent.preflight(scenario)['network_link']=={'ifname':'eth0','address':'device-mac'}
+    else:
+        with pytest.raises(RuntimeError,match='identify the leased SSH'):
+            agent.preflight(scenario)
+    assert not scenario.sentinel.exists() and not agent.state_path(scenario).exists()
