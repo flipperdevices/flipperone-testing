@@ -779,3 +779,28 @@ def test_persistence_observation_waits_for_baseline_wifi_but_is_bounded(monkeypa
     assert value['active_wifi'] == (['saved'] if reconnects else [])
     assert clock[0] == (4 if reconnects else 60)
     assert probe.call_count > 1
+
+
+@pytest.mark.parametrize('times_out', [False, True])
+def test_manifest_lookup_is_parallel_and_has_a_reserved_deadline(agent, monkeypatch, times_out):
+    import threading
+    lock = threading.Lock()
+    live, peak = [0], [0]
+    def metadata(url):
+        if url == agent.SERVER + 'manifest.json':
+            return {'directories': [{'name': f'build{i}/', 'mtime': i} for i in range(80)]}
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(.02)
+        with lock: live[0] -= 1
+        return rootfs_manifest(1200)
+    monkeypatch.setattr(agent, 'metadata', metadata)
+    monkeypatch.setattr(agent, 'CATALOG_BUDGET', .005 if times_out else 5)
+    if times_out:
+        with pytest.raises(RuntimeError, match='reserved time budget'):
+            agent.published_builds()
+    else:
+        assert len(agent.published_builds()) == 80
+    assert 1 < peak[0] <= 8
+    assert live[0] == 0, 'No catalog fetch may survive the lookup'

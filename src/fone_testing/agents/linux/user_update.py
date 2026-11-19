@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Live update observations using shipped profile tools and published rootfs packs."""
 import functools
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import fcntl
 import hashlib
 import http.server
@@ -14,6 +15,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 
 import profiles as profile
 from profile_features import profile_build
@@ -274,17 +276,50 @@ def update(s):
 
 
 def metadata(url):
-    return json.loads(profile.output(['curl', '-fsSL', '--connect-timeout', '10', '--max-time', '25', url],
-                                     timeout=30))
+    return json.loads(profile.output(['curl', '-fsSL', '--connect-timeout', '10', '--max-time', '10', url],
+                                     timeout=12))
+
+
+CATALOG_BUDGET = 180
 
 
 def published_builds():
+    # The directory index has no build numbers. Resolve it in bounded parallel
+    # batches, without a recency cutoff. At most eight 12-second requests remain
+    # on cancellation, reserving over 1200 s for package download and rejection.
+    deadline = time.monotonic() + CATALOG_BUDGET
     listing = metadata(SERVER + 'manifest.json')
+    urls = []
     for entry in sorted(listing['directories'], key=lambda row: row['mtime'], reverse=True):
         name = entry['name']
         if not re.fullmatch('[A-Za-z0-9_=.-]+/', name):
             raise RuntimeError('Unexpected rootfs artifact directory')
-        yield SERVER + name, metadata(SERVER + name + 'manifest.json')
+        urls.append(SERVER + name)
+    queue = iter(urls)
+    executor = ThreadPoolExecutor(max_workers=8)
+    pending = {}
+    result = []
+    def submit():
+        url = next(queue, None)
+        if url is not None:
+            pending[executor.submit(metadata, url + 'manifest.json')] = url
+    try:
+        for _ in range(8):
+            submit()
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError('Rootfs catalog lookup exceeded its reserved time budget')
+            done, _ = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+            if not done:
+                raise RuntimeError('Rootfs catalog lookup exceeded its reserved time budget')
+            for future in done:
+                url = pending.pop(future)
+                result.append((url, future.result()))
+                submit()
+        return result
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
 
 
 def invalid_candidate(s):
@@ -351,7 +386,7 @@ def reject(s):
                 argv = [
                     'env', 'FLIPPER_UPDATE_URL=http://127.0.0.1:' + str(server.server_port) + '/',
                     'update-profile', '--progress', str(manifest['build']['number']), s.name]
-                result = profile.run_command(argv, timeout=UPDATE_BUDGET, check=False)
+                result = profile.run_command(argv, timeout=300, check=False)
                 result['argv'] = argv
                 after = observation(s)
             finally:
