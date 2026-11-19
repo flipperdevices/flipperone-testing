@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
+import subprocess
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -1080,3 +1082,61 @@ def test_preexisting_scenario_cannot_launch_after_shared_quarantine(tmp_path):
     with pytest.raises(Exception, match='quarantined'):
         s._probe('update')
     context.shell.upload.assert_not_called();context.shell.run.assert_not_called()
+
+
+@pytest.mark.parametrize('when', ['body', 'cleanup'])
+def test_sigterm_unwinds_direct_case_drains_and_restores_before_exit(tmp_path, when):
+    script = r"""
+import os,signal,sys,time
+from pathlib import Path
+from types import SimpleNamespace
+from contextlib import nullcontext
+from fone_testing.domains.profiles import user_update
+root=Path(sys.argv[1]);when=sys.argv[2]
+def event(text):
+ with (root/'events').open('a') as f:f.write(text+'\n')
+def prior(*_):event('prior-handler')
+signal.signal(signal.SIGTERM,prior)
+ctx=SimpleNamespace(deadline=time.time()+3600,known_hosts=root/'hosts',
+ shell=SimpleNamespace(run=lambda *_,**__:event('remove')))
+class Scenario:
+ old_hosts=ctx.known_hosts;remote='/var/tmp/owned';pending={'writer':'boot'};mutated=True
+ def step(self,*_):return nullcontext()
+ def begin(self):event('begin')
+ def restore(self):
+  event('drain');self.pending.clear()
+  if when=='cleanup':
+   (root/'ready').write_text('ready')
+   end=time.time()+4
+   while not getattr(ctx,'user_update_interrupted',False) and time.time()<end:time.sleep(.01)
+  os.kill(os.getpid(),signal.SIGTERM)  # Repeated TERM during cleanup must be ignored.
+  event('restore')
+user_update.UserUpdateScenario=lambda *_:Scenario()
+try:
+ with user_update.user_update_scenario(ctx,'1190','1200'):
+  event('body')
+  if when=='body':
+   (root/'ready').write_text('ready');time.sleep(60)
+except SystemExit:
+ assert signal.getsignal(signal.SIGTERM) is prior
+ assert ctx.user_update_interrupted and not ctx.user_update_cleanup_active
+ assert ctx.deadline>time.time()+3000
+ event('finished')
+ raise
+"""
+    env = {**os.environ, 'PYTHONPATH': str(AGENTS_ROOT.parents[2])}
+    process = subprocess.Popen([sys.executable, '-c', script, str(tmp_path), when], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        deadline = time.time() + 5
+        while not (tmp_path / 'ready').exists() and process.poll() is None and time.time() < deadline:
+            time.sleep(.01)
+        assert (tmp_path / 'ready').exists()
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=5)
+        assert process.returncode == 143, (stdout, stderr)
+        assert (tmp_path / 'events').read_text().splitlines() == [
+            'begin', 'body', 'drain', 'restore', 'remove', 'finished']
+    finally:
+        if process.poll() is None:
+            process.kill();process.wait(timeout=5)

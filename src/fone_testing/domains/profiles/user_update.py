@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 import re
+import signal
 import socket
 import time
 import uuid
@@ -295,15 +296,35 @@ class UserUpdateScenario(ProfileScenario):
 @contextmanager
 def user_update_scenario(context, source_build, target_build):
     scenario = UserUpdateScenario(context, source_build, target_build)
+    previous_handler = signal.getsignal(signal.SIGTERM)
+    def terminated(signum, _frame):
+        context.user_update_interrupted = True
+        # A second TERM must not interrupt the already bounded finalizer.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if not getattr(context, 'user_update_cleanup_active', False):
+            raise SystemExit(128 + signum)
+    try:
+        signal.signal(signal.SIGTERM, terminated)
+    except ValueError as error:
+        raise Failure('Live user updates require main-thread termination handling') from error
     try:
         scenario.begin()
         yield scenario
     finally:
         deadline = context.deadline
+        previous_cleanup = getattr(context, 'user_update_cleanup_active', False)
+        context.user_update_cleanup_active = True
+        cleanup_failed = True
         try:
-            context.deadline = max(deadline, time.time() + 480)
+            context.deadline = (time.time() + 480 if getattr(context, 'user_update_interrupted', False)
+                                else max(deadline, time.time() + 480))
             try:
                 scenario.restore()
+            except BaseException as error:
+                if getattr(scenario, 'mutated', False):
+                    context.quarantined = 'User-update restoration did not complete: ' + str(error)
+                    context.user_update_recovery = scenario
+                raise
             finally:
                 if getattr(scenario, 'pending', {}):
                     context.deadline = max(context.deadline, time.time() + 180)
@@ -317,7 +338,12 @@ def user_update_scenario(context, source_build, target_build):
                 if not getattr(scenario, 'pending', {}):
                     with scenario.step('Remove uploaded user update probe files'):
                         context.shell.run(['sudo', '-n', 'rm', '-rf', scenario.remote], 'user-update-remove-probes', timeout=15)
+            cleanup_failed = False
         finally:
             context.known_hosts = scenario.old_hosts
             context.ssh_strict_host_keys = getattr(scenario, 'old_strict', False)
             context.deadline = deadline
+            context.user_update_cleanup_active = previous_cleanup
+            signal.signal(signal.SIGTERM, previous_handler)
+            if getattr(context, 'user_update_interrupted', False) and not cleanup_failed:
+                raise SystemExit(128 + signal.SIGTERM)
