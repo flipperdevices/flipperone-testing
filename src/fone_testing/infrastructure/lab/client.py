@@ -149,7 +149,7 @@ class Lab(Component):
         # A Linux canonical TTY truncates lines at 4096 bytes; never submit a partial probe.
         if len(command.encode()) > 3000:
             raise Failure('Console recovery probe exceeds the bounded TTY line size')
-        shell_prompt = r'[\w.-]+@[\w.-]+:[^\r\n]*[#$] '
+        shell_prompt = r'(?:[\w.-]+@[\w.-]+:[^\r\n]*|(?:-?bash|sh)(?:-\d+(?:\.\d+)*)?)[#$] '
         def uart(line, expect, seconds):
             argv = ['fo', 'uart', '--timeout', str(seconds), '--expect', expect,
                     DUT, 'cpu-console', '--', line]

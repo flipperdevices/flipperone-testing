@@ -17,7 +17,7 @@ from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 
 
-def bench(auto=False):
+def bench(auto=False, prompt='user@flipper:~$ '):
     calls = []
     reporter = SimpleNamespace(step=lambda _: nullcontext(), register_secret=Mock(), attach_json=Mock())
     context = SimpleNamespace(secrets=[], reporting=reporter)
@@ -28,10 +28,10 @@ def bench(auto=False):
         assert network['password'] in context.secrets
         line = argv[-1];calls.append(line)
         if line == '\x03':
-            text = 'flipper login: user (automatic login)\nuser@flipper:~$ ' if auto else 'flipper login: '
+            text = 'flipper login: user (automatic login)\n' + prompt if auto else 'flipper login: '
         elif line == '':text = 'flipper login: '
         elif line == network['username']:text = 'Password: '
-        elif line == network['password']:text = 'user@flipper:~$ '
+        elif line == network['password']:text = prompt
         elif line == 'exit':text = 'flipper login: '
         else:
             assert line.startswith(' HISTFILE=/dev/null; ')
@@ -41,15 +41,16 @@ def bench(auto=False):
             program = zlib.decompress(base64.b64decode(encoded)).decode()
             output = io.StringIO()
             with redirect_stdout(output):exec(program, {})
-            text = 'echoed command: ' + line + '\n' + output.getvalue() + 'user@flipper:~$ '
+            text = 'echoed command: ' + line + '\n' + output.getvalue() + prompt
         return SimpleNamespace(returncode=0, stdout=text.encode())
     context.commands = SimpleNamespace(run=run)
     return Lab(context), context, network, calls
 
 
 @pytest.mark.parametrize('auto', [False, True])
-def test_console_probe_authenticates_and_frames_a_complete_reply_without_reset(auto):
-    lab, context, network, calls = bench(auto)
+@pytest.mark.parametrize('prompt', ['user@flipper:~$ ', '-bash-5.2$ '])
+def test_console_probe_authenticates_and_frames_a_complete_reply_without_reset(auto, prompt):
+    lab, context, network, calls = bench(auto, prompt)
     assert lab.console_probe('value={"boot":"new","units":[{"stopped":True}]}', network) == {
         'boot': 'new', 'units': [{'stopped': True}]}
     assert calls[-1] == 'exit'
