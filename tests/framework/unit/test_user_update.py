@@ -1306,7 +1306,10 @@ def test_preflight_records_the_current_leased_network_interface(agent,monkeypatc
     monkeypatch.setattr(agent.profile,'preflight',lambda _:{'source':'@stock-snapshots/@Desktop_1100_stock'})
     rows=[{'ifname':'wrong','address':'wrong','addr_info':[{'local':'192.168.1.2'}]},
           {'ifname':'eth0','address':'device-mac','addr_info':[{'local':'192.0.2.2' if found else '192.0.2.3'}]}]
-    monkeypatch.setattr(agent.profile,'output',lambda _:json.dumps(rows))
+    def ip_output(argv):
+        assert argv == ['ip', '-j', 'address', 'show']  # -4 suppresses the link's MAC.
+        return json.dumps(rows)
+    monkeypatch.setattr(agent.profile,'output',ip_output)
     monkeypatch.setattr(agent,'public_host_keys',lambda _:['ssh-ed25519 YWJj'])
     monkeypatch.setattr(agent,'connections',lambda _: {})
     monkeypatch.setattr(agent,'entry_fingerprints',lambda _: {})

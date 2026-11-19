@@ -187,7 +187,7 @@ def preflight(s):
     if stock.exists():
         source_stock(s, stock)
     if s.request.get('managed'):
-        rows = json.loads(profile.output(['ip', '-j', '-4', 'address', 'show']))
+        rows = json.loads(profile.output(['ip', '-j', 'address', 'show']))
         links = [row for row in rows if any(a.get('local') == s.request['ssh_address']
                  for a in row.get('addr_info', []))]
         if len(links) != 1:

@@ -188,7 +188,7 @@ class Lab(Component):
     def discover_network(self, network, link):
         rows = self.console_probe(
             "import json,subprocess\nvalue=json.loads(subprocess.check_output("
-            "['ip','-j','-4','address','show'],timeout=10))", network, timeout=20)
+            "['ip','-j','address','show'],timeout=10))", network, timeout=20)
         if not isinstance(link, dict) or not isinstance(rows, list):
             raise Failure('Missing original leased network interface identity')
         matches = [row for row in rows if link.get('address') and row.get('address') == link['address']]

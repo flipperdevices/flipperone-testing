@@ -95,6 +95,17 @@ def test_nonreset_network_discovery_uses_recorded_interface_even_after_dhcp(chan
     observed=lab.discover_network(network,{'ifname':'eth0','address':'original-mac'})
     assert observed=={**network,'address':'192.0.2.2'}
     assert 'ip' in lab.console_probe.call_args.args[0]
+    assert "'-4'" not in lab.console_probe.call_args.args[0]
+
+
+def test_network_discovery_follows_the_mac_after_kernel_interface_rename():
+    lab=Lab(SimpleNamespace(reporting=None))
+    lab.console_probe=Mock(return_value=[
+        {'ifname':'eth0','address':'same-mac','addr_info':[
+            {'family':'inet6','scope':'global','local':'2001:db8::1'},
+            {'family':'inet','scope':'global','local':'192.0.2.2'}]}])
+    assert lab.discover_network({'address':'192.0.2.1','username':'user'},
+        {'ifname':'end0','address':'same-mac'})['address']=='192.0.2.2'
 
 
 def test_network_discovery_distinguishes_a_bridge_sharing_its_port_mac():
