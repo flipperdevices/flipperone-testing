@@ -397,6 +397,8 @@ def cleanup_plan(s):
 
 
 def verify_cleanup(s, result):
+    if entry_fingerprints(s) != s.original['entry_names']:
+        raise RuntimeError('Complete boot entry catalog differs after cleanup; recovery receipts retained')
     if (result['guard'] != s.original['guard'] or result['catalog'] != s.original['catalog']
             or result['entries'] != s.original['entries'] or result['update_guard'] != s.original['update_guard']):
         raise RuntimeError('Protected state differs after user-update cleanup; recovery receipts retained')

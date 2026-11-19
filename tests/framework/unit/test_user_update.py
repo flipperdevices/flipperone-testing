@@ -743,3 +743,22 @@ def test_rejection_observation_includes_boot_entries_for_missing_roots(agent, mo
     assert before['catalog'] == after['catalog'] == {}
     assert before['entries'] != after['entries']
     assert 'orphan.conf' in after['entries']
+
+
+def test_orphan_left_by_delete_keeps_cleanup_receipts(agent, monkeypatch, scenario, tmp_path):
+    scenario.original.update(subvolume={'UUID': 'original'}, entry_names={}, guard={}, entries=[], update_guard={})
+    scenario.sentinel.write_text('original-' + scenario.token + '\n')
+    agent.write_state(scenario, {})
+    entries = scenario.top / 'boot/loader/entries'
+    entries.mkdir(parents=True)
+    (entries / 'test-clone-leftover.conf').write_text('options rootflags=subvol=' + scenario.name + '\n')
+    monkeypatch.setattr(agent.profile, 'subvolume', lambda _: scenario.original['subvolume'])
+    monkeypatch.setattr(agent.profile, 'cleanup', lambda *_, **__: {'guard': {}, 'entries': []})
+    monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
+    monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'lock'))
+    monkeypatch.setattr(agent, 'connections', lambda _: {})
+    monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'fixture')
+    with pytest.raises(RuntimeError, match='Complete boot entry catalog differs'):
+        agent.cleanup(scenario)
+    assert scenario.sentinel.exists()
+    assert (agent.state_path(scenario) / 'state.json').exists()
