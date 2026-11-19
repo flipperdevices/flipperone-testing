@@ -651,11 +651,12 @@ def test_cleanup_allowance_covers_every_owned_deletion(agent, monkeypatch, scena
     assert plan['budget'] > 5 * 40 + 180
     scenario.request['cleanup_plan'] = plan
     names[scenario.name + '_keep_9999'] = {}
-    restore = Mock()
+    restore = Mock(return_value=True)
     monkeypatch.setattr(agent, 'restore_desktop', restore)
+    monkeypatch.setattr(agent, 'home_file', lambda _: scenario.top / 'fixture')
     with pytest.raises(RuntimeError, match='workload changed'):
         agent.cleanup(scenario)
-    restore.assert_not_called()
+    restore.assert_called_once_with(scenario)
 
 
 def test_host_cleanup_timeout_includes_planned_work_and_drain(tmp_path, monkeypatch):
@@ -1150,3 +1151,45 @@ def test_preexisting_profile_cannot_boot_a_quarantined_controller(tmp_path):
     with pytest.raises(Exception, match='quarantined'):
         s.boot('@Owned', {'UUID': 'clone'})
     context.shell.run.assert_not_called()
+
+
+def test_shared_home_restores_even_when_inventory_planning_fails(agent, monkeypatch, scenario, tmp_path):
+    scenario.original['subvolume'] = {'UUID': 'original'}
+    scenario.sentinel.write_text('original-' + scenario.token + '\n')
+    monkeypatch.setattr(agent.profile, 'subvolume', lambda _: scenario.original['subvolume'])
+    home = tmp_path / 'home';home.mkdir()
+    config = home / '.config/kdeglobals';config.parent.mkdir();config.write_text('original bytes')
+    fixture = home / 'owned';monkeypatch.setattr(agent, 'home_file', lambda _: fixture)
+    agent.write_state(scenario, {})
+    monkeypatch.setattr(agent.profile, 'output', lambda *_, **__: config.write_text('changed bytes'))
+    agent.seed_desktop(scenario);fixture.write_text('owned data')
+    inventory = Mock(side_effect=RuntimeError('inventory unavailable'))
+    monkeypatch.setattr(agent.profile, 'inventory', inventory)
+    assert agent.restore_home(scenario) == {'desktop_restored': True, 'home_fixture_removed': True}
+    assert config.read_text() == 'original bytes' and not fixture.exists()
+    inventory.assert_not_called()
+    scenario.request['cleanup_plan'] = {'budget': 180}
+    with pytest.raises(RuntimeError, match='inventory unavailable'):
+        agent.cleanup(scenario)
+    assert config.read_text() == 'original bytes'
+    assert scenario.sentinel.exists() and agent.state_path(scenario).exists()
+
+
+def test_domain_restores_home_before_cleanup_plan_query(tmp_path, monkeypatch):
+    from fone_testing.runtime.errors import Failure
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host='dut'),
+        network={'username': 'user'}, remote='/var/tmp/test', reporting=None, shell=SimpleNamespace())
+    s = UserUpdateScenario(context, '1190', '1200');s.mutated=True
+    s.original={'name':'@Original','subvolume':{'UUID':'original'}}
+    monkeypatch.setattr(s, '_drain_pending', lambda: None)
+    monkeypatch.setattr(s, '_recover_runtime', lambda: {'profile':{'subvolume':{'UUID':'original'}},
+        'origin_sentinel':'original-'+s.request['token']+'\n'})
+    actual = s._probe;calls=[]
+    def probe(action):
+        calls.append(action)
+        if action=='restore_home':return {'desktop_restored':True,'home_fixture_removed':True}
+        if action=='cleanup_plan':raise Failure('planning failed')
+        return actual(action)
+    monkeypatch.setattr(s, '_probe', probe)
+    with pytest.raises(Failure,match='planning failed'):s.restore()
+    assert calls==['restore_home','cleanup','cleanup_plan']

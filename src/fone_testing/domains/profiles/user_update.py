@@ -52,7 +52,7 @@ class UserUpdateScenario(ProfileScenario):
                    'python3', '-B', self.remote + '/user_update.py', action]
         payload = json.dumps(self.request).encode()
         unit = None
-        if action in ('create', 'seed', 'update', 'reject', 'prepare_boot', 'cleanup'):
+        if action in ('create', 'seed', 'update', 'reject', 'prepare_boot', 'restore_home', 'cleanup'):
             unit = 'fone-user-update-' + self.request['token'] + '-' + uuid.uuid4().hex + '.service'
             request_file = self.remote + '/' + unit + '.json'
             self.context.shell.upload(request_file, payload, label + '-request')
@@ -284,6 +284,7 @@ class UserUpdateScenario(ProfileScenario):
             current = self.boot(self.original['name'], self.original['subvolume'])
         if current['origin_sentinel'] != 'original-' + self.request['token'] + '\n':
             raise Failure('Original profile sentinel did not survive the user update case')
+        self._probe('restore_home')
         value = self._probe('cleanup')
         self.context.known_hosts = self.old_hosts
         self.restored = value

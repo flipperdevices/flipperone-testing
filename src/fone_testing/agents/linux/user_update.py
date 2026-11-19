@@ -493,25 +493,30 @@ def verify_cleanup(s, result):
         raise RuntimeError('Protected state differs after user-update cleanup; recovery receipts retained')
 
 
+def restore_home(s):
+    require_original(s)
+    restored = restore_desktop(s)
+    fixture = home_file(s)
+    if fixture.is_symlink():
+        raise RuntimeError('Owned home fixture was replaced with a symlink')
+    fixture.unlink(missing_ok=True)
+    return {'desktop_restored': restored, 'home_fixture_removed': not fixture.exists()}
+
+
 def cleanup(s):
     require_original(s)
-    planned = s.request.get('cleanup_plan')
-    if planned is not None and planned != cleanup_plan(s):
-        raise RuntimeError('Cleanup workload changed after its allowance was reserved')
     # Shared home is restored even if an owned profile cannot be deleted.
     # Neither failure may discard the durable recovery receipt or sentinel.
     errors = []
     result = {}
     try:
-        result['desktop_restored'] = restore_desktop(s)
-        fixture = home_file(s)
-        if fixture.is_symlink():
-            raise RuntimeError('Owned home fixture was replaced with a symlink')
-        fixture.unlink(missing_ok=True)
-        result['home_fixture_removed'] = not fixture.exists()
+        result.update(restore_home(s))
     except Exception as error:
         errors.append('shared home: ' + str(error))
     try:
+        planned = s.request.get('cleanup_plan')
+        if planned is not None and planned != cleanup_plan(s):
+            raise RuntimeError('Cleanup workload changed after its allowance was reserved')
         result.update(profile.cleanup(s, preserve_sentinel=True))
     except Exception as error:
         errors.append('profiles: ' + str(error))
@@ -572,12 +577,12 @@ def main(argv, request):
         if original and root['uuid'] != original['filesystem_uuid']:
             raise RuntimeError('DUT filesystem changed')
         actions = {'preflight': preflight, 'create': create, 'seed': seed, 'update': update,
-                   'reject': reject, 'prepare_boot': prepare_boot, 'observe': observation, 'cleanup_plan': cleanup_plan, 'cleanup': cleanup}
+                   'reject': reject, 'prepare_boot': prepare_boot, 'observe': observation, 'cleanup_plan': cleanup_plan, 'restore_home': restore_home, 'cleanup': cleanup}
         if action in ('runtime', 'rollback', 'change'):
             work = lambda s: profile.perform(action, s)
         else:
             work = actions[action]
-        value = profile.on_top_level('UUID=' + root['uuid'], action in ('create', 'seed', 'reject', 'prepare_boot', 'cleanup'),
+        value = profile.on_top_level('UUID=' + root['uuid'], action in ('create', 'seed', 'reject', 'prepare_boot', 'restore_home', 'cleanup'),
                                      'fone-user-update-', lambda top: work(profile.Scenario(request, root, top)))
         return 0, {'status': 'passed', 'value': value}
     except Exception as error:
