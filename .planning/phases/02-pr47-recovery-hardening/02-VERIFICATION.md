@@ -100,8 +100,10 @@ Copilot attempt 5967650581 на 330ffaf не выполнился из-за не
 чистое независимое ревью последних исправлений не заявляется.
 GitHub main требует **1 approving review**, включая approval после последнего
 push, и resolved conversations. Admin bypass/self-approval не выполняются.
-После подтверждения проверок будет выполнена обычная попытка merge; отсутствие
-обязательного approval остаётся внешним gate, а не пройденной проверкой.
+Обычная попытка `gh pr merge --squash --match-head-commit` выполнена после
+проверок и READY/free. GitHub отклонил merge: base branch policy prohibits the
+merge; reviewDecision=REVIEW_REQUIRED, mergeable=MERGEABLE. Отсутствие
+обязательного approving review остаётся внешним gate, а не пройденной проверкой.
 
 ## Scope
 

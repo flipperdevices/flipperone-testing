@@ -28,6 +28,9 @@ review disposition has 0/24 open. Inline GSD review is clean.
 Copilot attempt 5967650581 did not review 330ffaf due to quota; no clean
 independent review of the final runtime is claimed.
 
+Обычная попытка merge выполнена и отклонена GitHub branch policy:
+reviewDecision=REVIEW_REQUIRED, mergeable=MERGEABLE. No admin/auto bypass.
+
 ## Remaining Action
 Main requires one approving review after the final push. After that approval,
 recheck head/main and checks and merge PR #47 normally without an intervening
