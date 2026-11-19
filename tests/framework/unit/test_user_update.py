@@ -726,3 +726,20 @@ def test_prelaunch_create_failure_preserves_original_error_without_restoring(tmp
     assert not s.pending
     assert s.restore() is None
     context.shell.run.assert_not_called()
+
+
+def test_rejection_observation_includes_boot_entries_for_missing_roots(agent, monkeypatch, scenario, tmp_path):
+    entries = scenario.top / 'boot/loader/entries'
+    entries.mkdir(parents=True)
+    monkeypatch.setattr(agent.profile, 'runtime', lambda _: {'fsroot': '/@Original'})
+    monkeypatch.setattr(agent.profile, 'profile_state', lambda *_: {})
+    monkeypatch.setattr(agent.profile, 'output', lambda *_: '')
+    monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
+    monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'fixture')
+    monkeypatch.setattr(agent, 'connections', lambda _: {})
+    before = agent.observation(scenario)
+    (entries / 'orphan.conf').write_text('options rootflags=subvol=@RemovedRoot\nlinux /missing/vmlinuz\n')
+    after = agent.observation(scenario)
+    assert before['catalog'] == after['catalog'] == {}
+    assert before['entries'] != after['entries']
+    assert 'orphan.conf' in after['entries']

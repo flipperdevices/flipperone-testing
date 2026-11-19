@@ -139,6 +139,15 @@ def restore_desktop(s):
     return True
 
 
+def entry_fingerprints(s):
+    result = {}
+    for path in sorted((s.top / 'boot/loader/entries').glob('*.conf')):
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError('Expected regular boot entries')
+        result[path.name] = digest(path)
+    return result
+
+
 def observation(s):
     runtime = profile.runtime(s)
     active = s.top / runtime['fsroot'].removeprefix('/')
@@ -154,7 +163,7 @@ def observation(s):
             'saved_connection_uuid': profile.output(['nmcli', '-g', 'connection.uuid', 'connection',
                                                    'show', 'fone-update-' + s.token]),
             'connections': connections(active), 'active_wifi': active_wifi,
-            'entries': profile.canonical_entries(s.top, profile.inventory(s.top)),
+            'entries': entry_fingerprints(s),
             'catalog': profile.inventory(s.top)}
 
 
@@ -176,8 +185,7 @@ def preflight(s):
     if stock.exists():
         source_stock(s, stock)
     value['update_guard'] = connections(s.origin)
-    value['entry_names'] = {entry['name']: entry['sha256']
-                            for entry in profile.boot_entries(s.top / 'boot/loader/entries', s.top)}
+    value['entry_names'] = entry_fingerprints(s)
     if home_file(s).exists():
         raise RuntimeError('Owned update home fixture already exists')
     if state_path(s).exists():
