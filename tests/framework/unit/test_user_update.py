@@ -1265,3 +1265,13 @@ def test_managed_readiness_failure_does_not_skip_original_home_restoration(monke
         s.restore()
     assert calls==['restore_home','cleanup']
     assert s.restored['desktop_restored'] and s.restored['home_fixture_removed']
+
+
+def test_retry_cannot_launch_while_the_same_scenario_has_an_unconfirmed_writer(tmp_path):
+    context=SimpleNamespace(known_hosts=tmp_path/'hosts',args=SimpleNamespace(dut_host=None),
+        network={'username':'user'},remote='/var/tmp/test',reporting=None,
+        shell=SimpleNamespace(run=Mock(),upload=Mock()))
+    s=UserUpdateScenario(context,'1190','1200');s.pending['owned.service']='boot'
+    with pytest.raises(Exception,match='Drain the pending'):
+        s._probe('update')
+    context.shell.run.assert_not_called();context.shell.upload.assert_not_called()

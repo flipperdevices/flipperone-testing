@@ -35,6 +35,8 @@ class UserUpdateScenario(ProfileScenario):
     def _probe(self, action):
         if action not in ('preflight', 'runtime', 'observe', 'cleanup_plan'):
             require_available(self.context)
+            if self.pending:
+                raise Failure('Drain the pending user-update operation before starting another writer')
         label = 'user-update-' + action
         timeout = 1650 if action in ('create', 'update', 'reject') else 90
         if action == 'cleanup':
