@@ -133,18 +133,23 @@ cleanup before profile deletion, including when deletion subsequently fails.
 The account passwd home must match the supported product home before any fixture
 write. Neither backup contents nor connection secrets become report evidence.
 
-The negative case verifies a real published Minimal package, flips its last byte,
+The negative case verifies a real published Minimal package (or Desktop increment
+when its Minimal base is already installed), flips its last byte,
 and serves that copy with the unchanged build manifest on an ephemeral localhost
 HTTP server. The shipped updater receives the mirror using its supported
 `FLIPPER_UPDATE_URL` setting. The case requires a checksum diagnostic, a failing
 exit, removal of the incomplete stock, identical root/catalog and boot entries,
 and a fresh kernel boot into the same test root with matching configuration and
 data. If the target stocks are already present, it selects another missing build
-from the same channel, newer than the source and no newer than the pinned target.
+from the same channel, newer than the source. This missing rejection build is
+independent of the positive target upper bound, so adjacent already-installed
+target builds can still exercise a download. Its actual build is journaled for cleanup.
 This prevents an installed stock from turning the rejection case into a no-op.
 The selected manifest, actual corrupt digest and command output are attached.
 Pinned builds remain discoverable beyond the newest 60 artifact directories;
 selection does not assume modification-time order matches numeric build order.
+Catalog lookup uses at most eight concurrent requests with a 180-second budget
+plus bounded in-flight shutdown, reserving time for download and rejection.
 The actual rejection build is journaled on the original root before invoking the
 updater, so even a failed probe can clean partial stocks for an alternate build.
 
@@ -162,6 +167,18 @@ the service, checking its cgroup is empty before booting or deleting any profile
 The launch fence stays in `/run` until the kernel exits. If cleanup itself loses
 SSH, finalization drains that writer too before ending the case. Reconnection
 retries only established scenario host keys with strict host-key checking.
+Before any profile boot, missing SSH host keys are generated inside the owned
+clone and their public halves are read through the trusted running root. The
+first connection after handover therefore uses pinned keys and strict checking;
+private keys remain on the DUT. Pending boot timers and their services use the
+same launch fences and are stopped before readiness calls or cleanup.
+Managed recovery refreshes the current lease transport without requesting a
+state/reset while a writer or boot operation remains pending. If a failed state
+request omits the network, the still-authorized lease permits trying the previous
+address only under pinned keys; runtime identity is verified separately.
+Wi-Fi persistence waits up to 60 seconds for baseline active connection UUIDs.
+Rejection and cleanup compare the complete BLS entry name/hash set, including
+entries pointing to removed roots.
 The sentinel and on-device recovery journal remain until protected-state checks
 pass. Failure to confirm writer shutdown blocks further boot/deletion actions.
 When the original image fails to bless its boot, finalization restores only the

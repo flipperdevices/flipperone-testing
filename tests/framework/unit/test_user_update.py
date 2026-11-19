@@ -928,3 +928,33 @@ def test_queued_boot_is_fenced_and_drained_before_recovery_observes_original(tmp
     monkeypatch.setattr(s, '_probe', lambda _: {'guard': {}, 'catalog': {}, 'entries': {}})
     s.restore()
     assert events == ['timer-enqueued', 'timer-and-service-drained', 'inspect-original']
+
+
+def test_rediscovery_cannot_reset_before_pending_boot_is_drained(tmp_path, monkeypatch):
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username': 'user', 'address': '192.0.2.1'}, remote='/var/tmp/test', reporting=None)
+    s = UserUpdateScenario(context, '1190', '1200')
+    events = []
+    monkeypatch.setattr(s, '_drain_pending', lambda: events.append('drain'))
+    context.dut = SimpleNamespace(lab=SimpleNamespace(switch_runtime=lambda _: events.append('state')))
+    s._rediscover()
+    assert events == ['drain', 'state']
+
+
+def test_failed_managed_state_can_recover_when_lease_temporarily_omits_network(monkeypatch, tmp_path):
+    from fone_testing.infrastructure.lab.client import Lab
+    lease = tmp_path / 'lease.json'
+    lease.write_text(json.dumps({'duts': [{'name': 'dut0', 'state': 'unknown', 'network': None}]}))
+    monkeypatch.setenv('FO_LEASE', str(lease))
+    hosts = tmp_path / 'hosts'; hosts.write_text('dut ssh-ed25519 key\n')
+    context = SimpleNamespace(known_hosts=hosts, output=tmp_path, deadline=time.time() + 120,
+        args=SimpleNamespace(dut_host=None), network={'username': 'user', 'address': '192.0.2.1'},
+        remote='/var/tmp/test', reporting=None)
+    s = UserUpdateScenario(context, '1190', '1200')
+    context.dut = SimpleNamespace(lab=Lab(context))
+    context.network = None
+    def inspect():
+        assert context.network['address'] == '192.0.2.1'
+        assert context.ssh_strict_host_keys is True
+        return 'authenticated-runtime'
+    assert s._trusted_recovery(inspect) == 'authenticated-runtime'

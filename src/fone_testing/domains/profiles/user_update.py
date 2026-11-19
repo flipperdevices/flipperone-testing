@@ -26,6 +26,7 @@ class UserUpdateScenario(ProfileScenario):
         self.remote = context.remote + '/user-update-' + self.request['token']
         self.pending = {}
         self.old_strict = getattr(context, 'ssh_strict_host_keys', False)
+        self.last_network = dict(context.network)
         self.local = bool(getattr(context.args, 'dut_host', None))
         if self.local and getattr(context.shell, 'plink', None):
             raise Failure('Live user updates require OpenSSH per-profile host keys; Windows password/PuTTY is unsupported')
@@ -117,8 +118,13 @@ class UserUpdateScenario(ProfileScenario):
             raise Failure('Profile boot did not terminate the original SSH session')
 
     def _rediscover(self):
+        # fo state may reset the DUT. First cancel/drain the boot request using
+        # pinned keys and the lease transport, without invoking readiness.
+        self._drain_pending()
         if not self.local:
-            return super()._rediscover()
+            value = super()._rediscover()
+            self.last_network = dict(self.context.network)
+            return value
         # Direct access uses an explicit stable network address. The full root,
         # UUID and new SSH invocation are still checked by ProfileScenario.boot.
         network = self.context.network
@@ -189,13 +195,20 @@ class UserUpdateScenario(ProfileScenario):
 
     @step('Read user configuration, network connections and file hashes')
     def observe(self, *, expected_wifi=None):
-        observed = self._probe('observe')
-        if expected_wifi is not None:
-            deadline = min(self.context.deadline, time.time() + 60)
-            while observed['active_wifi'] != expected_wifi and time.time() < deadline:
-                time.sleep(2)
-                observed = self._probe('observe')
-        return observed
+        original_deadline = self.context.deadline
+        try:
+            if expected_wifi is not None:
+                self.context.deadline = min(original_deadline, time.time() + 60)
+            observed = self._probe('observe')
+            while (expected_wifi is not None and observed['active_wifi'] != expected_wifi
+                   and time.time() < self.context.deadline):
+                time.sleep(min(2, self.context.deadline - time.time()))
+                if time.time() < self.context.deadline:
+                    observed = self._probe('observe')
+            return observed
+        finally:
+            self.context.deadline = original_deadline
+
 
     def _trusted_recovery(self, work):
         # Only keys established earlier in this scenario are trusted here.
@@ -217,7 +230,15 @@ class UserUpdateScenario(ProfileScenario):
             while time.time() < deadline:
                 try:
                     if not self.local:
-                        self.context.dut.lab.refresh_network()
+                        network = self.context.dut.lab.refresh_network()
+                        if network is None:
+                            # The lease still grants this DUT, but a failed
+                            # transition can omit its network. This is only a
+                            # candidate address; pinned keys and root UUIDs
+                            # authenticate the returning runtime separately.
+                            self.context.network = dict(self.last_network)
+                        else:
+                            self.last_network = dict(network)
                     return work()
                 except (ConnectionLost, CommandTimeout) as failure:
                     error = failure

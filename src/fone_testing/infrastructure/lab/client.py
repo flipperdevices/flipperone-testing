@@ -108,6 +108,9 @@ class Lab(Component):
         duts = read_lease().get('duts', [])
         if len(duts) != 1 or duts[0].get('name') != DUT:
             raise Failure('Recovery requires the current single-DUT lease')
+        if duts[0].get('network') is None:
+            self.context.network = None
+            return None
         self.context.network = dict(ssh_network(duts[0]))
         return self.context.network
 
