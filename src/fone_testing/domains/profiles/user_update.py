@@ -153,8 +153,14 @@ class UserUpdateScenario(ProfileScenario):
         return self._probe('reject')
 
     @step('Read user configuration, network connections and file hashes')
-    def observe(self):
-        return self._probe('observe')
+    def observe(self, *, expected_wifi=None):
+        observed = self._probe('observe')
+        if expected_wifi is not None:
+            deadline = min(self.context.deadline, time.time() + 60)
+            while observed['active_wifi'] != expected_wifi and time.time() < deadline:
+                time.sleep(2)
+                observed = self._probe('observe')
+        return observed
 
     def _trusted_recovery(self, work):
         # Only keys established earlier in this scenario are trusted here.

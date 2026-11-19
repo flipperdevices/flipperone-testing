@@ -402,8 +402,8 @@ def test_successful_update_requests_a_new_kernel_boot_even_for_compatible_kernel
                'stock': {'build': '1200', 'kernels': ['compatible-kernel'], 'default_target': 'graphical.target'},
                'observation': {'catalog': {'@stock-snapshots/@Desktop_1200_stock': {'uuid': 'stock'}}}}
     scenario = SimpleNamespace(create=lambda: created, boot=boot, original={'update_guard': {}},
-        snapshot=lambda: {'observation': {'runtime': {'boot_id': 'before'}}}, update=lambda: updated,
-        observe=lambda: {}, restored={'home_fixture_removed': True, 'desktop_restored': True, 'update_guard': {}})
+        snapshot=lambda: {'observation': {'runtime': {'boot_id': 'before'}, 'active_wifi': []}}, update=lambda: updated,
+        observe=lambda **_: {}, restored={'home_fixture_removed': True, 'desktop_restored': True, 'update_guard': {}})
     monkeypatch.setattr(product, 'active', Mock())
     monkeypatch.setattr(product, 'restored', Mock())
     monkeypatch.setattr(product, 'verify_persistence', Mock())
@@ -762,3 +762,20 @@ def test_orphan_left_by_delete_keeps_cleanup_receipts(agent, monkeypatch, scenar
         agent.cleanup(scenario)
     assert scenario.sentinel.exists()
     assert (agent.state_path(scenario) / 'state.json').exists()
+
+
+@pytest.mark.parametrize('reconnects', [True, False])
+def test_persistence_observation_waits_for_baseline_wifi_but_is_bounded(monkeypatch, tmp_path, reconnects):
+    from fone_testing.domains.profiles import user_update
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username': 'user'}, remote='/var/tmp/test', reporting=None, deadline=1000)
+    s = UserUpdateScenario(context, '1190', '1200')
+    clock = [0]
+    monkeypatch.setattr(user_update.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(user_update.time, 'sleep', lambda n: clock.__setitem__(0, clock[0] + n))
+    probe = Mock(side_effect=lambda _: {'active_wifi': ['saved'] if reconnects and clock[0] >= 4 else []})
+    monkeypatch.setattr(s, '_probe', probe)
+    value = s.observe(expected_wifi=['saved'])
+    assert value['active_wifi'] == (['saved'] if reconnects else [])
+    assert clock[0] == (4 if reconnects else 60)
+    assert probe.call_count > 1

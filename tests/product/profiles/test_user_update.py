@@ -74,7 +74,7 @@ class TestUserUpdate:
                 assert updated['target']['subvolume']['Parent UUID'] == updated['observation']['catalog'][stock]['uuid']
             booted = scenario.boot(updated['target']['name'], updated['target']['subvolume'], cold=True)
             verify_updated_boot(booted, scenario.original, updated, target, baseline, reporting)
-            verify_persistence(baseline, scenario.observe(), reporting)
+            verify_persistence(baseline, scenario.observe(expected_wifi=baseline['active_wifi']), reporting)
         restored(scenario.restored, scenario.original, reporting=reporting)
         with reporting.step('Verify update fixtures and protected network configuration were cleaned up'):
             assert scenario.restored['home_fixture_removed']
@@ -100,7 +100,7 @@ class TestUserUpdate:
                 assert rejected['after']['runtime']['profile']['subvolume'] == created['subvolume']
                 assert rejected['after']['runtime']['profile']['release']['BUILD_ID'] == source
             scenario.boot(created['name'], created['subvolume'], cold=True)
-            recovered = scenario.observe()
+            recovered = scenario.observe(expected_wifi=baseline['active_wifi'])
             with reporting.step('Verify a new boot returned the exact original test root and working services'):
                 assert recovered['runtime']['boot_id'] != baseline['runtime']['boot_id']
                 assert recovered['runtime']['profile']['release']['BUILD_ID'] == source
