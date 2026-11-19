@@ -830,3 +830,29 @@ def test_existing_minimal_uses_missing_desktop_increment_package(agent, monkeypa
     monkeypatch.setattr(agent, 'published_builds', lambda: [('url/', rootfs_manifest(1200))])
     _, _, pack = agent.invalid_candidate(scenario)
     assert pack['path'] == 'Desktop_1200_stock_inc_pack.zst'
+
+
+def test_managed_recovery_refreshes_failed_handover_network_without_reset(monkeypatch, tmp_path):
+    from fone_testing.infrastructure.lab.client import Lab
+    lease = tmp_path / 'lease.json'
+    lease.write_text(json.dumps({'duts': [{'name': 'dut0', 'state': 'unknown',
+        'network': {'address': '192.0.2.2', 'username': 'user'}}]}))
+    monkeypatch.setenv('FO_LEASE', str(lease))
+    hosts = tmp_path / 'hosts'
+    hosts.write_text('dut ssh-ed25519 known-key\n')
+    context = SimpleNamespace(known_hosts=hosts, output=tmp_path, deadline=time.time() + 200,
+        args=SimpleNamespace(dut_host=None), network={'username': 'user'}, remote='/var/tmp/test', reporting=None)
+    s = UserUpdateScenario(context, '1190', '1200')
+    lab = Lab(context)
+    lab.switch_runtime = Mock(side_effect=AssertionError('May not reset before draining writers'))
+    context.dut = SimpleNamespace(lab=lab)
+    context.network = None  # Lab.switch_runtime clears this before a failed handover.
+    s.pending['owned'] = 'boot'
+    def drain():
+        assert context.network == {'address': '192.0.2.2', 'username': 'user'}
+        assert context.ssh_strict_host_keys is True
+        s.pending.clear()
+    monkeypatch.setattr(s, '_stop_pending', drain)
+    s._drain_pending()
+    assert not s.pending
+    lab.switch_runtime.assert_not_called()

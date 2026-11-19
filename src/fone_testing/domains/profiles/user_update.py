@@ -181,6 +181,8 @@ class UserUpdateScenario(ProfileScenario):
         try:
             while time.time() < deadline:
                 try:
+                    if not self.local:
+                        self.context.dut.lab.refresh_network()
                     return work()
                 except (ConnectionLost, CommandTimeout) as failure:
                     error = failure

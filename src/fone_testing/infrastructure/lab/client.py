@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fone_testing.domains.boot import parsers as boot_parsers
 from fone_testing.infrastructure.lab.contracts import network_from_lease
-from fone_testing.infrastructure.lab.lease import read_lease
+from fone_testing.infrastructure.lab.lease import read_lease, ssh_network
 from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.component import Component
@@ -97,6 +97,19 @@ class Lab(Component):
         else:
             ctx.desktop_parser = boot_parsers.standalone_desktop
         self.attach('Verified runtime state', {'state': state})
+
+    def refresh_network(self):
+        """Read the current lease transport without requesting a DUT state/reset.
+
+        A failed state request still refreshes the host's atomic lease file.
+        Readiness is deliberately not inferred here; recovery verifies the SSH
+        host key and the observed filesystem/profile identity independently.
+        """
+        duts = read_lease().get('duts', [])
+        if len(duts) != 1 or duts[0].get('name') != DUT:
+            raise Failure('Recovery requires the current single-DUT lease')
+        self.context.network = dict(ssh_network(duts[0]))
+        return self.context.network
 
     @step('Upload {what} to fo-lab')
     def upload(self, what, path, label, timeout):
