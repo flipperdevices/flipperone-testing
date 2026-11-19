@@ -286,7 +286,6 @@ class UserUpdateScenario(ProfileScenario):
             raise Failure('Original profile sentinel did not survive the user update case')
         self._probe('restore_home')
         value = self._probe('cleanup')
-        self.context.known_hosts = self.old_hosts
         self.restored = value
         if (value['guard'] != self.original['guard'] or value['catalog'] != self.original['catalog']
                 or value['entries'] != self.original['entries']):
@@ -335,8 +334,9 @@ def user_update_scenario(context, source_build, target_build):
                         context.quarantined = 'User-update writer shutdown was not confirmed: ' + str(error)
                         context.user_update_recovery = scenario
                         raise
-                context.known_hosts = scenario.old_hosts
                 if not getattr(scenario, 'pending', {}):
+                    if getattr(scenario, 'restored', None) is not None:
+                        scenario._select_hosts(scenario.original['subvolume'])
                     with scenario.step('Remove uploaded user update probe files'):
                         context.shell.run(['sudo', '-n', 'rm', '-rf', scenario.remote], 'user-update-remove-probes', timeout=15)
             cleanup_failed = False

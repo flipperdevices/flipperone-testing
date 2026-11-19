@@ -1193,3 +1193,28 @@ def test_domain_restores_home_before_cleanup_plan_query(tmp_path, monkeypatch):
     monkeypatch.setattr(s, '_probe', probe)
     with pytest.raises(Failure,match='planning failed'):s.restore()
     assert calls==['restore_home','cleanup','cleanup_plan']
+
+
+def test_final_probe_removal_uses_original_pins_until_outer_finally(monkeypatch, tmp_path):
+    from fone_testing.domains.profiles import user_update
+    old = tmp_path / 'old_hosts';old.write_text('old-address ssh-ed25519 original-key\n')
+    pinned = tmp_path / 'pinned';pinned.write_text('* ssh-ed25519 original-key\n')
+    context = SimpleNamespace(known_hosts=old, output=tmp_path, deadline=time.time()+4000,
+        args=SimpleNamespace(dut_host='new-address'), network={'username':'user','address':'new-address'},
+        remote='/var/tmp/test', reporting=None, shell=SimpleNamespace())
+    s=UserUpdateScenario(context,'1190','1200')
+    s.original={'subvolume':{'UUID':'original'}};s.hosts['original']=pinned
+    s.begin=Mock()
+    def restore():
+        s.restored={}
+        context.known_hosts=old  # Even a caller changing this is repaired before the final SSH.
+        context.ssh_strict_host_keys=True
+    s.restore=restore
+    def remove(*_,**__):
+        assert context.known_hosts==pinned
+        assert context.ssh_strict_host_keys is True
+        assert pinned.read_text().startswith('* ')
+    context.shell.run=remove
+    monkeypatch.setattr(user_update,'UserUpdateScenario',lambda *_:s)
+    with user_update.user_update_scenario(context,'1190','1200'):pass
+    assert context.known_hosts==old and context.ssh_strict_host_keys is False
