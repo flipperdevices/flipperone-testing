@@ -162,7 +162,9 @@ SSH, agent and shutdown allowances available. The separate cleanup allowance sta
 in effect through final uploaded-probe removal, including after a test timeout.
 Cleanup plans enumerate owned profiles, snapshots, keepers and added stocks, with
 one full product-tool timeout per deletion plus query/restoration allowance.
-A changed plan is rejected before cleanup writes; host and agent share the plan.
+A changed deletion plan is rejected before profile or stock deletion; host and
+agent share the plan. Shared-home restoration has its own allowance and runs
+before planning, including when inventory queries or plan validation fail.
 Mutating probes run as bounded systemd services with `KillMode=control-group`.
 After SSH loss, recovery first fences delayed launches and synchronously drains
 the service, checking its cgroup is empty before booting or deleting any profile.
@@ -176,7 +178,8 @@ private keys remain on the DUT. Pending boot timers and their services use the
 same launch fences and are stopped before readiness calls or cleanup.
 Managed recovery proves unit shutdown through the leased CPU console without
 using the old SSH address. It then reads IPv4 addresses over that same non-reset
-console path and selects the interface/MAC recorded by preflight. It does not
+console path, waits up to 60 seconds for DHCP on the interface/MAC recorded by
+preflight, and selects that interface even if its name changed. It does not
 call the resetting lab-readiness operation during profile handover. Both shipped
 `user@host` and default `-bash-5.2$` console prompts are supported. If a failed state
 request omits the network, the still-authorized lease permits trying the previous
