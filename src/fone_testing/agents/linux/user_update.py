@@ -175,7 +175,7 @@ def preflight(s):
             raise ValueError('Source and target builds must be positive numeric rootfs builds')
     if int(s.request['source_build']) >= int(s.request['target_build']):
         raise ValueError('The release source build must be older than the target build')
-    for tool in ('update-profile', 'nmcli', 'curl', 'kreadconfig6', 'kwriteconfig6'):
+    for tool in ('update-profile', 'nmcli', 'curl', 'kreadconfig6', 'kwriteconfig6', 'ssh-keygen'):
         if not shutil.which(tool):
             raise RuntimeError('Missing product update tool: ' + tool)
     if not Path('/sys/fs/cgroup/cgroup.controllers').is_file():
@@ -257,6 +257,32 @@ def seed(s):
     os.chown(fixture, owner.st_uid, owner.st_gid)
     result['observation'] = observation(s)
     return result
+
+
+def prepare_boot(s):
+    name, identity = s.request['boot_profile'], s.request['boot_uuid']
+    if name not in (s.name, s.original['name']):
+        raise RuntimeError('Boot key request is outside the owned scenario')
+    path = s.top / name
+    if (profile.subvolume(s.origin) != s.original['subvolume']
+            or profile.subvolume(path)['UUID'] != identity):
+        raise RuntimeError('Boot key request profile identity changed')
+    directory = path / 'etc/ssh'
+    if directory.is_symlink() or any(p.is_symlink() for p in directory.glob('ssh_host_*')):
+        raise RuntimeError('Expected regular profile SSH host key files')
+    if name == s.name:
+        # Generate missing host keys on the DUT before the first boot, then
+        # authenticate their PUBLIC halves through the currently trusted root.
+        profile.output(['ssh-keygen', '-A', '-f', str(path)], timeout=profile.SLOW)
+    keys = []
+    for public in sorted(directory.glob('ssh_host_*_key.pub')):
+        fields = public.read_text().split()
+        if len(fields) < 2 or not re.fullmatch('[A-Za-z0-9+/=]+', fields[1]):
+            raise RuntimeError('Invalid profile SSH public host key')
+        keys.append(' '.join(fields[:2]))
+    if not keys:
+        raise RuntimeError('No profile SSH public host keys available before boot')
+    return {'subvolume_uuid': identity, 'host_keys': keys}
 
 
 def update(s):
@@ -519,12 +545,12 @@ def main(argv, request):
         if original and root['uuid'] != original['filesystem_uuid']:
             raise RuntimeError('DUT filesystem changed')
         actions = {'preflight': preflight, 'create': create, 'seed': seed, 'update': update,
-                   'reject': reject, 'observe': observation, 'cleanup_plan': cleanup_plan, 'cleanup': cleanup}
+                   'reject': reject, 'prepare_boot': prepare_boot, 'observe': observation, 'cleanup_plan': cleanup_plan, 'cleanup': cleanup}
         if action in ('runtime', 'rollback', 'change'):
             work = lambda s: profile.perform(action, s)
         else:
             work = actions[action]
-        value = profile.on_top_level('UUID=' + root['uuid'], action in ('create', 'seed', 'reject', 'cleanup'),
+        value = profile.on_top_level('UUID=' + root['uuid'], action in ('create', 'seed', 'reject', 'prepare_boot', 'cleanup'),
                                      'fone-user-update-', lambda top: work(profile.Scenario(request, root, top)))
         return 0, {'status': 'passed', 'value': value}
     except Exception as error:

@@ -25,6 +25,7 @@ class UserUpdateScenario(ProfileScenario):
                             username=context.network['username'])
         self.remote = context.remote + '/user-update-' + self.request['token']
         self.pending = {}
+        self.old_strict = getattr(context, 'ssh_strict_host_keys', False)
         self.local = bool(getattr(context.args, 'dut_host', None))
         if self.local and getattr(context.shell, 'plink', None):
             raise Failure('Live user updates require OpenSSH per-profile host keys; Windows password/PuTTY is unsupported')
@@ -47,7 +48,7 @@ class UserUpdateScenario(ProfileScenario):
                    'python3', '-B', self.remote + '/user_update.py', action]
         payload = json.dumps(self.request).encode()
         unit = None
-        if action in ('create', 'seed', 'update', 'reject', 'cleanup'):
+        if action in ('create', 'seed', 'update', 'reject', 'prepare_boot', 'cleanup'):
             unit = 'fone-user-update-' + self.request['token'] + '-' + uuid.uuid4().hex + '.service'
             request_file = self.remote + '/' + unit + '.json'
             self.context.shell.upload(request_file, payload, label + '-request')
@@ -130,8 +131,28 @@ class UserUpdateScenario(ProfileScenario):
                 time.sleep(2)
         raise Failure('Direct DUT address did not return after the profile boot')
 
+    def _pin_boot_keys(self, name, subvolume):
+        self.request.update(boot_profile=name, boot_uuid=subvolume['UUID'])
+        value = self._probe('prepare_boot')
+        if value['subvolume_uuid'] != subvolume['UUID'] or not value['host_keys']:
+            raise Failure('No authenticated SSH host key for the requested boot')
+        path = self.context.output / ('.known_hosts-profile-' + subvolume['UUID'])
+        # The key authenticates the profile across DHCP changes; only keys read
+        # through the prior trusted root are admitted to these private files.
+        path.write_text(''.join('* ' + key + '\n' for key in value['host_keys']))
+        path.chmod(0o600)
+        self.hosts[subvolume['UUID']] = path
+
+    def _select_hosts(self, subvolume):
+        path = self.hosts.get(subvolume['UUID'])
+        if path is None or not path.is_file() or not path.read_text().strip():
+            raise Failure('Boot target SSH host keys were not pinned before handover')
+        self.context.known_hosts = path
+        self.context.ssh_strict_host_keys = True
+
     @step('Boot profile {name} and wait for its default systemd target')
     def boot(self, name, subvolume, *, cold=False):
+        self._pin_boot_keys(name, subvolume)
         observed = super().boot(name, subvolume, cold=cold)
         deadline = min(self.context.deadline, time.time() + 60)
         while observed['default_target_active'] != 'active' and time.time() < deadline:
@@ -250,4 +271,5 @@ def user_update_scenario(context, source_build, target_build):
                         context.shell.run(['sudo', '-n', 'rm', '-rf', scenario.remote], 'user-update-remove-probes', timeout=15)
         finally:
             context.known_hosts = scenario.old_hosts
+            context.ssh_strict_host_keys = getattr(scenario, 'old_strict', False)
             context.deadline = deadline

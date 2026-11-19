@@ -856,3 +856,40 @@ def test_managed_recovery_refreshes_failed_handover_network_without_reset(monkey
     s._drain_pending()
     assert not s.pending
     lab.switch_runtime.assert_not_called()
+
+
+def test_boot_host_keys_are_pinned_before_any_handover(monkeypatch, tmp_path):
+    from fone_testing.domains.profiles.lifecycle import ProfileScenario
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', output=tmp_path, deadline=time.time() + 200,
+        args=SimpleNamespace(dut_host=None), network={'username': 'user'}, remote='/var/tmp/test', reporting=None)
+    s = UserUpdateScenario(context, '1190', '1200')
+    monkeypatch.setattr(s, '_probe', lambda action: {'subvolume_uuid': 'clone', 'host_keys': ['ssh-ed25519 YWJj']})
+    def boot(self, name, subvolume, *, cold=False):
+        assert self.hosts['clone'].read_text() == '* ssh-ed25519 YWJj\n'
+        self._select_hosts(subvolume)
+        assert context.ssh_strict_host_keys is True
+        return {'default_target_active': 'active'}
+    monkeypatch.setattr(ProfileScenario, 'boot', boot)
+    s.boot('@Clone', {'UUID': 'clone'})
+    s.hosts.clear()
+    with pytest.raises(Exception, match='not pinned before handover'):
+        s._select_hosts({'UUID': 'untrusted'})
+
+
+def test_boot_key_probe_exports_only_public_keys_from_verified_root(agent, monkeypatch, scenario):
+    scenario.original['subvolume'] = {'UUID': 'original'}
+    scenario.request.update(boot_profile=scenario.name, boot_uuid='clone')
+    ssh = scenario.target / 'etc/ssh'
+    ssh.mkdir(parents=True)
+    (ssh / 'ssh_host_ed25519_key').write_text('PRIVATE MUST STAY ON DUT')
+    (ssh / 'ssh_host_ed25519_key.pub').write_text('ssh-ed25519 YWJj comment\n')
+    monkeypatch.setattr(agent.profile, 'subvolume', lambda p: {'UUID': 'original' if p == scenario.origin else 'clone'})
+    generate = Mock()
+    monkeypatch.setattr(agent.profile, 'output', generate)
+    value = agent.prepare_boot(scenario)
+    assert value == {'subvolume_uuid': 'clone', 'host_keys': ['ssh-ed25519 YWJj']}
+    generate.assert_called_once_with(['ssh-keygen', '-A', '-f', str(scenario.target)], timeout=agent.profile.SLOW)
+    assert 'PRIVATE' not in json.dumps(value)
+    scenario.request['boot_uuid'] = 'replacement'
+    with pytest.raises(RuntimeError, match='identity changed'):
+        agent.prepare_boot(scenario)

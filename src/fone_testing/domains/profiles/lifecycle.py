@@ -97,6 +97,10 @@ class ProfileScenario(Component):
         self.request['target_uuid'] = value['subvolume']['UUID']
         return value
 
+    def _select_hosts(self, subvolume):
+        self.context.known_hosts = self.hosts.setdefault(subvolume['UUID'],
+            self.context.output / ('.known_hosts-profile-' + subvolume['UUID']))
+
     @step('Boot product profile {name} and rediscover the leased DUT through its CPU console')
     def boot(self, name, subvolume, *, cold=False):
         if not re.fullmatch(r'@[A-Za-z0-9_-]+', name):
@@ -115,8 +119,7 @@ class ProfileScenario(Component):
         # This state-only call uses MCU/probe/CPU UART independently of the old
         # SSH address. It neither installs a profile nor restores a baseline.
         self._rediscover()
-        self.context.known_hosts = self.hosts.setdefault(subvolume['UUID'],
-            self.context.output / ('.known_hosts-profile-' + subvolume['UUID']))
+        self._select_hosts(subvolume)
         with self.step('Read the running root, kernel and services over SSH'):
             observed = self._probe('runtime')
             self.last = observed
