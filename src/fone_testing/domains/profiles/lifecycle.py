@@ -97,6 +97,15 @@ class ProfileScenario(Component):
         self.request['target_uuid'] = value['subvolume']['UUID']
         return value
 
+    def _schedule_boot(self, name, *, cold):
+        unit = 'fone-profile-' + uuid.uuid4().hex[:16]
+        with self.step('Request the profile boot'):
+            # A transient timer is allowed to fire up to a minute late unless told otherwise.
+            self.context.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit, '--on-active=2s',
+                                    '--timer-property=AccuracySec=100ms', 'boot-profile',
+                                    *(['--no-pivot'] if cold else []), name],
+                                   'request-profile-boot', timeout=15)
+
     def _select_hosts(self, subvolume):
         self.context.known_hosts = self.hosts.setdefault(subvolume['UUID'],
             self.context.output / ('.known_hosts-profile-' + subvolume['UUID']))
@@ -108,13 +117,7 @@ class ProfileScenario(Component):
         if name not in (self.original['name'], self.original['name_new']):
             raise ValueError('Boot target is outside this profile scenario')
         prior = self.last or self._probe('runtime')
-        unit = 'fone-profile-' + uuid.uuid4().hex[:16]
-        with self.step('Request the profile boot'):
-            # A transient timer is allowed to fire up to a minute late unless told otherwise.
-            self.context.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit, '--on-active=2s',
-                                    '--timer-property=AccuracySec=100ms', 'boot-profile',
-                                    *(['--no-pivot'] if cold else []), name],
-                                   'request-profile-boot', timeout=15)
+        self._schedule_boot(name, cold=cold)
         self._await_handover()
         # This state-only call uses MCU/probe/CPU UART independently of the old
         # SSH address. It neither installs a profile nor restores a baseline.

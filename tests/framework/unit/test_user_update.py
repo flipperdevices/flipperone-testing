@@ -607,12 +607,13 @@ def test_unconfirmed_remote_writer_blocks_boot_and_cleanup(tmp_path, monkeypatch
     assert s.pending
 
 
-def test_control_fences_late_launch_and_checks_descendants_after_stop(monkeypatch, tmp_path):
+@pytest.mark.parametrize('kind', ['update', 'boot'])
+def test_control_fences_late_launch_and_checks_descendants_after_stop(monkeypatch, tmp_path, kind):
     spec = importlib.util.spec_from_file_location('update_control', AGENTS_ROOT / 'user_update_control.py')
     control = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(control)
     monkeypatch.setattr(control, 'Path', lambda p: tmp_path / p.lstrip('/'))
-    unit = 'fone-user-update-' + 'a' * 32 + '-' + 'b' * 32 + '.service'
+    unit = 'fone-user-' + kind + '-' + 'a' * 32 + '-' + 'b' * 32 + '.service'
     boot = '00000000-0000-0000-0000-000000000001'
     for name, value in [('proc/sys/kernel/random/boot_id', boot), ('sys/fs/cgroup/cgroup.controllers', 'cpu')]:
         p = tmp_path / name
@@ -893,3 +894,37 @@ def test_boot_key_probe_exports_only_public_keys_from_verified_root(agent, monke
     scenario.request['boot_uuid'] = 'replacement'
     with pytest.raises(RuntimeError, match='identity changed'):
         agent.prepare_boot(scenario)
+
+
+def test_queued_boot_is_fenced_and_drained_before_recovery_observes_original(tmp_path, monkeypatch):
+    from fone_testing.runtime.errors import ConnectionLost
+    events = []
+    def run(argv, label, **kwargs):
+        if label == 'request-profile-boot':
+            assert len(s.pending) == 1
+            assert '--on-active=2s' in argv
+            assert any('ExecCondition=' in arg for arg in argv)
+            events.append('timer-enqueued')
+            raise ConnectionLost('lost before timer fires')
+        assert label == 'user-update-drain-writer'
+        events.append('timer-and-service-drained')
+        return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{"stopped":true}}')
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username': 'user'}, remote='/var/tmp/test', reporting=None, shell=SimpleNamespace(run=run))
+    s = UserUpdateScenario(context, '1190', '1200')
+    s.mutated = True
+    s.last = {'boot_id': 'boot'}
+    s.original = {'name': '@Original', 'subvolume': {'UUID': 'original'}, 'guard': {}, 'catalog': {}, 'entries': {}}
+    with pytest.raises(ConnectionLost):
+        s._schedule_boot('@Owned', cold=False)
+    assert next(iter(s.pending)).startswith('fone-user-boot-')
+    monkeypatch.setattr(s, '_trusted_recovery', lambda work: work())
+    def runtime():
+        assert not s.pending
+        events.append('inspect-original')
+        return {'profile': {'subvolume': {'UUID': 'original'}},
+                'origin_sentinel': 'original-' + s.request['token'] + '\n'}
+    monkeypatch.setattr(s, '_recover_runtime', runtime)
+    monkeypatch.setattr(s, '_probe', lambda _: {'guard': {}, 'catalog': {}, 'entries': {}})
+    s.restore()
+    assert events == ['timer-enqueued', 'timer-and-service-drained', 'inspect-original']

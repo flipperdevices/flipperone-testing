@@ -8,7 +8,7 @@ import sys
 
 
 def stop(unit, expected_boot):
-    if not re.fullmatch(r'fone-user-update-[a-f0-9]{32}-[a-f0-9]{32}\.service', unit):
+    if not re.fullmatch(r'fone-user-(?:update|boot)-[a-f0-9]{32}-[a-f0-9]{32}\.service', unit):
         raise ValueError('Invalid owned update unit')
     if not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', expected_boot):
         raise ValueError('Invalid recorded boot ID')
@@ -22,19 +22,25 @@ def stop(unit, expected_boot):
     fence.touch(mode=0o600, exist_ok=True)
     # Keep the fence until the kernel exits, including after probe-file cleanup.
     # A delayed systemd-run then fails ExecCondition instead of starting a writer.
-    subprocess.run(['systemctl', 'stop', unit], stdout=subprocess.PIPE,
+    units = ([unit.removesuffix('.service') + '.timer'] if unit.startswith('fone-user-boot-') else []) + [unit]
+    subprocess.run(['systemctl', 'stop', *units], stdout=subprocess.PIPE,
                    stderr=subprocess.STDOUT, timeout=30, check=False)
-    state = subprocess.run(['systemctl', 'show', unit, '--property=LoadState,ActiveState,MainPID,ControlPID,Job'],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=True)
-    values = dict(row.split('=', 1) for row in state.stdout.decode().splitlines() if '=' in row)
-    if (values.get('LoadState') != 'not-found' and (
-            values.get('ActiveState') not in ('inactive', 'failed')
-            or values.get('MainPID') != '0' or values.get('ControlPID') != '0' or values.get('Job'))):
-        raise RuntimeError('Owned update service is not stopped: ' + str(values))
+    states = {}
+    for owned in units:
+        state = subprocess.run(['systemctl', 'show', owned, '--property=LoadState,ActiveState,MainPID,ControlPID,Job'],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=True)
+        values = dict(row.split('=', 1) for row in state.stdout.decode().splitlines() if '=' in row)
+        states[owned] = values
+        if (values.get('LoadState') != 'not-found' and (
+                values.get('ActiveState') not in ('inactive', 'failed') or values.get('Job')
+                or (owned.endswith('.service') and (
+                    values.get('MainPID') != '0' or values.get('ControlPID') != '0')))):
+            raise RuntimeError('Owned update/boot unit is not stopped: ' + str(values))
     events = Path('/sys/fs/cgroup/system.slice') / unit / 'cgroup.events'
     if events.exists() and dict(row.split() for row in events.read_text().splitlines()).get('populated') != '0':
         raise RuntimeError('Owned update cgroup still has processes')
-    return {'unit': unit, 'stopped': True, 'fenced': True, 'state': values}
+    return {'unit': unit, 'stopped': True, 'fenced': True, 'state': states[unit],
+            'timer_state': states.get(unit.removesuffix('.service') + '.timer')}
 
 
 if __name__ == '__main__':

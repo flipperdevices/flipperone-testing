@@ -83,7 +83,7 @@ class UserUpdateScenario(ProfileScenario):
         for unit, boot_id in list(self.pending.items()):
             response = self.context.shell.run([
                 'sudo', '-n', 'python3', '-B', '-c', (AGENTS_ROOT / 'user_update_control.py').read_text(), unit, boot_id],
-                'user-update-drain-writer', timeout=55, check=False)
+                'user-update-drain-writer', timeout=75 if unit.startswith('fone-user-boot-') else 55, check=False)
             result = json_reply(response.stdout, 'user-update-drain-writer')
             self.attach('User update writer completion', result)
             if response.returncode or result.get('status') != 'passed' or not result.get('value', {}).get('stopped'):
@@ -131,6 +131,19 @@ class UserUpdateScenario(ProfileScenario):
                 time.sleep(2)
         raise Failure('Direct DUT address did not return after the profile boot')
 
+    def _schedule_boot(self, name, *, cold):
+        unit = 'fone-user-boot-' + self.request['token'] + '-' + uuid.uuid4().hex + '.service'
+        self.pending[unit] = self.last['boot_id']
+        with self.step('Request the tracked profile boot'):
+            self.context.shell.run([
+                'sudo', '-n', 'systemd-run', '--unit=' + unit.removesuffix('.service'),
+                '--collect', '--on-active=2s', '--timer-property=AccuracySec=100ms',
+                '--property=KillMode=control-group', '--property=TimeoutStopSec=10s',
+                '--property=RuntimeMaxSec=90s',
+                '--property=ExecCondition=/usr/bin/test ! -e /run/' + unit + '.cancelled',
+                'boot-profile', *(['--no-pivot'] if cold else []), name],
+                'request-profile-boot', timeout=15)
+
     def _pin_boot_keys(self, name, subvolume):
         self.request.update(boot_profile=name, boot_uuid=subvolume['UUID'])
         value = self._probe('prepare_boot')
@@ -154,6 +167,7 @@ class UserUpdateScenario(ProfileScenario):
     def boot(self, name, subvolume, *, cold=False):
         self._pin_boot_keys(name, subvolume)
         observed = super().boot(name, subvolume, cold=cold)
+        self._drain_pending()
         deadline = min(self.context.deadline, time.time() + 60)
         while observed['default_target_active'] != 'active' and time.time() < deadline:
             time.sleep(2)
