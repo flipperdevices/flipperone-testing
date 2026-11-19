@@ -24,7 +24,7 @@ def run_pytest(tmp_path, source, *, run_id='10', checkpoint='before', suite='syn
     (directory / 'test_sample.py').write_text(source)
     lease = directory / 'lease.json'
     lease.write_text(json.dumps({'duts': [{'network': {'password': 'synthetic-private-value'}}]}))
-    pytest_args = ['-q', str(directory / 'test_sample.py'), '--fone-checkpoint', checkpoint,
+    pytest_args = ['-q', str(directory / 'test_sample.py'), '--junitxml', str(directory / 'junit.xml'), '--fone-checkpoint', checkpoint,
                    '--fone-workload-profile', 'cpu120']
     if wrapper:
         command = [sys.executable, '-m', 'fone_testing.reporting.allure.run', '--suite', suite, '--no-html',
@@ -78,6 +78,23 @@ def test_assertion_failure(reporting):
     assert metadata['sanitization']['status'] == 'passed'
     assert metadata['result_ids'] == sorted(record['uuid'] for record in records)
     assert metadata['result_count'] == len(records) == 2
+
+
+def test_registered_console_password_is_scrubbed_from_traceback_arguments_and_junit(tmp_path):
+    result, directory, records = run_pytest(tmp_path, '''
+import json, os
+def fail_with_network(network):
+    raise RuntimeError('synthetic console discovery failure')
+def test_console_failure(reporting):
+    network = json.load(open(os.environ['FO_LEASE']))['duts'][0]['network']
+    reporting.register_secret(network['password'])
+    fail_with_network(network)
+''')
+    assert result.returncode == 1
+    assert 'synthetic console discovery failure' in result.stdout
+    assert 'synthetic-private-value' not in result.stdout + result.stderr
+    assert 'synthetic-private-value' not in (directory.parent / 'junit.xml').read_text()
+    assert 'synthetic-private-value' not in json.dumps(records)
 
 
 def test_native_history_excludes_run_identity_but_keeps_checkpoint(tmp_path):

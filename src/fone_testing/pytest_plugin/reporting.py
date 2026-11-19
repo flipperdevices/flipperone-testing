@@ -225,10 +225,18 @@ def pytest_runtest_setup(item):
     yield
 
 
-@pytest.hookimpl(hookwrapper=True)
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
     result = outcome.get_result()
+    # Pytest includes function arguments in tracebacks even with showlocals off.
+    # Scrub before terminal/JUnit consume the report, not only at Allure serialization.
+    facade = item.config._fone_reporting
+    if result.longrepr:
+        text = str(result.longrepr)
+        cleaned = facade.sanitizer.clean_text(text)
+        if cleaned != text:
+            result.longrepr = cleaned
     counts = item.config._fone_counts
     if result.when == 'call':
         counts[result.outcome if result.outcome in counts else 'errors'] += 1
