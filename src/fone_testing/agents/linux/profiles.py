@@ -379,10 +379,17 @@ def preflight(s):
             'name_new': s.name}
 
 
-def create(s):
-    if s.root['fsroot'] != '/' + s.original['name'] or s.target.exists() or s.sentinel.exists():
+def create(s, *, preserve_sentinel=False):
+    if s.root['fsroot'] != '/' + s.original['name'] or s.target.exists():
         raise RuntimeError('Creation must start from the original root with absent test paths')
-    s.sentinel.write_text('original-' + s.token + '\n')
+    expected = 'original-' + s.token + '\n'
+    if preserve_sentinel:
+        if not s.sentinel.is_file() or s.sentinel.read_text() != expected:
+            raise RuntimeError('Original profile sentinel was changed or missing')
+    else:
+        if s.sentinel.exists():
+            raise RuntimeError('Creation must start from the original root with absent test paths')
+        s.sentinel.write_text(expected)
     output(['create-profile', '-y', s.original['source'], s.name], timeout=SLOW)
     return inspect(s, s.target)
 
@@ -428,7 +435,7 @@ def rollback(s):
     return inspect(s, s.target)
 
 
-def cleanup(s):
+def cleanup(s, *, preserve_sentinel=False):
     if s.root['fsroot'] != '/' + s.original['name'] or subvolume(s.origin) != s.original['subvolume']:
         raise RuntimeError('Cleanup requires the exact original mounted profile')
     # A reboot can leave no source test directory. Never recursively delete roots.
@@ -442,7 +449,8 @@ def cleanup(s):
     if s.sentinel.exists():
         if s.sentinel.read_text() != 'original-' + s.token + '\n':
             raise RuntimeError('Original profile sentinel was changed')
-        s.sentinel.unlink()
+        if not preserve_sentinel:
+            s.sentinel.unlink()
     return {'runtime': runtime(s), 'guard': protected_profiles(s), 'catalog': inventory(s.top),
             'entries': canonical_entries(s.top, list(s.original.get('catalog', {})))}
 

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Complete feature set or focused App Manager or Linux profile checks
+        description: Complete feature set or focused App Manager, profile or user update checks
         type: choice
-        options: [all, app-manager-lifecycle, linux-profiles]
+        options: [all, app-manager-lifecycle, linux-profiles, user-update]
         default: all
       linux_update_build:
         description: Newer rootfs build for the update case; empty makes that case report its missing prerequisite
@@ -82,13 +82,13 @@ jobs:
       - uses: ./.github/actions/setup-tests
         id: setup
       - uses: ./.github/actions/setup-wifi
-        if: inputs.scope != 'linux-profiles'
+        if: inputs.scope != 'linux-profiles' && inputs.scope != 'user-update'
         id: wifi
         continue-on-error: true
         with:
           key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       - uses: ./.github/actions/setup-functional
-        if: inputs.scope != 'linux-profiles'
+        if: inputs.scope != 'linux-profiles' && inputs.scope != 'user-update'
         id: topology
         continue-on-error: true
         with:
@@ -117,11 +117,16 @@ jobs:
               set -- tests/product/profiles/test_catalog.py tests/product/profiles/test_boot_lifecycle.py \
                 --expected-product-profile Desktop
               ;;
+            user-update)
+              set -- tests/product/profiles/test_user_update.py
+              ;;
             *) echo 'Unknown feature scope' >&2; exit 2 ;;
           esac
-          if [ "$FEATURE_SCOPE" != linux-profiles ]; then
-            set -- "$@" --network-links-config "$FONE_NETWORK_LINKS_CONFIG"
-          fi
+          case "$FEATURE_SCOPE" in
+            all|app-manager-lifecycle)
+              set -- "$@" --network-links-config "$FONE_NETWORK_LINKS_CONFIG"
+              ;;
+          esac
           python3 -m fone_testing.reporting.allure.run \
             --suite "$FEATURE_REPORT_SUITE" --results test-results --no-html --full-profile -- \
             "$@" \

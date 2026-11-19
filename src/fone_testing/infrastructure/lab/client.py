@@ -5,14 +5,21 @@ job does not have. Everything the framework asks of it is one of the command lin
 below, so this file is the whole contract with the runner.
 """
 from pathlib import Path
+import base64
+import json
+import ipaddress
+import re
+import shlex
+import uuid
+import zlib
 
 from fone_testing.domains.boot import parsers as boot_parsers
 from fone_testing.infrastructure.lab.contracts import network_from_lease
-from fone_testing.infrastructure.lab.lease import read_lease
+from fone_testing.infrastructure.lab.lease import read_lease, ssh_network
 from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import Failure, require_available
 from fone_testing.runtime.steps import step
 
 DUT = 'dut0'
@@ -62,6 +69,7 @@ class Lab(Component):
         left by an earlier request is removed first, so it cannot pass for this
         one, and only a scrubbed copy stays on disk whatever the outcome.
         """
+        require_available(self.context)
         report = Path(report)
         report.unlink(missing_ok=True)
         try:
@@ -85,6 +93,7 @@ class Lab(Component):
 
     @step('Switch the leased DUT runtime to {state} through fo-lab')
     def switch_runtime(self, state):
+        require_available(self.context)
         if state not in ('mcu-standalone', 'linux'):
             raise Failure('Unsupported qualification runtime state')
         ctx = self.context
@@ -98,6 +107,120 @@ class Lab(Component):
             ctx.desktop_parser = boot_parsers.standalone_desktop
         self.attach('Verified runtime state', {'state': state})
 
+    @step('Refresh the leased SSH transport without requesting a DUT reset')
+    def refresh_network(self):
+        """Read the current lease transport without requesting a DUT state/reset.
+
+        A failed state request still refreshes the host's atomic lease file.
+        Readiness is deliberately not inferred here; recovery verifies the SSH
+        host key and the observed filesystem/profile identity independently.
+        """
+        duts = read_lease().get('duts', [])
+        if len(duts) != 1 or duts[0].get('name') != DUT:
+            raise Failure('Recovery requires the current single-DUT lease')
+        if duts[0].get('network') is None:
+            self.context.network = None
+            return None
+        self.context.network = dict(ssh_network(duts[0]))
+        return self.context.network
+
+    @step('Run a bounded recovery probe through the leased CPU console without resetting the DUT')
+    def console_probe(self, source, network, timeout=80):
+        """Execute a framed recovery probe using only fo uart, independently of SSH."""
+        username, password = network['username'], network.get('password')
+        if not re.fullmatch(r'[a-z_][a-z0-9_-]*', username):
+            raise Failure('Invalid leased console account')
+        if password is not None and (not isinstance(password, str) or any(c in password for c in '\r\n\0')):
+            raise Failure('Console recovery requires a single-line leased password')
+        if password:
+            if password not in self.context.secrets:
+                self.context.secrets.append(password)
+            if self.reporting is not None:
+                self.reporting.register_secret(password)
+        marker = 'FONE_CONSOLE_' + uuid.uuid4().hex
+        begin, end = marker + '_BEGIN', marker + '_END'
+        wrapped = ('import json\nnamespace={"__name__":"fone_console_probe"}\ntry:\n'
+                   + ' exec(' + repr(source) + ', namespace)\n'
+                   + ' reply={"status":"passed","value":namespace["value"]}\n'
+                   + 'except Exception as error:\n reply={"status":"failed","error":str(error)}\n'
+                   + 'print(' + repr(begin) + '+json.dumps(reply)+' + repr(end) + ',flush=True)\n')
+        encoded = base64.b64encode(zlib.compress(wrapped.encode())).decode()
+        decoder = 'import base64,zlib;exec(zlib.decompress(base64.b64decode(' + repr(encoded) + ')))'
+        command = ' HISTFILE=/dev/null; ' + shlex.join(['sudo', '-n', 'python3', '-c', decoder])
+        # A Linux canonical TTY truncates lines at 4096 bytes; never submit a partial probe.
+        if len(command.encode()) > 3000:
+            raise Failure('Console recovery probe exceeds the bounded TTY line size')
+        shell_prompt = r'(?:[\w.-]+@[\w.-]+:[^\r\n]*|(?:-?bash|sh)(?:-\d+(?:\.\d+)*)?)[#$] '
+        def uart(line, expect, seconds):
+            argv = ['fo', 'uart', '--timeout', str(seconds), '--expect', expect,
+                    DUT, 'cpu-console', '--', line]
+            response = self.context.commands.run(argv, 'user-update-console-recovery', timeout=seconds + 5)
+            return response.stdout.decode(errors='replace')
+        observed = uart('\x03', 'login: |' + shell_prompt, 10)
+        if not re.search(shell_prompt, observed):
+            # A blank distinguishes an interactive getty from its automatic-login banner.
+            observed = uart('', 'login: |' + shell_prompt, 10)
+        if not re.search(shell_prompt, observed):
+            observed = uart(username, 'Password: |' + shell_prompt, 10)
+            if not re.search(shell_prompt, observed):
+                if password is None:
+                    raise Failure('The managed lease has no console password')
+                observed = uart(password, 'login: |' + shell_prompt, 10)
+        if not re.search(shell_prompt, observed):
+            raise Failure('Could not authenticate the leased CPU console')
+        try:
+            observed = uart(command, end, timeout)
+            match = re.search(re.escape(begin) + r'(.*?)' + re.escape(end), observed, re.S)
+            if match is None:
+                raise Failure('CPU console recovery did not return its complete framed receipt')
+            reply = json.loads(match[1])
+            if reply.get('status') != 'passed':
+                raise Failure('CPU console recovery failed: ' + str(reply.get('error')))
+            return reply['value']
+        finally:
+            try:
+                uart('exit', 'login: ', 10)
+            except Failure as error:
+                # Unit shutdown is already attested; fo state can also use an existing shell.
+                self.attach('CPU console logout diagnostic', {'error': str(error)})
+
+    @step('Discover the current address of the leased Linux network interface without resetting it')
+    def discover_network(self, network, link):
+        if not isinstance(link, dict) or not link.get('ifname'):
+            raise Failure('Missing original leased network interface identity')
+        # Getty can be ready before DHCP. Poll on the DUT within one bounded
+        # console invocation; never reset it or silently select a USB/Wi-Fi IP.
+        rows = self.console_probe(
+            "import ipaddress,json,subprocess,time\nlink=" + repr(link) + "\n"
+            "deadline=time.monotonic()+60\nwhile True:\n"
+            " value=json.loads(subprocess.check_output(['ip','-j','address','show'],timeout=5))\n"
+            " matches=[r for r in value if link.get('address') and r.get('address')==link['address']]\n"
+            " if len(matches)>1: matches=[r for r in matches if r.get('ifname')==link['ifname']]\n"
+            " if not matches: matches=[r for r in value if r.get('ifname')==link['ifname']]\n"
+            " addresses=[a['local'] for r in matches for a in r.get('addr_info',[]) "
+            "if a.get('family')=='inet' and a.get('scope')=='global' "
+            "and not ipaddress.ip_address(a['local']).is_loopback "
+            "and not ipaddress.ip_address(a['local']).is_link_local]\n"
+            " if (len(matches)==1 and addresses) or time.monotonic()>=deadline: break\n"
+            " time.sleep(1)\n", network, timeout=80)
+        if not isinstance(rows, list):
+            raise Failure('Missing original leased network interface identity')
+        matches = [row for row in rows if link.get('address') and row.get('address') == link['address']]
+        if len(matches) > 1:
+            matches = [row for row in matches if row.get('ifname') == link.get('ifname')]
+        if not matches:
+            matches = [row for row in rows if row.get('ifname') == link.get('ifname')]
+        if len(matches) != 1:
+            raise Failure('Cannot uniquely rediscover the leased Linux network interface')
+        addresses = [row['local'] for row in matches[0].get('addr_info', [])
+                     if row.get('family') == 'inet' and row.get('scope') == 'global'
+                     and not ipaddress.ip_address(row['local']).is_loopback
+                     and not ipaddress.ip_address(row['local']).is_link_local]
+        if not addresses:
+            raise Failure('The leased Linux network interface has no usable IPv4 address')
+        address = network['address'] if network.get('address') in addresses else addresses[0]
+        return {**network, 'address': address}
+
     @step('Upload {what} to fo-lab')
     def upload(self, what, path, label, timeout):
         return self.context.commands.run(upload_command(path), label, timeout=timeout)
@@ -105,6 +228,7 @@ class Lab(Component):
     @step('Write the candidate and start Linux through fo-lab')
     def prepare(self, manifest, report):
         """Install a candidate and return fo-lab's report of it; only a scrubbed copy stays on disk."""
+        require_available(self.context)
         report = Path(report)
         report.unlink(missing_ok=True)
         try:
