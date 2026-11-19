@@ -324,23 +324,24 @@ def published_builds():
 
 def invalid_candidate(s):
     # An already installed stock skips download entirely. Select a real missing
-    # build from the target's channel, so running the positive case first is safe.
+    # build from the target's channel independently of the positive target's
+    # upper bound. A pinned adjacent target may already be fully installed.
     target_channel = None
     candidates = []
     for url, manifest in published_builds():
         number = str(manifest['build']['number'])
-        if int(number) > int(s.request['target_build']):
-            continue
         channel = next(row['branch'] for row in manifest['sourcestamps'] if row['codebase'] == 'buildscripts')
         if number == s.request['target_build']:
             target_channel = channel
         if int(number) <= int(s.request['source_build']):
             continue
         stocks = s.top / '@stock-snapshots'
-        if any((stocks / ('@' + kind + '_' + number + '_stock')).exists() for kind in ('Minimal', 'Desktop')):
+        if (stocks / ('@Desktop_' + number + '_stock')).exists():
             continue
         files = {row['path']: row for row in manifest['files']}
-        pack = 'Minimal_' + number + '_stock_pack.zst'
+        pack = ('Desktop_' + number + '_stock_inc_pack.zst'
+                if (stocks / ('@Minimal_' + number + '_stock')).exists()
+                else 'Minimal_' + number + '_stock_pack.zst')
         if pack in files and 'Desktop_' + number + '_stock_inc_pack.zst' in files:
             candidate = (url, manifest, files[pack])
             if number == s.request['target_build']:
@@ -412,7 +413,7 @@ def added_stocks(s, catalog):
     rejected = read_state(s).get('rejection_build')
     if rejected is not None:
         if not re.fullmatch('[1-9][0-9]*', rejected) or not (
-                int(s.request['source_build']) < int(rejected) <= int(s.request['target_build'])):
+                int(s.request['source_build']) < int(rejected)):
             raise RuntimeError('Unexpected recorded rejection build')
         builds.add(rejected)
     pattern = r'@stock-snapshots/@(?:Desktop|Minimal)_(?:' + '|'.join(sorted(builds)) + ')_stock'

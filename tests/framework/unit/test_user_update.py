@@ -91,6 +91,7 @@ def test_rejection_selects_a_missing_real_build_on_the_target_channel(agent, mon
     stocks = tmp_path / '@stock-snapshots'
     stocks.mkdir()
     (stocks / '@Minimal_1200_stock').mkdir()
+    (stocks / '@Desktop_1200_stock').mkdir()
     def manifest(number, branch):
         return {'build': {'number': number}, 'sourcestamps': [{'codebase': 'buildscripts', 'branch': branch}],
                 'files': [{'path': f'{kind}_{number}_stock{suffix}_pack.zst'}
@@ -99,7 +100,7 @@ def test_rejection_selects_a_missing_real_build_on_the_target_channel(agent, mon
             [(1201, 'dev'), (1200, 'dev'), (1199, 'topic'), (1198, 'dev')]]
     monkeypatch.setattr(agent, 'published_builds', lambda: iter(rows))
     s = SimpleNamespace(top=tmp_path, request={'source_build': '1190', 'target_build': '1200'})
-    assert agent.invalid_candidate(s)[1]['build']['number'] == 1198
+    assert agent.invalid_candidate(s)[1]['build']['number'] == 1201
 
 
 @pytest.mark.parametrize('source,target', [('1200', '1200'), ('1201', '1200'), ('bad', '1200'), ('1199', None)])
@@ -328,6 +329,7 @@ def test_candidate_selection_is_independent_of_manifest_mtime_order(agent, monke
     stocks = scenario.top / '@stock-snapshots'
     stocks.mkdir()
     (stocks / '@Minimal_1200_stock').mkdir()
+    (stocks / '@Desktop_1200_stock').mkdir()
     monkeypatch.setattr(agent, 'published_builds', lambda: iter([('url/', rootfs_manifest(n)) for n in order]))
     assert agent.invalid_candidate(scenario)[1]['build']['number'] == 1199
 
@@ -804,3 +806,27 @@ def test_manifest_lookup_is_parallel_and_has_a_reserved_deadline(agent, monkeypa
         assert len(agent.published_builds()) == 80
     assert 1 < peak[0] <= 8
     assert live[0] == 0, 'No catalog fetch may survive the lookup'
+
+
+def test_adjacent_installed_target_uses_independent_missing_build(agent, monkeypatch, scenario):
+    scenario.request.update(source_build='1199', target_build='1200')
+    stocks = scenario.top / '@stock-snapshots'
+    stocks.mkdir()
+    for kind in ('Desktop', 'Minimal'):
+        (stocks / ('@' + kind + '_1200_stock')).mkdir()
+    monkeypatch.setattr(agent, 'published_builds', lambda: [
+        ('url/', rootfs_manifest(1200)), ('url/', rootfs_manifest(1201)), ('url/', rootfs_manifest(1202, 'other'))])
+    _, manifest, _ = agent.invalid_candidate(scenario)
+    assert manifest['build']['number'] == 1201
+    agent.write_state(scenario, {'rejection_build': '1201'})
+    name = '@stock-snapshots/@Minimal_1201_stock'
+    assert agent.added_stocks(scenario, {name: {}}) == [name]
+
+
+def test_existing_minimal_uses_missing_desktop_increment_package(agent, monkeypatch, scenario):
+    stocks = scenario.top / '@stock-snapshots'
+    stocks.mkdir()
+    (stocks / '@Minimal_1200_stock').mkdir()
+    monkeypatch.setattr(agent, 'published_builds', lambda: [('url/', rootfs_manifest(1200))])
+    _, _, pack = agent.invalid_candidate(scenario)
+    assert pack['path'] == 'Desktop_1200_stock_inc_pack.zst'
