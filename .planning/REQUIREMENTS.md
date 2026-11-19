@@ -25,3 +25,33 @@
 | REV-08 | 1 | Complete |
 | REV-09 | 1 | Complete |
 | REV-10 | 1 | Complete |
+
+## Follow-up review
+
+- [ ] **REV-11**: Validate passwd home.
+- [ ] **REV-12**: Restore desktop despite deletion failures.
+- [ ] **REV-13**: Drain remote writers before recovery.
+- [ ] **REV-14**: Retry trusted direct recovery.
+- [ ] **REV-15**: Keep bootstrap sentinel.
+- [ ] **REV-16**: Verify release parent UUID.
+- [ ] **REV-17**: Budget recorded cleanup work.
+
+| REV-11 | 2 | Pending |
+| REV-12 | 2 | Pending |
+| REV-13 | 2 | Pending |
+| REV-14 | 2 | Pending |
+| REV-15 | 2 | Pending |
+| REV-16 | 2 | Pending |
+| REV-17 | 2 | Pending |
+
+## Iteration 2
+
+- [ ] **REV-18**: Pin clone host keys before handover.
+- [ ] **REV-19**: Recover managed lease address safely.
+- [ ] **REV-20**: Fence pending boot timers.
+- [ ] **REV-21**: Observe orphan boot entries.
+- [ ] **REV-22**: Bound manifest lookup.
+- [ ] **REV-23**: Select independent missing rejection build.
+- [ ] **REV-24**: Validate complete cleanup boot catalog.
+- [ ] **REV-25**: Mark mutation only before writer enqueue.
+- [ ] **REV-26**: Wait for baseline Wi-Fi reconnection.

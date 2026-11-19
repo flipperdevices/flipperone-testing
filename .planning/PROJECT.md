@@ -1,7 +1,7 @@
 # PR #47 user-update review fixes
 
 ## What This Is
-A bounded GSD project for validating and correcting Copilot review 5952655298
+A bounded GSD project for validating and correcting Copilot reviews 5952655298, 5957861440 and 5967258551
 on flipperdevices/flipperone-system-testing PR #47, linked to issue #34.
 The repository already provides two real-boot update/recovery cases; this project
 hardens their preservation, cleanup and acceptance assertions.
@@ -16,15 +16,17 @@ the selected update, fresh boot and persisted settings/data.
 - Existing test-features workflow supports scope=user-update and normal lab restore.
 - All ten Copilot findings corrected and verified in Phase 1: 27 focused tests, 763 full-framework tests, 2 passing hardware cases and verified post-job READY.
 ### Active
-- None — the scoped Phase 1 is complete.
+- Phase 2: sixteen follow-up findings across two iterations, fresh hardware/review evidence and conditional merge.
 ### Out of Scope
-- FlipCTL UI automation, updater product changes, runner infrastructure changes, merge.
+- FlipCTL UI automation, updater product changes, runner infrastructure changes.
 
 ## Context
 Branch ssecsd/user-update-recovery; reviewed head 175e6b27727f558279e7cdabe4025509c305b38d.
 The user explicitly approved initializing GSD for these PR corrections on 2026-11-18.
 Some draft fixes and 27 passing regression tests predate this initialization;
-the complete final implementation and hardware restoration are now verified.
+Phase 1 is verified; follow-up recovery hardening is in Phase 2 verification.
+The user authorized fixing all remaining remarks and merging only after clean
+review and passing checks. Required branch approvals remain enforced.
 
 ## Constraints
 - Preserve unrelated checkouts and pre-existing stocks, original root and shared home.
@@ -36,7 +38,7 @@ the complete final implementation and hardware restoration are now verified.
 ## Key Decisions
 | Decision | Rationale | Outcome |
 | --- | --- | --- |
-| Single scoped phase | Ten review findings concern one transaction/test contract | Complete |
+| Bounded review phases | Original ten and seven follow-up findings share one transaction/test contract | Phase 2 verifying |
 | Preserve stocks through real stopped profiles | Product pruner retains referenced builds | Verified |
 | On-device KDE backup and rejection-build journal | Recovery must survive a failed probe | Verified |
 

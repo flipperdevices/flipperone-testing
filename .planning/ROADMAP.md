@@ -2,6 +2,7 @@
 
 ## Phases
 - [x] **Phase 1: PR47 Copilot fixes** — preserve DUT state and make update/recovery assertions conclusive. (completed 2026-11-18)
+- [ ] **Phase 2: PR47 recovery hardening**
 
 ## Phase Details
 ### Phase 1: PR47 Copilot fixes
@@ -22,3 +23,18 @@ Plans:
 | Phase | Plans Complete | Status | Completed |
 | --- | --- | --- | --- |
 | 1. PR47 Copilot fixes | 1/1 | Complete    | 2026-11-18 |
+
+### Phase 2: PR47 recovery hardening
+
+**Goal:** Correct sixteen follow-up findings, prove safe recovery and update PR #47 for a conditional normal merge.
+**Requirements**: [REV-11, REV-12, REV-13, REV-14, REV-15, REV-16, REV-17, REV-18, REV-19, REV-20, REV-21, REV-22, REV-23, REV-24, REV-25, REV-26]
+**Depends on:** Phase 1
+**Success Criteria:**
+1. Shared home is restored despite deletion failures; sentinel/journal and exact complete boot catalog survive failure paths.
+2. Writers and delayed boot timers are fenced/drained before recovery, and every handover uses previously authenticated public host keys.
+3. Source ancestry, bounded catalog lookup, independent rejection builds and bounded Wi-Fi reconnection have semantic regressions.
+4. Full framework and both hardware cases pass on the final runtime; fo-lab returns READY/free. Fresh external review has no actionable remarks; normal merge gates are honored.
+**Plans:** 1 plan
+
+Plans:
+- [ ] 02-01: Harden recovery across both review iterations, verify, and merge conditionally.
