@@ -15,9 +15,8 @@ def stop(unit, expected_boot):
     if not Path('/sys/fs/cgroup/cgroup.controllers').is_file():
         raise RuntimeError('Update writer recovery requires cgroup v2')
     current_boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-    if current_boot != expected_boot:
-        # Every process and queued launch from the old kernel is gone.
-        return {'unit': unit, 'stopped': True, 'new_kernel': True}
+    # A cached boot ID can predate this unit's actual launch. Always fence and
+    # drain the unique unit on the current kernel, even after an unexpected reboot.
     fence = Path('/run') / (unit + '.cancelled')
     fence.touch(mode=0o600, exist_ok=True)
     # Keep the fence until the kernel exits, including after probe-file cleanup.
@@ -40,7 +39,8 @@ def stop(unit, expected_boot):
     if events.exists() and dict(row.split() for row in events.read_text().splitlines()).get('populated') != '0':
         raise RuntimeError('Owned update cgroup still has processes')
     return {'unit': unit, 'stopped': True, 'fenced': True, 'state': states[unit],
-            'timer_state': states.get(unit.removesuffix('.service') + '.timer')}
+            'timer_state': states.get(unit.removesuffix('.service') + '.timer'),
+            'new_kernel': current_boot != expected_boot}
 
 
 if __name__ == '__main__':

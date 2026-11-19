@@ -991,3 +991,28 @@ def test_retired_catalog_manifest_does_not_hide_a_valid_pinned_build(agent, monk
     else:
         with pytest.raises(RuntimeError, match='Cannot read published manifest'):
             agent.invalid_candidate(scenario)
+
+
+@pytest.mark.parametrize('kind', ['update', 'boot'])
+def test_stale_boot_receipt_does_not_skip_a_current_writer(agent, monkeypatch, tmp_path, kind):
+    spec = importlib.util.spec_from_file_location('update_control_stale', AGENTS_ROOT / 'user_update_control.py')
+    control = importlib.util.module_from_spec(spec); spec.loader.exec_module(control)
+    monkeypatch.setattr(control, 'Path', lambda p: tmp_path / p.lstrip('/'))
+    unit = 'fone-user-' + kind + '-' + 'a' * 32 + '-' + 'b' * 32 + '.service'
+    old, current = '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002'
+    for name, value in [('proc/sys/kernel/random/boot_id', current), ('sys/fs/cgroup/cgroup.controllers', 'cpu')]:
+        p = tmp_path / name;p.parent.mkdir(parents=True, exist_ok=True);p.write_text(value)
+    (tmp_path / 'run').mkdir()
+    events = tmp_path / 'sys/fs/cgroup/system.slice' / unit / 'cgroup.events'
+    events.parent.mkdir(parents=True);events.write_text('populated 1\n')
+    calls = []
+    def systemctl(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(stdout=b'LoadState=not-found\nActiveState=inactive\nMainPID=0\nControlPID=0\nJob=\n')
+    monkeypatch.setattr(control.subprocess, 'run', systemctl)
+    with pytest.raises(RuntimeError, match='still has processes'):
+        control.stop(unit, old)
+    assert any(argv[:2] == ['systemctl', 'stop'] for argv in calls)
+    assert (tmp_path / 'run' / (unit + '.cancelled')).exists()
+    events.write_text('populated 0\n')
+    assert control.stop(unit, old)['new_kernel']
