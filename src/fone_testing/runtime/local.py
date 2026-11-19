@@ -1,4 +1,4 @@
-"""A read-only baseline on an explicitly addressed DUT's current Linux runtime."""
+"""Explicit SSH connection for baseline and selected live user-update cases."""
 import os
 from pathlib import Path
 

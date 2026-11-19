@@ -119,3 +119,8 @@ class Profiles(Component):
     def scenario(self, kind):
         from .lifecycle import profile_scenario
         return profile_scenario(self.context, kind)
+
+    @step('Create a live user update scenario from the selected release build')
+    def user_update(self, source_build, target_build):
+        from .user_update import user_update_scenario
+        return user_update_scenario(self.context, source_build, target_build)
