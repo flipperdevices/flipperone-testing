@@ -315,6 +315,18 @@ def metadata(url):
                                      timeout=12))
 
 
+def catalog_manifest(url):
+    try:
+        return metadata(url)
+    except RuntimeError as error:
+        # The directory index may outlive a retired/incomplete publication.
+        # Only an explicit HTTP 404 is skippable; auth, transport and malformed
+        # manifest errors must still fail instead of changing the test oracle.
+        if re.search(r'returned error:\s*404\b', str(error)):
+            return None
+        raise RuntimeError('Cannot read published manifest ' + url + ': ' + str(error)) from error
+
+
 CATALOG_BUDGET = 180
 
 
@@ -337,7 +349,7 @@ def published_builds():
     def submit():
         url = next(queue, None)
         if url is not None:
-            pending[executor.submit(metadata, url + 'manifest.json')] = url
+            pending[executor.submit(catalog_manifest, url + 'manifest.json')] = url
     try:
         for _ in range(8):
             submit()
@@ -350,7 +362,9 @@ def published_builds():
                 raise RuntimeError('Rootfs catalog lookup exceeded its reserved time budget')
             for future in done:
                 url = pending.pop(future)
-                result.append((url, future.result()))
+                manifest = future.result()
+                if manifest is not None:
+                    result.append((url, manifest))
                 submit()
         return result
     finally:

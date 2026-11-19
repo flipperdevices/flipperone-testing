@@ -150,6 +150,8 @@ Pinned builds remain discoverable beyond the newest 60 artifact directories;
 selection does not assume modification-time order matches numeric build order.
 Catalog lookup uses at most eight concurrent requests with a 180-second budget
 plus bounded in-flight shutdown, reserving time for download and rejection.
+Explicit HTTP 404 manifest entries left in the index are skipped; other errors
+remain failures and cannot silently change the oracle.
 The actual rejection build is journaled on the original root before invoking the
 updater, so even a failed probe can clean partial stocks for an alternate build.
 

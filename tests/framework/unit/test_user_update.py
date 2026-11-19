@@ -975,3 +975,19 @@ def test_begin_pins_original_public_keys_for_recovery_at_a_changed_address(tmp_p
     assert context.known_hosts == s.hosts['original']
     assert context.ssh_strict_host_keys is True
     assert s.old_hosts == original_hosts
+
+
+@pytest.mark.parametrize('status', [404, 403])
+def test_retired_catalog_manifest_does_not_hide_a_valid_pinned_build(agent, monkeypatch, scenario, status):
+    def metadata(url):
+        if url == agent.SERVER + 'manifest.json':
+            return {'directories': [{'name': 'retired/', 'mtime': 2}, {'name': 'pinned/', 'mtime': 1}]}
+        if '/retired/' in url:
+            raise RuntimeError(f'curl exited 22: curl: (22) The requested URL returned error: {status}')
+        return rootfs_manifest(1200)
+    monkeypatch.setattr(agent, 'metadata', metadata)
+    if status == 404:
+        assert agent.invalid_candidate(scenario)[1]['build']['number'] == 1200
+    else:
+        with pytest.raises(RuntimeError, match='Cannot read published manifest'):
+            agent.invalid_candidate(scenario)
