@@ -1140,3 +1140,13 @@ except SystemExit:
     finally:
         if process.poll() is None:
             process.kill();process.wait(timeout=5)
+
+
+def test_preexisting_profile_cannot_boot_a_quarantined_controller(tmp_path):
+    from fone_testing.domains.profiles.lifecycle import ProfileScenario
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', reporting=None, shell=SimpleNamespace(run=Mock()))
+    s = ProfileScenario(context, 'Desktop')
+    context.quarantined = 'writer shutdown unconfirmed'
+    with pytest.raises(Exception, match='quarantined'):
+        s.boot('@Owned', {'UUID': 'clone'})
+    context.shell.run.assert_not_called()

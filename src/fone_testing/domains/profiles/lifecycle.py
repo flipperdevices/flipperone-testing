@@ -115,6 +115,7 @@ class ProfileScenario(Component):
 
     @step('Boot product profile {name} and rediscover the leased DUT through its CPU console')
     def boot(self, name, subvolume, *, cold=False):
+        require_available(self.context)
         if not re.fullmatch(r'@[A-Za-z0-9_-]+', name):
             raise ValueError('Invalid profile boot target')
         if name not in (self.original['name'], self.original['name_new']):
