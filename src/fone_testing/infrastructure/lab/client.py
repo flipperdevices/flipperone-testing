@@ -186,10 +186,24 @@ class Lab(Component):
 
     @step('Discover the current address of the leased Linux network interface without resetting it')
     def discover_network(self, network, link):
+        if not isinstance(link, dict) or not link.get('ifname'):
+            raise Failure('Missing original leased network interface identity')
+        # Getty can be ready before DHCP. Poll on the DUT within one bounded
+        # console invocation; never reset it or silently select a USB/Wi-Fi IP.
         rows = self.console_probe(
-            "import json,subprocess\nvalue=json.loads(subprocess.check_output("
-            "['ip','-j','address','show'],timeout=10))", network, timeout=20)
-        if not isinstance(link, dict) or not isinstance(rows, list):
+            "import ipaddress,json,subprocess,time\nlink=" + repr(link) + "\n"
+            "deadline=time.monotonic()+60\nwhile True:\n"
+            " value=json.loads(subprocess.check_output(['ip','-j','address','show'],timeout=5))\n"
+            " matches=[r for r in value if link.get('address') and r.get('address')==link['address']]\n"
+            " if len(matches)>1: matches=[r for r in matches if r.get('ifname')==link['ifname']]\n"
+            " if not matches: matches=[r for r in value if r.get('ifname')==link['ifname']]\n"
+            " addresses=[a['local'] for r in matches for a in r.get('addr_info',[]) "
+            "if a.get('family')=='inet' and a.get('scope')=='global' "
+            "and not ipaddress.ip_address(a['local']).is_loopback "
+            "and not ipaddress.ip_address(a['local']).is_link_local]\n"
+            " if (len(matches)==1 and addresses) or time.monotonic()>=deadline: break\n"
+            " time.sleep(1)\n", network, timeout=80)
+        if not isinstance(rows, list):
             raise Failure('Missing original leased network interface identity')
         matches = [row for row in rows if link.get('address') and row.get('address') == link['address']]
         if len(matches) > 1:

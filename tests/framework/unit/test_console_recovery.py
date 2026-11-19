@@ -115,3 +115,36 @@ def test_network_discovery_distinguishes_a_bridge_sharing_its_port_mac():
         {'ifname':'br0','address':'shared','addr_info':[{'family':'inet','scope':'global','local':'192.0.2.2'}]}])
     assert lab.discover_network({'address':'192.0.2.1','username':'user'},
         {'ifname':'br0','address':'shared'})['address']=='192.0.2.2'
+
+
+@pytest.mark.parametrize('arrives', [True, False])
+def test_discovery_waits_for_dhcp_on_the_dut_and_stops_at_its_deadline(monkeypatch, arrives):
+    import subprocess
+    import time
+    lab=Lab(SimpleNamespace(reporting=None))
+    waiting=[{'ifname':'end0','address':'mac','addr_info':[]}]
+    ready=[{'ifname':'end0','address':'mac','addr_info':[
+        {'family':'inet','scope':'global','local':'192.0.2.2'}]}]
+    replies=iter([waiting, ready if arrives else waiting])
+    queries=[]
+    def output(argv, **kwargs):
+        assert argv==['ip','-j','address','show'] and kwargs['timeout']==5
+        queries.append(argv)
+        return json.dumps(next(replies)).encode()
+    monkeypatch.setattr(subprocess,'check_output',output)
+    clock=iter([0, 0, 1 if arrives else 61])
+    monkeypatch.setattr(time,'monotonic',lambda:next(clock))
+    sleeper=Mock();monkeypatch.setattr(time,'sleep',sleeper)
+    def console(source, network, **kwargs):
+        assert kwargs['timeout']==80
+        namespace={};exec(source,namespace)
+        return namespace['value']
+    lab.console_probe=console
+    if arrives:
+        assert lab.discover_network({'address':'192.0.2.1'},
+            {'ifname':'end0','address':'mac'})['address']=='192.0.2.2'
+    else:
+        with pytest.raises(Failure,match='no usable IPv4'):
+            lab.discover_network({'address':'192.0.2.1'},{'ifname':'end0','address':'mac'})
+    assert len(queries)==2
+    sleeper.assert_called_once_with(1)
