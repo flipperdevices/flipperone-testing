@@ -57,6 +57,8 @@ class UserUpdateScenario(ProfileScenario):
             if action in ('create', 'update', 'reject') and self.context.remaining(timeout + 30) < timeout + 30:
                 raise Failure('Not enough time for the full user-update probe and shutdown allowance')
             # Record ownership BEFORE an SSH command can enqueue the service.
+            if action == 'create':
+                self.mutated = True
             self.pending[unit] = self.last['boot_id']
             budget = 1620 if action in ('create', 'update', 'reject') else timeout - 10
             command = ['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit=' + unit,
@@ -95,7 +97,6 @@ class UserUpdateScenario(ProfileScenario):
 
     @step('Prepare and create a pristine profile from the selected release stock')
     def create(self):
-        self.mutated = True
         self.target = self._probe('create')
         self.request['target_uuid'] = self.target['subvolume']['UUID']
         stock = self.target['source_stock']

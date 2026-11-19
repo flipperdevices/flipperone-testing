@@ -710,3 +710,19 @@ def test_cleanup_catalog_mismatch_retains_recovery_receipts(agent, monkeypatch, 
         agent.cleanup(scenario)
     assert scenario.sentinel.exists()
     assert (agent.state_path(scenario) / 'state.json').exists()
+
+
+@pytest.mark.parametrize('fault', ['upload', 'budget'])
+def test_prelaunch_create_failure_preserves_original_error_without_restoring(tmp_path, fault):
+    from fone_testing.runtime.errors import ConnectionLost
+    uploads = Mock(side_effect=ConnectionLost('upload failed') if fault == 'upload' else None)
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username': 'user'}, remote='/var/tmp/test', reporting=None,
+        remaining=lambda n: 1, shell=SimpleNamespace(upload=uploads, run=Mock()))
+    s = UserUpdateScenario(context, '1190', '1200')
+    with pytest.raises(Exception, match='upload failed|full user-update probe'):
+        s.create()
+    assert s.mutated is False
+    assert not s.pending
+    assert s.restore() is None
+    context.shell.run.assert_not_called()
