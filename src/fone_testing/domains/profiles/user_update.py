@@ -95,7 +95,10 @@ class UserUpdateScenario(ProfileScenario):
     def begin(self):
         if self.context.remaining(1900) < 1900:
             raise Failure('A live user update case needs at least 1900 seconds remaining')
-        return super().begin()
+        value = super().begin()
+        self._store_host_keys(value['subvolume']['UUID'], value['host_keys'])
+        self._select_hosts(value['subvolume'])
+        return value
 
     @step('Prepare and create a pristine profile from the selected release stock')
     def create(self):
@@ -155,12 +158,15 @@ class UserUpdateScenario(ProfileScenario):
         value = self._probe('prepare_boot')
         if value['subvolume_uuid'] != subvolume['UUID'] or not value['host_keys']:
             raise Failure('No authenticated SSH host key for the requested boot')
-        path = self.context.output / ('.known_hosts-profile-' + subvolume['UUID'])
+        self._store_host_keys(subvolume['UUID'], value['host_keys'])
+
+    def _store_host_keys(self, identity, keys):
+        path = self.context.output / ('.known_hosts-profile-' + identity)
         # The key authenticates the profile across DHCP changes; only keys read
         # through the prior trusted root are admitted to these private files.
-        path.write_text(''.join('* ' + key + '\n' for key in value['host_keys']))
+        path.write_text(''.join('* ' + key + '\n' for key in keys))
         path.chmod(0o600)
-        self.hosts[subvolume['UUID']] = path
+        self.hosts[identity] = path
 
     def _select_hosts(self, subvolume):
         path = self.hosts.get(subvolume['UUID'])

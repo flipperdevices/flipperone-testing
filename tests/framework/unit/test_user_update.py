@@ -958,3 +958,20 @@ def test_failed_managed_state_can_recover_when_lease_temporarily_omits_network(m
         assert context.ssh_strict_host_keys is True
         return 'authenticated-runtime'
     assert s._trusted_recovery(inspect) == 'authenticated-runtime'
+
+
+def test_begin_pins_original_public_keys_for_recovery_at_a_changed_address(tmp_path, monkeypatch):
+    original_hosts = tmp_path / 'original_hosts'
+    original_hosts.write_text('old-address ssh-ed25519 YWJj\n')
+    context = SimpleNamespace(known_hosts=original_hosts, output=tmp_path, deadline=time.time() + 2000,
+        args=SimpleNamespace(dut_host=None), network={'username': 'user'}, remote='/var/tmp/test',
+        reporting=None, remaining=lambda n: n)
+    s = UserUpdateScenario(context, '1190', '1200')
+    original = {'subvolume': {'UUID': 'original'}, 'runtime': {'boot_id': 'boot'},
+                'host_keys': ['ssh-ed25519 YWJj']}
+    monkeypatch.setattr(s, '_probe', lambda _: original)
+    s.begin()
+    assert s.hosts['original'].read_text() == '* ssh-ed25519 YWJj\n'
+    assert context.known_hosts == s.hosts['original']
+    assert context.ssh_strict_host_keys is True
+    assert s.old_hosts == original_hosts

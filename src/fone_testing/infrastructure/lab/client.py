@@ -98,6 +98,7 @@ class Lab(Component):
             ctx.desktop_parser = boot_parsers.standalone_desktop
         self.attach('Verified runtime state', {'state': state})
 
+    @step('Refresh the leased SSH transport without requesting a DUT reset')
     def refresh_network(self):
         """Read the current lease transport without requesting a DUT state/reset.
 

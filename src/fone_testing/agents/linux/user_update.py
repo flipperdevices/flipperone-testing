@@ -186,6 +186,7 @@ def preflight(s):
     value['source'] = '@stock-snapshots/' + stock.name
     if stock.exists():
         source_stock(s, stock)
+    value['host_keys'] = public_host_keys(s.origin)
     value['update_guard'] = connections(s.origin)
     value['entry_names'] = entry_fingerprints(s)
     if home_file(s).exists():
@@ -259,6 +260,21 @@ def seed(s):
     return result
 
 
+def public_host_keys(path):
+    directory = path / 'etc/ssh'
+    if directory.is_symlink() or any(p.is_symlink() for p in directory.glob('ssh_host_*')):
+        raise RuntimeError('Expected regular profile SSH host key files')
+    keys = []
+    for public in sorted(directory.glob('ssh_host_*_key.pub')):
+        fields = public.read_text().split()
+        if len(fields) < 2 or not re.fullmatch('[A-Za-z0-9+/=]+', fields[1]):
+            raise RuntimeError('Invalid profile SSH public host key')
+        keys.append(' '.join(fields[:2]))
+    if not keys:
+        raise RuntimeError('No profile SSH public host keys available before boot')
+    return keys
+
+
 def prepare_boot(s):
     name, identity = s.request['boot_profile'], s.request['boot_uuid']
     if name not in (s.name, s.original['name']):
@@ -274,15 +290,8 @@ def prepare_boot(s):
         # Generate missing host keys on the DUT before the first boot, then
         # authenticate their PUBLIC halves through the currently trusted root.
         profile.output(['ssh-keygen', '-A', '-f', str(path)], timeout=profile.SLOW)
-    keys = []
-    for public in sorted(directory.glob('ssh_host_*_key.pub')):
-        fields = public.read_text().split()
-        if len(fields) < 2 or not re.fullmatch('[A-Za-z0-9+/=]+', fields[1]):
-            raise RuntimeError('Invalid profile SSH public host key')
-        keys.append(' '.join(fields[:2]))
-    if not keys:
-        raise RuntimeError('No profile SSH public host keys available before boot')
-    return {'subvolume_uuid': identity, 'host_keys': keys}
+    return {'subvolume_uuid': identity, 'host_keys': public_host_keys(path)}
+
 
 
 def update(s):
