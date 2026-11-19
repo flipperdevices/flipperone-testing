@@ -248,6 +248,10 @@ def seed(s):
     # This real snapshot also retains a reference to the release stock while the
     # updater prunes stocks no remaining profile/restore point is built from.
     result = profile.seed(s)
+    expected = {'changed.conf': 'before-' + s.token + '\n',
+                'removed.conf': 'keep-' + s.token + '\n', 'added.conf': None}
+    if profile.profile_state(s.target, s.token) != expected:
+        raise RuntimeError('Source configuration did not retain the exact seeded token values')
     seed_desktop(s)
     profile.output(['nmcli', 'connection', 'add', 'type', 'ethernet', 'ifname', '*',
                     'con-name', 'fone-update-' + s.token, 'connection.autoconnect', 'no'])

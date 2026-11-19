@@ -1016,3 +1016,24 @@ def test_stale_boot_receipt_does_not_skip_a_current_writer(agent, monkeypatch, t
     assert (tmp_path / 'run' / (unit + '.cancelled')).exists()
     events.write_text('populated 0\n')
     assert control.stop(unit, old)['new_kernel']
+
+
+@pytest.mark.parametrize('missing', [False, True])
+def test_seed_validates_exact_token_contents_after_snapshot(agent, monkeypatch, scenario, tmp_path, missing):
+    expected = {'changed.conf': 'before-' + scenario.token + '\n',
+                'removed.conf': 'keep-' + scenario.token + '\n', 'added.conf': None}
+    observed = {k: None for k in expected} if missing else expected
+    monkeypatch.setattr(agent.profile, 'seed', lambda _: {'snapshot': 'owned'})
+    monkeypatch.setattr(agent.profile, 'profile_state', lambda *_: observed)
+    desktop, nm = Mock(), Mock()
+    monkeypatch.setattr(agent, 'seed_desktop', desktop)
+    monkeypatch.setattr(agent.profile, 'output', nm)
+    monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'fixture')
+    monkeypatch.setattr(agent, 'observation', lambda _: {'config': observed})
+    if missing:
+        with pytest.raises(RuntimeError, match='exact seeded token'):
+            agent.seed(scenario)
+        desktop.assert_not_called();nm.assert_not_called()
+        assert not (tmp_path / 'fixture').exists()
+    else:
+        assert agent.seed(scenario)['observation']['config'] == expected
