@@ -1037,3 +1037,46 @@ def test_seed_validates_exact_token_contents_after_snapshot(agent, monkeypatch, 
         assert not (tmp_path / 'fixture').exists()
     else:
         assert agent.seed(scenario)['observation']['config'] == expected
+
+
+def test_unconfirmed_shutdown_quarantines_shared_controller_before_next_case(monkeypatch, tmp_path):
+    from fone_testing.domains.profiles import user_update
+    from fone_testing.domains.profiles.lifecycle import ProfileScenario
+    from fone_testing.infrastructure.lab.client import Lab
+    from fone_testing.pytest_plugin.fixtures.runtime import suite
+    from fone_testing.runtime.errors import Failure
+    context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username': 'user'}, remote='/var/tmp/test', reporting=None, commands=SimpleNamespace(run=Mock()),
+        shell=SimpleNamespace(run=Mock()), _smoke_preparation=('linux', 'linux'), prepare=Mock())
+    pending = {'writer': 'boot'}
+    owner = SimpleNamespace(begin=Mock(), restore=Mock(side_effect=Failure('writer still active')),
+        _drain_pending=Mock(side_effect=Failure('cannot confirm shutdown')), pending=pending,
+        old_hosts=context.known_hosts, remote='/var/tmp/owned', step=lambda _: nullcontext())
+    actual = user_update.UserUpdateScenario
+    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: owner)
+    with pytest.raises(Failure, match='cannot confirm shutdown'):
+        with user_update.user_update_scenario(context, '1190', '1200'):
+            pass
+    assert context.quarantined
+    assert context.user_update_recovery is owner and owner.pending
+    context.shell.run.assert_not_called()
+    with pytest.raises(Failure, match='quarantined'):
+        actual(context, '1190', '1200')
+    with pytest.raises(Failure, match='quarantined'):
+        ProfileScenario(context, 'Desktop')
+    with pytest.raises(Failure, match='quarantined'):
+        Lab(context).switch_runtime('linux')
+    with pytest.raises(pytest.exit.Exception):
+        suite.__wrapped__(context, None)
+    context.prepare.assert_not_called();context.commands.run.assert_not_called()
+
+
+def test_preexisting_scenario_cannot_launch_after_shared_quarantine(tmp_path):
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username': 'user'}, remote='/var/tmp/test', reporting=None,
+        shell=SimpleNamespace(upload=Mock(), run=Mock()))
+    s = UserUpdateScenario(context, '1190', '1200')
+    context.quarantined = 'other writer shutdown unconfirmed'
+    with pytest.raises(Exception, match='quarantined'):
+        s._probe('update')
+    context.shell.upload.assert_not_called();context.shell.run.assert_not_called()

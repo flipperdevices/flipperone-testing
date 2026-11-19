@@ -49,6 +49,11 @@ def _suite_controller(request, reporting):
 def suite(_suite_controller, reporting):
     """Share successful preparation, never pytest's cached setup exception."""
     controller = _suite_controller
+    if getattr(controller, 'quarantined', None):
+        pytest.exit('DUT controller quarantined after unconfirmed user-update cleanup: '
+                    + str(controller.quarantined), returncode=1)
+    if getattr(controller, 'user_update_interrupted', False):
+        pytest.exit('User-update run interrupted; refusing another DUT case', returncode=143)
     preparation = getattr(controller, '_smoke_preparation', None)
     if preparation is not None and not getattr(controller, '_smoke_prepared', False):
         platform, state = preparation

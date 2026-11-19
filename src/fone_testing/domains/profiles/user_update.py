@@ -7,7 +7,7 @@ import time
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
-from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure
+from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, require_available
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 from .lifecycle import HANDOVER_START, ProfileScenario
@@ -32,6 +32,8 @@ class UserUpdateScenario(ProfileScenario):
             raise Failure('Live user updates require OpenSSH per-profile host keys; Windows password/PuTTY is unsupported')
 
     def _probe(self, action):
+        if action not in ('preflight', 'runtime', 'observe', 'cleanup_plan'):
+            require_available(self.context)
         label = 'user-update-' + action
         timeout = 1650 if action in ('create', 'update', 'reject') else 90
         if action == 'cleanup':
@@ -305,7 +307,12 @@ def user_update_scenario(context, source_build, target_build):
             finally:
                 if getattr(scenario, 'pending', {}):
                     context.deadline = max(context.deadline, time.time() + 180)
-                    scenario._drain_pending()
+                    try:
+                        scenario._drain_pending()
+                    except BaseException as error:
+                        context.quarantined = 'User-update writer shutdown was not confirmed: ' + str(error)
+                        context.user_update_recovery = scenario
+                        raise
                 context.known_hosts = scenario.old_hosts
                 if not getattr(scenario, 'pending', {}):
                     with scenario.step('Remove uploaded user update probe files'):

@@ -12,7 +12,7 @@ from fone_testing.infrastructure.lab.lease import read_lease, ssh_network
 from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import Failure, require_available
 from fone_testing.runtime.steps import step
 
 DUT = 'dut0'
@@ -62,6 +62,7 @@ class Lab(Component):
         left by an earlier request is removed first, so it cannot pass for this
         one, and only a scrubbed copy stays on disk whatever the outcome.
         """
+        require_available(self.context)
         report = Path(report)
         report.unlink(missing_ok=True)
         try:
@@ -85,6 +86,7 @@ class Lab(Component):
 
     @step('Switch the leased DUT runtime to {state} through fo-lab')
     def switch_runtime(self, state):
+        require_available(self.context)
         if state not in ('mcu-standalone', 'linux'):
             raise Failure('Unsupported qualification runtime state')
         ctx = self.context
@@ -122,6 +124,7 @@ class Lab(Component):
     @step('Write the candidate and start Linux through fo-lab')
     def prepare(self, manifest, report):
         """Install a candidate and return fo-lab's report of it; only a scrubbed copy stays on disk."""
+        require_available(self.context)
         report = Path(report)
         report.unlink(missing_ok=True)
         try:

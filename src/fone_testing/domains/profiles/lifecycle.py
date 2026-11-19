@@ -7,7 +7,7 @@ import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import ConnectionLost, Failure
+from fone_testing.runtime.errors import ConnectionLost, Failure, require_available
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
@@ -23,6 +23,7 @@ HANDOVER_FINISH = 60  # the next profile shows a console login prompt within thi
 
 class ProfileScenario(Component):
     def __init__(self, context, kind):
+        require_available(context)
         super().__init__(context)
         if kind not in ('Desktop', 'Minimal', 'Router', 'TV-Media-Box'):
             raise ValueError('Unknown shipped product profile')
@@ -36,6 +37,8 @@ class ProfileScenario(Component):
         self.restored = None
 
     def _probe(self, action):
+        if action not in ('preflight', 'runtime'):
+            require_available(self.context)
         source = (AGENTS_ROOT / 'profiles.py').read_text()
         label = 'profile-' + self.request['kind'].lower() + '-' + action
         response = self.context.shell.run(
