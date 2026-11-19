@@ -2,68 +2,70 @@
 phase: 02-pr47-recovery-hardening
 reviewed: 2026-11-19
 depth: deep
+files_reviewed: 19
+files_reviewed_list:
+  - src/fone_testing/agents/linux/user_update.py
+  - src/fone_testing/domains/profiles/user_update.py
+  - src/fone_testing/agents/linux/user_update_control.py
+  - src/fone_testing/agents/linux/profiles.py
+  - src/fone_testing/domains/profiles/lifecycle.py
+  - src/fone_testing/infrastructure/lab/client.py
+  - src/fone_testing/infrastructure/transports/commands.py
+  - tests/product/profiles/test_user_update.py
+  - docs/automation/linux-profile-tests.md
+  - src/fone_testing/runtime/errors.py
+  - src/fone_testing/runtime/context.py
+  - src/fone_testing/pytest_plugin/fixtures/runtime.py
+  - tests/framework/unit/test_console_recovery.py
+  - tests/framework/unit/test_user_update.py
+  - src/fone_testing/pytest_plugin/reporting.py
+  - tests/framework/integration/test_reporting_adapter.py
+  - tests/framework/unit/test_profile_lifecycle.py
+  - tests/framework/integration/test_product_metadata.py
+  - .github/workflows/test-features.yml
 findings:
-  critical: 3
-  warning: 6
+  critical: 0
+  warning: 0
   info: 0
-  total: 9
-status: issues_found
+  total: 0
+status: clean
 ---
 
-# Iteration 2 external review
+# Финальная проверка исходников
 
-Review 5967258551 on fe0f02d. Inline confirmation against the real source and callers.
+Inline GSD review runtime `01b4de2 (exact SHA recorded in verification)`.
+Проверен полный накопленный scope фазы, без сужения до последнего diff.
+Оставшихся actionable замечаний в исходниках не найдено. Проверки на раннере
+и полное восстановление baseline подтверждаются отдельно в VERIFICATION;
+этот статус не подменяет их результат.
 
-### R3-01: REV-18 — Pin clone host keys before handover
+- Все 34 paginated комментария Copilot сопоставлены с исправлениями;
+  исходные 10 остаются в фазе 1, следующие 24 — в сводном INITIAL/FIX.
+- Запуск writer требует полного бюджета и предшествует записи ownership;
+  cleanup не начинается до fencing/draining уникального systemd unit/cgroup.
+- И stale boot receipt, и delayed boot timer проверяются на текущем kernel;
+  потеря SSH не считается завершением remote writer.
+- SIGTERM завершает bounded cleanup, repeated TERM не рвёт finalizer;
+  неподтверждённое завершение блокирует следующий case и старые controller API.
+- Оригинальные/clone host keys читаются по доверенному пути и закрепляются до boot.
+  UART discovery работает без reset, IP/имя интерфейса могут меняться; MAC читается
+  без ip -4, который подавляет link-layer identity. Getty не считается
+  готовностью сети: внутри DUT ограниченное ожидание DHCP до 60 секунд,
+  без выбора постороннего интерфейса; timeout остаётся ошибкой.
+- Shared home восстанавливается независимо от inventory/delete failures;
+  plan guard и sentinel/journal сохраняются до полного protected-state equality.
+- Исходный Parent UUID, token-specific config, non-default KDE, сохранённый NM UUID,
+  hash того же /home файла, новый boot ID и независимый stock kernel обязательны.
+- Rejection использует реальный pack с изменённым байтом и неизменным manifest;
+  сохранность полного BLS/catalog сравнивается до и после отказа.
+- Штатные measured update calls не forced, original stock защищены keeper profiles;
+  удаление ограничено принадлежащими сценарию объектами.
+- Логи/traceback не публикуют зарегистрированные пароли; новая subprocess-регрессия
+  проверяет terminal, JUnit и Allure, включая аргументы упавшей функции.
 
-**Source:** https://github.com/flipperdevices/flipperone-system-testing/pull/47#discussion_r4622608766
+## Независимое ревью и merge gate
 
-**Issue:** `super().boot()` first connects to each new subvolume with an empty trust file and `accept-new`, so a direct password run can send DUT credentials to an impersonating SSH server after handover. If handover fails before that first connection, strict recovery also has no trusted clone key and cannot restore the original root. Authenticate and pin the clone's key through a trusted channel before requesting the boot, and retain it for both normal probes and recovery.
-
-### R3-02: REV-19 — Recover managed lease address safely
-
-**Source:** https://github.com/flipperdevices/flipperone-system-testing/pull/47#discussion_r4622608817
-
-**Issue:** Managed recovery never reacquires the lease's SSH address. In particular, if `Lab.switch_runtime('linux')` fails during a handover, it has already set `context.network` to `None`, so this probe immediately fails with `no prepared SSH lease` and cleanup cannot restore the original root even if the DUT later recovers. Reestablish the managed runtime/address before SSH recovery, while preserving the requirement to drain any active writer before an operation that might reset the DUT.
-
-### R3-03: REV-20 — Fence pending boot timers
-
-**Source:** https://github.com/flipperdevices/flipperone-system-testing/pull/47#discussion_r4622608852
-
-**Issue:** `ProfileScenario.boot()` schedules a delayed `fone-profile-*` timer, but this drain tracks only probe services. If SSH fails after the timer is queued, recovery can observe the still-running original root and delete the clone while the timer can still launch `boot-profile` against it; direct handover treats even a transient disconnect as completion. Track and fence or conclusively drain pending boot timers and their services before inspecting the runtime or starting cleanup.
-
-### R3-04: REV-21 — Observe orphan boot entries
-
-**Source:** https://github.com/flipperdevices/flipperone-system-testing/pull/47#discussion_r4622608886
-
-**Issue:** `canonical_entries` drops entries whose `subvol` is absent from the current catalog. If the rejected update leaves a boot entry for an incomplete root that it subsequently removes, the before/after comparison still passes even though the boot menu changed. Capture all boot entries here so rejection also detects orphaned entries.
-
-### R3-05: REV-22 — Bound manifest lookup
-
-**Source:** https://github.com/flipperdevices/flipperone-system-testing/pull/47#discussion_r4622608917
-
-**Issue:** When the target stock already exists, fallback selection fetches every published manifest before choosing an alternate, even after finding usable candidates. On a large or slow catalog, these serial requests can exhaust the 1,600-second agent budget before package rejection is exercised. Use an indexed or bounded lookup that preserves channel/build selection and reserves time for the download and updater.
-
-### R3-06: REV-23 — Select independent missing rejection build
-
-**Source:** https://github.com/flipperdevices/flipperone-system-testing/pull/47#discussion_r4622608939
-
-**Issue:** A valid source/target pair can make rejection impossible when the target stock is already installed: with source 1199 and target 1200, no missing build can be both newer than the source and at most the target. The test then fails before exercising package rejection, including when run after the positive case. Provide an independent missing-package fixture or a separately selected rejection build, and update the cleanup journal's allowed range to match while preserving existing stocks.
-
-### R3-07: REV-24 — Validate complete cleanup boot catalog
-
-**Source:** https://github.com/flipperdevices/flipperone-system-testing/pull/47#discussion_r4622608976
-
-**Issue:** Cleanup compares only boot entries for the original catalog, so a `delete-profile` that leaves the test clone's boot entry behind can still report success and discard the recovery receipt. After restoring the original filenames, compare the complete entry name/hash set with the preflight snapshot; fail and retain the receipt if any orphan remains.
-
-### R3-08: REV-25 — Mark mutation only before writer enqueue
-
-**Source:** https://github.com/flipperdevices/flipperone-system-testing/pull/47#discussion_r4622609007
-
-**Issue:** `mutated` is set before any uploads or create-service launch, but restoration requires the sentinel written by the remote create action. If an upload fails or the full-budget check rejects the launch, no sentinel exists, so finalization raises `Recovery found a root outside this user-update scenario` and masks the original failure. Mark the scenario as possibly mutated immediately before the writer can be enqueued, preserving cleanup for all failures after that point.
-
-### R3-09: REV-26 — Wait for baseline Wi-Fi reconnection
-
-**Source:** https://github.com/flipperdevices/flipperone-system-testing/pull/47#discussion_r4622609042
-
-**Issue:** This samples active Wi-Fi only once after `boot()` waits for `default.target`, which can become active before NetworkManager reconnects Wi-Fi. A DUT reached over another interface can therefore fail persistence checks even though its saved Wi-Fi connection rejoins moments later. Poll for the baseline active UUIDs with a bounded timeout before asserting equality, while still failing if they never return.
+Copilot review 5967650581 на 330ffaf не выполнилось: недостаточная квота.
+Чистое внешнее ревью последних исправлений не заявляется. Независимые субагенты
+не запускались. GitHub требует один approving review с подтверждением последнего
+push; обход branch protection не выполняется.
