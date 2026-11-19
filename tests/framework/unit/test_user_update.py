@@ -578,6 +578,7 @@ def test_disconnected_writer_is_drained_before_restore_can_boot(tmp_path, monkey
         s._probe(action)
     assert len(s.pending) == 1
     monkeypatch.setattr(s, '_drain_pending', s._stop_pending)
+    monkeypatch.setattr(s, '_rediscover', lambda: None)
     monkeypatch.setattr(s, '_recover_runtime', lambda: {'profile': {'subvolume': {'UUID': 'clone'}}})
     def boot(*_):
         assert not s.pending
@@ -598,6 +599,7 @@ def test_unconfirmed_remote_writer_blocks_boot_and_cleanup(tmp_path, monkeypatch
     s.mutated = True
     s.pending['owned.service'] = 'boot'
     monkeypatch.setattr(s, '_drain_pending', s._stop_pending)
+    monkeypatch.setattr(s, '_rediscover', lambda: None)
     monkeypatch.setattr(s, '_recover_runtime', lambda: {})
     boot, cleanup = Mock(), Mock()
     monkeypatch.setattr(s, 'boot', boot)
@@ -857,7 +859,7 @@ def test_managed_recovery_refreshes_failed_handover_network_without_reset(monkey
         assert context.ssh_strict_host_keys is True
         s.pending.clear()
     monkeypatch.setattr(s, '_stop_pending', drain)
-    s._drain_pending()
+    s._trusted_recovery(s._stop_pending)
     assert not s.pending
     lab.switch_runtime.assert_not_called()
 
@@ -922,11 +924,13 @@ def test_queued_boot_is_fenced_and_drained_before_recovery_observes_original(tmp
         s._schedule_boot('@Owned', cold=False)
     assert next(iter(s.pending)).startswith('fone-user-boot-')
     monkeypatch.setattr(s, '_trusted_recovery', lambda work: work())
+    monkeypatch.setattr(s, '_drain_pending', s._stop_pending)
     def runtime():
         assert not s.pending
         events.append('inspect-original')
         return {'profile': {'subvolume': {'UUID': 'original'}},
                 'origin_sentinel': 'original-' + s.request['token'] + '\n'}
+    monkeypatch.setattr(s, '_rediscover', lambda: None)
     monkeypatch.setattr(s, '_recover_runtime', runtime)
     monkeypatch.setattr(s, '_probe', lambda _: {'guard': {}, 'catalog': {}, 'entries': {}})
     s.restore()
@@ -1182,6 +1186,7 @@ def test_domain_restores_home_before_cleanup_plan_query(tmp_path, monkeypatch):
     s = UserUpdateScenario(context, '1190', '1200');s.mutated=True
     s.original={'name':'@Original','subvolume':{'UUID':'original'}}
     monkeypatch.setattr(s, '_drain_pending', lambda: None)
+    monkeypatch.setattr(s, '_rediscover', lambda: None)
     monkeypatch.setattr(s, '_recover_runtime', lambda: {'profile':{'subvolume':{'UUID':'original'}},
         'origin_sentinel':'original-'+s.request['token']+'\n'})
     actual = s._probe;calls=[]
@@ -1218,3 +1223,45 @@ def test_final_probe_removal_uses_original_pins_until_outer_finally(monkeypatch,
     monkeypatch.setattr(user_update,'UserUpdateScenario',lambda *_:s)
     with user_update.user_update_scenario(context,'1190','1200'):pass
     assert context.known_hosts==old and context.ssh_strict_host_keys is False
+
+
+def test_managed_boot_drains_via_console_before_dhcp_rediscovery(tmp_path, monkeypatch):
+    events=[]
+    context=SimpleNamespace(known_hosts=tmp_path/'hosts', args=SimpleNamespace(dut_host=None),
+        network={'username':'user','address':'192.0.2.1','password':'private'},remote='/var/tmp/test',reporting=None)
+    s=UserUpdateScenario(context,'1190','1200')
+    unit='fone-user-boot-'+'a'*32+'-'+'b'*32+'.service';s.pending[unit]='boot'
+    def console(source, network, timeout):
+        assert unit in source and network['address']=='192.0.2.1'
+        events.append('console-stop')
+        return [{'unit':unit,'stopped':True}]
+    def rediscover(state):
+        assert not s.pending
+        events.append('state-discovery')
+        context.network={**context.network,'address':'192.0.2.2'}
+    context.dut=SimpleNamespace(lab=SimpleNamespace(console_probe=console,switch_runtime=rediscover))
+    monkeypatch.setattr(s,'_stop_pending',Mock(side_effect=AssertionError('Must not use stale SSH before draining')))
+    s._rediscover()
+    assert events==['console-stop','state-discovery']
+    assert s.last_network['address']=='192.0.2.2'
+
+
+def test_managed_readiness_failure_does_not_skip_original_home_restoration(monkeypatch,tmp_path):
+    from fone_testing.runtime.errors import Failure
+    context=SimpleNamespace(known_hosts=tmp_path/'hosts',args=SimpleNamespace(dut_host=None),
+        network={'username':'user'},remote='/var/tmp/test',reporting=None)
+    s=UserUpdateScenario(context,'1190','1200');s.mutated=True
+    s.original={'name':'@Original','subvolume':{'UUID':'original'},'guard':{},'catalog':{},'entries':{}}
+    monkeypatch.setattr(s,'_drain_pending',lambda:None)
+    monkeypatch.setattr(s,'_rediscover',Mock(side_effect=Failure('state failed')))
+    monkeypatch.setattr(s,'_recover_runtime',lambda:{'profile':{'subvolume':{'UUID':'original'}},
+        'origin_sentinel':'original-'+s.request['token']+'\n'})
+    calls=[]
+    def probe(action):
+        calls.append(action)
+        return {'guard':{},'catalog':{},'entries':{},'desktop_restored':True,'home_fixture_removed':True}
+    monkeypatch.setattr(s,'_probe',probe)
+    with pytest.raises(Failure,match='Managed readiness failed'):
+        s.restore()
+    assert calls==['restore_home','cleanup']
+    assert s.restored['desktop_restored'] and s.restored['home_fixture_removed']

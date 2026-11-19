@@ -259,8 +259,23 @@ class UserUpdateScenario(ProfileScenario):
             self.context.deadline = original_deadline
 
     def _drain_pending(self):
-        if self.pending:
-            self._trusted_recovery(self._stop_pending)
+        if not self.pending:
+            return
+        if self.local:
+            return self._trusted_recovery(self._stop_pending)
+        # DHCP may already have changed while the lease still has the old IP.
+        # Prove shutdown through the leased UART before fo state may rediscover/reset.
+        owned = list(self.pending.items())
+        source = (AGENTS_ROOT / 'user_update_control.py').read_text().split("\nif __name__ ==", 1)[0]
+        source += '\nvalue = [stop(unit, boot) for unit, boot in ' + repr(owned) + ']\n'
+        replies = self.context.dut.lab.console_probe(source, self.last_network, timeout=80)
+        if (not isinstance(replies, list) or len(replies) != len(owned)
+                or {row.get('unit') for row in replies} != set(self.pending)
+                or any(row.get('stopped') is not True for row in replies)):
+            raise Failure('CPU console did not confirm every pending update/boot unit stopped')
+        self.attach('Independent CPU-console writer/boot shutdown', replies)
+        for unit, _ in owned:
+            del self.pending[unit]
 
     def _recover_runtime(self):
         active = self._trusted_recovery(lambda: self._probe('runtime'))
@@ -279,6 +294,14 @@ class UserUpdateScenario(ProfileScenario):
         if not self.mutated:
             return None
         self._drain_pending()
+        readiness_error = None
+        if not self.local:
+            try:
+                self._rediscover()
+            except Failure as error:
+                # Shutdown is already proved. Still attempt exact-root restoration
+                # from the fresh lease/candidate address, then report readiness failure.
+                readiness_error = error
         current = self._recover_runtime()
         if current['profile']['subvolume'] != self.original['subvolume']:
             current = self.boot(self.original['name'], self.original['subvolume'])
@@ -290,6 +313,8 @@ class UserUpdateScenario(ProfileScenario):
         if (value['guard'] != self.original['guard'] or value['catalog'] != self.original['catalog']
                 or value['entries'] != self.original['entries']):
             raise Failure('Original profile data or boot catalog changed during the update case')
+        if readiness_error is not None:
+            raise Failure('Managed readiness failed during cleanup: ' + str(readiness_error))
         return value
 
 

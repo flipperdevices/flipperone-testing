@@ -1,0 +1,82 @@
+"""Leased UART recovery frames results without SSH, resets or credential reporting."""
+from contextlib import nullcontext, redirect_stdout
+import base64
+import io
+import json
+import os
+import re
+import shlex
+from types import SimpleNamespace
+from unittest.mock import Mock
+import zlib
+
+import pytest
+
+from fone_testing.infrastructure.lab.client import Lab
+from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.paths import AGENTS_ROOT
+
+
+def bench(auto=False):
+    calls = []
+    reporter = SimpleNamespace(step=lambda _: nullcontext(), register_secret=Mock(), attach_json=Mock())
+    context = SimpleNamespace(secrets=[], reporting=reporter)
+    network = {'username': 'user', 'password': '-private-console-password', 'address': '192.0.2.1'}
+    def run(argv, label, **kwargs):
+        assert argv[:2] == ['fo', 'uart'] and argv[-2] == '--'
+        assert 'cpu-console' in argv
+        assert network['password'] in context.secrets
+        line = argv[-1];calls.append(line)
+        if line == '\x03':
+            text = 'flipper login: user (automatic login)\nuser@flipper:~$ ' if auto else 'flipper login: '
+        elif line == '':text = 'flipper login: '
+        elif line == network['username']:text = 'Password: '
+        elif line == network['password']:text = 'user@flipper:~$ '
+        elif line == 'exit':text = 'flipper login: '
+        else:
+            assert line.startswith(' HISTFILE=/dev/null; ')
+            assert len(line.encode()) <= 3000
+            decoder = shlex.split(line)[-1]
+            encoded = re.search(r"b64decode\('([^']+)'\)", decoder)[1]
+            program = zlib.decompress(base64.b64decode(encoded)).decode()
+            output = io.StringIO()
+            with redirect_stdout(output):exec(program, {})
+            text = 'echoed command: ' + line + '\n' + output.getvalue() + 'user@flipper:~$ '
+        return SimpleNamespace(returncode=0, stdout=text.encode())
+    context.commands = SimpleNamespace(run=run)
+    return Lab(context), context, network, calls
+
+
+@pytest.mark.parametrize('auto', [False, True])
+def test_console_probe_authenticates_and_frames_a_complete_reply_without_reset(auto):
+    lab, context, network, calls = bench(auto)
+    assert lab.console_probe('value={"boot":"new","units":[{"stopped":True}]}', network) == {
+        'boot': 'new', 'units': [{'stopped': True}]}
+    assert calls[-1] == 'exit'
+    assert (network['password'] in calls) is not auto
+    context.reporting.register_secret.assert_called_with(network['password'])
+
+
+def test_console_probe_preserves_failure_and_logs_out():
+    lab, _, network, calls = bench()
+    with pytest.raises(Failure, match='CPU console recovery failed: fixture failure'):
+        lab.console_probe('raise RuntimeError("fixture failure")', network)
+    assert calls[-1] == 'exit'
+
+
+def test_console_probe_rejects_an_overlong_tty_line_before_sending_anything():
+    lab, _, network, calls = bench()
+    with pytest.raises(Failure, match='TTY line size'):
+        lab.console_probe('value=' + repr(os.urandom(6000).hex()), network)
+    assert calls == []
+
+
+def test_shipping_shutdown_probe_fits_the_tty_bound():
+    source = (AGENTS_ROOT / 'user_update_control.py').read_text().split('\nif __name__ ==', 1)[0]
+    source += '\nvalue=[stop("fone-user-boot-' + 'a' * 32 + '-' + 'b' * 32 + '.service",' \
+              '"00000000-0000-0000-0000-000000000001")]\n'
+    context = SimpleNamespace(secrets=[], reporting=None, commands=SimpleNamespace(
+        run=Mock(side_effect=Failure('fixture UART intercept'))))
+    with pytest.raises(Failure, match='fixture UART intercept'):
+        Lab(context).console_probe(source, {'username': 'user', 'password': 'private'})
+    context.commands.run.assert_called_once()
