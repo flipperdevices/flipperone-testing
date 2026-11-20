@@ -16,7 +16,7 @@ pytestmark = pytest.mark.fone_platform('linux')
     primary_system='Flipper One Device',
     systems=('Flipper One Device', 'CPU Linux', 'MCU Firmware'),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestUsbRecovery:

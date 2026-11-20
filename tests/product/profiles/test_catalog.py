@@ -17,7 +17,7 @@ def product_profile_snapshot(dut):
     test_type='Functional',
     component='Profiles', suite='Boot catalog', level='Integration',
     intent='Business', primary_system='CPU Linux', systems=('CPU Linux', 'Storage'),
-    interfaces=('CLI',), release_lanes=('Regression', 'Nightly'), criticality='Core',
+    interfaces=('CLI',), release_lanes=('RC', 'Regression', 'Nightly'), criticality='Core',
 )
 class TestProductProfiles:
     @allure.title('Running profile agrees with the mounted root and profile catalog')

@@ -13,7 +13,7 @@ storage_metadata = pytest.mark.fone_metadata(
     primary_system='CPU Linux',
     systems=('CPU Linux', 'Storage'),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 

@@ -14,7 +14,7 @@ import pytest
     primary_system='CPU Linux',
     systems=('CPU Linux', 'MCU Firmware', 'Storage'),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestCandidateInstallation:
@@ -34,7 +34,7 @@ class TestCandidateInstallation:
     primary_system='MCU Firmware',
     systems=('MCU Firmware',),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestMcuImageWrite:

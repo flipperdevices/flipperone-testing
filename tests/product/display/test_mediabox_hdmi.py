@@ -15,6 +15,6 @@ from fone_testing.domains.applications.mediabox import MediaBoxSmoke
     test_type='Functional',
     component='MediaBox', suite='Applications', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux', 'HDMI Display'), interfaces=('HDMI', 'UART'),
-    release_lanes=('Regression', 'Nightly'), criticality='High')
+    release_lanes=('RC', 'Regression', 'Nightly'), criticality='High')
 def test_mediabox_hdmi_smoke(suite):
     MediaBoxSmoke(suite).run(Path(__file__).with_name('fixtures') / 'mediabox-smoke.mp4')

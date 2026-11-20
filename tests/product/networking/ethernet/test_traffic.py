@@ -14,7 +14,7 @@ import pytest
     primary_system='CPU Linux',
     systems=('CPU Linux', 'Network', 'Ethernet'),
     interfaces=('CLI', 'Ethernet'),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestEthernetTraffic:

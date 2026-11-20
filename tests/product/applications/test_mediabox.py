@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.fone_platform('linux')]
     test_type='Functional',
     component='MediaBox', suite='Applications', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux', 'HDMI Display', 'Storage'), interfaces=('CLI', 'HDMI'),
-    release_lanes=('Nightly', 'Regression'), criticality='High')
+    release_lanes=('RC', 'Nightly', 'Regression'), criticality='High')
 def test_mediabox_kodi_lifecycle(applications, dut, reporting):
     with dut.profiles.scenario('TV-Media-Box') as scenario:
         original = scenario.original

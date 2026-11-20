@@ -40,7 +40,7 @@ def network_link(request, dut):
     component='Product network links', suite='Connectivity', level='Integration',
     intent='Business', primary_system='CPU Linux',
     systems=('CPU Linux', 'Network'), interfaces=('CLI', 'Network'),
-    release_lanes=('Nightly', 'Regression'), criticality='High',
+    release_lanes=('RC', 'Nightly', 'Regression'), criticality='High',
 )
 class TestFunctionalNetworkLinks:
     @pytest.mark.parametrize('network_link', ['usb'], indirect=True)

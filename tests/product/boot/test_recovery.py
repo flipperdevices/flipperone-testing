@@ -15,7 +15,7 @@ from tests.product.firmware.assertions import assert_linux_identity
     primary_system='CPU Linux',
     systems=('CPU Linux',),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestLinuxBootContinuity:
@@ -38,7 +38,7 @@ class TestLinuxBootContinuity:
     primary_system='CPU Linux',
     systems=('CPU Linux', 'MCU Firmware', 'Storage'),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestLinuxRebootRecovery:
