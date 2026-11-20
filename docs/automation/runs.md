@@ -9,7 +9,7 @@ Profiles select tests and define device preparation.
 | Linux smoke | Check Linux runtime readiness | State-only `linux` | `test-linux.yml`, `suite=smoke` |
 | Wi-Fi | Check connectivity using controlled access points | State-only `linux` and temporary AP controller | `test-linux.yml`, `suite=wifi` |
 | MCU smoke | Check MCU runtime in the selected mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
-| Device baseline | Observe the current device runtime | Existing Linux runtime, associated Wi-Fi, USB to the test host | Local execution |
+| Device baseline | Observe the current device runtime | Existing Linux runtime, USB to the test host | Local execution |
 | Nightly | Run Linux tests and MCU tests for one bundle | Separate managed leases | `nightly.yml` |
 | Linux tests | Qualify Linux, workloads, reboot and functional features | Install the selected Linux image and paired MCU | `nightly-linux.yml` |
 | MCU tests | Qualify the selected MCU with Linux stopped and running | Install only the selected MCU image | `nightly-mcu.yml` |
@@ -97,7 +97,7 @@ running stress workloads, or changing network profiles.
 Selected test assertions define the verified scope; use collection and run results
 to determine which observations were made.
 
-Keep Wi-Fi associated and USB connected to the computer running pytest.
+Keep USB connected to the computer running pytest.
 See [device access requirements](setup.md#device-access) for host and DUT dependencies.
 
 Replace `DUT_HOST` with the device address.
@@ -176,7 +176,8 @@ and resource relationships; [completion rules](../reference/result-contract.md#q
 define success. The controller coordinates installation, state transitions,
 and execution within each suite's lease.
 
-The Linux profile performs workloads and two Linux reboots.
+The workload and recovery phases perform two Linux reboots; profile boot and
+update scenarios perform their own additional reboots.
 Candidate reboot recovery checks the selected candidate. USB recovery then reads
 the current runtime identity and initiates its own reboot, verifies a fresh boot
 ID, and waits for the DUT USB device. It cannot pass solely because USB remained
