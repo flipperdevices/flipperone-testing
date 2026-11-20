@@ -37,7 +37,18 @@ class HdmiAnalyzer:
                 return match
         raise Failure('HDMI analyzer did not answer ' + command)
 
+    def synchronize(self):
+        # Opening the USB serial link does not clear a partial command in the
+        # analyzer. Terminate that line before sending the first real query.
+        self.transcript.append('> [synchronize command boundary]')
+        self.port.write(b'\r\n')
+        reply = self.port.read_until(b'\n', 4096)
+        if reply:
+            self.transcript.append(reply.decode('ascii', errors='backslashreplace').strip())
+        self.port.reset_input_buffer()
+
     def select_1080p(self):
+        self.synchronize()
         self.ask('GET ADDR', r'ADDR \d{2}')
         if self.ask('GET IN1 EDID', r'IN1 EDID (\d+)')[1] != '0':
             self.ask('SET IN1 EDID 0', r'IN1 EDID 0')

@@ -130,3 +130,35 @@ def test_missing_or_mismatched_leased_analyzer_fails_before_opening_a_port(monke
     with pytest.raises(Failure, match='requires the leased hdmi-rx UART'):
         MediaBoxSmoke(SimpleNamespace(reporting=None)).run(tmp_path / 'clip.mp4')
     port.assert_not_called()
+
+
+@pytest.mark.parametrize('pending', [b'', b'partial-command'])
+def test_serial_attach_discards_an_incomplete_analyzer_command_without_retrying_queries(pending):
+    class AnalyzerPort:
+        def __init__(self):
+            self.pending = pending
+            self.replies = bytearray()
+            self.writes = []
+
+        def write(self, value):
+            self.writes.append(value)
+            self.pending += value
+            while b'\r\n' in self.pending:
+                command, self.pending = self.pending.split(b'\r\n', 1)
+                self.replies.extend(b'ADDR 00\r\n' if command == b'GET ADDR' else b'CMD ERR\r\n')
+
+        def read_until(self, terminator, size):
+            end = self.replies.find(terminator)
+            length = len(self.replies) if end < 0 else end + len(terminator)
+            value = bytes(self.replies[:length])
+            del self.replies[:length]
+            return value
+
+        def reset_input_buffer(self):
+            self.replies.clear()
+
+    port = AnalyzerPort()
+    analyzer = HdmiAnalyzer(port)
+    analyzer.synchronize()
+    assert analyzer.ask('GET ADDR', r'ADDR (\d{2})')[1] == '00'
+    assert port.writes == [b'\r\n', b'GET ADDR\r\n']
