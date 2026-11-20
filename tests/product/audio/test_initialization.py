@@ -10,6 +10,7 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
 @allure.epic('Media Box')
 @allure.feature('Audio initialization')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Audio',
     suite='Hardware',
     level='Integration',

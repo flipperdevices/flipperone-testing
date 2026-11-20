@@ -7,6 +7,7 @@ from tests.product import known_issues
 
 
 pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.fone_metadata(
+    test_type='Functional',
     component='FlipCTL', suite='Applications', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux',), interfaces=('CLI', 'HTTP'),
     release_lanes=('Nightly', 'Regression'), criticality='High')]

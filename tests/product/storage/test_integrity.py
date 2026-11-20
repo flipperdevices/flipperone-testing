@@ -5,6 +5,7 @@ from fone_testing.execution.profiles import removable_mount
 
 
 storage_metadata = pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='Storage',
     suite='Integrity',
     level='Component',

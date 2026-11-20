@@ -13,6 +13,7 @@ pytestmark = pytest.mark.fone_platform('mcu')
 @allure.epic('Platform')
 @allure.feature('MCU power bus')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Power',
     suite='Hardware',
     level='Integration',

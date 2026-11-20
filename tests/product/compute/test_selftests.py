@@ -7,6 +7,7 @@ from fone_testing.domains.compute.selftests import SELFTESTS
 @allure.epic('Platform')
 @allure.feature('Linux kernel selftests')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Kernel',
     suite='Selftests',
     level='Component',

@@ -36,6 +36,7 @@ def network_link(request, dut):
 @allure.epic('Networking')
 @allure.feature('Product network links')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Product network links', suite='Connectivity', level='Integration',
     intent='Business', primary_system='CPU Linux',
     systems=('CPU Linux', 'Network'), interfaces=('CLI', 'Network'),

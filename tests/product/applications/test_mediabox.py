@@ -13,6 +13,7 @@ pytestmark = [pytest.mark.fone_platform('linux')]
 @allure.feature('MediaBox lifecycle')
 @allure.title('Boot the TV Media Box profile, observe Kodi running, stop and restart its service, then return')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='MediaBox', suite='Applications', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux', 'HDMI Display', 'Storage'), interfaces=('CLI', 'HDMI'),
     release_lanes=('Nightly', 'Regression'), criticality='High')

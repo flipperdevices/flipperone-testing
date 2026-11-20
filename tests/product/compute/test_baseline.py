@@ -9,6 +9,7 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
 @allure.feature('RAM runtime readiness')
 @allure.title('Verify Linux exposes consistent total and available RAM')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='RAM',
     suite='Runtime',
     level='Component',

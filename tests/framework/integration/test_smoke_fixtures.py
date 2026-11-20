@@ -120,6 +120,8 @@ def test_independent_smoke_uses_shared_fixtures_and_native_allure(tmp_path, mode
         for row in records:
             labels = {label['name']: label['value'] for label in row['labels']}
             assert labels['test_scope'] == 'product'
+            assert labels['parentSuite'] == labels['test_type']
+            assert labels['subSuite'] == labels['component']
             assert all(labels.get(field) for field in ('component', 'suite', 'test_level'))
     assert 'synthetic-smoke-password' not in (output / 'ready.json').read_text()
     assert all('synthetic-smoke-password' not in path.read_text() for path in native.iterdir())

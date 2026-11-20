@@ -8,6 +8,7 @@ from fone_testing.runtime.errors import Failure
 @allure.epic('Platform')
 @allure.feature('CPU computation under load')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='CPU',
     suite='Stability',
     level='Component',
@@ -29,6 +30,7 @@ class TestCpuWorkload:
 @allure.epic('Platform')
 @allure.feature('Memory integrity under load')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='RAM',
     suite='Integrity',
     level='Component',

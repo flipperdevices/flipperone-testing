@@ -10,6 +10,7 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
 @allure.epic('FlipCTL')
 @allure.feature('Built-in display initialization')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Display',
     suite='Hardware',
     level='Integration',

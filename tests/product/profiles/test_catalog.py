@@ -14,6 +14,7 @@ def product_profile_snapshot(dut):
 @allure.epic('Boot & Profiles')
 @allure.feature('Product profile selection')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Profiles', suite='Boot catalog', level='Integration',
     intent='Business', primary_system='CPU Linux', systems=('CPU Linux', 'Storage'),
     interfaces=('CLI',), release_lanes=('Regression', 'Nightly'), criticality='Core',

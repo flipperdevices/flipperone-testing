@@ -9,6 +9,7 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
 @allure.epic('Platform')
 @allure.feature('UFS initialization')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Storage',
     suite='Hardware',
     level='Integration',

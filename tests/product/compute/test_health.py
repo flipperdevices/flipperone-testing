@@ -6,6 +6,7 @@ import pytest
 @allure.epic('Platform')
 @allure.feature('Kernel health after workloads')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='Kernel',
     suite='Recovery',
     level='Integration',
@@ -25,6 +26,7 @@ class TestKernelHealthAfterLoad:
 @allure.epic('Platform')
 @allure.feature('Kernel health after reboot')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='Kernel',
     suite='Recovery',
     level='Integration',

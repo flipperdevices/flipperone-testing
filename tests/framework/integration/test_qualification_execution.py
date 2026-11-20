@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import pytest
 
 import fone_testing.execution.qualification as run
 
@@ -385,6 +386,8 @@ if mode == 'maxfail': options += ['--maxfail=1']
 if mode == 'filtered':
     options += ['-k', 'test_prepared_mcu_identity' if profile == 'qualification-mcu'
                 else 'test_tool_bundle_matches_selected_kernel']
+if mode in ('type-functional', 'type-nonfunctional'):
+    options += ['-m', mode.removeprefix('type-')]
 if mode == 'filtered-case': options += ['-k', 'not (TestControlsInitialization and test_rgb_led_initialized and link and before)']
 class Faults:
     def pytest_runtest_teardown(self, item):
@@ -772,3 +775,15 @@ class NativeNightly(unittest.TestCase):
                                   if r['fullName'].endswith('#test_mcu_runtime')})
                 self.assertEqual(len(histories[-1]), 6)
         self.assertEqual(histories[0], histories[1])
+
+
+@pytest.mark.parametrize('selection', ['functional', 'nonfunctional'])
+def test_type_filter_cannot_pass_incomplete_qualification(tmp_path, selection):
+    output = tmp_path / 'results'
+    proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, 'type-' + selection,
+                           str(output), 'qualification-mcu'], cwd=ROOT,
+                          capture_output=True, text=True, timeout=45)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert run.read_json(output / 'summary.json')['status'] == 'failed'
+    native = run.read_json(output / 'native-checks.json')
+    assert len(native['checks']) < native['expected_cases']

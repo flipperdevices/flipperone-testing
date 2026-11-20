@@ -9,6 +9,7 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
 @allure.feature('Linux system readiness')
 @allure.title('Verify the Linux service manager reports a running system')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Boot',
     suite='Runtime',
     level='Integration',
@@ -30,6 +31,7 @@ def test_linux_system_is_running(devices, reporting):
 @allure.feature('USB device enumeration')
 @allure.title('Verify the host enumerates the running DUT USB identity')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='USB',
     suite='Connectivity',
     level='Integration',
