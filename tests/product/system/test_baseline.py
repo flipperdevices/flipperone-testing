@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
     primary_system='CPU Linux',
     systems=('CPU Linux',),
     interfaces=('CLI',),
-    release_lanes=('Smoke', 'Regression'),
+    release_lanes=('Smoke', 'Regression', 'Nightly'),
     criticality='Core',
 )
 def test_linux_system_is_running(devices, reporting):
@@ -39,7 +39,7 @@ def test_linux_system_is_running(devices, reporting):
     primary_system='Flipper One Device',
     systems=('Flipper One Device', 'CPU Linux', 'Host PC'),
     interfaces=('USB', 'CLI'),
-    release_lanes=('Smoke', 'Regression'),
+    release_lanes=('Smoke', 'Regression', 'Nightly'),
     criticality='Core',
 )
 def test_usb_identity_matches_host(devices, host_usb_devices, reporting):

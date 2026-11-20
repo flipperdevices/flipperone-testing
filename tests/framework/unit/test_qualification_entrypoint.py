@@ -27,4 +27,4 @@ class NativeNightly(unittest.TestCase):
                           '--network-links-config', '/tmp/private/peers.json'])
         options = main.call_args.args[0]
         self.assertEqual(options[options.index('--network-links-config') + 1], str(Path('/tmp/private/peers.json').resolve()))
-        self.assertEqual(options[options.index('--nightly-timeout-seconds') + 1], '7200')
+        self.assertEqual(options[options.index('--nightly-timeout-seconds') + 1], '12600')

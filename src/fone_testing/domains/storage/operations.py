@@ -23,6 +23,7 @@ class Storage(Component):
             '--expected-uuid', reference['filesystem_uuid'], '--expected-fsroot', reference['filesystem_root'],
             '--expected-inode', str(reference['inode']), timeout=90)
 
-    @step('Write and verify 1 MiB on removable storage mounted at {mount}')
-    def removable_integrity(self, mount):
-        return self.context.dut.workloads._stage('storage-removable', '--storage-root', mount, timeout=105)
+    @step('Write and verify 1 MiB on the selected removable filesystem')
+    def removable_integrity(self, mount=None):
+        args = ('--storage-root', mount) if mount else ()
+        return self.context.dut.workloads._stage('storage-removable', *args, timeout=105)

@@ -18,6 +18,8 @@ from fone_testing.pytest_plugin.taxonomy import case_metadata
 class Inventory:
     def pytest_collection_finish(self, session):
         rows = [{'nodeid': item.nodeid, 'fullName': allure_full_name(item), 'metadata': case_metadata(item),
+                 'parameters': {k: repr(v) for k, v in getattr(getattr(item, 'callspec', None), 'params', {}).items()
+                                if k != '_fone_profile_case'},
                  'support': bool(item.get_closest_marker('fone_support')),
                  'baseline': bool(item.get_closest_marker('device_baseline')),
                  'linux_smoke': bool(item.get_closest_marker('linux_smoke')),
@@ -33,7 +35,7 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 121), ('qualification', 247)])
+@pytest.mark.parametrize('profile,count', [('product', 120), ('qualification', 259)])
 @pytest.mark.parametrize('removable_mount', [None, '/mnt/test-sd'])
 def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, count, removable_mount):
     if removable_mount is None:
@@ -45,13 +47,11 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     rows = json.loads(destination.read_text())
-    if profile == 'qualification' and removable_mount:
-        count += 1
     assert len(rows) == count
     assert all(row['title'] for row in rows)
     if profile == 'product':
         assert not any(row['support'] for row in rows)
-        assert sum(row['baseline'] for row in rows) == 65
+        assert sum(row['baseline'] for row in rows) == 64
         assert sum(row['linux_smoke'] for row in rows) == 60
         paths = {row['nodeid'].split('/')[2] for row in rows if row['baseline']}
         assert paths == {'audio', 'boot', 'compute', 'controls', 'display', 'firmware',
@@ -59,15 +59,13 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
     else:
         assert sum(row['support'] for row in rows) == 5
         phase_counts = dict(EXPECTED_COUNTS)
-        if removable_mount:
-            phase_counts['removable-file-integrity'] = 1
         assert {phase: sum(row['phase'] == phase for row in rows) for phase in phase_counts} == phase_counts
         removable = [row for row in rows if 'TestRemovableStorageIntegrity::' in row['nodeid']]
-        assert len(removable) == int(bool(removable_mount))
+        assert len(removable) == 1
         assert all(row['phase'] == 'removable-file-integrity' for row in removable)
         assert all('qualification' not in row['fullName'] for row in rows)
         functional = [row for row in rows if row['phase'] == 'functional-features']
-        assert len(functional) == 13
+        assert len(functional) == 18
         assert all('Nightly' in row['metadata']['release_lanes'] for row in functional)
     expected = {
         'test_analog_audio_initialized': ('Audio', 'Hardware'),
@@ -114,7 +112,7 @@ def test_missing_profile_selector_fails_during_collection():
 import pytest
 import tests.profiles.qualification as profile
 from fone_testing.execution.profiles import Selection
-profile.QUALIFICATION += (Selection('functional-features',
+profile.QUALIFICATION += (Selection('user-update',
     ('tests/product/audio/test_initialization.py::TestAudioInitialization::test_missing',)),)
 raise SystemExit(pytest.main(['-c', 'pyproject.toml', '.', '--fone-profile', 'qualification', '--collect-only', '-q']))
 '''
@@ -143,7 +141,7 @@ def test_type_filters_are_disjoint_and_complete(tmp_path, profile):
     assert not selected['functional'] & selected['nonfunctional']
     assert selected['functional'] | selected['nonfunctional'] == complete
     if profile == 'product':
-        assert len(selected['functional']) == 108
+        assert len(selected['functional']) == 107
         assert len(selected['nonfunctional']) == 13
 
 
@@ -170,3 +168,36 @@ def test_missing():
     assert proc.returncode == 4, proc.stdout + proc.stderr
     assert 'Product checks require test_type' in proc.stderr
     assert 'Preparation must not run' not in proc.stdout + proc.stderr
+
+
+def test_full_nightly_covers_every_product_parameter_variant(tmp_path):
+    inventories = {}
+    for profile in ('product', 'qualification'):
+        path = tmp_path / f'{profile}.json'
+        proc = subprocess.run([sys.executable, '-c', COLLECT, str(path), profile], cwd=ROOT,
+                              capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        inventories[profile] = json.loads(path.read_text())
+    def identities(rows):
+        return {(row['fullName'], json.dumps(row['parameters'], sort_keys=True))
+                for row in rows if not row['support']}
+    assert identities(inventories['product']) == identities(inventories['qualification'])
+    assert len(identities(inventories['product'])) == 120
+
+
+def test_new_unowned_product_case_cannot_silently_escape_nightly():
+    source = '''
+import allure, pytest
+import tests.product.audio.test_initialization as audio
+@allure.title('Unowned new product behavior')
+@pytest.mark.fone_metadata(component='Audio', suite='Hardware', level='Component', test_type='Functional')
+def test_new_product_behavior():
+    pass
+test_new_product_behavior.__module__ = audio.__name__
+audio.test_new_product_behavior = test_new_product_behavior
+raise SystemExit(pytest.main(['-c', 'pyproject.toml', '.', '--fone-profile', 'qualification', '--collect-only', '-q']))
+'''
+    proc = subprocess.run([sys.executable, '-c', source], cwd=ROOT,
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 4, proc.stdout + proc.stderr
+    assert 'Product test is missing from the full nightly plan' in proc.stdout + proc.stderr

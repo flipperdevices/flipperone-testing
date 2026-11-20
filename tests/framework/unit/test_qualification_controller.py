@@ -191,7 +191,7 @@ class RunContracts(unittest.TestCase):
             summary = run.read_json(Path(directory) / 'summary.json')
         self.assertEqual(summary['workload_profile'], 'peak-smoke')
         self.assertEqual(summary['budgets']['controller_seconds'], 2700)
-        self.assertEqual(summary['budgets']['required_remaining_before_cpu_seconds'], 5940)
+        self.assertEqual(summary['budgets']['required_remaining_before_cpu_seconds'], 11340)
         parameters = summary['workload_parameters']
         self.assertEqual(parameters['cpu']['seconds'], 120)
         self.assertEqual(parameters['memory']['vm_total_mib'], 512)

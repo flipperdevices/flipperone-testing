@@ -24,11 +24,17 @@ and inode before the planned reboot. After the selected Linux image returns
 with a new boot ID, qualification verifies the file identity and recalculates
 its checksum.
 
-For a baseline that includes removable storage, set the repository variable
-`FONE_NIGHTLY_REMOVABLE_MOUNT` to its existing mount point on the DUT. For a
-local qualification run, set the same environment variable. This adds a
-separate qualification case that checks the mount's backing device, writes
-and verifies a temporary 1 MiB file, then removes it.
+Every nightly and RC run includes removable-storage verification. The default
+requires one SD card with one supported filesystem (FAT, exFAT, ext4, XFS or
+Btrfs), connected to the DUT. A USB-SD-mux must stay on the DUT side during the
+lease. With several filesystems or an explicit USB test volume, set
+`FONE_NIGHTLY_REMOVABLE_MOUNT` to the existing mount on the DUT.
+
+The agent checks the backing device, uses an existing SD mount or creates a
+private temporary mount, writes and verifies a separate 1 MiB file with fio
+CRC32C, then removes the file and its own mount. It never formats media,
+repartitions it, or falls back to UFS when SD is absent. Missing or ambiguous
+storage fails the case and the qualification completion gate.
 
 ## Extended coverage
 

@@ -56,7 +56,7 @@ class NightlyState:
         # inputs (including workload baseline, boot and thermal admission).
         if phase not in ('tools-preflight', 'install-candidate'):
             self.ensure_runtime(item)
-        if phase == 'functional-features':
+        if phase in ('functional-features', 'user-update'):
             # A successful earlier install is not evidence for this operation.
             # Re-read both identities before each feature, including after a
             # failed install or a previous helper's cleanup/transport failure.

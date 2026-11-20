@@ -1,0 +1,33 @@
+"""Pin an older published release rootfs for the real user update cases."""
+import re
+
+from fone_testing.domains.firmware.candidates import (
+    BUILDBOT, RELEASE_CANDIDATE, Client, require, resolve,
+)
+
+
+def release_source(target, client=None):
+    require(isinstance(target, str) and re.fullmatch(r'[1-9][0-9]*', target),
+            'User update target must be a numeric rootfs build')
+    client = client or Client()
+    # Browse release bundles in publication order. RC qualification can itself
+    # target the newest release, so continue until an older rootfs is found.
+    for offset in range(0, 1000, 100):
+        page = client.json(f'{BUILDBOT}/builders/14/builds?limit=100&order=-number'
+                           f'&property=bundle_channel&offset={offset}')['builds']
+        for build in page:
+            channel = build.get('properties', {}).get('bundle_channel', [None])[0]
+            if not (build.get('complete') is True and build.get('results') == 0
+                    and channel == RELEASE_CANDIDATE):
+                continue
+            _, provenance = resolve(client, build['number'], channel=RELEASE_CANDIDATE)
+            source = provenance['rootfs']['build_id']
+            if int(source) < int(target):
+                return {'source': source, 'target': target,
+                        'release_bundle': build['number'],
+                        'rootfs_manifest_url': provenance['rootfs']['manifest_url'],
+                        'metadata_sha256': provenance['metadata_sha256']}
+        if len(page) < 100:
+            break
+    raise ValueError('No published release rootfs older than target ' + target
+                     + '; set FO_TEST_LINUX_UPDATE_SOURCE_BUILD explicitly')
