@@ -169,6 +169,7 @@ def collect():
         'system_state': command(['systemctl', 'is-system-running']),
         'network_addresses': addresses,
         'usb_gadgets': [{'name': p.name, 'vendor': read(p / 'idVendor'), 'product': read(p / 'idProduct'),
+                        'udc': read(p / 'UDC'),
                         'serials': [value for item in p.glob('strings/*/serialnumber') if (value := read(item))]}
                        for p in sorted(Path('/sys/kernel/config/usb_gadget').glob('*'))],
         'alsa_cards': read(Path('/proc/asound/cards')),

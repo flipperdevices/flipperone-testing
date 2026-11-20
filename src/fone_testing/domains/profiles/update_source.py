@@ -1,5 +1,6 @@
 """Pin an older published release rootfs for the real user update cases."""
 import re
+from urllib.error import HTTPError
 
 from fone_testing.domains.firmware.candidates import (
     BUILDBOT, RELEASE_CANDIDATE, Client, require, resolve,
@@ -20,7 +21,15 @@ def release_source(target, client=None):
             if not (build.get('complete') is True and build.get('results') == 0
                     and channel == RELEASE_CANDIDATE):
                 continue
-            _, provenance = resolve(client, build['number'], channel=RELEASE_CANDIDATE)
+            try:
+                _, provenance = resolve(client, build['number'], channel=RELEASE_CANDIDATE)
+            except HTTPError as error:
+                # Buildbot retains successful builds after retired artifacts
+                # disappear. Skip only explicit 404s, never auth/network errors
+                # or an incoherent manifest from an available release.
+                if error.code == 404:
+                    continue
+                raise
             source = provenance['rootfs']['build_id']
             if int(source) < int(target):
                 return {'source': source, 'target': target,

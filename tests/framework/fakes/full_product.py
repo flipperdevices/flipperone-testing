@@ -119,7 +119,8 @@ def install(suite_class, mode):
     from fone_testing.domains.profiles import update_source
     update_source.release_source = lambda target: {'source': '100', 'target': target, 'synthetic': True}
     from fone_testing.infrastructure.transports import usb
-    usb.devices = lambda vendor, product: [{'serial': 'synthetic-dut', 'status': 'OK', 'name': 'Synthetic DUT'}]
+    usb.devices = lambda vendor, product=None: [{'vendor': '37c1', 'product': 'f12f',
+        'serial': 'synthetic-dut', 'status': 'OK', 'name': 'Synthetic DUT'}]
 
     original_init = suite_class.__init__
     def initialize(self, args):

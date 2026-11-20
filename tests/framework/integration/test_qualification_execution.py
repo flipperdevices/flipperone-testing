@@ -688,7 +688,7 @@ class NativeNightly(unittest.TestCase):
                     if mode == 'functional-network-setup-failed':
                         self.assertNotIn('functional-network-usb', calls)
                     self.assertTrue(all(row['status'] == 'passed' for row in summary['phases']
-                                        if row['name'] in run.REQUIRED_PHASES[:-1]))
+                                        if row['name'] in set(run.REQUIRED_PHASES) - {'functional-features'}))
                     phase = next(row for row in summary['phases'] if row['name'] == 'functional-features')
                     self.assertEqual(phase['status'], 'failed')
                 if mode != 'one-skipped':
