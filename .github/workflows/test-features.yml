@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Complete feature set or focused App Manager, profile or user update checks
+        description: Complete feature set or focused App Manager, profile, update or MediaBox HDMI checks
         type: choice
-        options: [all, app-manager-lifecycle, linux-profiles, user-update]
+        options: [all, app-manager-lifecycle, linux-profiles, user-update, mediabox-hdmi-smoke]
         default: all
       linux_update_build:
         description: Newer rootfs build for the update case; empty makes that case report its missing prerequisite
@@ -73,7 +73,7 @@ jobs:
       env:
         FO_DUTS: '1'
         FO_TAGS: real
-        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_UARTS: ${{ inputs.scope == 'mediabox-hdmi-smoke' && 'cpu-console,mcu-cli,mcu-log,probe-cli,hdmi-rx' || 'cpu-console,mcu-cli,mcu-log,probe-cli' }}
         FO_USB: probe,dut
         FO_SUITE: linux
         FO_STATE: linux
@@ -82,13 +82,13 @@ jobs:
       - uses: ./.github/actions/setup-tests
         id: setup
       - uses: ./.github/actions/setup-wifi
-        if: inputs.scope != 'linux-profiles' && inputs.scope != 'user-update'
+        if: inputs.scope != 'linux-profiles' && inputs.scope != 'user-update' && inputs.scope != 'mediabox-hdmi-smoke'
         id: wifi
         continue-on-error: true
         with:
           key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       - uses: ./.github/actions/setup-functional
-        if: inputs.scope != 'linux-profiles' && inputs.scope != 'user-update'
+        if: inputs.scope != 'linux-profiles' && inputs.scope != 'user-update' && inputs.scope != 'mediabox-hdmi-smoke'
         id: topology
         continue-on-error: true
         with:
@@ -116,6 +116,10 @@ jobs:
               budget_seconds=1200
               set -- tests/product/profiles/test_catalog.py tests/product/profiles/test_boot_lifecycle.py \
                 --expected-product-profile Desktop
+              ;;
+            mediabox-hdmi-smoke)
+              budget_seconds=1200
+              set -- tests/product/display/test_mediabox_hdmi.py
               ;;
             user-update)
               set -- tests/product/profiles/test_user_update.py
