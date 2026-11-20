@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 import fone_testing.execution.qualification as run
 from fone_testing.execution.nightly import main as nightly_main
-from fone_testing.runtime.errors import ConnectionLost, LoadMonitoringFailed
+from fone_testing.runtime.errors import ConnectionLost, LoadMonitoringFailed, RemovableStorageUnavailable
 import fone_testing.reporting.allure.workload_metrics
 
 mode, output = sys.argv[1], Path(sys.argv[2])
@@ -279,7 +279,7 @@ class FakeSuite(run.Suite):
                             '--expected-uuid', 'fake-ufs', '--expected-fsroot', '/@linux', '--expected-inode', '42')
         if name == 'storage-removable':
             if mode == 'missing-sd':
-                raise run.Failure('Synthetic SD card is absent')
+                raise RemovableStorageUnavailable('Synthetic SD card is absent')
             assert args in ((), ('--storage-root', '/mnt/test-sd'))
         return SimpleNamespace(stdout=b'{}')
     def network_test(self, direction=None): self.event('network-'+str(direction))
@@ -770,7 +770,6 @@ def test_type_filter_cannot_pass_incomplete_qualification(tmp_path, selection):
     ('hdmi-failed', 'test_mediabox_hdmi_smoke'),
     ('profile-boot-failed', 'test_create_change_rollback_return'),
     ('user-update-failed', 'test_release_update_boot_and_persistence'),
-    ('missing-sd', 'test_removable_file_write_and_crc32c_read'),
 ])
 def test_new_full_catalog_failures_do_not_hide_other_cases(tmp_path, fault, case):
     output = tmp_path / 'results'
@@ -785,3 +784,25 @@ def test_new_full_catalog_failures_do_not_hide_other_cases(tmp_path, fault, case
                 'test_release_update_boot_and_persistence', 'test_invalid_package_rejection_and_recovery',
                 'test_removable_file_write_and_crc32c_read'}
     assert all(any(name in row['nodeid'] for row in checks) for name in expected)
+
+
+def test_absent_sd_is_reported_as_a_skip_without_hiding_any_other_case(tmp_path):
+    output = tmp_path / 'results'
+    proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, 'missing-sd', str(output), 'qualification-linux'],
+                          cwd=ROOT, capture_output=True, text=True, timeout=45)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    summary = run.read_json(output / 'summary.json')
+    assert summary['status'] == 'passed'
+    checks = run.read_json(output / 'native-checks.json')['checks']
+    assert len(checks) == 240
+    skipped = [row for row in checks if row['status'] == 'skipped']
+    assert len(skipped) == 1
+    assert skipped[0]['unavailable_resource'] == 'SD card'
+    assert 'SD card is absent' in skipped[0]['skip_reason']
+    phase = next(row for row in summary['phases'] if row['name'] == 'removable-file-integrity')
+    assert phase['skipped_checks'] == [{'nodeid': skipped[0]['nodeid'], 'reason': skipped[0]['skip_reason']}]
+    assert not any(row['status'] == 'failed' for row in checks)
+    allure = [json.loads(path.read_text()) for path in (output / 'allure-results').glob('*-result.json')]
+    result = next(row for row in allure if 'test_removable_file_write_and_crc32c_read' in row['fullName'])
+    assert result['status'] == 'skipped'
+    assert 'SD card is absent' in result['statusDetails']['message']

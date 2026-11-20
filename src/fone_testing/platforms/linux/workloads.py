@@ -8,7 +8,7 @@ import tarfile
 from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.artifacts import read_json
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import Failure, LoadMonitoringFailed
+from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, RemovableStorageUnavailable
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
@@ -64,6 +64,9 @@ class Workloads(Component):
             ctx.reporting.attach_json('DUT workload result', value)
         if value.get('telemetry', {}).get('error'):
             raise LoadMonitoringFailed('Workload monitoring failed: ' + value['telemetry']['error'])
+        if (name == 'storage-removable' and response.returncode == 1
+                and value.get('status') == 'missing_removable'):
+            raise RemovableStorageUnavailable(value['error'])
         if response.returncode or value.get('status') != 'pass':
             raise Failure('Workload ' + name + ' failed: ' + value.get('error', 'DUT runner failed'))
         return value

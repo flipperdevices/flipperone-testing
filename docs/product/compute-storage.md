@@ -25,7 +25,7 @@ with a new boot ID, qualification verifies the file identity and recalculates
 its checksum.
 
 Every nightly and RC run includes removable-storage verification. The default
-requires one SD card with one supported filesystem (FAT, exFAT, ext4, XFS or
+discovers one SD card with one supported filesystem (FAT, exFAT, ext4, XFS or
 Btrfs), connected to the DUT. A USB-SD-mux must stay on the DUT side during the
 lease. With several filesystems or an explicit USB test volume, set
 `FONE_NIGHTLY_REMOVABLE_MOUNT` to the existing mount on the DUT.
@@ -38,8 +38,11 @@ setup. See the [manufacturer's operation guide](https://linux-automation.com/usb
 The agent checks the backing device, uses an existing SD mount or creates a
 private temporary mount, writes and verifies a separate 1 MiB file with fio
 CRC32C, then removes the file and its own mount. It never formats media,
-repartitions it, or falls back to UFS when SD is absent. Missing or ambiguous
-storage fails the case and the qualification completion gate.
+repartitions it, or falls back to UFS when SD is absent. If the DUT sees no SD
+card, the case is explicitly skipped with the reason in Allure, native checks
+and the phase summary. This resource absence is accepted by the completion
+gate. A present card without a supported filesystem, ambiguous storage,
+an invalid explicit mount, mount failures and CRC errors still fail qualification.
 
 ## Extended coverage
 

@@ -47,7 +47,7 @@ it shares installation and continuity observations in one lease.
 Linux qualification includes the read-only runtime checks, complete profile
 catalog and Desktop/Minimal boot/rollback scenarios, MediaBox HDMI playback,
 real user updates and corrupt-package recovery. The HDMI receiver must be
-leased as `hdmi-rx`. SD write/read verification is mandatory; see
+leased as `hdmi-rx`. SD write/read verification runs when media is available; see
 [storage preparation](../product/compute-storage.md).
 
 `suite=baseline` in `test-linux.yml` remains a focused rerun of the four

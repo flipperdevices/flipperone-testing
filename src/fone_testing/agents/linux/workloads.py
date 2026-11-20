@@ -320,6 +320,7 @@ def removable_storage_root(selected, output):
         data = command_json(['lsblk', '--json', '--paths', '--output', 'NAME,TYPE,FSTYPE,MOUNTPOINTS'],
                             Path(temporary) / 'discovery.log')
     filesystems = []
+    cards = 0
     def visit(node):
         if node.get('fstype') in {'vfat', 'exfat', 'ext4', 'xfs', 'btrfs'}:
             filesystems.append(node)
@@ -328,7 +329,11 @@ def removable_storage_root(selected, output):
     for disk in data.get('blockdevices', []):
         card = SYS / 'class/block' / Path(disk.get('name', '')).name / 'device/type'
         if disk.get('type') == 'disk' and card.is_file() and read_text(card) == 'SD':
+            cards += 1
             visit(disk)
+    if not cards:
+        raise StageFailure('No SD card is visible to the DUT; removable storage verification is unavailable',
+                           'missing_removable')
     if len(filesystems) != 1:
         raise StageFailure('Expected one SD-card filesystem; found ' + str(len(filesystems))
                            + '. Connect a prepared SD card or set FONE_NIGHTLY_REMOVABLE_MOUNT')

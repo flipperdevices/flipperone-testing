@@ -2,6 +2,8 @@
 import allure
 import pytest
 from fone_testing.execution.profiles import removable_mount
+from fone_testing.pytest_plugin.resource_skips import MissingRemovableMedia
+from fone_testing.runtime.errors import RemovableStorageUnavailable
 
 
 storage_metadata = pytest.mark.fone_metadata(
@@ -43,4 +45,7 @@ class TestStorageIntegrity:
 class TestRemovableStorageIntegrity:
     @allure.title('Verify file write and CRC32C readback on selected removable storage')
     def test_removable_file_write_and_crc32c_read(self, reporting, dut):
-        dut.storage.removable_integrity(removable_mount())
+        try:
+            dut.storage.removable_integrity(removable_mount())
+        except RemovableStorageUnavailable as error:
+            raise MissingRemovableMedia(str(error)) from error
