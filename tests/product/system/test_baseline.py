@@ -45,11 +45,13 @@ def test_linux_system_is_running(devices, reporting):
 def test_usb_identity_matches_host(devices, host_usb_devices, reporting):
     with reporting.step('Verify the DUT exposes its Flipper One USB gadget with a serial number'):
         gadgets = [item for item in devices['usb_gadgets']
-                   if str(item['vendor']).lower() == '0x37c1' and str(item['product']).lower() == '0xf12f']
+                   if str(item['vendor']).lower() == '0x37c1' and item.get('udc')]
         reporting.attach_json('DUT USB gadget identity', gadgets)
-        serials = {serial for item in gadgets for serial in item['serials']}
-        assert serials, 'DUT USB gadget identity is missing'
+        identities = {(str(item['product']).lower().removeprefix('0x'), serial)
+                      for item in gadgets for serial in item['serials'] if serial}
+        assert identities, 'The DUT has no bound Flipper USB gadget with a serial number'
     with reporting.step('Verify the host enumerates a healthy USB device with the same serial number'):
-        observed = [item for item in host_usb_devices if item['serial'] in serials]
+        observed = [item for item in host_usb_devices if item.get('vendor') == '37c1'
+                    and (item.get('product'), item['serial']) in identities]
         assert observed, 'Host USB enumeration does not contain the SSH-connected DUT'
         assert all(item['status'] == 'OK' for item in observed), observed

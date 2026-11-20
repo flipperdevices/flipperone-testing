@@ -6,12 +6,18 @@ its own observations and temporary state; it neither consumes the result of a
 previous case nor skips after another case fails. Missing software, equipment,
 artifact selection or execution budget fails that case's prerequisite.
 
-All 13 feature cases are mandatory in nightly qualification's final
+These 13 core feature cases are mandatory in nightly qualification's
 `functional-features` phase. They run after workload and reboot observations,
 against the same selected candidate and lease. Before each new case, the guard
 reads Linux build/kernel/profile and MCU identity again; an earlier successful
 install is not used as proof of the current image. A mismatch fails the current
 case rather than attributing a baseline observation to the candidate.
+
+Full Nightly and Release Candidate also run the profile catalog, Desktop/Minimal
+boot and rollback, physical MediaBox HDMI playback and the two live user-update
+cases. See [profile scenarios](linux-profile-tests.md),
+[coverage boundaries](../reference/functional-coverage.md) and
+[the complete execution plan](runs.md).
 
 For a standalone feature attempt in Actions, select `suite=features` in
 `test-linux.yml`. It calls the reusable `test-features.yml`, which also supports

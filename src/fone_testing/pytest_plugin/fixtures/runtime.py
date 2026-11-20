@@ -104,6 +104,6 @@ def host_usb_devices(reporting):
     """Host-side enumeration restricted to the Flipper One composite device."""
     from fone_testing.infrastructure.transports.usb import devices as usb_devices
     with reporting.step('Enumerate Flipper One USB devices on the host'):
-        observed = usb_devices('37c1', 'f12f')
+        observed = usb_devices('37c1')
         reporting.attach_json('Host USB devices', observed)
     return observed
