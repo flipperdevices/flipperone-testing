@@ -13,6 +13,10 @@ class LoadMonitoringFailed(Failure):
     """Boot/thermal monitoring no longer permits additional workloads."""
 
 
+class RemovableStorageUnavailable(Failure):
+    """Automatic discovery found no SD card attached to the DUT."""
+
+
 class CommandTimeout(Failure):
     """A bounded command did not finish; its partial output is in the command log."""
 

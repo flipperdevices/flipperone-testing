@@ -63,7 +63,7 @@ reported defect. Filtering, missing items, mandatory skips, preparation failures
 and interruption fail the completion gate.
 
 Linux tests require 240 executions, including 18 `functional-features` cases,
-two real `user-update` cases and one mandatory `removable-file-integrity` case.
+two real `user-update` cases and one `removable-file-integrity` case.
 MCU tests require 23 executions. Each job records its own phase counts and must
 satisfy its own completion gate. The combined local profile retains 259 executions.
 Across the split profiles, installation and continuity observations repeat because
@@ -78,7 +78,12 @@ before the next case; user-update targets are pinned to that candidate's rootfs.
 SD verification is always selected. An explicit `FONE_NIGHTLY_REMOVABLE_MOUNT`
 selects an existing removable mount; otherwise the agent discovers one
 unambiguous SD filesystem, reuses its mount or temporarily mounts it in a private
-namespace. Missing media is a failure. It never formats or repartitions storage.
+namespace. No SD card visible to the DUT is an accepted resource skip, recorded
+as `skipped` with `unavailable_resource` and `skip_reason` in native checks and
+`skipped_checks` in its phase summary. This is the only accepted ordinary skip;
+it does not count as a passed storage check. Present but unusable/ambiguous media,
+an invalid explicit mount, CRC, transport and cleanup failures still fail the gate.
+The agent never formats or repartitions storage.
 
 Profile selections declare `requires` and `provides`; the adapter attaches
 `nightly_requires(*names)` and `nightly_provides(*names)` to the selected items.

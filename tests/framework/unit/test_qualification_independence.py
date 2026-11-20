@@ -10,6 +10,7 @@ from fone_testing.domains.boot import parsers
 from fone_testing.execution import qualification_state
 from fone_testing.execution.qualification_state import NightlyState
 from fone_testing.runtime.errors import ConnectionLost, Failure
+from fone_testing.pytest_plugin.resource_skips import MissingRemovableMedia
 
 
 def item(name='feature', checkpoint=None, requires=('candidate-ready', 'linux-online'), platform=None,
@@ -92,6 +93,26 @@ def test_expected_failure_completes_its_check_and_a_plain_skip_does_not(tmp_path
     assert state.checks[known.nodeid]['status'] == 'xfailed'
     assert state.checks[optional.nodeid]['status'] == 'skipped'
     assert 'xfailed' in qualification_state.COMPLETED and 'skipped' not in qualification_state.COMPLETED
+
+
+@pytest.mark.parametrize('phase,when,expected', [
+    ('removable-file-integrity', 'call', True),
+    ('removable-file-integrity', 'setup', False),
+    ('cpu-stress', 'call', False),
+])
+def test_only_detected_absent_sd_can_be_an_accepted_resource_skip(tmp_path, phase, when, expected):
+    state = controller(tmp_path)
+    current = item('sd', phase=phase)
+    state.record(current, SimpleNamespace(start=1, stop=2, failed=False, skipped=True, when=when),
+                 MissingRemovableMedia('No SD card is visible to the DUT'))
+    row = state.checks['sd']
+    assert row['status'] == 'skipped'
+    assert qualification_state.accepted(row) is expected
+    if expected:
+        assert row['skip_reason'] == 'No SD card is visible to the DUT'
+        # A subsequent cleanup failure must still fail qualification.
+        state.record(current, SimpleNamespace(start=1, stop=2, failed=True, skipped=False, when='teardown'))
+        assert not qualification_state.accepted(state.checks['sd'])
 
 
 def test_deadline_is_explicit_setup_failure_without_a_skip(tmp_path):
