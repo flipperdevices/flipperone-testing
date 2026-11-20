@@ -21,8 +21,9 @@ def product_profile_snapshot(dut):
 )
 class TestProductProfiles:
     @allure.title('Running profile agrees with the mounted root and profile catalog')
-    def test_booted_profile_matches_root(self, product_profile_snapshot, pytestconfig, reporting):
-        expected = pytestconfig.getoption('--expected-product-profile')
+    def test_booted_profile_matches_root(self, product_profile_snapshot, pytestconfig, suite, reporting):
+        expected = (suite.expected.get('profile') if getattr(suite, 'profile', None)
+                    else pytestconfig.getoption('--expected-product-profile'))
         if not expected:
             pytest.fail('Profile behavior requires an explicit --expected-product-profile')
         value = product_profile_snapshot

@@ -1,6 +1,10 @@
 # Product profiles
 
-In GitHub Actions, run `test-features` with `scope=linux-profiles`.
+Nightly and Release Candidate include the profile catalog, Desktop/Minimal boot
+scenarios and both real user-update cases. They install Minimal alongside Desktop,
+Router and TV-Media-Box. The expected current profile comes from the pinned candidate.
+
+For a focused GitHub Actions rerun, run `test-features` with `scope=linux-profiles`.
 It expects the managed lease to start in Desktop and runs all four cases.
 
 The first two read-only cases compare the expected product profile with the

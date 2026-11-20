@@ -20,7 +20,7 @@ def qualification_budget(dispatched, now):
     # qualification window. Leave time after this cutoff for reports and restore.
     seconds = min(QUALIFICATION_SECONDS, int(dispatched + DISPATCH_CUTOFF_SECONDS - now))
     if seconds < MIN_QUALIFICATION_SECONDS:
-        raise ValueError('Less than 110 minutes remain for full qualification; start a new workflow attempt')
+        raise ValueError(f'Less than {MIN_QUALIFICATION_SECONDS // 60} minutes remain for full qualification; start a new workflow attempt')
     return seconds
 
 

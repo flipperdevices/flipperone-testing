@@ -10,12 +10,28 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.user_update]
 
 
 @pytest.fixture
-def update_builds(request):
+def update_builds(request, suite, reporting):
+    if hasattr(suite, '_user_update_builds'):
+        return suite._user_update_builds
     source = request.config.getoption('--user-update-source-build') or os.getenv('FO_TEST_LINUX_UPDATE_SOURCE_BUILD')
     target = request.config.getoption('--user-update-target-build') or os.getenv('FO_TEST_LINUX_UPDATE_BUILD')
+    if getattr(suite, 'profile', None):
+        selected = suite.expected['BUILD_ID']
+        if target and target != selected:
+            pytest.fail('User update must target the exact selected nightly/RC rootfs build')
+        target = selected
+        if not source:
+            from fone_testing.domains.profiles.update_source import release_source
+            with reporting.step('Pin the latest published release rootfs older than the selected candidate'):
+                provenance = release_source(target)
+                reporting.attach_json('User update source provenance', provenance)
+                source = provenance['source']
     if not source or not target:
-        pytest.fail('Select the latest release rootfs with --user-update-source-build and the current '
+        pytest.fail('Select the release source with --user-update-source-build and the current '
                     'target with --user-update-target-build')
+    if not all(value.isdecimal() and int(value) > 0 for value in (source, target)) or int(source) >= int(target):
+        pytest.fail('User update requires numeric source < target rootfs builds')
+    suite._user_update_builds = (source, target)
     return source, target
 
 
@@ -55,7 +71,7 @@ def verify_updated_boot(booted, original, updated, target, baseline, reporting):
     test_type='Functional',
     component='Profiles', suite='User update', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux', 'Storage'), interfaces=('CLI', 'Btrfs', 'SSH'),
-    release_lanes=('RC', 'Regression'), criticality='Core',
+    release_lanes=('RC', 'Regression', 'Nightly'), criticality='Core',
 )
 class TestUserUpdate:
     @allure.title('Update the release profile with the shipped updater, boot it and preserve user data')

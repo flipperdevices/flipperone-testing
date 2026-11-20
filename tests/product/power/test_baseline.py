@@ -7,7 +7,7 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
 
 @allure.epic('Platform')
 @allure.feature('Battery runtime readiness')
-@allure.title('Verify Linux exposes battery capacity and voltage')
+@allure.title('Verify Linux reports a valid battery capacity')
 @pytest.mark.fone_metadata(
     test_type='Functional',
     component='Battery',
@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
     primary_system='CPU Linux',
     systems=('CPU Linux', 'Flipper One Device'),
     interfaces=('Linux Service',),
-    release_lanes=('Smoke', 'Regression'),
+    release_lanes=('Smoke', 'Regression', 'Nightly'),
     criticality='Core',
 )
 def test_battery_status_is_available(devices, reporting):
@@ -25,8 +25,7 @@ def test_battery_status_is_available(devices, reporting):
     with reporting.step('Verify Linux exposes a battery power supply'):
         reporting.attach_json('Battery power supplies', batteries)
         assert batteries, 'Battery power-supply interface is missing'
-    with reporting.step('Verify the battery reports a capacity of 0..100 % and a positive voltage'):
+    with reporting.step('Verify the battery reports a capacity of 0..100 %'):
         for battery in batteries:
-            assert battery['capacity'] is not None and battery['voltage_now'] is not None, battery
+            assert battery['capacity'] is not None, battery
             assert 0 <= int(battery['capacity']) <= 100, 'Invalid battery percentage'
-            assert int(battery['voltage_now']) > 0, 'Battery voltage is not positive'

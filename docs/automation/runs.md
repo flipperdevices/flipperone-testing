@@ -38,19 +38,26 @@ Repeated checkpoints count as executions of the same case.
 Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
-Linux qualification includes all 13 feature cases as a mandatory final phase
-in the same lease as Linux workloads and reboot checks. Together the Linux and
-MCU profiles cover the same 108 unique product variants as the combined local
-profile. Repeated checkpoints are separate executions of the same case. The product
-collection has 121 variants, including four [opt-in profile checks](linux-profile-tests.md),
-two [user update cases](../product/linux/profiles.md) and the focused
-[MediaBox HDMI smoke](../product/audio-video.md#tv-media-box).
-To run the five additional read-only baseline variants, use
-`suite=baseline` in `test-linux.yml`. That separate selection uses
-`device_baseline and not linux_smoke`: the baseline-only RAM, Wi-Fi, battery,
-service-manager and host/DUT USB identity checks. It uses a managed Linux lease
-and reports separately as `baseline-complement`. An existing Wi-Fi association
-is an explicit prerequisite of the read-only Wi-Fi baseline check.
+Nightly and Release Candidate run the complete product catalog: 120 parameter
+variants. The Linux job requires 240 executions; the MCU job requires 23.
+Repeated workload/reboot checkpoints and preparation checks account for the
+263 total executions. The combined local profile has 259 executions because
+it shares installation and continuity observations in one lease.
+
+Linux qualification includes the read-only runtime checks, complete profile
+catalog and Desktop/Minimal boot/rollback scenarios, MediaBox HDMI playback,
+real user updates and corrupt-package recovery. The HDMI receiver must be
+leased as `hdmi-rx`. SD write/read verification is mandatory; see
+[storage preparation](../product/compute-storage.md).
+
+`suite=baseline` in `test-linux.yml` remains a focused rerun of the four
+`device_baseline and not linux_smoke` checks: RAM accounting, battery capacity,
+service-manager state and host/DUT USB identity. Wi-Fi association and IPv4
+readiness are already covered by the controlled Wi-Fi connection tests, so
+the weaker pre-associated-network-only case was removed.
+
+New product cases outside the full nightly plan fail collection. Parameter
+coverage is also compared against the full product collection by framework tests.
 
 ## Framework tests
 
@@ -177,13 +184,13 @@ present after a preceding testcase failed before restarting Linux. Each reboot
 uses a 240-second recovery polling window; request and SSH probe time also consume
 the shared qualification deadline, so this is not a strict total operation bound.
 Running the complete profile must budget for both operations.
-The CPU admission guard requires 5,940 seconds remaining: the existing
-1,140-second workload/recovery allowance plus 4,800 seconds reserved for the
-functional tail. The default qualification window is 7,200 seconds (120 minutes).
-The workflow admits a run only when at least 110 minutes remain before its
-150-minute dispatch cutoff; queueing and preparation consume that allowance.
+The CPU admission guard requires 11,340 seconds remaining: the existing
+1,140-second workload/recovery allowance plus 10,200 seconds reserved for the
+functional tail. The default qualification window is 12,600 seconds (210 minutes).
+The workflow admits a run only when at least 200 minutes remain before its
+250-minute dispatch cutoff; queueing and preparation consume that allowance.
 The window is assigned before the final firmware download, which also consumes
-it. The job timeout is 180 minutes, leaving room for bounded report finalization.
+it. The job timeout is 280 minutes, leaving room for bounded report finalization.
 These are admission limits, not a guarantee that every operation's maximum
 timeout can fit simultaneously. Missing remaining time fails that case visibly.
 The `after-reboot` inventory observes hardware after candidate recovery's attempt.
@@ -230,10 +237,10 @@ Configure these explicit resource inputs:
   `FONE_NETWORK_LINKS_JSON`. Peer key and known-host files must already be
   available inside the job at the declared paths.
 
-Nightly forwards these inputs to Linux tests. Missing inputs fail the affected
-cases independently. The five baseline-only read-only cases are deliberately
-outside qualification, since an existing Wi-Fi association is a separate
-prerequisite of that selection.
+Nightly forwards these inputs to Linux tests. Missing network inputs fail the affected
+cases independently. Real user-update cases target the selected rootfs build.
+An explicit older source overrides automatic selection of an older published
+release rootfs; both user-update cases reuse the pinned source within the lease.
 See [product functional checks](product-functions.md) and
 [network functional checks](network-functions.md) for runtime and cleanup limits.
 

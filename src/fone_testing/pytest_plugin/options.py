@@ -30,7 +30,8 @@ def pytest_collection_modifyitems(config, items):
     if config.getoption('--dut-host') and any(
             not (item.get_closest_marker('device_baseline') or item.get_closest_marker('user_update')) for item in items):
         raise pytest.UsageError('Direct DUT access requires device_baseline or user_update tests; other profiles use fo-lab')
-    if not config.option.collectonly and not config.getoption('--expected-product-profile'):
+    if (not config.option.collectonly and not getattr(config, '_fone_profile', None)
+            and not config.getoption('--expected-product-profile')):
         for item in items:
             if (item.nodeid.startswith('tests/product/profiles/test_catalog.py::')
                     and item.originalname == 'test_booted_profile_matches_root'):

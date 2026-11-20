@@ -40,7 +40,6 @@ class TestStorageIntegrity:
 @allure.epic('Platform')
 @allure.feature('Removable storage integrity')
 @storage_metadata
-@pytest.mark.skipif(not removable_mount(), reason='Baseline has no selected removable mount')
 class TestRemovableStorageIntegrity:
     @allure.title('Verify file write and CRC32C readback on selected removable storage')
     def test_removable_file_write_and_crc32c_read(self, reporting, dut):

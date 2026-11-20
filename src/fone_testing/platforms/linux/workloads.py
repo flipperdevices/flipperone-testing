@@ -53,6 +53,8 @@ class Workloads(Component):
         ctx = self.context
         argv = ['sudo', '-n', 'env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                 'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results', name, *extra]
+        if name == 'storage-removable':
+            argv[2:2] = ['unshare', '--mount', '--propagation', 'private']
         label = 'dut-' + name
         response = ctx.shell.run(argv, label, timeout, check=False)
         value = json_reply(response.stdout, label)
