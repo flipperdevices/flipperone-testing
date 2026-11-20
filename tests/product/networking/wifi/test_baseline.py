@@ -11,6 +11,7 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
 @allure.feature('Wi-Fi runtime readiness')
 @allure.title('Verify an existing Wi-Fi link has a global IPv4 address')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Wi-Fi',
     suite='Connectivity',
     level='Integration',

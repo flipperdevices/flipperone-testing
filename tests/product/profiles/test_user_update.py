@@ -52,6 +52,7 @@ def verify_updated_boot(booted, original, updated, target, baseline, reporting):
 @allure.feature('User update and recovery')
 @allure.issue('https://github.com/flipperdevices/flipperone-system-testing/issues/34')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Profiles', suite='User update', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux', 'Storage'), interfaces=('CLI', 'Btrfs', 'SSH'),
     release_lanes=('RC', 'Regression'), criticality='Core',

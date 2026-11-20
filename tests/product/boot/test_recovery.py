@@ -7,6 +7,7 @@ from tests.product.firmware.assertions import assert_linux_identity
 @allure.epic('Boot & Profiles')
 @allure.feature('Linux boot continuity')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='Boot',
     suite='Stability',
     level='Integration',
@@ -29,6 +30,7 @@ class TestLinuxBootContinuity:
 @allure.epic('Boot & Profiles')
 @allure.feature('Linux reboot recovery')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Boot',
     suite='Recovery',
     level='Integration',

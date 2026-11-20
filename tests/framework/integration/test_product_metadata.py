@@ -28,6 +28,7 @@ class Inventory:
         Path(sys.argv[1]).write_text(json.dumps(rows), encoding='utf-8')
 options = ['-c', 'pyproject.toml', '-q', '-p', 'no:cacheprovider', '--collect-only']
 options += ['.', '--fone-profile', 'qualification'] if sys.argv[2] == 'qualification' else ['tests/product']
+options += sys.argv[3:]
 raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
@@ -83,6 +84,7 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
             continue
         metadata = row['metadata']
         assert all(metadata[field] for field in ('component', 'suite', 'level'))
+        assert metadata['test_type'] in ('Functional', 'Non-functional')
         for method, values in expected.items():
             if row['nodeid'].split('::')[-1].split('[')[0] == method:
                 assert (metadata['component'], metadata['suite']) == values, row
@@ -120,3 +122,51 @@ raise SystemExit(pytest.main(['-c', 'pyproject.toml', '.', '--fone-profile', 'qu
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 4, proc.stdout + proc.stderr
     assert 'Profile selectors matched no tests' in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize('profile', ['product', 'qualification'])
+def test_type_filters_are_disjoint_and_complete(tmp_path, profile):
+    inventories = {}
+    for selection in (None, 'functional', 'nonfunctional'):
+        destination = tmp_path / f'{selection}.json'
+        args = ['-m', selection] if selection else []
+        proc = subprocess.run([sys.executable, '-c', COLLECT, str(destination), profile, *args],
+                              cwd=ROOT, capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        inventories[selection] = json.loads(destination.read_text())
+    complete = {row['nodeid'] for row in inventories[None] if not row['support']}
+    selected = {}
+    for marker, test_type in [('functional', 'Functional'), ('nonfunctional', 'Non-functional')]:
+        rows = inventories[marker]
+        assert rows and all(not row['support'] and row['metadata']['test_type'] == test_type for row in rows)
+        selected[marker] = {row['nodeid'] for row in rows}
+    assert not selected['functional'] & selected['nonfunctional']
+    assert selected['functional'] | selected['nonfunctional'] == complete
+    if profile == 'product':
+        assert len(selected['functional']) == 108
+        assert len(selected['nonfunctional']) == 13
+
+
+def test_product_check_requires_type_before_preparation(tmp_path):
+    product = tmp_path / 'tests/product'
+    product.mkdir(parents=True)
+    (tmp_path / 'conftest.py').write_text(
+        'from pathlib import Path\n'
+        'import fone_testing.pytest_plugin.reporting as reporting\n'
+        'reporting.PROJECT_ROOT = Path(__file__).parent\n'
+        'pytest_plugins = ["fone_testing.pytest_plugin.reporting"]\n')
+    (product / 'test_missing.py').write_text('''
+import allure, pytest
+@pytest.fixture(autouse=True)
+def preparation():
+    raise AssertionError('Preparation must not run')
+@allure.title('Missing classification')
+@pytest.mark.fone_metadata(component='CPU', suite='Hardware', level='Component')
+def test_missing():
+    pass
+''')
+    proc = subprocess.run([sys.executable, '-m', 'pytest', '-c', str(ROOT / 'pyproject.toml'),
+                           str(product), '-q'], cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 4, proc.stdout + proc.stderr
+    assert 'Product checks require test_type' in proc.stderr
+    assert 'Preparation must not run' not in proc.stdout + proc.stderr

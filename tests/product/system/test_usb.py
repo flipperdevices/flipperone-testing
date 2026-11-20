@@ -8,6 +8,7 @@ pytestmark = pytest.mark.fone_platform('linux')
 @allure.epic('Boot & Profiles')
 @allure.feature('USB availability after reboot')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='USB',
     suite='Recovery',
     level='Integration',

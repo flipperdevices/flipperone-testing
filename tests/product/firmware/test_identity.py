@@ -10,6 +10,7 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.linux_smoke, pytes
 @allure.epic('Boot & Profiles')
 @allure.feature('Linux runtime identity')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Firmware',
     suite='Identity',
     level='Integration',

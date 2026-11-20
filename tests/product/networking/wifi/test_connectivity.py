@@ -45,6 +45,7 @@ pytestmark = pytest.mark.fone_platform('linux')
 @allure.epic("Networking")
 @allure.feature("Wi-Fi connectivity")
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Wi-Fi',
     suite='Connectivity',
     level='Integration',
@@ -93,6 +94,7 @@ class TestWifiConnectivity:
 @allure.epic('Networking')
 @allure.feature('Wi-Fi connectivity')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Wi-Fi', suite='Connectivity', level='Integration', intent='Business',
     primary_system='Network', systems=('CPU Linux', 'Network'), interfaces=('CLI', 'Network'),
     release_lanes=('Nightly', 'Regression'), criticality='High',
@@ -109,6 +111,7 @@ class TestHiddenWifiConnectivity:
 @allure.epic('Networking')
 @allure.feature('Wi-Fi connectivity')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Wi-Fi', suite='Connectivity', level='Integration', intent='Business',
     primary_system='Network', systems=('CPU Linux', 'Network'), interfaces=('CLI', 'Network'),
     release_lanes=('Nightly', 'Regression'), criticality='High',

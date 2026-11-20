@@ -11,6 +11,7 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
 @allure.epic('Device Controls')
 @allure.feature('Input and indicator initialization')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Device Controls',
     suite='Hardware',
     level='Integration',

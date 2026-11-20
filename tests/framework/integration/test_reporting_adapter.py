@@ -294,7 +294,7 @@ def test_component(reporting, expected):
 def test_case_metadata_survives_inheritance_parameters_and_fixture_failure(tmp_path):
     result, _, records = run_pytest(tmp_path, '''
 import pytest
-pytestmark = pytest.mark.fone_metadata(component='Wi-Fi', suite='Connectivity', level='Integration')
+pytestmark = pytest.mark.fone_metadata(component='Wi-Fi', suite='Connectivity', level='Integration', test_type='Functional')
 
 @pytest.fixture
 def unavailable():
@@ -305,7 +305,7 @@ class SharedChecks:
     def test_connection(self, band):
         assert band
 
-    @pytest.mark.fone_metadata(suite='Recovery')
+    @pytest.mark.fone_metadata(suite='Recovery', test_type='Non-functional')
     def test_recovery(self, unavailable):
         pass
 
@@ -327,6 +327,10 @@ class TestQualification(TestStandalone):
                 ('systems_involved', 'Network'), ('release_lane', 'Nightly'),
                 ('release_lane', 'Regression'), ('execution', 'Automated'),
                 ('run_profile', 'synthetic')} <= labels
+        test_type = 'Non-functional' if row['name'] == 'test_recovery' else 'Functional'
+        assert ('test_type', test_type) in labels
+        assert ('parentSuite', test_type) in labels
+        assert ('subSuite', 'Wi-Fi') in labels
         suite = 'Recovery' if row['name'] == 'test_recovery' else 'Connectivity'
         assert [label['value'] for label in row['labels'] if label['name'] == 'suite'] == [suite]
         assert not any(label['name'] == 'ALLURE_ID' for label in row['labels'])
@@ -335,6 +339,7 @@ class TestQualification(TestStandalone):
 @pytest.mark.parametrize('declaration,error', [
     ("component='Wi-Fi', suite='Connectivity'", 'fone_metadata requires: level'),
     ("component='Wi-Fi', suite='Connectivity', level='Unit'", 'Unknown level: Unit'),
+    ("component='Wi-Fi', suite='Connectivity', level='Integration', test_type='functional'", 'Unknown test_type: functional'),
     ("'Wi-Fi'", 'fone_metadata accepts named fields only'),
     ("component='Wi-Fi', suite='Connectivity', level='Integration', lane='Nightly'", 'Unknown fone_metadata fields: lane'),
     ("component='Wi-Fi', suite='Connectivity', level='Integration', release_lanes='Nightly'", 'release_lanes must be'),
@@ -355,3 +360,16 @@ def test_invalid():
     assert error in result.stderr
     assert 'Fixture must not execute' not in result.stdout + result.stderr
     assert records == []
+
+
+@pytest.mark.parametrize('test_type', ['Functional', 'Non-functional'])
+def test_type_grouping_preserves_native_case_and_history_ids(tmp_path, test_type):
+    source = "def test_stable(): assert True"
+    first, _, before = run_pytest(tmp_path, source, run_id='before')
+    second, _, after = run_pytest(tmp_path,
+        "import pytest\n@pytest.mark.fone_metadata(component='CPU', suite='Hardware', "
+        f"level='Component', test_type={test_type!r})\n" + source, run_id='after')
+    assert first.returncode == second.returncode == 0
+    assert len(before) == len(after) == 1
+    for field in ('fullName', 'testCaseId', 'historyId'):
+        assert before[0][field] == after[0][field]

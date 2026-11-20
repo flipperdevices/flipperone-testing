@@ -17,6 +17,7 @@ class UcsiDriverMissing(AssertionError):
 @allure.epic('Boot & Profiles')
 @allure.feature('Linux MCU driver initialization')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='MCU',
     suite='Hardware',
     level='Integration',

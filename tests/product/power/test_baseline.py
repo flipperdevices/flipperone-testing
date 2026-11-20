@@ -9,6 +9,7 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
 @allure.feature('Battery runtime readiness')
 @allure.title('Verify Linux exposes battery capacity and voltage')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Battery',
     suite='Runtime',
     level='Integration',

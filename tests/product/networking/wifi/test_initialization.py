@@ -10,6 +10,7 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
 @allure.epic('Networking')
 @allure.feature('Wi-Fi initialization')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Wi-Fi',
     suite='Hardware',
     level='Integration',

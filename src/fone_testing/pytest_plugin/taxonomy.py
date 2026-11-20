@@ -1,6 +1,7 @@
 """Product metadata, translated to Allure labels by the pytest adapter."""
 
 FIELD_LABELS = {
+    'test_type': 'test_type',
     'component': 'component',
     'suite': 'suite',
     'level': 'test_level',
@@ -13,6 +14,7 @@ FIELD_LABELS = {
 }
 MULTIPLE = {'systems', 'interfaces', 'release_lanes'}
 CHOICES = {
+    'test_type': {'Functional', 'Non-functional'},
     'level': {'Component', 'Integration', 'E2E'},
     'intent': {'Business', 'Technical', 'Hybrid'},
     'release_lanes': {'Smoke', 'RC', 'Regression', 'Nightly', 'Soak'},

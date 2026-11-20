@@ -6,6 +6,7 @@ import pytest
 @allure.epic('Networking')
 @allure.feature('Ethernet traffic')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='Ethernet',
     suite='Connectivity',
     level='Integration',

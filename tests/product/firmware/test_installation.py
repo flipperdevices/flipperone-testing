@@ -6,6 +6,7 @@ import pytest
 @allure.epic('Boot & Profiles')
 @allure.feature('Firmware candidate installation')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Firmware',
     suite='Installation',
     level='Integration',
@@ -25,6 +26,7 @@ class TestCandidateInstallation:
 @allure.epic('Boot & Profiles')
 @allure.feature('MCU image write verification')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Firmware',
     suite='Installation',
     level='Component',
