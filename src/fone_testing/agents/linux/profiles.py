@@ -201,7 +201,8 @@ def snapshot():
 
 
 def file_digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 def subvolume(path):
@@ -264,6 +265,65 @@ def canonical_entries(top, names):
     return sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
 
 
+def receive_media_stock(top, source, build, pack):
+    import re
+
+    filename = f'TV-Media-Box_{build}_stock_inc_pack.zst'
+    url = pack['url']
+    if (not re.fullmatch(r'https://dl-linux-images\.flipp\.dev/rootfs/[A-Za-z0-9=_-]+/' + re.escape(filename), url)
+            or not re.fullmatch('[a-f0-9]{64}', pack['sha256'])
+            or not 0 < pack['size'] <= 512 * 1024**2):
+        raise ValueError('Invalid MediaBox stock download')
+    parent = top / '@stock-snapshots' / f'@Minimal_{build}_stock'
+    parent_ids = re.findall(r'^\s*(?:Received )?UUID:\s*([a-f0-9-]{36})$',
+                            output(['btrfs', 'subvolume', 'show', str(parent)]), re.M)
+    with tempfile.TemporaryDirectory(prefix='fone-media-stock-', dir='/run') as directory:
+        archive = Path(directory) / filename
+        run_command(['curl', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
+                     '--connect-timeout', '8', '--max-time', '70', '--max-filesize', str(pack['size']),
+                     '-o', str(archive), url], timeout=75)
+        if archive.stat().st_size != pack['size'] or file_digest(archive) != pack['sha256']:
+            raise RuntimeError('MediaBox stock pack size or SHA-256 differs from the manifest')
+        header = run_command(['bash', '-o', 'pipefail', '-c',
+                              'zstd -dc -- "$1" | btrfs receive --dump | awk \'$1 == "snapshot" || $1 == "subvol"\'',
+                              'stock-header', str(archive)], timeout=30)['stdout'].splitlines()
+        if len(header) != 1:
+            raise RuntimeError('MediaBox stream must contain one incremental snapshot')
+        fields = header[0].split()
+        if (fields[:2] != ['snapshot', './' + source.name]
+                or not any('parent_uuid=' + uuid in fields for uuid in parent_ids)):
+            raise RuntimeError('MediaBox snapshot name or Minimal parent UUID does not match the DUT')
+        run_command(['receive-snapshot', '-y', str(archive)], timeout=65)
+    if output(['btrfs', 'property', 'get', str(source), 'ro']) != 'ro=true':
+        raise RuntimeError('Received MediaBox stock is not read-only')
+
+
+def install_media_clip(target, clip, token):
+    import os
+    import pwd
+    import re
+    import shutil
+
+    if not re.fullmatch(r'/var/tmp/fone-nightly-[a-f0-9]{12}/mediabox-' + token + r'\.mp4', clip):
+        raise ValueError('Unexpected MediaBox clip path')
+    clip = Path(clip)
+    if clip.is_symlink() or not clip.is_file() or not 0 < clip.stat().st_size <= 1024**2:
+        raise ValueError('Invalid MediaBox smoke clip')
+    home = '/var/lib/fone-mediabox-smoke'
+    directory = target / home.lstrip('/')
+    directory.mkdir(mode=0o700)
+    user = pwd.getpwnam('user')  # The shipped kodi.service runs as user.
+    os.chown(directory, user.pw_uid, user.pw_gid)
+    video = directory / 'smoke.mp4'
+    shutil.copyfile(clip, video)
+    os.chown(video, user.pw_uid, user.pw_gid)
+    dropin = target / 'etc/systemd/system/kodi.service.d/90-fone-smoke.conf'
+    dropin.parent.mkdir(exist_ok=True)
+    with dropin.open('x') as stream:
+        stream.write(f'[Service]\nEnvironment=HOME={home} XDG_CONFIG_HOME={home}/.config '
+                     f'XDG_CACHE_HOME={home}/.cache XDG_DATA_HOME={home}/.local/share\n')
+
+
 KINDS = ('Desktop', 'Minimal', 'Router', 'TV-Media-Box')
 PRODUCT_TOOLS = ('create-profile', 'create-snapshot', 'delete-profile', 'delete-snapshot', 'boot-profile')
 # Only these write through the top-level mount (the sentinel in the original profile).
@@ -310,7 +370,8 @@ def require_booted_clone(s):
 
 def protected_profiles(s):
     return {path.name: {'config': guard(path), 'test_state': profile_state(path, s.token)}
-            for path in sorted({s.origin, s.installed})}
+            for path in sorted({s.origin, s.installed})
+            if not s.request.get('media_smoke') or path.is_dir()}
 
 
 def inspect(s, path):
@@ -348,13 +409,21 @@ def require_product_tools():
 
 def golden_base(s):
     """The read-only stock snapshot that the installed profile of this kind was shipped from."""
-    if not s.installed.is_dir():
-        raise RuntimeError('Shipped profile is not installed: @' + s.kind)
-    stock_name = next(line.split('=', 1)[1] for line in (s.installed / 'etc/profile_origin').read_text().splitlines()
-                      if line.startswith('origin_stock_name='))
+    if s.request.get('media_smoke'):
+        build = os_release(s.origin).get('BUILD_ID', '')
+        if not re.fullmatch(r'[0-9]{1,9}', build):
+            raise RuntimeError('Booted root does not identify its MediaBox stock build')
+        stock_name = f'@TV-Media-Box_{build}_stock'
+    else:
+        if not s.installed.is_dir():
+            raise RuntimeError('Shipped profile is not installed: @' + s.kind)
+        stock_name = next(line.split('=', 1)[1] for line in (s.installed / 'etc/profile_origin').read_text().splitlines()
+                          if line.startswith('origin_stock_name='))
     if not re.fullmatch('@' + s.kind + r'_[0-9]+_stock', stock_name):
         raise RuntimeError('Installed profile does not identify a shipped golden base')
     stock = s.top / '@stock-snapshots' / stock_name
+    if s.request.get('media_smoke') and not stock.exists():
+        return stock
     if output(['btrfs', 'property', 'get', str(stock), 'ro']) != 'ro=true':
         raise RuntimeError('Shipped golden base is not read-only')
     if not (stock / 'usr/lib/systemd/systemd').is_file():
@@ -369,19 +438,26 @@ def preflight(s):
         raise RuntimeError('Test-owned paths already exist')
     base = runtime(s)
     catalog = inventory(s.top)
+    stock_info = {'stock_subvolume': None}
+    if stock.exists():
+        stock_info.update(stock_subvolume=subvolume(stock), stock_release=os_release(stock),
+                          stock_kernels=sorted(p.name for p in (stock / 'usr/lib/modules').iterdir()
+                                               if (p / 'vmlinuz').is_file()),
+                          stock_default_target=(stock / 'etc/systemd/system/default.target').readlink().name)
     return {'name': s.origin_name, 'filesystem_uuid': s.root['uuid'],
             'subvolume': subvolume(s.origin), 'guard': protected_profiles(s), 'runtime': base,
             'catalog': catalog, 'entries': canonical_entries(s.top, catalog),
             'source': '@stock-snapshots/' + stock.name,
-            'stock_subvolume': subvolume(stock), 'stock_release': os_release(stock),
-            'stock_kernels': sorted(p.name for p in (stock / 'usr/lib/modules').iterdir() if (p / 'vmlinuz').is_file()),
-            'stock_default_target': str((stock / 'etc/systemd/system/default.target').readlink()).split('/')[-1],
-            'name_new': s.name}
+            'name_new': s.name, **stock_info,
+            **({'media_build': os_release(s.origin).get('BUILD_ID')} if s.request.get('media_smoke') else {})}
 
 
 def create(s, *, preserve_sentinel=False):
     if s.root['fsroot'] != '/' + s.original['name'] or s.target.exists():
         raise RuntimeError('Creation must start from the original root with absent test paths')
+    stock = s.top / s.original['source']
+    if s.request.get('media_smoke') and s.original['stock_subvolume'] is None and stock.exists():
+        raise RuntimeError('A MediaBox stock appeared after preflight')
     expected = 'original-' + s.token + '\n'
     if preserve_sentinel:
         if not s.sentinel.is_file() or s.sentinel.read_text() != expected:
@@ -390,7 +466,11 @@ def create(s, *, preserve_sentinel=False):
         if s.sentinel.exists():
             raise RuntimeError('Creation must start from the original root with absent test paths')
         s.sentinel.write_text(expected)
+    if s.request.get('media_smoke') and s.original['stock_subvolume'] is None:
+        receive_media_stock(s.top, stock, s.original['media_build'], s.request['stock_pack'])
     output(['create-profile', '-y', s.original['source'], s.name], timeout=SLOW)
+    if s.request.get('media_smoke'):
+        install_media_clip(s.target, s.request['media_clip'], s.token)
     return inspect(s, s.target)
 
 
@@ -450,6 +530,9 @@ def cleanup(s, *, preserve_sentinel=False):
         if s.sentinel.read_text() != 'original-' + s.token + '\n':
             raise RuntimeError('Original profile sentinel was changed')
         if not preserve_sentinel:
+            if (s.request.get('media_smoke') and s.original['source'] not in s.original['catalog']
+                    and (s.top / s.original['source']).exists()):
+                output(['delete-snapshot', '-y', s.original['source']], timeout=SLOW)
             s.sentinel.unlink()
     return {'runtime': runtime(s), 'guard': protected_profiles(s), 'catalog': inventory(s.top),
             'entries': canonical_entries(s.top, list(s.original.get('catalog', {})))}
@@ -478,8 +561,11 @@ def live(action, request):
     The original profile is only given a uniquely named sentinel; its configuration,
     boot order and existing data are never rewritten. The host owns recovery.
     """
-    start_budget(LIVE_BUDGET)
+    media_receive = action == 'create' and request.get('media_smoke') and 'stock_pack' in request
+    start_budget(180 if media_receive else LIVE_BUDGET)
     clone_name(request)
+    if request.get('media_smoke') and request['kind'] != 'TV-Media-Box':
+        raise ValueError('MediaBox smoke requires TV-Media-Box')
     require_private_root()
     root = root_identity()
     original = request.get('original')

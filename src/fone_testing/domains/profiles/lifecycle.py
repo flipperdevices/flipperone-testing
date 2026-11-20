@@ -22,12 +22,16 @@ HANDOVER_FINISH = 60  # the next profile shows a console login prompt within thi
 
 
 class ProfileScenario(Component):
-    def __init__(self, context, kind):
+    def __init__(self, context, kind, *, media_smoke=False):
         require_available(context)
         super().__init__(context)
         if kind not in ('Desktop', 'Minimal', 'Router', 'TV-Media-Box'):
             raise ValueError('Unknown shipped product profile')
+        if media_smoke and kind != 'TV-Media-Box':
+            raise ValueError('MediaBox smoke requires TV-Media-Box')
         self.request = {'token': uuid.uuid4().hex, 'kind': kind}
+        if media_smoke:
+            self.request['media_smoke'] = True
         self.original = None
         self.target = None
         self.old_hosts = context.known_hosts
@@ -44,7 +48,8 @@ class ProfileScenario(Component):
         response = self.context.shell.run(
             ['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
              'python3', '-c', source, 'live', action],
-            label, timeout=90, input=json.dumps(self.request).encode(), check=False)
+            label, timeout=210 if action == 'create' and 'stock_pack' in self.request else 90,
+            input=json.dumps(self.request).encode(), check=False)
         value = json_reply(response.stdout, label)
         self.attach('Product profile ' + action, value)
         if response.returncode or value.get('status') != 'passed':
@@ -76,7 +81,15 @@ class ProfileScenario(Component):
         return self.original
 
     @step('Create a new bootable product profile from its installed Flipper golden base')
-    def create(self):
+    def create(self, *, media_clip=None):
+        if self.request.get('media_smoke'):
+            if not media_clip:
+                raise ValueError('MediaBox requires a local smoke clip on the DUT')
+            self.request['media_clip'] = media_clip
+            if self.original['stock_subvolume'] is None:
+                from fone_testing.domains.profiles.media_stock import media_stock_pack
+                self.request['stock_pack'] = media_stock_pack(self.original['media_build'])
+                self.attach('MediaBox stock artifact', self.request['stock_pack'])
         # A failed command can still leave a partial clone/sentinel. Always finalize.
         self.mutated = True
         self.target = self._probe('create')
@@ -182,8 +195,9 @@ class ProfileScenario(Component):
 
 
 @contextmanager
-def profile_scenario(context, kind):
-    scenario = ProfileScenario(context, kind)
+def profile_scenario(context, kind, *, media_smoke=False):
+    scenario = (ProfileScenario(context, kind, media_smoke=True) if media_smoke
+                else ProfileScenario(context, kind))
     scenario.begin()
     try:
         yield scenario
