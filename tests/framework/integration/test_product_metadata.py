@@ -83,6 +83,7 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
         metadata = row['metadata']
         assert all(metadata[field] for field in ('component', 'suite', 'level'))
         assert metadata['test_type'] in ('Functional', 'Non-functional')
+        assert {'Nightly', 'RC'} <= set(metadata['release_lanes'])
         for method, values in expected.items():
             if row['nodeid'].split('::')[-1].split('[')[0] == method:
                 assert (metadata['component'], metadata['suite']) == values, row

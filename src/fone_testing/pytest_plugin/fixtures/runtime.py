@@ -100,10 +100,12 @@ def devices(suite, dut, checkpoint):
 
 
 @pytest.fixture
-def host_usb_devices(reporting):
-    """Host-side enumeration restricted to the Flipper One composite device."""
+def host_usb_devices(devices, reporting):
+    """Read host devices for the bound DUT products, excluding unrelated probes."""
     from fone_testing.infrastructure.transports.usb import devices as usb_devices
     with reporting.step('Enumerate Flipper One USB devices on the host'):
-        observed = usb_devices('37c1')
+        products = {str(item['product']).lower().removeprefix('0x') for item in devices['usb_gadgets']
+                    if str(item['vendor']).lower() == '0x37c1' and item.get('udc')}
+        observed = [row for product in sorted(products) for row in usb_devices('37c1', product)]
         reporting.attach_json('Host USB devices', observed)
     return observed

@@ -1,7 +1,7 @@
 """Match the running composite descriptor and serial across DUT and host."""
 import json
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -31,6 +31,17 @@ def test_an_unbound_configured_gadget_is_not_a_running_usb_identity():
     devices = {'usb_gadgets': [{'vendor': '0x37c1', 'product': '0xf12e', 'udc': '', 'serials': ['dut']}]}
     with pytest.raises(AssertionError, match='no bound'):
         check_identity(devices, [], MagicMock())
+
+
+def test_host_fixture_queries_only_the_bound_dut_products(monkeypatch):
+    from fone_testing.pytest_plugin.fixtures.runtime import host_usb_devices
+    devices = {'usb_gadgets': [{'vendor': '0x37c1', 'product': '0xf12e', 'udc': 'controller'},
+                                {'vendor': '0x37c1', 'product': '0xf131', 'udc': ''}]}
+    rows = [{'vendor': '37c1', 'product': 'f12e', 'serial': 'dut', 'status': 'OK'}]
+    enumerate_usb = Mock(return_value=rows)
+    monkeypatch.setattr(usb, 'devices', enumerate_usb)
+    assert host_usb_devices.__wrapped__(devices, MagicMock()) == rows
+    enumerate_usb.assert_called_once_with('37c1', 'f12e')
 
 
 def test_linux_enumeration_retains_each_actual_pid_and_optional_filter(monkeypatch, tmp_path):

@@ -15,7 +15,7 @@ from fone_testing.domains.compute.selftests import SELFTESTS
     primary_system='CPU Linux',
     systems=('CPU Linux',),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestKernelSelftests:

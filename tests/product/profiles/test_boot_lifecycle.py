@@ -15,7 +15,7 @@ pytestmark = pytest.mark.fone_platform('linux')
     test_type='Functional',
     component='Profiles', suite='Profile lifecycle', level='Integration',
     intent='Business', primary_system='CPU Linux', systems=('CPU Linux', 'Storage', 'MCU'),
-    interfaces=('CLI', 'UART'), release_lanes=('Regression', 'Nightly'), criticality='Core',
+    interfaces=('CLI', 'UART'), release_lanes=('RC', 'Regression', 'Nightly'), criticality='Core',
 )
 class TestProfileLifecycle:
     @pytest.mark.parametrize('kind', ['Desktop', 'Minimal'])

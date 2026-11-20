@@ -53,7 +53,7 @@ pytestmark = pytest.mark.fone_platform('linux')
     primary_system='Network',
     systems=('CPU Linux', 'Network'),
     interfaces=('CLI', 'Network'),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='High',
 )
 class TestWifiConnectivity:
@@ -97,7 +97,7 @@ class TestWifiConnectivity:
     test_type='Functional',
     component='Wi-Fi', suite='Connectivity', level='Integration', intent='Business',
     primary_system='Network', systems=('CPU Linux', 'Network'), interfaces=('CLI', 'Network'),
-    release_lanes=('Nightly', 'Regression'), criticality='High',
+    release_lanes=('RC', 'Nightly', 'Regression'), criticality='High',
 )
 class TestHiddenWifiConnectivity:
     @allure.title('Join a hidden Wi-Fi SSID and restore the original connection')
@@ -114,7 +114,7 @@ class TestHiddenWifiConnectivity:
     test_type='Functional',
     component='Wi-Fi', suite='Connectivity', level='Integration', intent='Business',
     primary_system='Network', systems=('CPU Linux', 'Network'), interfaces=('CLI', 'Network'),
-    release_lanes=('Nightly', 'Regression'), criticality='High',
+    release_lanes=('RC', 'Nightly', 'Regression'), criticality='High',
 )
 class TestWifiStationTransfer:
     @allure.title('Transfer reference data over Wi-Fi before and after an access point interruption')

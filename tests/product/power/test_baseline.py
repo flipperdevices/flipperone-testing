@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
     primary_system='CPU Linux',
     systems=('CPU Linux', 'Flipper One Device'),
     interfaces=('Linux Service',),
-    release_lanes=('Smoke', 'Regression', 'Nightly'),
+    release_lanes=('RC', 'Smoke', 'Regression', 'Nightly'),
     criticality='Core',
 )
 def test_battery_status_is_available(devices, reporting):
