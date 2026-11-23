@@ -14,9 +14,13 @@ fail a pin. The real standard library is never patched, so modules the file impo
 the real paths. No device, root or network is needed, on macOS or Linux.
 """
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
 import shlex
 import sys
+import tarfile
+from types import SimpleNamespace
+from unittest import mock
 
 from fone_testing.runtime.paths import AGENTS_ROOT
 from tests.framework.fakes.frozen.standalone import REMAP_PREFIXES
@@ -37,6 +41,80 @@ def device_closure(name):
     """
     return (device_file(name),)
 
+
+
+# adapter: may change in Phases 4-7
+class _Delivered(Exception):
+    """The host has delivered its files and is about to run one; the delivery check stops here."""
+
+
+# adapter: may change in Phases 4-7
+class _DeliveryShell:
+    """A DUT transport that keeps every file the host uploads or extracts and runs nothing."""
+
+    def __init__(self):
+        self.files = {}
+
+    def upload(self, path, contents, label):
+        self.files[PurePosixPath(path).name] = bytes(contents)
+
+    def extract(self, archive, destination, label, timeout=240):
+        with tarfile.open(archive) as bundle:
+            for member in bundle.getmembers():
+                if member.isfile():
+                    self.files[member.name.removeprefix('./')] = bundle.extractfile(member).read()
+
+    def run(self, argv, label, timeout=60, input=None, check=True, **options):
+        if list(argv[:2]) == ['rm', '-f']:
+            return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
+        raise _Delivered(label)
+
+    def script(self, source, label, timeout=60, input=None, check=True):
+        raise _Delivered(label)
+
+
+# adapter: may change in Phases 4-7
+def delivered_files(name, work):
+    """``{path: bytes}`` the real host code delivers to the DUT to run device file ``name``.
+
+    The host's own delivery runs (Workloads.install packing its bundle, the Wi-Fi, product
+    and profile clients uploading their helper) against a transport that keeps the files
+    and stops at the first command that would run them.
+    """
+    from fone_testing.domains.applications.operations import Applications
+    from fone_testing.domains.networking.wifi.client import WifiClient
+    from fone_testing.domains.profiles.operations import Profiles
+    from fone_testing.infrastructure.equipment.mikrotik import MikroTik
+    from fone_testing.platforms.linux.workloads import Workloads
+    from tests.framework.fakes.wifi import FakeBroker
+
+    work = Path(work)
+    shell = _DeliveryShell()
+    tools = work / 'tools'
+    (tools / 'bin').mkdir(parents=True, exist_ok=True)
+    (tools / 'bin' / 'stress-ng').write_text('#!/bin/sh\n')
+    ctx = SimpleNamespace(remote='/var/tmp/fone-delivery-check', reporting=None, shell=shell, output=work,
+                          run_id='delivery-check', remote_created=False, remaining=lambda cap: cap,
+                          args=SimpleNamespace(tools_dir=str(tools)), secrets=())
+    try:
+        if name == 'workloads.py':
+            workloads = Workloads(ctx)
+            workloads.validate_bundle = lambda revision: tools
+            with mock.patch.dict(os.environ, {'RUNNER_TEMP': str(work)}):
+                workloads.install('delivery-check')
+        elif name == 'wifi.py':
+            with MikroTik(FakeBroker()) as router:
+                ap = router.create('DeliveryCheck', band='2ghz', security='wpa2', passphrase='DeliveryCheck1')
+                WifiClient(ctx).connect(ap)
+        elif name == 'product_features.py':
+            Applications(ctx).observe('mediabox')
+        elif name == 'profile_features.py':
+            Profiles(ctx).observe('profile-lifecycle')
+        else:
+            raise ValueError('no known delivery for ' + name)
+    except _Delivered:
+        return shell.files
+    raise AssertionError('the host delivered ' + name + ' without running it: ' + str(sorted(shell.files)))
 
 # adapter: may change in Phases 4-7
 class FakeRoot:

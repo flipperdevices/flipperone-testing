@@ -205,6 +205,30 @@ class _Subprocess:
         return process
 
 
+# adapter: may change in Phases 4-7
+# Top-level packages the device code never has on the DUT.
+HOST_ONLY_PACKAGES = ('fone_testing', 'tests', 'pytest', '_pytest', 'allure', 'allure_commons', 'allure_pytest')
+
+
+@contextmanager
+def _device_imports_only():
+    """While the in-process runner runs, this checkout and the test tools cannot be imported.
+
+    Their entries in ``sys.modules`` are set to None (an import then raises ImportError, even
+    through ``importlib.import_module``) and restored afterwards.
+    """
+    hidden = {name: module for name, module in sys.modules.items() if name.split('.')[0] in HOST_ONLY_PACKAGES}
+    added = [name for name in HOST_ONLY_PACKAGES if name not in sys.modules]
+    for name in [*hidden, *added]:
+        sys.modules[name] = None
+    try:
+        yield
+    finally:
+        for name in added:
+            sys.modules.pop(name, None)
+        sys.modules.update(hidden)
+
+
 class _AmpleDisk:
     """The ``shutil`` module as the in-process runner sees it: at least 64 GiB free anywhere.
 
@@ -287,6 +311,7 @@ class GoldenRun:
                 stack.enter_context(mock.patch.object(runner, 'pin_removable_mount', pinned))
                 stack.enter_context(mock.patch.object(runner, 'shutil', _AmpleDisk()))
                 stack.enter_context(redirect_stdout(captured))
+                stack.enter_context(_device_imports_only())
                 returncode = runner.main(list(args))
         finally:
             for sig, handler in saved.items():

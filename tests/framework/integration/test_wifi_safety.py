@@ -27,12 +27,12 @@ import pytest
 from fone_testing.infrastructure.equipment.mikrotik import MikroTik
 from fone_testing.runtime.errors import Failure
 from tests.framework.fakes import frozen
-from tests.framework.fakes.device_root import (FakeRoot, device_closure, device_file, nmcli_calls, wifi_failure,
-                                               write_interpreter)
+from tests.framework.fakes.device_root import (FakeRoot, delivered_files, device_closure, device_file, nmcli_calls,
+                                               wifi_failure, write_interpreter)
 from tests.framework.fakes.frozen import guard, network_tools, standalone, sudo_shim
 from tests.framework.fakes.frozen.guard import rebound_names
 from tests.framework.fakes.frozen.network_tools import write_network_tools
-from tests.framework.fakes.frozen.standalone import STANDALONE_PROBE, foreign_imports
+from tests.framework.fakes.frozen.standalone import STANDALONE_PROBE, closure_differences, foreign_imports
 from tests.framework.fakes.frozen.sudo_shim import write_shims
 from tests.framework.fakes.local_dut import local_context, reported_text
 from tests.framework.fakes.wifi import FakeBroker
@@ -53,7 +53,7 @@ FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
     'network_tools.py': '8dca2d7dfdce08ee53c0675a6f30585331354b9e2b40542bdb58aa01e5208ad2',
-    'standalone.py': '266d83b159714d931a138a49a17a45d0ebb171264430990ce4e27fb5b7a53a60',
+    'standalone.py': '8229a627583583e30a0f3e5f33470631e505669ff002b07dc3099b160658dbbc',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
 FROZEN_MODULES = (frozen, guard, network_tools, standalone, sudo_shim)
@@ -132,10 +132,15 @@ def test_the_armed_watchdog_command_restores_the_saved_state(tmp_path, previous)
     assert not keyfile.exists()
 
 
-def test_wifi_file_imports_only_the_standard_library():
-    # The armed cleanup is a copy of this one file, so not even a deployed sibling is importable.
-    assert device_closure('wifi.py')[0] == device_file('wifi.py')
+def test_wifi_file_imports_only_the_dut_standard_library():
+    # The armed cleanup is a copy of this one file, so not even a delivered sibling is importable:
+    # only Python 3.13's standard library, and no dynamic import or exec/eval (none today).
     assert foreign_imports(device_file('wifi.py').read_text()) == []
+
+
+def test_the_host_delivers_the_wifi_file_alone(tmp_path):
+    assert device_closure('wifi.py') == (device_file('wifi.py'),)
+    assert closure_differences(delivered_files('wifi.py', tmp_path), device_closure('wifi.py')) == []
 
 
 def test_files_started_as_files_cannot_see_this_checkout(tmp_path):

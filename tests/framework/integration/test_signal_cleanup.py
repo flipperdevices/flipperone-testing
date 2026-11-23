@@ -26,11 +26,11 @@ import time
 import pytest
 
 from tests.framework.fakes import frozen
-from tests.framework.fakes.device_root import FakeRoot, device_closure, write_interpreter
+from tests.framework.fakes.device_root import FakeRoot, delivered_files, device_closure, write_interpreter
 from tests.framework.fakes.device_signals import start_family_scenario, start_runner_load
 from tests.framework.fakes.frozen import guard, signal_tools, standalone
 from tests.framework.fakes.frozen.guard import rebound_names
-from tests.framework.fakes.frozen.standalone import STANDALONE_PROBE, foreign_imports
+from tests.framework.fakes.frozen.standalone import STANDALONE_PROBE, closure_differences, foreign_imports
 from tests.framework.fakes.frozen.signal_tools import (FAMILY_EXIT_TIMEOUT, RUNNER_EXIT_TIMEOUT, SETTLE_SECONDS,
                                                        SIGNAL_GAP, START_TIMEOUT, alive, kill_recorded,
                                                        wait_for_line)
@@ -53,7 +53,7 @@ FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
     'signal_tools.py': 'f1b16c5b3c2b2727ea985c62eaaa43a46481fd342223943cfd9ef7f1e6cb1d4a',
-    'standalone.py': '266d83b159714d931a138a49a17a45d0ebb171264430990ce4e27fb5b7a53a60',
+    'standalone.py': '8229a627583583e30a0f3e5f33470631e505669ff002b07dc3099b160658dbbc',
 }
 FROZEN_MODULES = (frozen, guard, signal_tools, standalone)
 
@@ -162,13 +162,23 @@ def test_family_file_two_sigterms_still_complete_cleanup(request, tmp_path, fami
         raise DoubleSignalDefect(f'cleanup step {outcome!r}, surviving fakes {left}\n{running.output()}')
 
 
-@pytest.mark.parametrize('name', ['workloads.py', 'product_features.py', 'profile_features.py'])
-def test_started_file_imports_only_the_standard_library_and_its_closure(name):
-    # The pins above start these files alone; on the DUT they meet no package either.
+DEVICE_FILES = ['workloads.py', 'product_features.py', 'profile_features.py']
+
+
+@pytest.mark.parametrize('name', DEVICE_FILES)
+def test_started_file_imports_only_the_dut_standard_library_and_its_closure(name):
+    # On the DUT these files meet no package: only Python 3.13's standard library and the
+    # siblings delivered with them. No dynamic import or exec/eval either (none today).
     main, *siblings = device_closure(name)
     names = [sibling.stem for sibling in siblings]
     for path in (main, *siblings):
         assert foreign_imports(path.read_text(), names) == [], path
+
+
+@pytest.mark.parametrize('name', DEVICE_FILES)
+def test_the_closure_is_what_the_host_delivers(tmp_path, name):
+    # The siblings the pins copy beside a started file are the ones the real host code ships.
+    assert closure_differences(delivered_files(name, tmp_path), device_closure(name)) == []
 
 
 def test_files_started_as_files_cannot_see_this_checkout(tmp_path):
