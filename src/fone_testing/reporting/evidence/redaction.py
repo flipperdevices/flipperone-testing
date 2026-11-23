@@ -5,6 +5,7 @@ towards them asks these functions; add a rule here, never beside a caller.
 """
 from __future__ import annotations
 
+import json
 import re
 
 REDACTED = '[redacted]'
@@ -43,6 +44,19 @@ def is_sensitive_key(name):
     return bool(SENSITIVE_KEY.search(str(name)))
 
 
+def _written_forms(secret):
+    """The secret verbatim and as a shell word or a JSON string spells it.
+
+    A command line and a JSON request quote their values: shlex writes an
+    apostrophe as ``'"'"'``, twice over for a remote command inside an ssh
+    command line, and JSON escapes quotes, backslashes and, by default,
+    non-ASCII text. The literal alone never matches there.
+    """
+    quoted = secret.replace("'", "'\"'\"'")
+    return {secret, quoted, quoted.replace("'", "'\"'\"'"),
+            json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]}
+
+
 def scrub_text(text, secrets=()):
     """Mask known secret literals, including multiline values, and credential notices."""
     if isinstance(secrets, str):
@@ -50,7 +64,8 @@ def scrub_text(text, secrets=()):
     ranges = [match.span() for match in _DEFAULT_CREDENTIALS.finditer(text)]
     for secret in secrets:
         if isinstance(secret, str) and secret:
-            ranges.extend(match.span() for match in re.finditer(re.escape(secret), text))
+            for form in _written_forms(secret):
+                ranges.extend(match.span() for match in re.finditer(re.escape(form), text))
     # Match against the original text: replacing a short secret first must not
     # hide a longer secret or the "Default credentials" marker from detection.
     merged = []

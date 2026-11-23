@@ -494,3 +494,38 @@ def test_board(engineering_board):
     proc, directory, records = run_pytest(tmp_path, source)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not list(directory.glob('*-attachment*'))
+
+
+def test_a_quoted_secret_never_reaches_the_report_and_every_log_opens_with_its_command(tmp_path):
+    proc, directory, records = run_pytest(tmp_path, '''
+import sys
+from types import SimpleNamespace
+import pytest
+from fone_testing.runtime.context import RunContext
+
+SECRET = "it's-console-PW"
+
+@pytest.fixture
+def ctx(tmp_path, reporting):
+    context = RunContext(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=300))
+    context.reporting = reporting
+    context.secrets.append(SECRET)
+    return context
+
+def test_commands(ctx, tmp_path):
+    ctx.commands.run([sys.executable, '-c', 'pass', SECRET], 'typed')
+    ctx.commands.run([sys.executable, '-c', 'pass'], 'shown', shown=['type', SECRET], via=['fo uart cpu-console'])
+    ctx.commands.transfer([sys.executable, '-c', 'print("payload")', SECRET], 'copied')
+    with ctx.commands.background([sys.executable, '-c', 'print("served")', SECRET], 'listener', 30) as process:
+        process.wait()
+    for label, output in (('typed', ''), ('copied', 'payload'), ('listener', 'served')):
+        log = (tmp_path / (label + '.log')).read_text()
+        assert log.startswith('COMMAND ') and '[redacted]' in log.splitlines()[0], log
+        assert output in log and 'console-PW' not in log
+''')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    [record] = records
+    parameters = {step['name']: {p['name']: p['value'] for p in step['parameters']} for step in record['steps']}
+    assert parameters['Command shown']['command'] == "type '[redacted]'"
+    assert parameters['Command copied']['exit_code'] == '0'
+    assert all('console-PW' not in p.read_text() for p in directory.iterdir())

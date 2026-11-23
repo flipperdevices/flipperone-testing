@@ -112,19 +112,28 @@ class Commands:
         for secret in ctx.secrets:
             ctx.reporting.register_secret(secret)
         shown = argv if shown is None else shown
-        command = brief(shown) if isinstance(shown, str) else shlex.join(str(brief(part)) for part in shown)
+        # Mask each part before quoting or shortening can split a secret.
+        parts = [shown] if isinstance(shown, str) else list(shown)
+        parts = [str(brief(scrub_text(str(part), ctx.secrets))) for part in parts]
+        command = parts[0] if isinstance(shown, str) else shlex.join(parts)
         parameters = {'command': command}
         if via:
             parameters['via'] = ', '.join(via)
-        parameters['timeout_seconds'] = f'{timeout:g}'
+        parameters['timeout_seconds'] = str(timeout)
         with ctx.reporting.command_step(title + label, parameters) as add:
             yield add
+
+    def _log_command(self, log, argv):
+        """The whole command line opens its log; the report step shows only what runs."""
+        log.write(safe_output(('COMMAND ' + shlex.join(argv) + '\n').encode(), self.context.secrets))
+        # The process writes to the same descriptor, past Python's buffer.
+        log.flush()
 
     def run(self, argv, label, timeout=60, input=None, check=True, *, cwd=None, shown=None, via=()):
         ctx = self.context
         with self.record(argv, label, timeout, shown=shown, via=via) as add:
             with (ctx.output / f'{label}.log').open('ab') as log:
-                log.write(safe_output(('COMMAND ' + shlex.join(argv) + '\n').encode(), ctx.secrets))
+                self._log_command(log, argv)
                 try:
                     proc = subprocess.run(argv, input=input, stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT, env=ctx.env, cwd=cwd, timeout=ctx.remaining(timeout))
@@ -144,9 +153,12 @@ class Commands:
 
     def transfer(self, argv, label, *, stdin=None, stdout=None, timeout=100, shown=None, via=()):
         ctx = self.context
-        with self.record(argv, label, timeout, shown=shown, via=via), (ctx.output / f'{label}.log').open('wb') as log:
+        with self.record(argv, label, timeout, shown=shown, via=via) as add, \
+                (ctx.output / f'{label}.log').open('wb') as log:
+            self._log_command(log, argv)
             proc = subprocess.run(argv, stdin=stdin, stdout=stdout or log, stderr=log,
                                   env=ctx.env, timeout=ctx.remaining(timeout))
+            add('exit_code', proc.returncode)
             check_connection(argv, proc.returncode)
             if proc.returncode:
                 raise Failure(label + ': transfer failed')
@@ -158,6 +170,7 @@ class Commands:
         with self.record(argv, label, timeout, title='Start background command ', shown=shown, via=via):
             pass
         with (ctx.output / f'{label}.log').open('wb') as log:
+            self._log_command(log, argv)
             process = subprocess.Popen(argv, env=ctx.env, stdout=log, stderr=log)
             try:
                 yield process

@@ -88,8 +88,8 @@ their own:
   command evidence is attached to the action it belongs to. Each command is a
   nested `Command <label>` step (`Start background command <label>` for a
   process left running) with the parameters `command`, `via`,
-  `timeout_seconds` and `exit_code`; its output stays in `<label>.log`, not in
-  a report attachment. `command` is what runs by meaning, for example
+  `timeout_seconds` and `exit_code` (a background process has none when its
+  step closes); its output stays in `<label>.log`, not in a report attachment. `command` is what runs by meaning, for example
   `dut_runner.py network-server --bind 192.0.2.10 --port 5207 --timeout 100`
   or `inventory.py` for an agent sent as `python3 -c` source. `via` lists the
   wrappers outermost first, for example `ssh user@192.0.2.10, sudo, env PATH,
