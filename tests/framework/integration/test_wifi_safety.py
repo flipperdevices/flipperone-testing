@@ -101,6 +101,14 @@ def test_the_armed_watchdog_command_restores_the_saved_state(tmp_path, previous)
         'radio': 'disabled', 'autoconnect': 'no'})
     armed = sorted((fake_root.root / 'armed').iterdir())
     assert len(armed) == 1, armed
+    # The watchdog is armed before the Wi-Fi is switched on and before any profile carrying the
+    # passphrase is loaded: a host lost at any later point leaves a timer behind.
+    calls = [call for call in nmcli_calls(fake_root) if isinstance(call, list)]
+    position = {name: next((index for index, call in enumerate(calls) if match(call)), None) for name, match in (
+        ('arm', lambda call: call[0] == 'systemd-run'),
+        ('radio-on', lambda call: call[:4] == ['nmcli', 'radio', 'wifi', 'on']),
+        ('load', lambda call: call[:3] == ['nmcli', 'connection', 'load']))}
+    assert None not in position.values() and position['arm'] < min(position['radio-on'], position['load']), calls
     record = json.loads((armed[0] / 'armed.json').read_text())
     command, files = record['command'], record['files']
     assert Path(command[0]).name.lower().startswith('python'), command
