@@ -204,8 +204,10 @@ runtime attempts bounded state-only readiness itself. Workloads verify boot cont
 readable thermal sensors before starting their own load; qualification does not
 currently set the agent's optional upper-temperature limit.
 
-[Nightly](../../.github/workflows/nightly.yml) runs daily at 03:00 UTC and also
-accepts manual dispatch. It pins one successful dev bundle, runs
+[Nightly](../../.github/workflows/nightly.yml) runs daily at 04:00 UTC and also
+accepts manual dispatch. The hour follows the nightly update-bundle build
+(03:15 UTC) and its PR Linux smoke on the same DUT, so Nightly tests that
+day's bundle and the smoke does not wait behind it. It pins one successful dev bundle, runs
 [Linux tests](../../.github/workflows/nightly-linux.yml) first, then runs
 [MCU tests](../../.github/workflows/nightly-mcu.yml) even if Linux tests fail.
 The jobs use separate leases on the single real DUT.

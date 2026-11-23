@@ -2,7 +2,7 @@ name: Nightly
 
 on:
   schedule:
-    - cron: '0 3 * * *' # Daily at 03:00 UTC.
+    - cron: '0 4 * * *' # Daily at 04:00 UTC.
   workflow_call:
     inputs:
       bundle_channel:
