@@ -37,8 +37,8 @@ FINAL_CHECK_FILES = {'final-check.json', 'final-dmesg.log', 'new-dmesg.log', 'ke
 FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
-    'nightly.py': '00ba3712f0091ca035669db6eb629233df339db63d8de03f34a1ee65ce1da263',
-    'stage_tools.py': '4eeae7f814856e6109a08c7474eba5c939e6a8ab97b3445755f781db041daa12',
+    'nightly.py': 'db16125f261c2286a97d0917d970dbb34ff561557f6b4be36bc637924aec068a',
+    'stage_tools.py': 'e3a3447eed84d2865621f1fdcbb254c6dc1e413da7138d1f8b9eb941c4a6689a',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
 FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)
@@ -88,6 +88,8 @@ def test_cpu_document_records_the_tool_argv(golden):
     assert has_pair(argv, '--cpu-method', 'all')
     assert has_pair(argv, '--timeout', '120s')
     assert '--verify' in argv
+    # Without it stress-ng prints no metrc: line and cpu.bogo_ops_per_second is missing.
+    assert '--metrics-brief' in argv
 
 
 def test_memory_document_records_memtester_argv_and_the_whole_stage_duration(golden):
@@ -159,7 +161,8 @@ def test_final_check_fields_and_rotation_of_its_five_files(golden):
     assert files == FINAL_CHECK_FILES
     first = documents[f'results/history/{directory}/final-check.json']
     assert first['dmesg_scope'] == 'since_baseline'
-    assert number(first['network_counters']['delta']['end0']['rx_dropped'])
+    # The frozen sequence drops 3 packets on end0 during the load (frozen/nightly.py).
+    assert first['network_counters']['delta']['end0']['rx_dropped'] == 3
 
 
 def test_ethernet_transfer_writes_both_host_iperf_documents(golden):

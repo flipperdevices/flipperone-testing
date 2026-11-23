@@ -6,7 +6,11 @@ BOOT_BEFORE = 'golden-boot-before'
 BOOT_AFTER = 'golden-boot-after'
 DMESG_BOOT = ('[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x412fd050]\n'
               '[    1.000000] golden: userspace ready\n')
-DMESG_EVENT = '[  100.000000] rk3x-i2c: SDA held low\n'
+# Kernel activity during the load: one I2C bus recovery and two battery-gauge errors
+# (diagnostics.i2c_recoveries 1, diagnostics.battery_errors 2).
+DMESG_EVENT = ('[  100.000000] rk3x-i2c: SDA held low\n'
+               '[  101.000000] bq27xxx-battery 2-0055: error reading voltage\n'
+               '[  102.000000] power_supply bq27xxx-0: driver failed to report `voltage_now\' property: -5\n')
 DMESG_AFTER_REBOOT = ('[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x412fd050]\n'
                       '[    1.000000] golden: userspace ready after the planned reboot\n')
 THERMAL_ZONE = ('soc-thermal', 45000)

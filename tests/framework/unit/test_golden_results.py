@@ -89,8 +89,8 @@ GOLDEN_RESULTS = (
 FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
-    'nightly.py': '00ba3712f0091ca035669db6eb629233df339db63d8de03f34a1ee65ce1da263',
-    'stage_tools.py': '4eeae7f814856e6109a08c7474eba5c939e6a8ab97b3445755f781db041daa12',
+    'nightly.py': 'db16125f261c2286a97d0917d970dbb34ff561557f6b4be36bc637924aec068a',
+    'stage_tools.py': 'e3a3447eed84d2865621f1fdcbb254c6dc1e413da7138d1f8b9eb941c4a6689a',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
 FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)
@@ -131,6 +131,26 @@ def test_collected_evidence_yields_all_twelve_metrics_and_the_nightly_profile(go
     assert keys == set(METRICS)
     assert measured['missing'] == []
     assert measured['profile_id'] == 'cpu120-c56f23067d78'
+
+
+# The value of every metric that the frozen fake inputs (frozen/stage_tools.py, frozen/nightly.py)
+# determine. memory.duration_seconds is measured, so it is bounded instead: the 0.3 s vm stress
+# at least, the 60 s stage budget at most.
+GOLDEN_VALUES = {
+    'cpu.bogo_ops_per_second': 990.93, 'cpu.peak_temperature_c': 45.0,
+    'ufs.write_mib_s': 20.0, 'ufs.read_mib_s': 30.0,
+    'ethernet.forward_mbit_s': 940.0, 'ethernet.reverse_mbit_s': 930.0,
+    'diagnostics.i2c_recoveries': 1, 'diagnostics.battery_errors': 2, 'diagnostics.rx_drops': 3,
+    'diagnostics.tcp_retransmits_forward': 8, 'diagnostics.tcp_retransmits_reverse': 12,
+}
+
+
+def test_collected_evidence_gives_the_values_the_frozen_inputs_determine(golden, tmp_path):
+    measured = collect_measurements(golden.output, tmp_path / 'native')
+    prefix = measured['profile_id'] + '.'
+    values = {metric['key'].removeprefix(prefix): metric['value'] for metric in measured['metrics']}
+    assert {key: values.get(key) for key in GOLDEN_VALUES} == GOLDEN_VALUES
+    assert 0.3 <= values['memory.duration_seconds'] < 60, values['memory.duration_seconds']
 
 
 def test_every_stage_document_passes_and_baseline_keeps_its_boot_id(golden):

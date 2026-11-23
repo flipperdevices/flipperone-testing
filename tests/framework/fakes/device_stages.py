@@ -4,7 +4,7 @@ The domain calls of a Nightly run through the real ``Workloads._stage``, the rea
 ``Commands.run``/``background``/``transfer`` and ``LocalShell`` (tests/framework/fakes/
 local_dut.py). Only the ``subprocess`` name that ``commands.py`` uses is proxied: a
 ``python3 <remote>/dut_runner.py`` command runs the device runner in-process against a
-fake ``/proc`` and ``/sys``, and the host ``iperf3 -c`` returns a canned document. The
+fake ``/proc`` and ``/sys``, and the host ``iperf3 -c`` is the frozen ``host_iperf``. The
 real ``Suite.collect`` then archives ``results/`` with the real ``tar`` behind a sudo
 shim, and the report reads that archive.
 
@@ -44,7 +44,7 @@ from fone_testing.platforms.linux.workloads import Workloads
 from tests.framework.fakes import workload_agent
 from tests.framework.fakes.frozen.nightly import (BOOT_BEFORE, CPU_FREQUENCY_KHZ, DMESG_BOOT, NETWORK_COUNTERS,
                                                   THERMAL_ZONE)
-from tests.framework.fakes.frozen.stage_tools import HOST_IPERF, TOOL_NAMES, TOOL_SOURCE
+from tests.framework.fakes.frozen.stage_tools import TOOL_NAMES, TOOL_SOURCE, host_iperf
 from tests.framework.fakes.frozen.sudo_shim import write_shims
 from tests.framework.fakes.local_dut import local_context
 
@@ -189,7 +189,8 @@ class _Subprocess:
             returncode, stdout = self._golden.run_runner(runner_args)
             return subprocess.CompletedProcess(argv, returncode, stdout, None)
         if list(argv[:2]) == ['iperf3', '-c']:
-            return subprocess.CompletedProcess(argv, 0, json.dumps(HOST_IPERF).encode(), None)
+            returncode, stdout = host_iperf(argv)
+            return subprocess.CompletedProcess(argv, returncode, stdout, None)
         return subprocess.run(argv, *args, **kwargs)
 
     def Popen(self, argv, *args, **kwargs):
