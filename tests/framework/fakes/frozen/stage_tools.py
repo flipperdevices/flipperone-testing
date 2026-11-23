@@ -14,6 +14,10 @@ never the canned number.
   retransmits scale with ``-P``, and ``-R`` gives the reverse direction its own values.
 """
 import json
+import os
+from pathlib import Path
+
+from tests.framework.fakes.frozen.sudo_shim import SUDO_SHIM
 
 
 TOOL_NAMES = ('stress-ng', 'memtester', 'fio', 'iperf3', 'sha256sum', 'dmesg', 'findmnt', 'lsblk')
@@ -204,3 +208,34 @@ def host_iperf(argv):
         },
     }
     return 0, json.dumps(document).encode()
+
+
+def unfrozen_fakes(root):
+    """What under ``root`` is not the frozen fakes: [] when the golden run used exactly these sources.
+
+    Every executable file must be the fake ``sudo`` (byte for byte ``SUDO_SHIM``) or a fake
+    tool (one ``#!`` line, then byte for byte ``TOOL_SOURCE``), and every tool recorded in
+    ``tool-events.jsonl`` must be one of those verified files. An adapter that writes a
+    rewritten source, or runs a tool that is not one, is reported.
+    """
+    root = Path(root)
+    problems, verified = [], set()
+    for path in sorted(root.rglob('*')):
+        if not path.is_file() or not os.access(path, os.X_OK):
+            continue
+        data = path.read_bytes()
+        if path.name == 'sudo':
+            frozen = data == SUDO_SHIM.encode()
+        else:
+            first, _, body = data.partition(b'\n')
+            frozen = first.startswith(b'#!') and body == TOOL_SOURCE.encode()
+        if frozen:
+            verified.add(path.name)
+        else:
+            problems.append('not a frozen fake: ' + str(path.relative_to(root)))
+    events = root / 'tool-events.jsonl'
+    ran = {json.loads(line)['tool'] for line in events.read_text().splitlines() if line.strip()} if events.exists() else set()
+    problems += sorted('ran without a frozen fake: ' + name for name in ran - verified)
+    if not ran or 'sudo' not in verified:
+        problems.append('no tool event or no frozen sudo shim: the check would be vacuous')
+    return problems

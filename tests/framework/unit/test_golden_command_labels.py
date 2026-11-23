@@ -22,6 +22,7 @@ from tests.framework.fakes.device_stages import run_golden_nightly
 from tests.framework.fakes.frozen import guard, nightly, stage_tools, sudo_shim
 from tests.framework.fakes.frozen.guard import rebound_names
 from tests.framework.fakes.frozen.nightly import NIGHTLY_SEQUENCE
+from tests.framework.fakes.frozen.stage_tools import unfrozen_fakes
 
 FROZEN = Path(frozen.__file__).parent
 
@@ -42,7 +43,7 @@ FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
     'nightly.py': 'db16125f261c2286a97d0917d970dbb34ff561557f6b4be36bc637924aec068a',
-    'stage_tools.py': 'e3a3447eed84d2865621f1fdcbb254c6dc1e413da7138d1f8b9eb941c4a6689a',
+    'stage_tools.py': 'f440e577fdff7ddac78c66e4295bd617f45cb315c33fa9714856f27cdb80e4bf',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
 FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)
@@ -65,7 +66,10 @@ def frozen_contract():
 
 @pytest.fixture(scope='module')
 def golden(tmp_path_factory):
-    return run_golden_nightly(tmp_path_factory.mktemp('golden'), NIGHTLY_SEQUENCE)
+    run = run_golden_nightly(tmp_path_factory.mktemp('golden'), NIGHTLY_SEQUENCE)
+    # The fakes on disk and the tools that ran are exactly the frozen sources (MR-02).
+    assert unfrozen_fakes(run.root) == []
+    return run
 
 
 def test_golden_run_labels_are_bounded_and_stable(golden):
