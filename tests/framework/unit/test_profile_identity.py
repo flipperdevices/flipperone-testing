@@ -48,8 +48,8 @@ ARGV_PROFILE = 'cpu120-ffa43517dfef'
 FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
-    'nightly.py': 'db16125f261c2286a97d0917d970dbb34ff561557f6b4be36bc637924aec068a',
-    'stage_tools.py': 'f440e577fdff7ddac78c66e4295bd617f45cb315c33fa9714856f27cdb80e4bf',
+    'nightly.py': '18f797c5538587a130899eb4544142335276d953345958feddc26bfaedf86f80',
+    'stage_tools.py': 'd2888b2d754df5d0aec1b7436226abc26d518430d600bd4455c5fc91bfdde7c9',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
 FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)

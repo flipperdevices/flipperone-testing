@@ -24,7 +24,8 @@ from tests.framework.fakes import frozen
 from tests.framework.fakes.device_stages import run_golden_nightly, stage_outcome
 from tests.framework.fakes.frozen import guard, nightly, stage_tools, sudo_shim
 from tests.framework.fakes.frozen.guard import rebound_names
-from tests.framework.fakes.frozen.nightly import NIGHTLY_SEQUENCE
+from tests.framework.fakes.frozen.nightly import (ABSENT_SD_SEQUENCE, MONITOR_FAILURE_SEQUENCE,
+                                                  NIGHTLY_SEQUENCE)
 from tests.framework.fakes.frozen.stage_tools import unfrozen_fakes
 
 FROZEN = Path(frozen.__file__).parent
@@ -41,8 +42,8 @@ FINAL_CHECK_FILES = {'final-check.json', 'final-dmesg.log', 'new-dmesg.log', 'ke
 FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
-    'nightly.py': 'db16125f261c2286a97d0917d970dbb34ff561557f6b4be36bc637924aec068a',
-    'stage_tools.py': 'f440e577fdff7ddac78c66e4295bd617f45cb315c33fa9714856f27cdb80e4bf',
+    'nightly.py': '18f797c5538587a130899eb4544142335276d953345958feddc26bfaedf86f80',
+    'stage_tools.py': 'd2888b2d754df5d0aec1b7436226abc26d518430d600bd4455c5fc91bfdde7c9',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
 FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)
@@ -239,19 +240,31 @@ def test_host_iperf_client_ran_with_the_pinned_argv(golden):
         assert [normalised(golden, value) for value in shlex.split(first.removeprefix('COMMAND '))] == expected
 
 
-# The host outcome of a device condition, through the real host code. How a condition
-# travels from the device to the host (exit code, reply line, envelope) is the adapter's.
-@pytest.mark.parametrize(('stage', 'condition', 'expected'), [
-    ('cpu', 'monitoring-error', LoadMonitoringFailed),
-    ('storage-removable', 'absent-sd', RemovableStorageUnavailable),
-    ('storage', 'absent-sd', Failure),
-    ('storage-removable', 'absent-sd-with-runner-error', Failure),
-    ('selftests', 'incomplete', Failure),
-], ids=['monitoring-error', 'absent-sd', 'absent-sd-on-ufs', 'absent-sd-with-runner-error', 'incomplete'])
-def test_only_monitoring_errors_and_absent_sd_have_special_exceptions(stage, condition, expected):
+# INV-16: the two conditions the host treats specially, produced by today's device code and
+# carried to the host through the real host path: no SD card visible to the removable stage's
+# own discovery, and the load monitor failing (the boot id changes under the cpu stage).
+@pytest.mark.parametrize(('sequence', 'expected'), [
+    (ABSENT_SD_SEQUENCE, RemovableStorageUnavailable),
+    (MONITOR_FAILURE_SEQUENCE, LoadMonitoringFailed),
+], ids=['absent-sd', 'monitoring-error'])
+def test_device_conditions_reach_the_host_as_their_special_exceptions(tmp_path, sequence, expected):
+    with pytest.raises(Failure) as caught:
+        run_golden_nightly(tmp_path / 'golden', sequence)
+    assert type(caught.value) is expected, caught.value
+
+
+# Every other failure is a plain Failure. These replies are written by the adapter: the
+# point is the host's mapping, and how a reply travels (exit code, reply line, envelope)
+# is the adapter's.
+@pytest.mark.parametrize(('stage', 'condition'), [
+    ('storage', 'absent-sd'),
+    ('storage-removable', 'absent-sd-with-runner-error'),
+    ('selftests', 'incomplete'),
+], ids=['absent-sd-on-ufs', 'absent-sd-with-runner-error', 'incomplete'])
+def test_any_other_stage_failure_is_a_plain_failure(stage, condition):
     with pytest.raises(Failure) as caught:
         stage_outcome(stage, condition)
-    assert type(caught.value) is expected
+    assert type(caught.value) is Failure
 
 
 def test_a_passing_stage_returns_its_stage_document():

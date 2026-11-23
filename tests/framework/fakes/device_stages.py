@@ -54,10 +54,8 @@ from tests.framework.fakes.local_dut import local_context
 # prints. The Phase 7 envelope changes only this table and stage_outcome below.
 ABSENT_SD = {'status': 'missing_removable', 'error': 'No SD card is visible to the DUT'}
 STAGE_CONDITIONS = {
-    # The load monitor stopped the stage (the CPU reached its thermal limit).
-    'monitoring-error': (1, {'status': 'error', 'error': 'Thermal limit reached',
-                             'telemetry': {'error': 'Thermal limit reached'}}),
-    # The stage found no removable card, and the runner reported it as a stage failure.
+    # The reply of a stage that found no removable card (on the removable stage this comes
+    # from the real runner in the pins; here it is sent by another stage).
     'absent-sd': (1, ABSENT_SD),
     # The same reply, but the runner itself ended with an error of its own (exit 2).
     'absent-sd-with-runner-error': (2, ABSENT_SD),

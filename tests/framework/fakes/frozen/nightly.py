@@ -40,3 +40,17 @@ NIGHTLY_SEQUENCE = (
     ('ufs-after-reboot', lambda run: run.dut.storage.verify_after_reboot(run.reference, BOOT_AFTER)),
     ('health-after-reboot', lambda run: run.dut.workloads.health(expected_boot_id=BOOT_AFTER)),
 )
+
+
+# Sequences that end in the two conditions the host treats specially (INV-16), produced by
+# today's device code, not by a hand-written reply: no SD card is visible to the removable
+# stage's own discovery; the boot id changes under the load monitor (an unplanned reboot).
+ABSENT_SD_SEQUENCE = (
+    ('workload-baseline', lambda run: run.dut.workloads.baseline()),
+    ('removable-file-integrity-without-a-card', lambda run: run.dut.storage.removable_integrity()),
+)
+MONITOR_FAILURE_SEQUENCE = (
+    ('workload-baseline', lambda run: run.dut.workloads.baseline()),
+    ('unplanned-reboot', lambda run: run.reboot(BOOT_AFTER, DMESG_AFTER_REBOOT)),
+    ('cpu-stress', lambda run: run.dut.compute.cpu(seconds=120)),
+)

@@ -10,6 +10,7 @@ never the canned number.
 - memtester allocates the size of its first argument and runs the loops of its second.
 - fio reads its file back (``read.io_bytes``) only with ``--verify=crc32c --do_verify=1``.
 - the DUT iperf3 server prints JSON only with ``--json``.
+- lsblk answers SD discovery with the UFS disk only: no SD card is visible.
 - the host iperf3 client prints JSON only with ``-J``; its duration is ``-t``, its rate and
   retransmits scale with ``-P``, and ``-R`` gives the reverse direction its own values.
 """
@@ -148,6 +149,12 @@ def findmnt():
 
 
 def lsblk():
+    if ARGV == ["--json", "--paths", "--output", "NAME,TYPE,FSTYPE,MOUNTPOINTS"]:
+        # SD discovery: only the UFS disk, so no SD card is visible.
+        ufs = {"name": "/dev/sda", "type": "disk", "fstype": None, "mountpoints": [None],
+               "children": [{"name": "/dev/sda4", "type": "part", "fstype": "ext4", "mountpoints": ["/"]}]}
+        emit(json.dumps({"blockdevices": [ufs]}) + "\n")
+        return 0
     if "--inverse" not in ARGV:
         return 2
     source = ARGV[-1]
