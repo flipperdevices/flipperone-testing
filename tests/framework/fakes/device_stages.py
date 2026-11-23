@@ -207,6 +207,22 @@ class _Subprocess:
         return process
 
 
+class _AmpleDisk:
+    """The ``shutil`` module as the in-process runner sees it: at least 64 GiB free anywhere.
+
+    The DUT has the space the storage stages check for; the fake fio file is sparse, so
+    this machine's free space is not under test and cannot fail a pin.
+    """
+
+    def __getattr__(self, name):
+        return getattr(shutil, name)
+
+    @staticmethod
+    def disk_usage(path):
+        usage = shutil.disk_usage(path)
+        return type(usage)(usage.total, usage.used, max(usage.free, 64 * 1024 ** 3))
+
+
 class _NoSleep:
     """The ``time`` module as the Ethernet domain sees it, without its server start-up wait."""
 
@@ -271,6 +287,7 @@ class GoldenRun:
                 stack.enter_context(mock.patch.dict(os.environ, environment))
                 stack.enter_context(mock.patch.object(runner.os, 'stat', device_stat))
                 stack.enter_context(mock.patch.object(runner, 'pin_removable_mount', pinned))
+                stack.enter_context(mock.patch.object(runner, 'shutil', _AmpleDisk()))
                 stack.enter_context(redirect_stdout(captured))
                 returncode = runner.main(list(args))
         finally:

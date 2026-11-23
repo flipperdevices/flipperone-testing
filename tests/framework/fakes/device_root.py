@@ -8,7 +8,9 @@ tests/framework/fakes/frozen/standalone.py and network_tools.py.
 The interpreter fake runs a device file as ``__main__`` and changes only the paths
 that file itself builds with ``pathlib.Path`` or ``tempfile`` (``dir=``): an absolute
 path that is ``/`` or lies under one of ``REMAP_PREFIXES`` is moved into the fake
-root. The real standard library is never patched, so modules the file imports see
+root. Within that file only, ``os.geteuid`` follows the sudo shim and
+``shutil.disk_usage`` reports at least 64 GiB free, so this machine's free space cannot
+fail a pin. The real standard library is never patched, so modules the file imports see
 the real paths. No device, root or network is needed, on macOS or Linux.
 """
 import json
@@ -60,11 +62,13 @@ import builtins
 import inspect
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import types
 
 ROOT = os.environ['FONE_FAKE_DUT_ROOT']
+AMPLE_FREE_BYTES = 64 * 1024 ** 3
 
 
 def remap(value):
@@ -119,6 +123,13 @@ def proxy(module, **overrides):
     return copy
 
 
+def disk_usage(path):
+    # The DUT has the scratch space a scenario checks for; this machine's free space is not under test
+    # (a sparse image needs little of it), so a small tmpfs or a full disk cannot fail a pin.
+    usage = shutil.disk_usage(path)
+    return type(usage)(usage.total, usage.used, max(usage.free, AMPLE_FREE_BYTES))
+
+
 def geteuid():
     # The sudo shim exports FONE_FAKE_SUDO=1; without it the file sees the real euid.
     return 0 if os.environ.get('FONE_FAKE_SUDO') == '1' else os.geteuid()
@@ -138,6 +149,7 @@ def main():
                                        ('mkdtemp', 'mkstemp', 'TemporaryDirectory', 'NamedTemporaryFile',
                                         'TemporaryFile')}),
         'os': proxy(os, geteuid=geteuid),
+        'shutil': proxy(shutil, disk_usage=disk_usage),
     }
     module = types.ModuleType('__main__')
     scope = module.__dict__

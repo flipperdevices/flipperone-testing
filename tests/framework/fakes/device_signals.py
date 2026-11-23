@@ -7,8 +7,8 @@ tests/framework/fakes/frozen/signal_tools.py.
 
 Every fake tool is written into a directory named ``fone-pin-fake-bin`` and every
 process it forks carries ``fone-pin-fake`` in its argv, so ``pgrep -f fone-pin-fake``
-finds any survivor whatever argv the device code passes. Each tool appends its pid
-(and its child's pid) to ``<work>/pids.txt`` and its event words to
+finds any survivor whatever argv the device code passes. Each tool (and the child it
+forks) appends its own pid to ``<work>/pids.txt`` and its event words to
 ``<work>/events.txt``. No device, root or network is needed, on macOS or Linux.
 """
 import json
