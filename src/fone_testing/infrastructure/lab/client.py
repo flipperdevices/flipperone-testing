@@ -167,7 +167,7 @@ class Lab(Component):
             if not re.search(shell_prompt, observed):
                 if password is None:
                     raise Failure('The managed lease has no console password')
-                observed = uart(password, 'login: |' + shell_prompt, 10)
+                observed = uart(password, 'login: |' + shell_prompt, 10, shown=['<console password>'])
         if not re.search(shell_prompt, observed):
             raise Failure('Could not authenticate the leased CPU console')
         try:

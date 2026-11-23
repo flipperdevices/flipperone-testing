@@ -161,7 +161,7 @@ def test_station_topology_reuses_broker_credentials(tmp_path):
 def test_terminating_background_ssh_preserves_the_actual_transfer_error(tmp_path):
     process = mock.Mock()
     process.poll.side_effect = [None, 255]
-    commands = Commands(SimpleNamespace(output=tmp_path, reporting=None, env={}))
+    commands = Commands(SimpleNamespace(output=tmp_path, reporting=None, env={}, secrets=[]))
     with mock.patch('subprocess.Popen', return_value=process):
         with pytest.raises(Failure, match='Payload mismatch') as raised:
             with commands.background(['ssh'], 'listener', 35):

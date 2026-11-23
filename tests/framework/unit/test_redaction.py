@@ -119,3 +119,14 @@ def test_the_renderer_lists_the_same_metrics_titles_and_units():
                 re.findall(r'^  "([a-z0-9_.]+)": \["([^"]+)", "([^"]+)", "(?:higher|lower)", "[a-z]+"\],$', source, re.M)}
     assert rendered == METRICS
     assert Path(ALLURE_ASSETS / 'allurerc.mjs').is_file()
+
+
+@pytest.mark.parametrize('secret', ["it's-console-PW", 'say "x" pw', 'back\\slash-pw', 'пароль-консоли', "mix'd \"пароль\"\\"])
+def test_a_secret_is_masked_as_a_shell_word_and_as_a_json_string(secret):
+    import shlex
+    for text in (shlex.join(['fo', 'uart', '--', secret]), shlex.join(['ssh', 'host', shlex.join(['echo', secret])]),
+                 json.dumps({'note': secret}), json.dumps({'note': secret}, ensure_ascii=False), 'plain ' + secret):
+        cleaned = redaction.scrub_text(text, [secret])
+        assert '[redacted]' in cleaned, text
+        for fragment in re.findall(r'[^\W\d_]{2,}', secret):
+            assert fragment not in cleaned, (text, cleaned)
