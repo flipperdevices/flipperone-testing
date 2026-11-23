@@ -44,7 +44,7 @@ FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
     'nightly.py': '255cb45c76c545579d8a24e7adcc2e7b5e87a22e8519b2af44287886152c95e0',
-    'stage_tools.py': 'e232f9ee81bf04ea9f478a30ab5d325a03a4d5dae0c5b87a377dc320077c447f',
+    'stage_tools.py': 'a41641f73eccd7e0728be1fba24fef27a97a77c327041743cdd307b8cd370766',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
 FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)

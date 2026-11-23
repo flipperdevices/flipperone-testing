@@ -251,6 +251,7 @@ def unfrozen_fakes(root):
     tool (one ``#!`` line, then byte for byte ``TOOL_SOURCE``), and every tool recorded in
     ``tool-events.jsonl`` must be one of those verified files. An adapter that writes a
     rewritten source, or runs a tool that is not one, is reported.
+    An adapter's own executables (shims, an interpreter fake) must therefore live outside ``root``.
     """
     root = Path(root)
     problems, verified = [], set()
