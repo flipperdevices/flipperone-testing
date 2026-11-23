@@ -52,7 +52,7 @@ FAKE_TOOL_RECORDS = ('nmcli-state.json', 'calls.jsonl')
 FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
-    'network_tools.py': '8dca2d7dfdce08ee53c0675a6f30585331354b9e2b40542bdb58aa01e5208ad2',
+    'network_tools.py': '5c4b17731da2ee251dd016dc3e2a6b9eae7172882f5e734578c01330fdd7b0cd',
     'standalone.py': '8229a627583583e30a0f3e5f33470631e505669ff002b07dc3099b160658dbbc',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
@@ -130,6 +130,23 @@ def test_the_armed_watchdog_command_restores_the_saved_state(tmp_path, previous)
     assert (world['radio'], world['autoconnect'], world['active']) == (saved['radio'], saved['autoconnect'], previous)
     assert profile not in world['profiles']
     assert not keyfile.exists()
+
+
+@pytest.mark.parametrize('options', [
+    ['--quiet', '--unit=fone-wifi-cleanup-x', '--on-active=300s', '--timer-property=AccuracySec=1s'],
+    ['--quiet', '--unit', 'fone-wifi-cleanup-x', '--on-active', '300s', '--timer-property', 'AccuracySec=1s'],
+    ['-u', 'fone-wifi-cleanup-x', '--on-active', '300s', '-p', 'AccuracySec=1s', '--'],
+], ids=['equals-form', 'two-argument-form', 'short-options-and-separator'])
+def test_the_fake_systemd_run_finds_the_armed_command_in_any_option_form(tmp_path, options):
+    # Not a pin of the product: the fake must read every valid systemd-run option form alike.
+    fake_root = FakeRoot(tmp_path / 'root')
+    tools = write_network_tools(tmp_path / 'tools', fake_root, {})
+    command = ['/usr/bin/python3', '/run/fone-wifi-x/cleanup.py', '--cleanup', '/run/fone-wifi-x/state.json']
+    proc = subprocess.run([str(tools / 'systemd-run'), *options, *command], capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    recorded = json.loads((fake_root.root / 'armed' / '1' / 'armed.json').read_text())
+    assert recorded['command'] == command
 
 
 def test_wifi_file_imports_only_the_dut_standard_library():

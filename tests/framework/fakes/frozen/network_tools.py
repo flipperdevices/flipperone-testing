@@ -122,14 +122,27 @@ SUCCEED = r'''
 record(argv)
 '''
 
-# A transient timer: records the command it was asked to run later in <root>/armed/<n>/armed.json
+# A transient timer: parses the options (``--opt=value``, ``--opt value``, ``--``), records the
+# command it was asked to run later in <root>/armed/<n>/armed.json
 # ({"command": [...], "files": {"<index>": "<snapshot name>"}}) and snapshots every file that
 # command names, because the scenario removes them again when it ends normally.
 SYSTEMD_RUN = r'''
 record(argv)
-command = argv[1:]
-while command and command[0].startswith('-'):
-    command = command[1:]
+# The systemd-run options that take a value; in the two-argument form the value is the next word.
+VALUE_OPTIONS = {'-u', '--unit', '-p', '--property', '--timer-property', '--path-property', '--socket-property',
+                 '--on-active', '--on-boot', '--on-startup', '--on-unit-active', '--on-unit-inactive',
+                 '--on-calendar', '--description', '--slice', '-E', '--setenv', '--uid', '--gid', '--nice',
+                 '--working-directory', '-M', '--machine', '-H', '--host', '--service-type'}
+words, index = argv[1:], 0
+while index < len(words):
+    word = words[index]
+    if word == '--':
+        index += 1
+        break
+    if not word.startswith('-') or word == '-':
+        break
+    index += 2 if word in VALUE_OPTIONS else 1
+command = words[index:]
 armed_root = ROOT / 'armed'
 armed_root.mkdir(exist_ok=True)
 armed = armed_root / str(len(list(armed_root.iterdir())) + 1)
