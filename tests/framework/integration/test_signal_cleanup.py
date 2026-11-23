@@ -37,11 +37,12 @@ from tests.framework.fakes.frozen.signal_tools import (FAMILY_EXIT_TIMEOUT, RUNN
 
 FROZEN = Path(frozen.__file__).parent
 
-
 RUNNER_DEFECT = ('Known defect: a second signal during cleanup aborts terminate_group before SIGKILL and the '
                  'load keeps running; fixed in Phase 4 (TOOL-04)')
 FAMILY_DEFECT = ('Known defect: the __main__ handler raises on every SIGTERM, so a second one aborts the cleanup '
-                 'the first started; fixed in Phase 7 (SPLIT-02)')
+                 'the first started (product: the cleanup step fails; profile: the cleanup step passes but the '
+                 'TERM-ignoring btrfs send survives, because stop_process was aborted before its SIGKILL); '
+                 'fixed in Phase 7 (SPLIT-02)')
 # The event that shows the first SIGTERM's cleanup is under way: the unit start was
 # requested, or the group stop is waiting on the TERM-ignoring sender.
 CLEANUP_UNDER_WAY = {'product': 'start', 'profile': 'term'}
@@ -51,7 +52,7 @@ CLEANUP_UNDER_WAY = {'product': 'start', 'profile': 'term'}
 FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
-    'signal_tools.py': '46d28f4fbc5eb17e79332f100629c3528fbd5c943c08f9140dca3a1a9ccbbd7a',
+    'signal_tools.py': 'f1b16c5b3c2b2727ea985c62eaaa43a46481fd342223943cfd9ef7f1e6cb1d4a',
     'standalone.py': '266d83b159714d931a138a49a17a45d0ebb171264430990ce4e27fb5b7a53a60',
 }
 FROZEN_MODULES = (frozen, guard, signal_tools, standalone)
@@ -70,6 +71,14 @@ def frozen_contract():
     check_frozen_contract()
     yield
     check_frozen_contract()
+
+
+class DoubleSignalDefect(AssertionError):
+    """The known double-signal defect showed itself: the only failure the strict expected failures accept.
+
+    A file that does not start, exits early, misses its ready point or does not exit in
+    time raises something else, so it fails the test instead of passing as the defect.
+    """
 
 
 def guarded(request, running):
@@ -97,16 +106,20 @@ def test_runner_single_sigterm_stops_the_load_group(request, tmp_path):
     assert json.loads(running.document.read_text())['status'] != 'pass'
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=RUNNER_DEFECT)
+@pytest.mark.xfail(strict=True, raises=DoubleSignalDefect, reason=RUNNER_DEFECT)
 @pytest.mark.parametrize('first, second', [(signal.SIGTERM, signal.SIGTERM), (signal.SIGHUP, signal.SIGTERM)],
                          ids=['sigterm-sigterm', 'sighup-sigterm'])
 def test_runner_two_signals_still_stop_the_load_group(request, tmp_path, first, second):
     running = guarded(request, start_runner_load(tmp_path))
+    # Started and at its signalled point: outside the defect, so a failure here fails the test.
+    assert running.process.poll() is None and len(running.pids()) == 2, running.output()
     running.process.send_signal(first)
     time.sleep(SIGNAL_GAP)
     running.process.send_signal(second)
     running.process.wait(timeout=RUNNER_EXIT_TIMEOUT)
-    assert survivors(running) == []
+    left = survivors(running)
+    if left:
+        raise DoubleSignalDefect(f'the load group survived two signals: {left}')
 
 
 @pytest.mark.parametrize('family', ['product', 'profile'])
@@ -133,16 +146,20 @@ def test_family_file_single_sigterm_reaches_cleanup(request, tmp_path, family):
     assert survivors(running) == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=FAMILY_DEFECT)
+@pytest.mark.xfail(strict=True, raises=DoubleSignalDefect, reason=FAMILY_DEFECT)
 @pytest.mark.parametrize('family', ['product', 'profile'])
 def test_family_file_two_sigterms_still_complete_cleanup(request, tmp_path, family):
     running = guarded(request, start_family_scenario(tmp_path, family))
+    # Started and at its signalled point: outside the defect, so a failure here fails the test.
+    assert running.process.poll() is None, running.output()
     running.process.send_signal(signal.SIGTERM)
-    wait_for_line(running.events_file, CLEANUP_UNDER_WAY[family], START_TIMEOUT)
+    # RuntimeError at once if the file exits before its cleanup is under way.
+    wait_for_line(running.events_file, CLEANUP_UNDER_WAY[family], START_TIMEOUT, running.process)
     running.process.send_signal(signal.SIGTERM)
     running.process.wait(timeout=FAMILY_EXIT_TIMEOUT)
-    assert running.cleanup_outcome() == 'passed', running.output()
-    assert survivors(running) == []
+    outcome, left = running.cleanup_outcome(), survivors(running)
+    if outcome != 'passed' or left:
+        raise DoubleSignalDefect(f'cleanup step {outcome!r}, surviving fakes {left}\n{running.output()}')
 
 
 @pytest.mark.parametrize('name', ['workloads.py', 'product_features.py', 'profile_features.py'])

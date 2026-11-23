@@ -6,7 +6,7 @@ fakes and the helpers that observe them are frozen contract in
 tests/framework/fakes/frozen/signal_tools.py.
 
 Every fake tool is written into a directory named ``fone-pin-fake-bin`` and every
-process it forks ends its argv with ``fone-pin-fake``, so ``pgrep -f fone-pin-fake``
+process it forks carries ``fone-pin-fake`` in its argv, so ``pgrep -f fone-pin-fake``
 finds any survivor whatever argv the device code passes. Each tool appends its pid
 (and its child's pid) to ``<work>/pids.txt`` and its event words to
 ``<work>/events.txt``. No device, root or network is needed, on macOS or Linux.
@@ -95,9 +95,10 @@ def _start(work, root, interpreter, tools, name, argv, *, stdin=None, document=N
             process.stdin.close()
         for word in ready:
             try:
-                wait_for_line(running.events_file, word, START_TIMEOUT)
-            except AssertionError as error:
-                raise AssertionError(str(error) + '\n' + running.output()) from None
+                wait_for_line(running.events_file, word, START_TIMEOUT, process)
+            except (RuntimeError, TimeoutError) as error:
+                # A start error, never an AssertionError a pin could take for its expected failure.
+                raise RuntimeError(str(error) + '\n' + running.output()) from None
     except BaseException:
         kill_recorded(running)
         raise

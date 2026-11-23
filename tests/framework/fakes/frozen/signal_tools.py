@@ -45,10 +45,13 @@ record(os.getpid())
 argv = sys.argv[1:]
 '''
 
-# The grandchild ignores SIGTERM before it reports ready; only SIGKILL ends it.
+# The grandchild ignores SIGTERM and records its own pid before it reports ready, so a
+# failed start cannot leave it unrecorded; only SIGKILL ends it.
 GRANDCHILD = (
-    'import signal, time\n'
+    'import os, signal, sys, time\n'
     'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+    'with open(sys.argv[2], "a") as stream:\n'
+    '    stream.write(str(os.getpid()) + "\\n")\n'
     'print("ready", flush=True)\n'
     'while True:\n'
     '    time.sleep(1)\n'
@@ -58,10 +61,9 @@ GRANDCHILD = (
 # TERM-ignoring grandchild in its own process group.
 STRESS_NG = r'''
 signal.signal(signal.SIGTERM, lambda signum, frame: event('term'))
-child = subprocess.Popen([sys.executable, '-I', '-c', GRANDCHILD_TEXT, MARKER_TEXT],
+child = subprocess.Popen([sys.executable, '-I', '-c', GRANDCHILD_TEXT, MARKER_TEXT, str(WORK / 'pids.txt')],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
 child.stdout.readline()
-record(child.pid)
 event('started')
 sleep_forever()
 '''
@@ -210,13 +212,22 @@ def kill_recorded(running):
         time.sleep(0.05)
 
 
-def wait_for_line(path, word, timeout):
-    """Poll every 0.05 s until ``word`` is a whole line of ``path``."""
+def wait_for_line(path, word, timeout, process=None):
+    """Poll every 0.05 s until ``word`` is a whole line of ``path``.
+
+    Raises RuntimeError at once when ``process`` ends first, and TimeoutError after
+    ``timeout``: a file that never reaches the awaited point is a harness or start error,
+    never an assertion a pin could count as its expected failure.
+    """
     path = Path(path)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if path.exists() and word in path.read_text().splitlines():
             return
+        if process is not None and process.poll() is not None:
+            text = path.read_text() if path.exists() else '<missing>'
+            raise RuntimeError(f'the started file exited ({process.returncode}) before {word!r} appeared in '
+                               f'{path}: {text!r}')
         time.sleep(0.05)
     text = path.read_text() if path.exists() else '<missing>'
-    raise AssertionError(f'{word!r} did not appear in {path} within {timeout} s: {text!r}')
+    raise TimeoutError(f'{word!r} did not appear in {path} within {timeout} s: {text!r}')
