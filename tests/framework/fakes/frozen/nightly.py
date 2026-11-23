@@ -1,0 +1,38 @@
+"""Frozen: the device state and the ordered domain calls of the golden Nightly (see the package docstring)."""
+from fone_testing.domains.compute.selftests import SELFTESTS
+
+
+BOOT_BEFORE = 'golden-boot-before'
+BOOT_AFTER = 'golden-boot-after'
+DMESG_BOOT = ('[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x412fd050]\n'
+              '[    1.000000] golden: userspace ready\n')
+DMESG_EVENT = '[  100.000000] rk3x-i2c: SDA held low\n'
+DMESG_AFTER_REBOOT = ('[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x412fd050]\n'
+                      '[    1.000000] golden: userspace ready after the planned reboot\n')
+THERMAL_ZONE = ('soc-thermal', 45000)
+CPU_FREQUENCY_KHZ = 1800000
+NETWORK_COUNTERS = {'rx_bytes': 1000000, 'rx_packets': 1000, 'rx_errors': 0, 'rx_dropped': 2,
+                    'tx_bytes': 2000000, 'tx_packets': 2000, 'tx_errors': 0, 'tx_dropped': 0}
+RX_DROPPED_DURING_LOAD = 3
+
+
+def _storage_integrity(run):
+    run.reference = run.dut.storage.integrity(size_mib=128, seconds=60, retain_reference=True)['reference']
+
+
+# The ordered domain calls of a Nightly, in the phase order of tests/profiles/qualification.py.
+NIGHTLY_SEQUENCE = (
+    ('workload-baseline', lambda run: run.dut.workloads.baseline()),
+    ('kernel-activity-during-load', lambda run: (run.kernel_event(DMESG_EVENT),
+                                                 run.drop_packets('end0', RX_DROPPED_DURING_LOAD))),
+    ('cpu-stress', lambda run: run.dut.compute.cpu(seconds=120)),
+    ('memory-integrity', lambda run: run.dut.compute.memory(memory='16M', iterations=1, seconds=60)),
+    ('ufs-file-integrity', _storage_integrity),
+    ('removable-file-integrity', lambda run: run.dut.storage.removable_integrity(run.removable_mount)),
+    ('ethernet-bidirectional', lambda run: run.dut.ethernet.transfer()),
+    *(('kernel-selftests', lambda run, binary=binary: run.dut.compute.selftest(binary)) for binary in SELFTESTS),
+    ('post-stress-health', lambda run: run.dut.workloads.health()),
+    ('planned-reboot', lambda run: run.reboot(BOOT_AFTER, DMESG_AFTER_REBOOT)),
+    ('ufs-after-reboot', lambda run: run.dut.storage.verify_after_reboot(run.reference, BOOT_AFTER)),
+    ('health-after-reboot', lambda run: run.dut.workloads.health(expected_boot_id=BOOT_AFTER)),
+)

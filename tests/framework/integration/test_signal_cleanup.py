@@ -18,25 +18,21 @@ the only edit allowed is removing a strict marker once its phase fixes the defec
 import hashlib
 import json
 from pathlib import Path
-import re
 import signal
 import time
 
 import pytest
 
-from tests.framework.fakes.device_signals import (FAMILY_EXIT_TIMEOUT, RUNNER_EXIT_TIMEOUT, SETTLE_SECONDS,
-                                                  SIGNAL_GAP, START_TIMEOUT, alive, kill_recorded,
-                                                  start_family_scenario, start_runner_load, wait_for_line)
+from tests.framework.fakes import frozen
+from tests.framework.fakes.device_signals import start_family_scenario, start_runner_load
+from tests.framework.fakes.frozen import guard, signal_tools, standalone
+from tests.framework.fakes.frozen.guard import rebound_names
+from tests.framework.fakes.frozen.signal_tools import (FAMILY_EXIT_TIMEOUT, RUNNER_EXIT_TIMEOUT, SETTLE_SECONDS,
+                                                       SIGNAL_GAP, START_TIMEOUT, alive, kill_recorded,
+                                                       wait_for_line)
 
-FAKES = Path(__file__).resolve().parents[1] / 'fakes'
+FROZEN = Path(frozen.__file__).parent
 
-# sha256 of every frozen-contract segment of the fakes this module depends on.
-FROZEN_FAKE_DIGESTS = {
-    'device_signals.py:signal-tools': 'fd98a0956bc6849466487ab30ca6459cf4a99498be358b9d838d2ffc3a578ee2',
-    'device_signals.py:signal-helpers': '5e7f0d2d61266f8978ea2cadb3c169ccc730cbd4cb28af17476d38e45df3e6e6',
-}
-
-MARKER = re.compile(r'# frozen-contract: (begin|end) ([a-z0-9-]+)')
 
 RUNNER_DEFECT = ('Known defect: a second signal during cleanup aborts terminate_group before SIGKILL and the '
                  'load keeps running; fixed in Phase 4 (TOOL-04)')
@@ -47,25 +43,29 @@ FAMILY_DEFECT = ('Known defect: the __main__ handler raises on every SIGTERM, so
 CLEANUP_UNDER_WAY = {'product': 'start', 'profile': 'term'}
 
 
-def frozen_segments(path):
-    """``{'<file>:<name>': text}`` of every segment between its begin and end markers."""
-    segments, name, lines = {}, None, []
-    for line in path.read_text(encoding='utf-8').splitlines(keepends=True):
-        match = MARKER.fullmatch(line.rstrip('\n'))
-        if match is None:
-            if name is not None:
-                lines.append(line)
-            continue
-        kind, marker = match.groups()
-        key = path.name + ':' + marker
-        if kind == 'begin':
-            assert name is None and key not in segments, f'unbalanced or repeated frozen segment {key}'
-            name, lines = key, []
-        else:
-            assert name == key, f'frozen segment end {key} does not close {name}'
-            segments[key], name = ''.join(lines), None
-    assert name is None, f'frozen segment {name} is not closed'
-    return segments
+# sha256 of every frozen file this module relies on, each file whole (D-02).
+FROZEN_DIGESTS = {
+    '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
+    'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
+    'signal_tools.py': '46d28f4fbc5eb17e79332f100629c3528fbd5c943c08f9140dca3a1a9ccbbd7a',
+    'standalone.py': 'd0acc89ab9059c5ba7aff52d1c082970b04328dded191834ba38a2377981bf8f',
+}
+FROZEN_MODULES = (frozen, guard, signal_tools, standalone)
+
+
+def check_frozen_contract():
+    """Every frozen file is unchanged and still holds what it defines (no adapter rebound a name)."""
+    digests = {name: hashlib.sha256((FROZEN / name).read_bytes()).hexdigest() for name in FROZEN_DIGESTS}
+    assert digests == FROZEN_DIGESTS
+    rebound = {module.__name__: rebound_names(module) for module in FROZEN_MODULES}
+    assert {name: names for name, names in rebound.items() if names} == {}
+
+
+@pytest.fixture(scope='module', autouse=True)
+def frozen_contract():
+    check_frozen_contract()
+    yield
+    check_frozen_contract()
 
 
 def guarded(request, running):
@@ -142,6 +142,4 @@ def test_family_file_two_sigterms_still_complete_cleanup(request, tmp_path, fami
 
 
 def test_frozen_fake_contract_is_unchanged():
-    digests = {key: hashlib.sha256(text.encode('utf-8')).hexdigest()
-               for key, text in frozen_segments(FAKES / 'device_signals.py').items()}
-    assert digests == FROZEN_FAKE_DIGESTS
+    check_frozen_contract()

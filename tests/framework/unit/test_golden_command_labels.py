@@ -11,12 +11,19 @@ per-call label on these paths fails here.
 The bounds are frozen for the milestone (D-02). Raising one is an owner decision tied
 to the 1700-entry gate (D-10), never an edit to make a later phase pass.
 """
+import hashlib
 from pathlib import Path
 import re
 
 import pytest
 
+from tests.framework.fakes import frozen
 from tests.framework.fakes.device_stages import run_golden_nightly
+from tests.framework.fakes.frozen import guard, nightly, stage_tools, sudo_shim
+from tests.framework.fakes.frozen.guard import rebound_names
+from tests.framework.fakes.frozen.nightly import NIGHTLY_SEQUENCE
+
+FROZEN = Path(frozen.__file__).parent
 
 # Measured on today's code: clean-storage-reference, collect, dut-baseline, dut-cpu,
 # dut-final-check, dut-memory, dut-selftests, dut-storage, dut-storage-after-reboot,
@@ -30,9 +37,35 @@ TEXT_SUFFIXES = ('.log', '.json', '.txt', '.csv')
 RUN_UNIQUE = re.compile(r'\d{6,}|[0-9a-f]{8,}')
 
 
+# sha256 of every frozen file this module relies on, each file whole (D-02).
+FROZEN_DIGESTS = {
+    '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
+    'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
+    'nightly.py': '00ba3712f0091ca035669db6eb629233df339db63d8de03f34a1ee65ce1da263',
+    'stage_tools.py': '4eeae7f814856e6109a08c7474eba5c939e6a8ab97b3445755f781db041daa12',
+    'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
+}
+FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)
+
+
+def check_frozen_contract():
+    """Every frozen file is unchanged and still holds what it defines (no adapter rebound a name)."""
+    digests = {name: hashlib.sha256((FROZEN / name).read_bytes()).hexdigest() for name in FROZEN_DIGESTS}
+    assert digests == FROZEN_DIGESTS
+    rebound = {module.__name__: rebound_names(module) for module in FROZEN_MODULES}
+    assert {name: names for name, names in rebound.items() if names} == {}
+
+
+@pytest.fixture(scope='module', autouse=True)
+def frozen_contract():
+    check_frozen_contract()
+    yield
+    check_frozen_contract()
+
+
 @pytest.fixture(scope='module')
 def golden(tmp_path_factory):
-    return run_golden_nightly(tmp_path_factory.mktemp('golden'))
+    return run_golden_nightly(tmp_path_factory.mktemp('golden'), NIGHTLY_SEQUENCE)
 
 
 def test_golden_run_labels_are_bounded_and_stable(golden):
@@ -44,3 +77,7 @@ def test_golden_run_labels_are_bounded_and_stable(golden):
     assert len(entries) <= MAX_GOLDEN_OUTPUT_ENTRIES, entries
     unique = [label for label in labels if RUN_UNIQUE.search(label)]
     assert not unique, f'run-unique tokens make every call a new evidence entry: {unique}'
+
+
+def test_frozen_fake_contract_is_unchanged():
+    check_frozen_contract()

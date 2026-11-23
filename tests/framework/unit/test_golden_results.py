@@ -8,15 +8,18 @@ milestone: a later phase that has to edit one is changing the report contract.
 """
 import hashlib
 from pathlib import Path
-import re
 
 import pytest
 
 from fone_testing.reporting.allure.metric_definitions import METRICS
 from fone_testing.reporting.allure.workload_metrics import collect_measurements
+from tests.framework.fakes import frozen
 from tests.framework.fakes.device_stages import run_golden_nightly
+from tests.framework.fakes.frozen import guard, nightly, stage_tools, sudo_shim
+from tests.framework.fakes.frozen.guard import rebound_names
+from tests.framework.fakes.frozen.nightly import BOOT_BEFORE, NIGHTLY_SEQUENCE
 
-FAKES = Path(__file__).resolve().parents[1] / 'fakes'
+FROZEN = Path(frozen.__file__).parent
 
 # Every file of the collected archive, history digits normalised; generated once from
 # today's code and pasted verbatim. Never edited to make a later phase pass.
@@ -80,43 +83,38 @@ GOLDEN_RESULTS = (
     'results/telemetry.csv',
 )
 
-# sha256 of every frozen-contract segment of the fakes this module depends on.
-FROZEN_FAKE_DIGESTS = {
-    'local_dut.py:sudo-shim': '307ae133f70dcb474ff7243ca3e63ded42134ea98d46266670ee60a6f250b395',
-    'device_stages.py:fake-tools': '4c15b08d3cd7dbb5227564690087248529921a850c202a9457b2014244986b5d',
-    'device_stages.py:host-iperf': '4846f725fdd47e6cc5ffc4f2b579b925551e3df163c682470140c26dbc255fea',
-    'device_stages.py:nightly-sequence': '43e777efd61824d471c69c05c64eff46bac9d2ecf39a798891c3a2aea14973f2',
+# sha256 of every frozen file this module relies on, each file whole (D-02).
+FROZEN_DIGESTS = {
+    '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
+    'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
+    'nightly.py': '00ba3712f0091ca035669db6eb629233df339db63d8de03f34a1ee65ce1da263',
+    'stage_tools.py': '4eeae7f814856e6109a08c7474eba5c939e6a8ab97b3445755f781db041daa12',
+    'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
+FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)
 
 STAGE_DOCUMENTS = ('baseline', 'cpu', 'memory', 'storage', 'storage-removable', 'network-server',
                    'selftests', 'final-check', 'storage-after-reboot')
-MARKER = re.compile(r'# frozen-contract: (begin|end) ([a-z0-9-]+)')
+
+
+def check_frozen_contract():
+    """Every frozen file is unchanged and still holds what it defines (no adapter rebound a name)."""
+    digests = {name: hashlib.sha256((FROZEN / name).read_bytes()).hexdigest() for name in FROZEN_DIGESTS}
+    assert digests == FROZEN_DIGESTS
+    rebound = {module.__name__: rebound_names(module) for module in FROZEN_MODULES}
+    assert {name: names for name, names in rebound.items() if names} == {}
+
+
+@pytest.fixture(scope='module', autouse=True)
+def frozen_contract():
+    check_frozen_contract()
+    yield
+    check_frozen_contract()
 
 
 @pytest.fixture(scope='module')
 def golden(tmp_path_factory):
-    return run_golden_nightly(tmp_path_factory.mktemp('golden'))
-
-
-def frozen_segments(path):
-    """``{'<file>:<name>': text}`` of every segment between its begin and end markers."""
-    segments, name, lines = {}, None, []
-    for line in path.read_text(encoding='utf-8').splitlines(keepends=True):
-        match = MARKER.fullmatch(line.rstrip('\n'))
-        if match is None:
-            if name is not None:
-                lines.append(line)
-            continue
-        kind, marker = match.groups()
-        key = path.name + ':' + marker
-        if kind == 'begin':
-            assert name is None and key not in segments, f'unbalanced or repeated frozen segment {key}'
-            name, lines = key, []
-        else:
-            assert name == key, f'frozen segment end {key} does not close {name}'
-            segments[key], name = ''.join(lines), None
-    assert name is None, f'frozen segment {name} is not closed'
-    return segments
+    return run_golden_nightly(tmp_path_factory.mktemp('golden'), NIGHTLY_SEQUENCE)
 
 
 def test_collected_archive_holds_exactly_the_recorded_results_files(golden):
@@ -138,7 +136,7 @@ def test_every_stage_document_passes_and_baseline_keeps_its_boot_id(golden):
     for stage in STAGE_DOCUMENTS:
         assert documents['results/' + stage + '.json']['status'] == 'pass', stage
     # load_baseline() reads a top-level boot_id from a passed baseline (INV-18).
-    assert documents['results/baseline.json']['boot_id'] == 'golden-boot-before'
+    assert documents['results/baseline.json']['boot_id'] == BOOT_BEFORE == 'golden-boot-before'
 
 
 def test_golden_run_followed_the_nightly_stage_sequence(golden):
@@ -148,8 +146,4 @@ def test_golden_run_followed_the_nightly_stage_sequence(golden):
 
 
 def test_frozen_fake_contract_is_unchanged():
-    digests = {}
-    for name in ('local_dut.py', 'device_stages.py'):
-        for key, text in frozen_segments(FAKES / name).items():
-            digests[key] = hashlib.sha256(text.encode('utf-8')).hexdigest()
-    assert digests == FROZEN_FAKE_DIGESTS
+    check_frozen_contract()

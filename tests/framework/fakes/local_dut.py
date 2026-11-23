@@ -1,13 +1,8 @@
 """The DUT is this machine: a local ``sh`` hop in place of SSH, for framework pins.
 
-Two kinds of code live here and every block is marked:
-
-- frozen contract: what gives a pin its meaning. Each block sits between
-  ``# frozen-contract: begin <name>`` and ``# frozen-contract: end <name>``; a pin
-  module holds the sha256 of every such segment, so changing one fails a pin test
-  until that pin module is edited as well.
-- adapter: how today's host code is reached (the transport class, the context
-  construction). Each block starts with ``# adapter: may change in Phases 4-7``.
+Everything here is adapter code: how today's host code is reached (the transport class,
+the context construction). Each block starts with ``# adapter: may change in Phases 4-7``.
+The fake ``sudo`` is frozen contract and lives in tests/framework/fakes/frozen/sudo_shim.py.
 
 Every other Ssh method stays inherited, so the real ``Commands.run``/``transfer``
 write ``<label>.log`` files into ``ctx.output`` exactly as they do on the bench.
@@ -35,29 +30,6 @@ class LocalShell(Ssh):
 
     def _via(self):
         return 'local sh'
-
-
-# frozen-contract: begin sudo-shim
-SUDO_SHIM = """#!/bin/sh
-# Fake sudo for framework pins: drop one leading -n and run the command as this user.
-if [ "$1" = "-n" ]; then
-    shift
-fi
-FONE_FAKE_SUDO=1
-export FONE_FAKE_SUDO
-exec "$@"
-"""
-
-
-def write_shims(directory):
-    """Create an executable ``sudo`` shim in ``directory`` and return the directory."""
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    sudo = directory / 'sudo'
-    sudo.write_text(SUDO_SHIM)
-    sudo.chmod(0o755)
-    return directory
-# frozen-contract: end sudo-shim
 
 
 # adapter: may change in Phases 4-7

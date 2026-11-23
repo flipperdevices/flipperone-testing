@@ -11,7 +11,9 @@ These pins are frozen for the milestone. Never edit a pinned id or the
 ``WORKLOAD_PARAMETERS`` literal below to make a later phase pass: a change here is a
 change of the history identity of every Nightly test and needs an owner decision.
 """
+import hashlib
 import json
+from pathlib import Path
 import tarfile
 from unittest import mock
 
@@ -21,7 +23,13 @@ from fone_testing.execution.nightly import main as nightly_main
 from fone_testing.execution.profiles import WORKLOAD_PARAMETERS
 from fone_testing.reporting.allure.inputs import EvidenceError
 from fone_testing.reporting.allure.measurements import Measurements
+from tests.framework.fakes import frozen
 from tests.framework.fakes.device_stages import run_golden_nightly
+from tests.framework.fakes.frozen import guard, nightly, stage_tools, sudo_shim
+from tests.framework.fakes.frozen.guard import rebound_names
+from tests.framework.fakes.frozen.nightly import NIGHTLY_SEQUENCE
+
+FROZEN = Path(frozen.__file__).parent
 
 # The hash of the declared WORKLOAD_PARAMETERS (canonical JSON, sha256, 12 hex digits).
 DECLARED_PROFILE = 'cpu120-c56f23067d78'
@@ -30,9 +38,35 @@ DECLARED_PROFILE = 'cpu120-c56f23067d78'
 ARGV_PROFILE = 'cpu120-ffa43517dfef'
 
 
+# sha256 of every frozen file this module relies on, each file whole (D-02).
+FROZEN_DIGESTS = {
+    '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
+    'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
+    'nightly.py': '00ba3712f0091ca035669db6eb629233df339db63d8de03f34a1ee65ce1da263',
+    'stage_tools.py': '4eeae7f814856e6109a08c7474eba5c939e6a8ab97b3445755f781db041daa12',
+    'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
+}
+FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)
+
+
+def check_frozen_contract():
+    """Every frozen file is unchanged and still holds what it defines (no adapter rebound a name)."""
+    digests = {name: hashlib.sha256((FROZEN / name).read_bytes()).hexdigest() for name in FROZEN_DIGESTS}
+    assert digests == FROZEN_DIGESTS
+    rebound = {module.__name__: rebound_names(module) for module in FROZEN_MODULES}
+    assert {name: names for name, names in rebound.items() if names} == {}
+
+
+@pytest.fixture(scope='module', autouse=True)
+def frozen_contract():
+    check_frozen_contract()
+    yield
+    check_frozen_contract()
+
+
 @pytest.fixture(scope='module')
 def golden(tmp_path_factory):
-    return run_golden_nightly(tmp_path_factory.mktemp('golden'))
+    return run_golden_nightly(tmp_path_factory.mktemp('golden'), NIGHTLY_SEQUENCE)
 
 
 def evidence_root(golden, root, summary, cpu_argv=None):
@@ -102,3 +136,7 @@ def test_disagreeing_cpu_timeout_is_an_evidence_error(golden, tmp_path):
     root = evidence_root(golden, tmp_path, summary, cpu_argv=argv)
     with pytest.raises(EvidenceError):
         Measurements(root)
+
+
+def test_frozen_fake_contract_is_unchanged():
+    check_frozen_contract()

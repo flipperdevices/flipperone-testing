@@ -22,20 +22,17 @@ import pytest
 
 from fone_testing.infrastructure.equipment.mikrotik import MikroTik
 from fone_testing.runtime.errors import Failure
-from tests.framework.fakes.device_root import (FakeRoot, device_file, nmcli_calls, wifi_failure, write_interpreter,
-                                               write_network_tools)
-from tests.framework.fakes.local_dut import local_context, write_shims
+from tests.framework.fakes import frozen
+from tests.framework.fakes.device_root import FakeRoot, device_file, nmcli_calls, wifi_failure, write_interpreter
+from tests.framework.fakes.frozen import guard, network_tools, standalone, sudo_shim
+from tests.framework.fakes.frozen.guard import rebound_names
+from tests.framework.fakes.frozen.network_tools import write_network_tools
+from tests.framework.fakes.frozen.sudo_shim import write_shims
+from tests.framework.fakes.local_dut import local_context
 from tests.framework.fakes.wifi import FakeBroker
 
-FAKES = Path(__file__).resolve().parents[1] / 'fakes'
+FROZEN = Path(frozen.__file__).parent
 
-# sha256 of every frozen-contract segment of the fakes this module depends on.
-FROZEN_FAKE_DIGESTS = {
-    'device_root.py:remap-prefixes': 'ce51ca22f99baa7ed5038a7bacb7fab740436bda93797d951b41af1a0e2e10e4',
-    'device_root.py:network-tools': 'b8d608d444f6c88774ab7547bd2a1d2a9fef6a8d82c302aa9a6cf6e13454a1be',
-}
-
-MARKER = re.compile(r'# frozen-contract: (begin|end) ([a-z0-9-]+)')
 SESSION = '5c0ffee05c0ffee05c0ffee05c0ffee0'
 PROFILE = '0b7a6c1e-5f0d-4d3a-9c2b-7e1f00000507'
 PREVIOUS = '3d2c1b0a-9f8e-4d7c-8b6a-5e4f00000507'
@@ -45,25 +42,30 @@ CANARY = 'Pin05LeakCanary-q8Zr41'
 FAILING = {'load': ('connection load', 'load'), 'up': ('connection up', 'activation')}
 
 
-def frozen_segments(path):
-    """``{'<file>:<name>': text}`` of every segment between its begin and end markers."""
-    segments, name, lines = {}, None, []
-    for line in path.read_text(encoding='utf-8').splitlines(keepends=True):
-        match = MARKER.fullmatch(line.rstrip('\n'))
-        if match is None:
-            if name is not None:
-                lines.append(line)
-            continue
-        kind, marker = match.groups()
-        key = path.name + ':' + marker
-        if kind == 'begin':
-            assert name is None and key not in segments, f'unbalanced or repeated frozen segment {key}'
-            name, lines = key, []
-        else:
-            assert name == key, f'frozen segment end {key} does not close {name}'
-            segments[key], name = ''.join(lines), None
-    assert name is None, f'frozen segment {name} is not closed'
-    return segments
+# sha256 of every frozen file this module relies on, each file whole (D-02).
+FROZEN_DIGESTS = {
+    '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
+    'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
+    'network_tools.py': 'a8cccf3427b5097648438f85c6c85a3374b7eda6f05aa6fab16456bf769efd1e',
+    'standalone.py': 'd0acc89ab9059c5ba7aff52d1c082970b04328dded191834ba38a2377981bf8f',
+    'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
+}
+FROZEN_MODULES = (frozen, guard, network_tools, standalone, sudo_shim)
+
+
+def check_frozen_contract():
+    """Every frozen file is unchanged and still holds what it defines (no adapter rebound a name)."""
+    digests = {name: hashlib.sha256((FROZEN / name).read_bytes()).hexdigest() for name in FROZEN_DIGESTS}
+    assert digests == FROZEN_DIGESTS
+    rebound = {module.__name__: rebound_names(module) for module in FROZEN_MODULES}
+    assert {name: names for name, names in rebound.items() if names} == {}
+
+
+@pytest.fixture(scope='module', autouse=True)
+def frozen_contract():
+    check_frozen_contract()
+    yield
+    check_frozen_contract()
 
 
 def nmcli_argv(fake_root):
@@ -143,6 +145,4 @@ def test_failing_nmcli_never_carries_the_passphrase_to_the_host(tmp_path, capsys
 
 
 def test_frozen_fake_contract_is_unchanged():
-    digests = {key: hashlib.sha256(text.encode('utf-8')).hexdigest()
-               for key, text in frozen_segments(FAKES / 'device_root.py').items()}
-    assert digests == FROZEN_FAKE_DIGESTS
+    check_frozen_contract()
