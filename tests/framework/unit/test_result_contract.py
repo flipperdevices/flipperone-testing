@@ -25,8 +25,8 @@ from tests.framework.fakes import frozen
 from tests.framework.fakes.device_stages import run_golden_nightly, stage_outcome
 from tests.framework.fakes.frozen import guard, nightly, stage_tools, sudo_shim
 from tests.framework.fakes.frozen.guard import rebound_names
-from tests.framework.fakes.frozen.nightly import (ABSENT_SD_SEQUENCE, MONITOR_FAILURE_SEQUENCE,
-                                                  NIGHTLY_SEQUENCE)
+from tests.framework.fakes.frozen.nightly import (ABSENT_SD_SEQUENCE, FAILED_BASELINE_SEQUENCE,
+                                                  MONITOR_FAILURE_SEQUENCE, NIGHTLY_SEQUENCE)
 from tests.framework.fakes.frozen.stage_tools import unfrozen_fakes
 
 FROZEN = Path(frozen.__file__).parent
@@ -43,8 +43,8 @@ FINAL_CHECK_FILES = {'final-check.json', 'final-dmesg.log', 'new-dmesg.log', 'ke
 FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
-    'nightly.py': '18f797c5538587a130899eb4544142335276d953345958feddc26bfaedf86f80',
-    'stage_tools.py': 'f5224c211a43a1cb38ebc28518e2230ce218575d407f741f842d2a240e0a27b0',
+    'nightly.py': '21479d1dd583be0036b8cfebbc486ffed95c29ce9dd35137b8e71e50199d8041',
+    'stage_tools.py': 'e232f9ee81bf04ea9f478a30ab5d325a03a4d5dae0c5b87a377dc320077c447f',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
 FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)
@@ -151,6 +151,17 @@ def test_telemetry_header_and_stage_labels(golden):
     for row in temperatures:
         assert row['unit'] == 'mC'
         assert datetime.fromisoformat(row['timestamp_utc']).tzinfo is not None
+
+
+def test_every_load_starts_after_its_first_telemetry_sample(golden):
+    # TOOL-03: the monitor takes its first sample (the boot-id and sensor gate) before the load starts.
+    rows = list(csv.DictReader(io.StringIO(golden.text('results/telemetry.csv'))))
+    events = golden.tool_events()
+    for stage, flag in (('cpu', '--cpu'), ('memory', '--vm')):
+        first = min(datetime.fromisoformat(row['timestamp_utc']) for row in rows if row['stage'] == stage)
+        started, = [datetime.fromisoformat(event['started_at']) for event in events
+                    if event['tool'] == 'stress-ng' and flag in event['argv']]
+        assert first <= started, (stage, first, started)
 
 
 def test_collect_archives_only_results_and_excludes_tools_and_the_reference(golden):
@@ -284,14 +295,30 @@ def test_host_iperf_client_ran_with_the_pinned_argv(golden):
 # INV-16: the two conditions the host treats specially, produced by today's device code and
 # carried to the host through the real host path: no SD card visible to the removable stage's
 # own discovery, and the load monitor failing (the boot id changes under the cpu stage).
-@pytest.mark.parametrize(('sequence', 'expected'), [
-    (ABSENT_SD_SEQUENCE, RemovableStorageUnavailable),
-    (MONITOR_FAILURE_SEQUENCE, LoadMonitoringFailed),
+# The stage's own load tool never ran: the condition is found before the load (TOOL-03 gate).
+@pytest.mark.parametrize(('sequence', 'expected', 'load'), [
+    (ABSENT_SD_SEQUENCE, RemovableStorageUnavailable, 'fio'),
+    (MONITOR_FAILURE_SEQUENCE, LoadMonitoringFailed, 'stress-ng'),
 ], ids=['absent-sd', 'monitoring-error'])
-def test_device_conditions_reach_the_host_as_their_special_exceptions(tmp_path, sequence, expected):
+def test_device_conditions_reach_the_host_as_their_special_exceptions(tmp_path, sequence, expected, load):
     with pytest.raises(Failure) as caught:
         run_golden_nightly(tmp_path / 'golden', sequence)
     assert type(caught.value) is expected, caught.value
+    assert load not in tools_run(tmp_path / 'golden')
+
+
+def test_no_load_runs_after_a_failed_baseline(tmp_path):
+    # TOOL-03: a baseline that did not pass stops every load stage, whatever else it records.
+    with pytest.raises(Failure) as caught:
+        run_golden_nightly(tmp_path / 'golden', FAILED_BASELINE_SEQUENCE)
+    assert type(caught.value) is Failure, caught.value
+    assert 'stress-ng' not in tools_run(tmp_path / 'golden')
+
+
+def tools_run(root):
+    """Names of the fake tools that ran under the golden ``root`` (frozen tool-events.jsonl)."""
+    events = Path(root) / 'tool-events.jsonl'
+    return [json.loads(line)['tool'] for line in events.read_text().splitlines()] if events.exists() else []
 
 
 # Every other failure is a plain Failure. These replies are written by the adapter: the

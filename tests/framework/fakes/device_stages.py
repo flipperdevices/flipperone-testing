@@ -285,6 +285,13 @@ class GoldenRun:
         (self.dut_root / 'proc/sys/kernel/random/boot_id').write_text(boot_id + '\n')
         (self.dut_root / 'dmesg.txt').write_text(dmesg)
 
+    def record_baseline_boot_id(self):
+        """Give a saved baseline document the current boot id if it has none (it keeps its status)."""
+        path = self.results / 'baseline.json'
+        document = json.loads(path.read_text())
+        document.setdefault('boot_id', (self.dut_root / 'proc/sys/kernel/random/boot_id').read_text().strip())
+        path.write_text(json.dumps(document))
+
     def run_runner(self, args):
         """Run the device runner in-process against the fake root; returns (exit code, stdout)."""
         saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}

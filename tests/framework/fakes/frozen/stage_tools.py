@@ -12,6 +12,7 @@ never the canned number.
 - fio reads its file back (``read.io_bytes``) only with ``--verify=crc32c --do_verify=1``.
 - the DUT iperf3 server prints JSON only with ``--json``.
 - lsblk answers SD discovery with the UFS disk only: no SD card is visible.
+- every tool event records when the tool started (``started_at``, UTC).
 - stress-ng, memtester, fio and iperf3 answer ``--version`` with a version line and exit 0;
   their event carries ``"version": true``. fio exits 2 on an argv without its job options.
 - the host iperf3 client prints JSON only with ``-J``; its duration is ``-t``, its rate and
@@ -28,6 +29,7 @@ TOOL_NAMES = ('stress-ng', 'memtester', 'fio', 'iperf3', 'sha256sum', 'dmesg', '
 # Every fake tool (and every selftest binary) is this source behind a ``#!<python>`` line.
 # FONE_FAKE_ROOT names the harness root: tool-events.jsonl, dut-root/dmesg.txt and sd/.
 TOOL_SOURCE = r'''
+import datetime
 import hashlib
 import json
 import os
@@ -35,6 +37,7 @@ from pathlib import Path
 import sys
 import time
 
+STARTED_AT = datetime.datetime.now(datetime.timezone.utc).isoformat()
 ROOT = Path(os.environ["FONE_FAKE_ROOT"])
 NAME = Path(sys.argv[0]).name
 ARGV = sys.argv[1:]
@@ -197,7 +200,8 @@ if VERSION:
     code = 0
 else:
     code = TOOLS.get(NAME, selftest)()
-event = {"tool": NAME, "argv": ARGV, "stdout": PRINTED["stdout"], "stderr": PRINTED["stderr"], "returncode": code}
+event = {"tool": NAME, "argv": ARGV, "stdout": PRINTED["stdout"], "stderr": PRINTED["stderr"], "returncode": code,
+         "started_at": STARTED_AT}
 if VERSION:
     event["version"] = True
 with (ROOT / "tool-events.jsonl").open("a") as events:

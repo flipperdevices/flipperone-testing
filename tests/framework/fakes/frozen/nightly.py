@@ -1,5 +1,6 @@
 """Frozen: the device state and the ordered domain calls of the golden Nightly (see the package docstring)."""
 from fone_testing.domains.compute.selftests import SELFTESTS
+from fone_testing.runtime.errors import Failure
 
 
 BOOT_BEFORE = 'golden-boot-before'
@@ -52,5 +53,30 @@ ABSENT_SD_SEQUENCE = (
 MONITOR_FAILURE_SEQUENCE = (
     ('workload-baseline', lambda run: run.dut.workloads.baseline()),
     ('unplanned-reboot', lambda run: run.reboot(BOOT_AFTER, DMESG_AFTER_REBOOT)),
+    ('cpu-stress', lambda run: run.dut.compute.cpu(seconds=120)),
+)
+
+# A kernel fault signature in the boot log: the baseline that sees it fails (TOOL-03 gate).
+KERNEL_FAULT_AT_BOOT = '[    2.000000] Unable to handle kernel NULL pointer dereference at virtual address 0\n'
+
+
+def _expect_failure(action):
+    """A step whose domain call must fail: its Failure is the expected outcome, not the run's."""
+    def step(run):
+        try:
+            action(run)
+        except Failure:
+            return
+        raise AssertionError('the step was expected to fail, and it passed')
+    return step
+
+
+# A load stage after a failed baseline. Today's runner writes a failed baseline without a
+# boot id; the adapter step records it, as a launcher that keeps the boot id of every
+# baseline would, so only the baseline's status can stop the load.
+FAILED_BASELINE_SEQUENCE = (
+    ('kernel-fault-at-boot', lambda run: run.kernel_event(KERNEL_FAULT_AT_BOOT)),
+    ('workload-baseline-fails', _expect_failure(lambda run: run.dut.workloads.baseline())),
+    ('baseline-records-its-boot-id', lambda run: run.record_baseline_boot_id()),
     ('cpu-stress', lambda run: run.dut.compute.cpu(seconds=120)),
 )
