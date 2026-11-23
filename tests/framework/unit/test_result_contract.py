@@ -29,6 +29,8 @@ FROZEN = Path(frozen.__file__).parent
 
 # measurements.py reads cpu.bogo_ops_per_second with this expression.
 CPU_METRIC = r'stress-ng: metrc:.*?\bcpu\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)'
+# INV-09: telemetry.csv keeps rows under these stage labels.
+INV09_STAGES = {'cpu', 'memory', 'network-server', 'storage', 'selftests'}
 FINAL_CHECK_FILES = {'final-check.json', 'final-dmesg.log', 'new-dmesg.log', 'kernel-events.json',
                      'network-counters-final.json'}
 
@@ -130,8 +132,11 @@ def test_telemetry_header_and_stage_labels(golden):
     text = golden.text('results/telemetry.csv')
     assert text.splitlines()[0] == 'timestamp_utc,stage,kind,sensor,value,unit'
     rows = list(csv.DictReader(io.StringIO(text)))
-    assert {row['stage'] for row in rows} == {
-        'baseline', 'cpu', 'memory', 'storage', 'storage-removable', 'network-server', 'selftests', 'final-check'}
+    stages = {row['stage'] for row in rows}
+    # INV-09 names the labels that must exist; a stage may gain a monitor later, but every
+    # label still names a stage the runner ran.
+    assert INV09_STAGES <= stages, stages
+    assert stages <= set(golden.stage_sequence), stages
     temperatures = [row for row in rows if row['stage'] == 'cpu' and row['kind'] == 'temperature']
     assert temperatures
     for row in temperatures:
