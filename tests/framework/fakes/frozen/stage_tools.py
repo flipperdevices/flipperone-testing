@@ -4,7 +4,8 @@ The fakes honour the flags that give a measurement its meaning, as the real tool
 a run with the wrong flags prints output that changes a pinned value or fails its stage,
 never the canned number.
 
-- stress-ng ``--cpu`` prints its ``metrc:`` line only with ``--metrics-brief`` or
+- stress-ng ``--cpu`` prints its lines on stdout (as on the bench, B9) and one marker line on
+  stderr. It prints its ``metrc:`` line only with ``--metrics-brief`` or
   ``--metrics``; the bogo-ops rate is 990.93 only for ``--cpu-method all`` with
   ``--verify``, and the real-time column is the ``--timeout``.
 - memtester allocates the size of its first argument and runs the loops of its second.
@@ -81,7 +82,11 @@ def stress_ng():
             seconds = float((following("--timeout") or "0s").rstrip("s"))
             # The verified mix of all methods; one method or an unverified run gives another rate.
             rate = 990.93 if following("--cpu-method") == "all" and "--verify" in ARGV else 1234.56
-            emit(f"stress-ng: metrc: [1] cpu 1000 {seconds:.2f} 200.00 0.10 {rate:.2f} 500.00\n", "stderr")
+            # Like the real tool (bench B9), every stress-ng line goes to stdout.
+            emit(f"stress-ng: metrc: [1] cpu 1000 {seconds:.2f} 200.00 0.10 {rate:.2f} 500.00\n")
+        # Not a real stress-ng line: a stderr-only marker, so a pin can see that the tool log
+        # keeps both streams (INV-08).
+        emit("stress-ng: golden: stderr marker\n", "stderr")
         return 0
     if "--vm" in ARGV:
         time.sleep(0.3)
