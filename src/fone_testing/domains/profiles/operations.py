@@ -109,7 +109,8 @@ class Profiles(Component):
     def snapshot(self):
         source = (AGENTS_ROOT / 'profiles.py').read_text()
         response = self.context.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
-                                           'python3', '-c', source], 'product-profiles', timeout=60)
+                                           'python3', '-c', source], 'product-profiles', timeout=60,
+                                          script='profiles.py')
         value = json_reply(response.stdout, 'product-profiles')
         value['profiles'] = parse_listing(value['listing'])
         self.attach('Product profile catalog and boot entries', value)

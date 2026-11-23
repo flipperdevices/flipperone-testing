@@ -5,7 +5,7 @@ from contextlib import ExitStack
 import ipaddress
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shlex
 import tempfile
@@ -259,7 +259,9 @@ class NetworkLinks(Component):
                 '-o', 'ServerAliveInterval=3', '-o', 'ServerAliveCountMax=2',
                 '-i', settings['identity'], settings['user'] + '@' + settings['host'], command]
         try:
-            response = self.context.commands.run(argv, label, timeout=40, check=False)
+            response = self.context.commands.run(
+                argv, label, timeout=40, check=False, shown=['network_link.py', mode, json.dumps(request)],
+                via=['ssh ' + settings['user'] + '@' + settings['host'], 'sudo', 'python3 -c'])
         except ConnectionLost as error:
             # Exit 255 here is the reserved peer's SSH, not the DUT transport:
             # it must not invalidate DUT readiness for the following cases.
@@ -342,8 +344,10 @@ class NetworkLinks(Component):
             command += ' > ' + shlex.quote(result_path)
             with ExitStack() as stack:
                 with self.step('Start a finite TCP listener on the DUT and wait until it accepts connections'):
-                    process = stack.enter_context(
-                        ctx.shell.background(['sh', '-c', command], 'network-link-server-' + token, timeout=35))
+                    process = stack.enter_context(ctx.shell.background(
+                        ['sh', '-c', command], 'network-link-server-' + token, timeout=35,
+                        shown=[PurePosixPath(script).name, server_mode, json.dumps(dut_request)],
+                        via=['sh -c', 'sudo', 'python3', 'output > ' + PurePosixPath(result_path).name]))
                     deadline = time.monotonic() + 8
                     label = 'network-link-listener-' + token
                     while True:

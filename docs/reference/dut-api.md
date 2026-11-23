@@ -86,8 +86,19 @@ their own:
 - Every public operation of a component reports a step. An operation that runs
   several commands names each of them with `with self.step('...'):`, so their
   command evidence is attached to the action it belongs to. Each command is a
-  nested `Command <label>` step whose parameters are the command line, timeout
-  and exit code; its output stays in `<label>.log`, not in a report attachment.
+  nested `Command <label>` step (`Start background command <label>` for a
+  process left running) with the parameters `command`, `via`,
+  `timeout_seconds` and `exit_code`; its output stays in `<label>.log`, not in
+  a report attachment. `command` is what runs by meaning, for example
+  `dut_runner.py network-server --bind 192.0.2.10 --port 5207 --timeout 100`
+  or `inventory.py` for an agent sent as `python3 -c` source. `via` lists the
+  wrappers outermost first, for example `ssh user@192.0.2.10, sudo, env PATH,
+  python3`, and is absent for a command run as it is. The `Ssh` transport
+  names its hop and the fixed launch prefixes the package builds (`sudo -n`,
+  `env`, `unshare --mount`, `timeout`, `systemd-run`, `python3`); code that
+  wraps a command another way passes `shown=` and `via=` to `Ssh` or
+  `Commands`, and `script=` names a `python3 -c` source. The full command
+  line, options and paths included, is the first `COMMAND` line of the log.
 
 `tests/framework/unit/test_architecture.py` checks these three rules.
 

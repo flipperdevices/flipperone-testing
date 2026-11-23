@@ -91,7 +91,8 @@ class UserUpdateScenario(ProfileScenario):
         for unit, boot_id in list(self.pending.items()):
             response = self.context.shell.run([
                 'sudo', '-n', 'python3', '-B', '-c', (AGENTS_ROOT / 'user_update_control.py').read_text(), unit, boot_id],
-                'user-update-drain-writer', timeout=75 if unit.startswith('fone-user-boot-') else 55, check=False)
+                'user-update-drain-writer', timeout=75 if unit.startswith('fone-user-boot-') else 55, check=False,
+                script='user_update_control.py')
             result = json_reply(response.stdout, 'user-update-drain-writer')
             self.attach('User update writer completion', result)
             if response.returncode or result.get('status') != 'passed' or not result.get('value', {}).get('stopped'):

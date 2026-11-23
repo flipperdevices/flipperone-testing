@@ -75,6 +75,13 @@ class LocalSsh(Ssh):
                 '-P', str(network['port']), '-l', network['username'], '-pwfile',
                 str(Path(self.private.name) / 'password'), network['address'], command]
 
+    def _via(self):
+        if not self.plink:
+            return super()._via()
+        network = self.context.network
+        port = int(network.get('port', 22))
+        return 'plink ' + network['username'] + '@' + network['address'] + ('' if port == 22 else f' -P {port}')
+
     def close(self):
         if self.private is not None:
             self.private.cleanup()

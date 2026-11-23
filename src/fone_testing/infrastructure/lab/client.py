@@ -151,10 +151,12 @@ class Lab(Component):
         if len(command.encode()) > 3000:
             raise Failure('Console recovery probe exceeds the bounded TTY line size')
         shell_prompt = r'(?:[\w.-]+@[\w.-]+:[^\r\n]*|(?:-?bash|sh)(?:-\d+(?:\.\d+)*)?)[#$] '
-        def uart(line, expect, seconds):
+        def uart(line, expect, seconds, shown=None, via=()):
             argv = ['fo', 'uart', '--timeout', str(seconds), '--expect', expect,
                     DUT, 'cpu-console', '--', line]
-            response = self.context.commands.run(argv, 'user-update-console-recovery', timeout=seconds + 5)
+            response = self.context.commands.run(argv, 'user-update-console-recovery', timeout=seconds + 5,
+                                                 shown=[line] if shown is None else shown,
+                                                 via=['fo uart cpu-console', *via])
             return response.stdout.decode(errors='replace')
         observed = uart('\x03', 'login: |' + shell_prompt, 10)
         if not re.search(shell_prompt, observed):
@@ -169,7 +171,8 @@ class Lab(Component):
         if not re.search(shell_prompt, observed):
             raise Failure('Could not authenticate the leased CPU console')
         try:
-            observed = uart(command, end, timeout)
+            # The typed line is a compressed probe; the log keeps it.
+            observed = uart(command, end, timeout, shown=['recovery-probe'], via=['sudo', 'python3 -c'])
             match = re.search(re.escape(begin) + r'(.*?)' + re.escape(end), observed, re.S)
             if match is None:
                 raise Failure('CPU console recovery did not return its complete framed receipt')
@@ -240,7 +243,8 @@ class Lab(Component):
     @step('Send "{line}" to the MCU console and read its reply')
     def mcu_cli(self, line, label, timeout):
         """What the MCU console printed for one command, up to its next prompt."""
-        return self.context.commands.run(uart_command('mcu-cli', line, timeout=timeout), label, timeout=timeout + 10)
+        return self.context.commands.run(uart_command('mcu-cli', line, timeout=timeout), label, timeout=timeout + 10,
+                                         shown=line, via=['fo uart mcu-cli'])
 
     @step('Watch the CPU console for a login prompt, at most {timeout} s')
     def await_console_login(self, timeout):
