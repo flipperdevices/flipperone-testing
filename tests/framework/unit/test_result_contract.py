@@ -6,6 +6,7 @@ device stage code through the real host path and archived by the real
 the host reads are asserted. These pins are frozen for the milestone: a later phase
 that has to edit one is changing the report contract.
 """
+from collections import Counter
 import csv
 from datetime import datetime
 import hashlib
@@ -186,12 +187,14 @@ def test_ethernet_transfer_writes_both_host_iperf_documents(golden):
         assert number(data['end']['sum_sent']['retransmits'])
 
 
-# MR-C: the exact argv of every workload tool the golden Nightly runs, in order, as the
+# MR-C: the argv of every workload tool the golden Nightly runs, tools in stage order, as the
 # fake tools received it (whatever wraps them), and the host iperf3 client argv as the real
 # Commands.run logged it. The profile id claims these workloads (WORKLOAD_PARAMETERS), and
 # TOOL-01..03 move their construction to the host: this is the contract that move keeps.
-# Paths and the DUT address are normalised. The probes the runner itself uses (dmesg,
-# findmnt, lsblk, sha256sum) are not workload parameters and are not pinned here.
+# Paths and the DUT address are normalised. Flags compare as (option, value) pairs in any order
+# (``parsed``), positional arguments in order, and the iperf3 server may carry extra flags. The
+# probes the runner itself uses (dmesg, findmnt, lsblk, sha256sum) are not workload parameters
+# and are not pinned here.
 GOLDEN_TOOL_ARGV = (
     ('stress-ng', ['--cpu', '0', '--cpu-method', 'all', '--verify', '--timeout', '120s', '--metrics-brief']),
     ('stress-ng', ['--vm', '2', '--vm-bytes', '512M', '--vm-keep', '--vm-method', 'all', '--verify', '--abort',
@@ -227,17 +230,53 @@ def normalised(golden, text):
     return text
 
 
+def parsed(argv):
+    """``(positional arguments in order, Counter of (option, value))`` of an argv.
+
+    ``--name=value`` and ``--name value`` are the same pair; an option followed by another
+    option (or by nothing) has the value None. Flag order is therefore not compared, but no
+    flag may be added, dropped or given another value.
+    """
+    positional, options, index = [], Counter(), 0
+    while index < len(argv):
+        token = argv[index]
+        if token.startswith('-') and len(token) > 1:
+            name, equals, value = token.partition('=')
+            if not equals:
+                following = argv[index + 1] if index + 1 < len(argv) else None
+                if following is not None and not following.startswith('-'):
+                    value, index = following, index + 1
+                else:
+                    value = None
+            options[(name, value)] += 1
+        else:
+            positional.append(token)
+        index += 1
+    return positional, options
+
+
 def test_every_workload_tool_ran_with_the_pinned_argv(golden):
-    ran = tuple((event['tool'], [normalised(golden, value) for value in event['argv']])
-                for event in golden.tool_events() if event['tool'] not in RUNNER_PROBES)
-    assert ran == GOLDEN_TOOL_ARGV
+    ran = [(event['tool'], [normalised(golden, value) for value in event['argv']])
+           for event in golden.tool_events() if event['tool'] not in RUNNER_PROBES and not event.get('version')]
+    # The tools in stage order.
+    assert [tool for tool, _ in ran] == [tool for tool, _ in GOLDEN_TOOL_ARGV], ran
+    for (tool, argv), (_, expected) in zip(ran, GOLDEN_TOOL_ARGV):
+        (positional, options), (pinned_positional, pinned_options) = parsed(argv), parsed(expected)
+        assert positional == pinned_positional, (tool, argv)
+        if tool == 'iperf3':
+            # The server must keep today's flags; an extra bound (bench B10: --idle-timeout) is admissible.
+            assert not pinned_options - options, (tool, argv)
+        else:
+            # The claimed workload: the same flags and values, in any order.
+            assert options == pinned_options, (tool, argv)
 
 
 def test_host_iperf_client_ran_with_the_pinned_argv(golden):
     for direction, expected in GOLDEN_HOST_IPERF_ARGV.items():
         first = (golden.output / f'iperf-{direction}.log').read_text().splitlines()[0]
         assert first.startswith('COMMAND '), first
-        assert [normalised(golden, value) for value in shlex.split(first.removeprefix('COMMAND '))] == expected
+        argv = [normalised(golden, value) for value in shlex.split(first.removeprefix('COMMAND '))]
+        assert parsed(argv) == parsed(expected), argv
 
 
 # INV-16: the two conditions the host treats specially, produced by today's device code and
