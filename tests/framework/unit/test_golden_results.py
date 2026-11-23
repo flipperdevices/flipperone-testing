@@ -7,9 +7,12 @@ archives ``results/`` and the report reads that archive. These pins are frozen f
 milestone: a later phase that has to edit one is changing the report contract.
 """
 import hashlib
+import json
 import os
 from pathlib import Path
 import signal
+import subprocess
+import sys
 
 import pytest
 
@@ -20,7 +23,7 @@ from tests.framework.fakes.device_stages import run_golden_nightly
 from tests.framework.fakes.frozen import guard, nightly, stage_tools, sudo_shim
 from tests.framework.fakes.frozen.guard import rebound_names
 from tests.framework.fakes.frozen.nightly import BOOT_BEFORE, NIGHTLY_SEQUENCE
-from tests.framework.fakes.frozen.stage_tools import unfrozen_fakes
+from tests.framework.fakes.frozen.stage_tools import TOOL_SOURCE, unfrozen_fakes
 
 FROZEN = Path(frozen.__file__).parent
 
@@ -91,7 +94,7 @@ FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
     'nightly.py': '18f797c5538587a130899eb4544142335276d953345958feddc26bfaedf86f80',
-    'stage_tools.py': 'd2888b2d754df5d0aec1b7436226abc26d518430d600bd4455c5fc91bfdde7c9',
+    'stage_tools.py': 'e698ca91bcd155112fff51f3fed6f77ea0c97881501362f7c569ceebf10c2d59',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
 FROZEN_MODULES = (frozen, guard, nightly, stage_tools, sudo_shim)
@@ -189,3 +192,27 @@ def test_background_stand_ins_cannot_signal_any_process(golden):
             os.killpg(process.pid, 0)
         with pytest.raises(AssertionError):
             process.send_signal(signal.SIGTERM)
+
+
+@pytest.mark.parametrize('tool', ['stress-ng', 'memtester', 'fio', 'iperf3'])
+def test_fake_workload_tools_answer_the_version_preflight(tmp_path, tool):
+    # Not a pin of the product: the frozen fakes must survive a tools preflight (TOOL-02).
+    fake = tmp_path / 'bin' / tool
+    fake.parent.mkdir()
+    fake.write_text('#!' + sys.executable + '\n' + TOOL_SOURCE)
+    fake.chmod(0o755)
+    proc = subprocess.run([str(fake), '--version'], env={'FONE_FAKE_ROOT': str(tmp_path), 'PATH': os.defpath},
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0 and proc.stdout.strip(), proc.stdout + proc.stderr
+    event, = [json.loads(line) for line in (tmp_path / 'tool-events.jsonl').read_text().splitlines()]
+    assert event['version'] is True
+
+
+def test_fake_fio_rejects_an_argv_without_a_job(tmp_path):
+    fake = tmp_path / 'bin' / 'fio'
+    fake.parent.mkdir()
+    fake.write_text('#!' + sys.executable + '\n' + TOOL_SOURCE)
+    fake.chmod(0o755)
+    proc = subprocess.run([str(fake), '--showcmd'], env={'FONE_FAKE_ROOT': str(tmp_path), 'PATH': os.defpath},
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 2 and 'Traceback' not in proc.stderr, proc.stderr

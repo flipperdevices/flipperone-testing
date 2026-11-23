@@ -11,6 +11,8 @@ never the canned number.
 - fio reads its file back (``read.io_bytes``) only with ``--verify=crc32c --do_verify=1``.
 - the DUT iperf3 server prints JSON only with ``--json``.
 - lsblk answers SD discovery with the UFS disk only: no SD card is visible.
+- stress-ng, memtester, fio and iperf3 answer ``--version`` with a version line and exit 0;
+  their event carries ``"version": true``. fio exits 2 on an argv without its job options.
 - the host iperf3 client prints JSON only with ``-J``; its duration is ``-t``, its rate and
   retransmits scale with ``-P``, and ``-R`` gives the reverse direction its own values.
 """
@@ -46,6 +48,12 @@ MEMTESTER_CHECKS = ("Stuck Address       : ok", "Random Value        : ok", "Com
                     "Walking Ones        : ok", "Walking Zeroes      : ok", "8-bit Writes        : ok",
                     "16-bit Writes       : ok")
 UNITS = {"B": 1, "K": 1024, "M": 1048576, "G": 1073741824}
+# What each workload tool prints for --version (the tools preflight asks every one).
+VERSIONS = {"stress-ng": "stress-ng, version 0.17.06 (gcc 12.2.0, aarch64 Linux 6.12.0)",
+            "memtester": "memtester version 4.7.1 (64-bit)",
+            "fio": "fio-3.36",
+            "iperf3": "iperf 3.16 (cJSON 1.7.15)\nLinux golden 6.12.0 #1 SMP aarch64\n"
+                      "Optional features available: CPU affinity setting, IPv6 flow label, TCP congestion algorithm"}
 
 
 def emit(text, stream="stdout"):
@@ -97,6 +105,9 @@ def memtester():
 
 
 def fio():
+    if None in (option("--size"), option("--filename"), option("--output")):
+        emit("fio: no job given (--size, --filename and --output are required)\n", "stderr")
+        return 2
     size = int(option("--size"))
     with Path(option("--filename")).open("wb") as data:
         data.truncate(size)
@@ -175,10 +186,17 @@ def selftest():
 
 TOOLS = {"stress-ng": stress_ng, "memtester": memtester, "fio": fio, "iperf3": iperf3,
          "sha256sum": sha256sum, "dmesg": dmesg, "findmnt": findmnt, "lsblk": lsblk}
-code = TOOLS.get(NAME, selftest)()
+VERSION = ARGV == ["--version"] and NAME in VERSIONS
+if VERSION:
+    emit(VERSIONS[NAME] + "\n")
+    code = 0
+else:
+    code = TOOLS.get(NAME, selftest)()
+event = {"tool": NAME, "argv": ARGV, "stdout": PRINTED["stdout"], "stderr": PRINTED["stderr"], "returncode": code}
+if VERSION:
+    event["version"] = True
 with (ROOT / "tool-events.jsonl").open("a") as events:
-    events.write(json.dumps({"tool": NAME, "argv": ARGV, "stdout": PRINTED["stdout"],
-                             "stderr": PRINTED["stderr"], "returncode": code}) + "\n")
+    events.write(json.dumps(event) + "\n")
 sys.exit(code)
 '''
 
