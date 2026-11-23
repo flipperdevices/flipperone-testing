@@ -34,7 +34,9 @@ NIGHTLY_SEQUENCE = (
     ('memory-integrity', lambda run: run.dut.compute.memory(memory='16M', iterations=1, seconds=60)),
     ('ufs-file-integrity', _storage_integrity),
     ('removable-file-integrity', lambda run: run.dut.storage.removable_integrity(run.removable_mount)),
-    ('ethernet-bidirectional', lambda run: run.dut.ethernet.transfer()),
+    # Each direction explicitly, as the product test calls it.
+    ('ethernet-forward', lambda run: run.dut.ethernet.transfer('forward')),
+    ('ethernet-reverse', lambda run: run.dut.ethernet.transfer('reverse')),
     *(('kernel-selftests', lambda run, binary=binary: run.dut.compute.selftest(binary)) for binary in SELFTESTS),
     ('post-stress-health', lambda run: run.dut.workloads.health()),
     ('planned-reboot', lambda run: run.reboot(BOOT_AFTER, DMESG_AFTER_REBOOT)),
