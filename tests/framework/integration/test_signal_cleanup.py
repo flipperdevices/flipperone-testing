@@ -43,16 +43,17 @@ FAMILY_DEFECT = ('Known defect: the __main__ handler raises on every SIGTERM, so
                  'the first started (product: the cleanup step fails; profile: the cleanup step passes but the '
                  'TERM-ignoring btrfs send survives, because stop_process was aborted before its SIGKILL); '
                  'fixed in Phase 7 (SPLIT-02)')
-# The event that shows the first SIGTERM's cleanup is under way: the unit start was
-# requested, or the group stop is waiting on the TERM-ignoring sender.
-CLEANUP_UNDER_WAY = {'product': 'start', 'profile': 'term'}
+# The events, new after the first SIGTERM, that show its cleanup is under way: the unit start
+# was requested; or the owned group is being stopped or the volume released (any correct stop
+# produces one of them, whether it sends SIGTERM first or SIGKILL at once).
+CLEANUP_UNDER_WAY = {'product': ('start',), 'profile': ('term', 'umount', 'detach')}
 
 
 # sha256 of every frozen file this module relies on, each file whole (D-02).
 FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
-    'signal_tools.py': 'f1b16c5b3c2b2727ea985c62eaaa43a46481fd342223943cfd9ef7f1e6cb1d4a',
+    'signal_tools.py': '7b94ace5856484d155c33339d63d8ca64e59b54bb1449268836f4b7cf0baabaa',
     'standalone.py': '8229a627583583e30a0f3e5f33470631e505669ff002b07dc3099b160658dbbc',
 }
 FROZEN_MODULES = (frozen, guard, signal_tools, standalone)
@@ -166,9 +167,10 @@ def test_family_file_two_sigterms_still_complete_cleanup(request, tmp_path, fami
     running = guarded(request, start_family_scenario(tmp_path, family))
     # Started and at its signalled point: outside the defect, so a failure here fails the test.
     assert running.process.poll() is None, running.output()
+    before = len(running.events())
     running.process.send_signal(signal.SIGTERM)
     # RuntimeError at once if the file exits before its cleanup is under way.
-    wait_for_line(running.events_file, CLEANUP_UNDER_WAY[family], START_TIMEOUT, running.process)
+    wait_for_line(running.events_file, CLEANUP_UNDER_WAY[family], START_TIMEOUT, running.process, after=before)
     running.process.send_signal(signal.SIGTERM)
     running.process.wait(timeout=FAMILY_EXIT_TIMEOUT)
     outcome, left = running.cleanup_outcome(), survivors(running)

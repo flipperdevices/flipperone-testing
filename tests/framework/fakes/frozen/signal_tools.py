@@ -212,22 +212,24 @@ def kill_recorded(running):
         time.sleep(0.05)
 
 
-def wait_for_line(path, word, timeout, process=None):
-    """Poll every 0.05 s until ``word`` is a whole line of ``path``.
+def wait_for_line(path, word, timeout, process=None, after=0):
+    """Poll every 0.05 s until ``word`` (or any word of a tuple) is a whole line of ``path``.
 
-    Raises RuntimeError at once when ``process`` ends first, and TimeoutError after
-    ``timeout``: a file that never reaches the awaited point is a harness or start error,
-    never an assertion a pin could count as its expected failure.
+    Only lines past the first ``after`` count. Raises RuntimeError at once when ``process``
+    ends first, and TimeoutError after ``timeout``: a file that never reaches the awaited
+    point is a harness or start error, never an assertion a pin could count as its expected
+    failure.
     """
     path = Path(path)
+    words = (word,) if isinstance(word, str) else tuple(word)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if path.exists() and word in path.read_text().splitlines():
+        if path.exists() and any(value in path.read_text().splitlines()[after:] for value in words):
             return
         if process is not None and process.poll() is not None:
             text = path.read_text() if path.exists() else '<missing>'
-            raise RuntimeError(f'the started file exited ({process.returncode}) before {word!r} appeared in '
+            raise RuntimeError(f'the started file exited ({process.returncode}) before {words!r} appeared in '
                                f'{path}: {text!r}')
         time.sleep(0.05)
     text = path.read_text() if path.exists() else '<missing>'
-    raise TimeoutError(f'{word!r} did not appear in {path} within {timeout} s: {text!r}')
+    raise TimeoutError(f'{words!r} did not appear in {path} within {timeout} s: {text!r}')
