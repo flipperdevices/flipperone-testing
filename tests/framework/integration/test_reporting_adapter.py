@@ -373,3 +373,62 @@ def test_type_grouping_preserves_native_case_and_history_ids(tmp_path, test_type
     assert len(before) == len(after) == 1
     for field in ('fullName', 'testCaseId', 'historyId'):
         assert before[0][field] == after[0][field]
+
+
+def test_commands_are_steps_with_parameters_not_attachment_files(tmp_path):
+    proc, directory, records = run_pytest(tmp_path, '''
+import sys
+from types import SimpleNamespace
+import pytest
+from fone_testing.pytest_plugin.reporting import Reporting
+from fone_testing.runtime.context import RunContext
+from fone_testing.runtime.errors import Failure
+
+@pytest.fixture
+def ctx(tmp_path, reporting):
+    context = RunContext(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=300))
+    context.reporting = reporting
+    context.secrets.append('fresh-private-token')
+    return context
+
+def test_commands(ctx):
+    ctx.commands.run([sys.executable, '-c', 'print(1)'], 'print-one', timeout=20)
+    ctx.commands.run([sys.executable, '-c', 'raise SystemExit(3)'], 'tolerated', check=False)
+    with pytest.raises(Failure):
+        ctx.commands.run([sys.executable, '-c', 'raise SystemExit(4)', 'fresh-private-token'], 'refused')
+    with ctx.commands.background([sys.executable, '-c', 'pass'], 'listener', 30) as process:
+        process.wait()
+''')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    [record] = records
+    steps = {step['name']: step for step in record['steps']}
+    assert list(steps) == ['Command print-one', 'Command tolerated', 'Command refused',
+                           'Start background command listener']
+    parameters = {name: {p['name']: p['value'] for p in step['parameters']} for name, step in steps.items()}
+    assert parameters['Command print-one']['timeout_seconds'] == '20'
+    assert parameters['Command print-one']['command'].endswith("-c 'print(1)'")
+    assert parameters['Command print-one']['exit_code'] == '0'
+    assert parameters['Command tolerated']['exit_code'] == '3'
+    assert steps['Command tolerated']['status'] == 'passed'
+    assert parameters['Command refused']['exit_code'] == '4'
+    assert steps['Command refused']['status'] == 'broken'
+    assert 'exit_code' not in parameters['Start background command listener']
+    assert not any(step.get('attachments') for step in record['steps'])
+    assert not list(directory.glob('*-attachment*'))
+    assert all('fresh-private-token' not in p.read_text() for p in directory.iterdir())
+
+
+def test_matching_board_contract_needs_no_attachment(tmp_path):
+    conftest = (REPO / 'tests/product/conftest.py').read_text()
+    source = conftest + '''
+
+@pytest.fixture
+def devices():
+    return {'model': board.MODEL}
+
+def test_board(engineering_board):
+    pass
+'''
+    proc, directory, records = run_pytest(tmp_path, source)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not list(directory.glob('*-attachment*'))

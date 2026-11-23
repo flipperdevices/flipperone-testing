@@ -32,6 +32,42 @@ class Reporting:
         else:
             yield
 
+    @contextmanager
+    def command_step(self, title, parameters):
+        """A step whose bounded facts are parameters, not attachment files.
+
+        Two JSON attachments per command made a full Nightly exceed the evidence
+        archive's file limit. Yields ``add(name, value)`` for facts known only at
+        the end, such as the exit code; they join the step before it closes.
+        """
+        title = self.sanitizer.clean_text(title)
+        shown = {self.sanitizer.clean_text(str(name)): self.sanitizer.clean_text(str(value))
+                 for name, value in parameters.items()}
+        late = {}
+
+        def add(name, value):
+            late[self.sanitizer.clean_text(str(name))] = self.sanitizer.clean_text(str(value))
+
+        if not self.enabled:
+            yield add
+            return
+        from allure_commons import plugin_manager
+        from allure_commons._allure import StepContext
+        from allure_commons.model2 import Parameter
+        context = StepContext(title, shown)
+        with context:
+            try:
+                yield add
+            finally:
+                # The official listener keeps the open step; a step outside a
+                # test or fixture has none, and its late facts are dropped.
+                for plugin in plugin_manager.get_plugins():
+                    logger = getattr(plugin, 'allure_logger', None)
+                    step = logger.get_item(context.uuid) if logger is not None else None
+                    if step is not None:
+                        step.parameters.extend(Parameter(name=name, value=value) for name, value in late.items())
+                        break
+
     def attach_json(self, name, value):
         name = self.sanitizer.clean_text(name)
         self.sanitizer.validate_attachment({'name': name, 'source': 'safe-attachment.json', 'type': 'application/json'})

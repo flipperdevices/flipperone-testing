@@ -85,7 +85,9 @@ their own:
   `tests/product/linux_assertions.py` report their inventory lookup as a step.
 - Every public operation of a component reports a step. An operation that runs
   several commands names each of them with `with self.step('...'):`, so their
-  command evidence is attached to the action it belongs to.
+  command evidence is attached to the action it belongs to. Each command is a
+  nested `Command <label>` step whose parameters are the command line, timeout
+  and exit code; its output stays in `<label>.log`, not in a report attachment.
 
 `tests/framework/unit/test_architecture.py` checks these three rules.
 
