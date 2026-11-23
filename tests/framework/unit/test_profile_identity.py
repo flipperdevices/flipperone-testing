@@ -11,17 +11,22 @@ These pins are frozen for the milestone. Never edit a pinned id or the
 ``WORKLOAD_PARAMETERS`` literal below to make a later phase pass: a change here is a
 change of the history identity of every Nightly test and needs an owner decision.
 """
+from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import tarfile
 from unittest import mock
 
 import pytest
 
+from fone_testing.execution import nightly as nightly_module
 from fone_testing.execution.nightly import main as nightly_main
 from fone_testing.execution.profiles import WORKLOAD_PARAMETERS
 from fone_testing.reporting.allure.inputs import EvidenceError
+from fone_testing.reporting.allure import run as allure_run
 from fone_testing.reporting.allure.measurements import Measurements
 from tests.framework.fakes import frozen
 from tests.framework.fakes.device_stages import run_golden_nightly
@@ -72,7 +77,9 @@ def golden(tmp_path_factory):
 def evidence_root(golden, root, summary, cpu_argv=None):
     """An evidence root holding only the archive's results/ tree and the given summary.json."""
     with tarfile.open(golden.output / 'dut-evidence.tar.gz', 'r:gz') as archive:
-        archive.extractall(root / 'dut-evidence', filter='data')
+        # The 'data' filter exists from Python 3.11.4 on; the archive is our own golden output.
+        data_filter = getattr(tarfile, 'data_filter', None)
+        archive.extractall(root / 'dut-evidence', **({'filter': data_filter} if data_filter else {}))
     assert (root / 'dut-evidence/results/cpu.json').is_file()
     (root / 'summary.json').write_text(json.dumps(summary))
     if cpu_argv is not None:
@@ -101,11 +108,39 @@ def test_workload_parameters_are_unchanged():
     }
 
 
+def launcher_options(tmp_path):
+    """The options the Nightly launcher hands its pytest wrapper; nothing is ever started.
+
+    The wrapper is replaced in its own module and wherever the launcher module holds it.
+    Should it still be reached by another way, every process start and pytest.main are
+    refused for the duration, so this pin can never start a real qualification run.
+    """
+    calls = []
+
+    def record(options):
+        calls.append(list(options))
+        return 0
+
+    refused = AssertionError('the launcher pin must not start a process or a pytest session')
+    with ExitStack() as stack:
+        stack.enter_context(mock.patch.object(subprocess, 'Popen', side_effect=refused))
+        for name in ('system', 'execv', 'execve', 'execvp', 'execvpe', 'posix_spawn', 'posix_spawnp'):
+            if hasattr(os, name):
+                stack.enter_context(mock.patch.object(os, name, side_effect=refused))
+        stack.enter_context(mock.patch.object(pytest, 'main', side_effect=refused))
+        wrapper = allure_run.main
+        stack.enter_context(mock.patch.object(allure_run, 'main', record))
+        for name, value in list(vars(nightly_module).items()):
+            if value is wrapper:
+                stack.enter_context(mock.patch.object(nightly_module, name, record))
+        nightly_main(['--candidate-dir', str(tmp_path / 'candidate'), '--output', str(tmp_path / 'output')])
+    assert len(calls) == 1, calls
+    return calls[0]
+
+
 def test_launcher_and_measurement_profile_ids_are_equal(golden, tmp_path):
     # P-02, INV-03: the id the launcher passes equals the id the report computes.
-    with mock.patch('fone_testing.reporting.allure.run.main', return_value=0) as pytest_main:
-        nightly_main(['--candidate-dir', str(tmp_path / 'candidate'), '--output', str(tmp_path / 'output')])
-    options = pytest_main.call_args.args[0]
+    options = launcher_options(tmp_path)
     assert options.count('--fone-workload-profile') == 1
     launcher = options[options.index('--fone-workload-profile') + 1]
     measured = Measurements(golden.output).profile_id
