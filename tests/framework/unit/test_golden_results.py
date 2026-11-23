@@ -7,7 +7,9 @@ archives ``results/`` and the report reads that archive. These pins are frozen f
 milestone: a later phase that has to edit one is changing the report contract.
 """
 import hashlib
+import os
 from pathlib import Path
+import signal
 
 import pytest
 
@@ -147,3 +149,19 @@ def test_golden_run_followed_the_nightly_stage_sequence(golden):
 
 def test_frozen_fake_contract_is_unchanged():
     check_frozen_contract()
+
+
+def test_background_stand_ins_cannot_signal_any_process(golden):
+    # The host started both iperf3 servers in the background; their stand-ins are no
+    # processes, so any signal by pid must fail rather than reach this user's processes
+    # (pid -1) or init (pid 1). Signal 0 keeps the check harmless even if it regresses.
+    assert len(golden.background) == 2
+    for process in golden.background:
+        with pytest.raises(TypeError):
+            os.kill(process.pid, 0)
+        with pytest.raises(TypeError):
+            os.kill(-process.pid, 0)
+        with pytest.raises(TypeError):
+            os.killpg(process.pid, 0)
+        with pytest.raises(AssertionError):
+            process.send_signal(signal.SIGTERM)

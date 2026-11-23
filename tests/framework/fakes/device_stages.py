@@ -133,11 +133,18 @@ def _write_root(root):
 
 
 class _Finished:
-    """A background runner that already ran: alive at the first poll, then its exit code."""
+    """A background runner that already ran: alive at the first poll, then its exit code.
+
+    It is no process, so it has no pid: ``None`` makes ``os.kill``/``os.killpg`` raise
+    TypeError, where ``-1`` would signal every process of this user (and ``-pid`` init).
+    """
 
     def __init__(self, argv, returncode):
-        self.args, self.returncode, self.pid = argv, returncode, -1
+        self.args, self.returncode, self.pid = argv, returncode, None
         self._polled = False
+
+    def send_signal(self, sig):
+        raise AssertionError(f'the golden background runner is not a process; signal {sig} not sent')
 
     def poll(self):
         if not self._polled:
@@ -194,7 +201,9 @@ class _Subprocess:
         if stream is not None:
             stream.write(stdout)
             stream.flush()
-        return _Finished(argv, returncode)
+        process = _Finished(argv, returncode)
+        self._golden.background.append(process)
+        return process
 
 
 class _NoSleep:
@@ -217,6 +226,8 @@ class GoldenRun:
         self.removable_mount = str(root / 'sd')
         self.replies, self.stage_sequence = {}, []
         self.reference = None
+        # Every stand-in for a background process the host started.
+        self.background = []
 
     @property
     def dut(self):
