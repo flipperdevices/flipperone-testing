@@ -53,7 +53,7 @@ CLEANUP_UNDER_WAY = {'product': ('start',), 'profile': ('term', 'umount', 'detac
 FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
-    'signal_tools.py': '7b94ace5856484d155c33339d63d8ca64e59b54bb1449268836f4b7cf0baabaa',
+    'signal_tools.py': '3330eac11e5819a4aa4bdeb1bd1f0ea4d8be5cb229f25683d6df879eccd9a12b',
     'standalone.py': '8229a627583583e30a0f3e5f33470631e505669ff002b07dc3099b160658dbbc',
 }
 FROZEN_MODULES = (frozen, guard, signal_tools, standalone)

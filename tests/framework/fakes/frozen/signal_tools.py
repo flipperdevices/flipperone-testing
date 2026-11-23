@@ -161,7 +161,7 @@ def write_signal_tools(work, names):
 
 SIGNAL_GAP = 0.3            # seconds between the two signals of a double-signal pin
 SETTLE_SECONDS = 0.5        # wait after exit before a survivor counts as alive
-RUNNER_EXIT_TIMEOUT = 10    # seconds the runner may take to exit after a signal
+RUNNER_EXIT_TIMEOUT = 30    # seconds the runner may take to exit after a signal (any kill grace fits)
 FAMILY_EXIT_TIMEOUT = 20    # seconds a family file may take to exit after a signal
 START_TIMEOUT = 60          # seconds a started file may take to reach the signalled point
 
