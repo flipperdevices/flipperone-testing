@@ -1,9 +1,12 @@
 """PIN-05: the Wi-Fi safety guarantees nothing else tests (research pin tests P-06 and P-07).
 
-P-07: the emergency cleanup copy the Wi-Fi scenario file arms as a systemd timer runs
-alone, exactly as the timer starts it, and restores the saved Wi-Fi state. "Alone" is
-checked twice: the file imports nothing outside the standard library, and the
-interpreter it is started through cannot see this checkout or site-packages.
+P-07: the command the Wi-Fi scenario arms as its emergency systemd timer, taken from the
+fake systemd-run exactly as the scenario passed it (today ``<python> <session>/cleanup.py
+--cleanup <session>/state.json``, with no interpreter flags), runs as recorded and restores
+the saved Wi-Fi state. Only the interpreter is replaced, by the interpreter fake (the DUT's
+python3: no package, no site-packages), and the files the scenario removed again by their
+snapshots. "Standalone" is also checked statically: the file imports nothing outside the
+standard library.
 P-06: a passphrase that a failing nmcli prints reaches neither the host failure, the
 command log, any other file of the run output, any file under ``<remote>`` (which
 ``Suite.collect`` archives into the uploaded DUT evidence), the rest of the DUT's fake
@@ -17,7 +20,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 
 import pytest
@@ -37,8 +39,6 @@ from tests.framework.fakes.wifi import FakeBroker
 
 FROZEN = Path(frozen.__file__).parent
 
-SESSION = '5c0ffee05c0ffee05c0ffee05c0ffee0'
-PROFILE = '0b7a6c1e-5f0d-4d3a-9c2b-7e1f00000507'
 PREVIOUS = '3d2c1b0a-9f8e-4d7c-8b6a-5e4f00000507'
 # Letters, digits and a hyphen only, and none of the words a scrubbing rule keys on.
 CANARY = 'Pin05LeakCanary-q8Zr41'
@@ -52,7 +52,7 @@ FAKE_TOOL_RECORDS = ('nmcli-state.json', 'calls.jsonl')
 FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
-    'network_tools.py': 'a8cccf3427b5097648438f85c6c85a3374b7eda6f05aa6fab16456bf769efd1e',
+    'network_tools.py': '8dca2d7dfdce08ee53c0675a6f30585331354b9e2b40542bdb58aa01e5208ad2',
     'standalone.py': '266d83b159714d931a138a49a17a45d0ebb171264430990ce4e27fb5b7a53a60',
     'sudo_shim.py': '6164b4192acbcbd7448ad97f3ec5632d17a7c69fa3bbb5ab9b3c533ebb4817bb',
 }
@@ -74,50 +74,62 @@ def frozen_contract():
     check_frozen_contract()
 
 
-def nmcli_argv(fake_root):
-    """The nmcli calls in order, without the program name and the leading --wait."""
-    return [call[1:] for call in nmcli_calls(fake_root) if isinstance(call, list) and call[0] == 'nmcli']
-
-
-def assert_in_order(calls, *expected):
-    position = -1
-    for call in expected:
-        assert call in calls[position + 1:], f'{call} missing after position {position} in {calls}'
-        position = calls.index(call, position + 1)
+def run_failing_scenario(tmp_path, fake_root, config):
+    """Run today's Wi-Fi scenario through the real host path until its nmcli call fails; return the context."""
+    shims = write_shims(tmp_path / 'shims')
+    interpreter = write_interpreter(tmp_path / 'interpreter', fake_root)
+    tools = write_network_tools(tmp_path / 'tools', fake_root, config)
+    ctx = local_context(tmp_path / 'output', tmp_path / 'remote', shims, interpreter, tools)
+    ctx.output.mkdir(parents=True, exist_ok=True)
+    with MikroTik(FakeBroker()) as router:
+        ap = router.create('PinFiveNetwork', band='2ghz', security='wpa2', passphrase=config['canary'])
+        with pytest.raises(Failure) as raised:
+            ctx.dut.wifi.connect(ap)
+    return ctx, interpreter, tools, raised
 
 
 @pytest.mark.parametrize('previous', [PREVIOUS, '--'], ids=['previous-connection', 'no-previous-connection'])
-def test_wifi_cleanup_copy_alone_restores_saved_state(tmp_path, previous):
+def test_the_armed_watchdog_command_restores_the_saved_state(tmp_path, previous):
+    # P-07, Pitfall 7: what the scenario arms, not a command line this test builds. The scenario
+    # runs through the real host path; the frozen fake systemd-run records the command it is asked
+    # to run later and snapshots the files that command names (the scenario removes them itself
+    # when it ends). The command is then run as recorded, from / of the fake root, after the
+    # Wi-Fi is put back into the state a lost host would leave it in.
     fake_root = FakeRoot(tmp_path / 'root')
-    tools = write_network_tools(tmp_path / 'tools', fake_root,
-                                {'previous': previous, 'radio': 'enabled', 'autoconnect': 'yes', 'loaded': [PROFILE]})
-    interpreter = write_interpreter(tmp_path / 'interpreter', fake_root)
-    alone = tmp_path / 'alone'
-    alone.mkdir()
-    copy = alone / 'cleanup.py'
-    # The scenario arms a copy of its own file, nothing else, so the copy is the file alone.
-    shutil.copyfile(device_file('wifi.py'), copy)
-    device_state = '/run/fone-wifi-' + SESSION + '/state.json'
-    state = fake_root.path(device_state)
-    state.parent.mkdir()
-    state.write_text(json.dumps({'interface': 'wlan0', 'radio': 'disabled', 'autoconnect': 'no',
-                                 'previous': previous, 'profiles': [PROFILE]}))
-    # The temporary profile file the cleanup removes by its device path (it lies under /run).
-    keyfile = fake_root.path('/run/NetworkManager/system-connections/fone-wifi-' + PROFILE + '.nmconnection')
+    ctx, interpreter, tools, _raised = run_failing_scenario(tmp_path, fake_root, {
+        'fail': 'connection up', 'canary': 'ArmedWatchdogPassphrase7', 'previous': previous,
+        'radio': 'disabled', 'autoconnect': 'no'})
+    armed = sorted((fake_root.root / 'armed').iterdir())
+    assert len(armed) == 1, armed
+    record = json.loads((armed[0] / 'armed.json').read_text())
+    command, files = record['command'], record['files']
+    assert Path(command[0]).name.lower().startswith('python'), command
+    snapshots = {int(index): armed[0] / name for index, name in files.items()}
+    states = [path for path in snapshots.values() if path.name.endswith('.json')]
+    assert len(states) == 1, record
+    saved = json.loads(states[0].read_text())
+    profile = saved['profiles'][0]
+
+    # The Wi-Fi as a lost host leaves it: radio on, autoconnect on, the temporary profile
+    # loaded and active, its keyfile under /run.
+    world = json.loads((fake_root.root / 'nmcli-state.json').read_text())
+    world.update(radio='enabled', autoconnect='yes', active=profile, fail=None,
+                 profiles={profile: {'ssid': '50696e', 'bssid': '02:00:00:00:00:05'}})
+    (fake_root.root / 'nmcli-state.json').write_text(json.dumps(world))
+    keyfile = fake_root.path('/run/NetworkManager/system-connections/fone-wifi-' + profile + '.nmconnection')
     keyfile.write_text('[connection]\n')
-    # Exactly as the armed timer starts it: no PYTHONPATH, no site-packages, nothing beside the file.
-    proc = subprocess.run([str(interpreter / 'python3'), '-I', '-B', str(copy), '--cleanup', device_state],
-                          cwd=alone, env={'PATH': os.pathsep.join([str(tools), os.environ.get('PATH', '')])},
-                          capture_output=True, text=True, timeout=60)
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    restore = (['connection', 'up', 'uuid', PREVIOUS, 'ifname', 'wlan0'] if previous != '--'
-               else ['device', 'disconnect', 'wlan0'])
-    assert_in_order(nmcli_argv(fake_root), ['connection', 'delete', 'uuid', PROFILE], restore,
-                    ['radio', 'wifi', 'off'], ['device', 'set', 'wlan0', 'autoconnect', 'no'])
+
+    # Exactly the recorded command: only the interpreter is the interpreter fake (the DUT's
+    # python3 without this checkout), and files the scenario removed are their snapshots.
+    argv = [str(interpreter / 'python3'), *(str(snapshots[index]) if index in snapshots else value
+                                            for index, value in enumerate(command[1:], start=1))]
+    proc = subprocess.run(argv, cwd=fake_root.root, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          env={'PATH': os.pathsep.join([str(tools), os.environ.get('PATH', '')])}, timeout=120)
+    assert proc.returncode == 0, (argv, proc.stdout + proc.stderr)
+    world = json.loads((fake_root.root / 'nmcli-state.json').read_text())
+    assert (world['radio'], world['autoconnect'], world['active']) == (saved['radio'], saved['autoconnect'], previous)
+    assert profile not in world['profiles']
     assert not keyfile.exists()
-    assert not state.exists()
-    assert not state.parent.exists()
-    assert sorted(path.name for path in alone.iterdir()) == ['cleanup.py']
 
 
 def test_wifi_file_imports_only_the_standard_library():

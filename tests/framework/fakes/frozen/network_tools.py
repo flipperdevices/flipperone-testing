@@ -122,7 +122,28 @@ SUCCEED = r'''
 record(argv)
 '''
 
-NETWORK_TOOLS = {'nmcli': NMCLI, 'ip': IP, 'systemd-run': SUCCEED, 'systemctl': SUCCEED, 'ping': SUCCEED}
+# A transient timer: records the command it was asked to run later in <root>/armed/<n>/armed.json
+# ({"command": [...], "files": {"<index>": "<snapshot name>"}}) and snapshots every file that
+# command names, because the scenario removes them again when it ends normally.
+SYSTEMD_RUN = r'''
+record(argv)
+command = argv[1:]
+while command and command[0].startswith('-'):
+    command = command[1:]
+armed_root = ROOT / 'armed'
+armed_root.mkdir(exist_ok=True)
+armed = armed_root / str(len(list(armed_root.iterdir())) + 1)
+armed.mkdir()
+files = {}
+for index, value in enumerate(command):
+    if os.path.isfile(value):
+        snapshot = armed / (str(index) + '-' + Path(value).name)
+        snapshot.write_bytes(Path(value).read_bytes())
+        files[str(index)] = snapshot.name
+(armed / 'armed.json').write_text(json.dumps({'command': command, 'files': files}))
+'''
+
+NETWORK_TOOLS = {'nmcli': NMCLI, 'ip': IP, 'systemd-run': SYSTEMD_RUN, 'systemctl': SUCCEED, 'ping': SUCCEED}
 
 
 def write_network_tools(directory, fake_root, config):
