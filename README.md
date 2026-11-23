@@ -60,7 +60,7 @@ Choose an [execution profile](docs/automation/runs.md):
   [fo-lab](https://github.com/flipperdevices/flipperone-github-runner) lease.
   fo-lab owns device preparation and baseline restoration.
 
-The Nightly workflow pins one bundle at 03:00 UTC and calls Linux tests and
+The Nightly workflow pins one bundle at 04:00 UTC and calls Linux tests and
 MCU tests on separate leases. Both suites can also run manually and report the
 selected firmware versions and verified installation. Linux tests include all
 11 functional cases alongside the workloads and reboot checks. MCU tests flash
