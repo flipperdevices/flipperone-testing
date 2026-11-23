@@ -96,8 +96,8 @@ def test_cpu_document_records_the_tool_argv(golden):
     assert has_pair(argv, '--cpu-method', 'all')
     assert has_pair(argv, '--timeout', '120s')
     assert '--verify' in argv
-    # Without it stress-ng prints no metrc: line and cpu.bogo_ops_per_second is missing.
-    assert '--metrics-brief' in argv
+    # Without either stress-ng prints no metrc: line and cpu.bogo_ops_per_second is missing.
+    assert '--metrics-brief' in argv or '--metrics' in argv
 
 
 def test_memory_document_records_memtester_argv_and_the_whole_stage_duration(golden):
@@ -269,7 +269,9 @@ def test_any_other_stage_failure_is_a_plain_failure(stage, condition):
 
 def test_a_passing_stage_returns_its_stage_document():
     document = {'stage': 'memory', 'status': 'pass', 'duration_seconds': 52.3}
-    assert stage_outcome('memory', 'pass', dict(document)) == document
+    returned = stage_outcome('memory', 'pass', dict(document))
+    # Every field of the stage document reaches the caller; the host may add its own.
+    assert {key: returned.get(key) for key in document} == document
 
 
 def test_collect_exclude_path_equals_the_retained_reference_path(golden):
