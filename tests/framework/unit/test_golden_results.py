@@ -86,7 +86,6 @@ FROZEN_FAKE_DIGESTS = {
     'device_stages.py:fake-tools': '4c15b08d3cd7dbb5227564690087248529921a850c202a9457b2014244986b5d',
     'device_stages.py:host-iperf': '4846f725fdd47e6cc5ffc4f2b579b925551e3df163c682470140c26dbc255fea',
     'device_stages.py:nightly-sequence': '43e777efd61824d471c69c05c64eff46bac9d2ecf39a798891c3a2aea14973f2',
-    'device_stages.py:stage-outcome': '1be9ec924822181fb7d8de4d75ee515bb282b34279e85637fdba376da0954c32',
 }
 
 STAGE_DOCUMENTS = ('baseline', 'cpu', 'memory', 'storage', 'storage-removable', 'network-server',

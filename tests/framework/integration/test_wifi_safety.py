@@ -22,7 +22,7 @@ import pytest
 
 from fone_testing.infrastructure.equipment.mikrotik import MikroTik
 from fone_testing.runtime.errors import Failure
-from tests.framework.fakes.device_root import (FakeRoot, device_file, nmcli_calls, write_interpreter,
+from tests.framework.fakes.device_root import (FakeRoot, device_file, nmcli_calls, wifi_failure, write_interpreter,
                                                write_network_tools)
 from tests.framework.fakes.local_dut import local_context, write_shims
 from tests.framework.fakes.wifi import FakeBroker
@@ -41,8 +41,8 @@ PROFILE = '0b7a6c1e-5f0d-4d3a-9c2b-7e1f00000507'
 PREVIOUS = '3d2c1b0a-9f8e-4d7c-8b6a-5e4f00000507'
 # Letters, digits and a hyphen only, and none of the words a scrubbing rule keys on.
 CANARY = 'Pin05LeakCanary-q8Zr41'
-FAILING_STAGES = {'connection load': 'connection 1: loading profile',
-                  'connection up': 'connection 1: activation and DHCP'}
+# The nmcli call that fails, and the step of the scenario the failure is classified at.
+FAILING = {'load': ('connection load', 'load'), 'up': ('connection up', 'activation')}
 
 
 def frozen_segments(path):
@@ -105,8 +105,9 @@ def test_wifi_cleanup_copy_alone_restores_saved_state(tmp_path, previous):
     assert sorted(path.name for path in alone.iterdir()) == ['cleanup.py']
 
 
-@pytest.mark.parametrize('failing', sorted(FAILING_STAGES))
-def test_failing_nmcli_never_carries_the_passphrase_to_the_host(tmp_path, capsys, failing):
+@pytest.mark.parametrize('case', sorted(FAILING))
+def test_failing_nmcli_never_carries_the_passphrase_to_the_host(tmp_path, capsys, case):
+    failing, failed_step = FAILING[case]
     fake_root = FakeRoot(tmp_path / 'root')
     shims = write_shims(tmp_path / 'shims')
     interpreter = write_interpreter(tmp_path / 'interpreter', fake_root)
@@ -129,11 +130,7 @@ def test_failing_nmcli_never_carries_the_passphrase_to_the_host(tmp_path, capsys
     printed = [event for event in events if event['event'] == 'canary-printed']
     assert len(printed) == 1 and printed[0]['streams'] == ['stdout', 'stderr'], events
     assert printed[0]['call'] in failing_calls
-    replies = sorted(ctx.output.glob('wifi-*-1.json'))
-    assert len(replies) == 1, sorted(path.name for path in ctx.output.iterdir())
-    reply = json.loads(replies[0].read_text())
-    assert reply['status'] == 'failed'
-    assert reply['diagnostics']['stage'] == FAILING_STAGES[failing]
+    assert wifi_failure(ctx.output) == failed_step
 
     # The structural guarantee: nothing the host keeps or shows carries the passphrase.
     assert CANARY not in str(raised.value)

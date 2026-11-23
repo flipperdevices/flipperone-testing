@@ -247,14 +247,21 @@ def wait_for_line(path, word, timeout):
 
 
 # adapter: may change in Phases 4-7
+# The journal step of each family scenario that undoes what the scenario changed.
+CLEANUP_STEPS = {'product': 'Start kodi.service again and observe Kodi running',
+                 'profile': 'Unmount the disposable filesystem and detach its loop device'}
+
+
+# adapter: may change in Phases 4-7
 class Running:
     """A device file started as a file, its fake tools and what they recorded."""
 
-    def __init__(self, process, work, root, document=None):
+    def __init__(self, process, work, root, document=None, family=None):
         self.process = process
         self.work = Path(work)
         self.root = root
         self.document = document
+        self.family = family
         self.events_file = self.work / 'events.txt'
         self.stdout_file = self.work / 'stdout.txt'
         self.stderr_file = self.work / 'stderr.txt'
@@ -279,9 +286,20 @@ class Running:
     def journal(self):
         return self.reply()['steps']
 
+    def failed(self):
+        """The finished family file reported its scenario as failed."""
+        return self.reply()['ok'] is False
+
+    def cleanup_outcome(self):
+        """'passed' or 'failed' for the family's cleanup step, None if the journal has none."""
+        rows = [row for row in self.journal() if row['title'] == CLEANUP_STEPS[self.family]]
+        if len(rows) > 1:
+            raise RuntimeError(f'the cleanup step appears {len(rows)} times: {self.journal()}')
+        return rows[0]['status'] if rows else None
+
 
 # adapter: may change in Phases 4-7
-def _start(work, root, interpreter, tools, name, argv, *, stdin=None, document=None, ready=()):
+def _start(work, root, interpreter, tools, name, argv, *, stdin=None, document=None, ready=(), family=None):
     """Copy device file ``name`` alone into an empty directory and start it there through the interpreter fake."""
     alone = work / 'alone'
     alone.mkdir()
@@ -292,7 +310,7 @@ def _start(work, root, interpreter, tools, name, argv, *, stdin=None, document=N
         process = subprocess.Popen([str(interpreter / 'python3'), str(copy), *argv[1:]], cwd=alone, env=env,
                                    stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                                    stdout=stdout, stderr=stderr, start_new_session=True)
-    running = Running(process, work, root, document)
+    running = Running(process, work, root, document, family)
     try:
         if stdin is not None:
             process.stdin.write(stdin)
@@ -359,4 +377,5 @@ def start_family_scenario(work, family):
         raise ValueError('unknown family: ' + family)
     interpreter = write_interpreter(work / 'interpreter', root)
     tools = write_signal_tools(work, tools)
-    return _start(work, root, interpreter, tools, name, [name], stdin=json.dumps(request).encode(), ready=ready)
+    return _start(work, root, interpreter, tools, name, [name], stdin=json.dumps(request).encode(), ready=ready,
+                  family=family)

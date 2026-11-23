@@ -324,6 +324,28 @@ def write_network_tools(directory, fake_root, config):
 
 
 # adapter: may change in Phases 4-7
+# Today's diagnostics stage text of a failed Wi-Fi scenario, by the step that failed.
+WIFI_FAILURE_STAGES = {'connection 1: loading profile': 'load', 'connection 1: activation and DHCP': 'activation'}
+
+
+# adapter: may change in Phases 4-7
+def wifi_failure(output):
+    """Where the one Wi-Fi scenario recorded in ``output`` failed: 'load', 'activation' or None.
+
+    None means the scenario did not fail; a failure at a stage this table does not name
+    is returned as the device's own stage text, so a pin shows it.
+    """
+    replies = sorted(Path(output).glob('wifi-*.json'))
+    if len(replies) != 1:
+        raise AssertionError(f'expected one Wi-Fi reply in {output}: {sorted(p.name for p in Path(output).iterdir())}')
+    reply = json.loads(replies[0].read_text())
+    if reply.get('status') != 'failed':
+        return None
+    stage = reply.get('diagnostics', {}).get('stage')
+    return WIFI_FAILURE_STAGES.get(stage, stage)
+
+
+# adapter: may change in Phases 4-7
 def nmcli_calls(fake_root):
     """Every line of ``calls.jsonl``: argv lists (program name first) and event objects."""
     path = Path(getattr(fake_root, 'root', fake_root)) / 'calls.jsonl'

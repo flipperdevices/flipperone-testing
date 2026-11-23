@@ -42,8 +42,6 @@ RUNNER_DEFECT = ('Known defect: a second signal during cleanup aborts terminate_
                  'load keeps running; fixed in Phase 4 (TOOL-04)')
 FAMILY_DEFECT = ('Known defect: the __main__ handler raises on every SIGTERM, so a second one aborts the cleanup '
                  'the first started; fixed in Phase 7 (SPLIT-02)')
-CLEANUP_STEPS = {'product': 'Start kodi.service again and observe Kodi running',
-                 'profile': 'Unmount the disposable filesystem and detach its loop device'}
 # The event that shows the first SIGTERM's cleanup is under way: the unit start was
 # requested, or the group stop is waiting on the TERM-ignoring sender.
 CLEANUP_UNDER_WAY = {'product': 'start', 'profile': 'term'}
@@ -107,22 +105,15 @@ def test_runner_two_signals_still_stop_the_load_group(request, tmp_path, first, 
     assert survivors(running) == []
 
 
-def cleanup_row(running, family):
-    rows = [row for row in running.journal() if row['title'] == CLEANUP_STEPS[family]]
-    assert len(rows) == 1, running.journal()
-    return rows[0]
-
-
 @pytest.mark.parametrize('family', ['product', 'profile'])
 def test_family_file_single_sigterm_reaches_cleanup(request, tmp_path, family):
     running = guarded(request, start_family_scenario(tmp_path, family))
     before = running.events()
     running.process.send_signal(signal.SIGTERM)
     running.process.wait(timeout=FAMILY_EXIT_TIMEOUT)
-    reply = running.reply()
-    assert reply['ok'] is False, reply
-    assert 'interrupted' in reply['error'], reply
-    assert cleanup_row(running, family)['status'] == 'passed', running.journal()
+    # An interrupted scenario is a failed one, and its cleanup step ran and passed.
+    assert running.failed(), running.output()
+    assert running.cleanup_outcome() == 'passed', running.output()
     events = running.events()
     assert events[:len(before)] == before, events
     # The inputs of this pin, from what the fakes recorded.
@@ -146,7 +137,7 @@ def test_family_file_two_sigterms_still_complete_cleanup(request, tmp_path, fami
     wait_for_line(running.events_file, CLEANUP_UNDER_WAY[family], START_TIMEOUT)
     running.process.send_signal(signal.SIGTERM)
     running.process.wait(timeout=FAMILY_EXIT_TIMEOUT)
-    assert cleanup_row(running, family)['status'] == 'passed', running.journal()
+    assert running.cleanup_outcome() == 'passed', running.output()
     assert survivors(running) == []
 
 

@@ -11,13 +11,13 @@ shim, and the report reads that archive.
 Two kinds of code live here and every block is marked:
 
 - frozen contract: what gives a pin its meaning — the fake tool outputs and the stream
-  each line goes to, the numeric values, the stage sequence of a Nightly, the reply
-  encoding of ``stage_outcome``. Each block sits between ``# frozen-contract: begin
+  each line goes to, the numeric values, the stage sequence of a Nightly. Each block sits between ``# frozen-contract: begin
   <name>`` and ``# frozen-contract: end <name>``; a pin module
   (tests/framework/unit/test_golden_results.py) holds the sha256 of every segment, so
   changing one fails a pin test until that pin module is edited as well.
 - adapter: how today's device code is located, started and reached — the fake root
-  layout, argv interpretation, the subprocess proxy, patches of the runner module.
+  layout, argv interpretation, the subprocess proxy, patches of the runner module, and
+  how a device condition is encoded as the runner's exit code and reply (``stage_outcome``).
   Each block starts with ``# adapter: may change in Phases 4-7``; Phases 4 and 6 adapt
   only these blocks when the runner is replaced.
 """
@@ -252,14 +252,38 @@ NIGHTLY_SEQUENCE = (
 # frozen-contract: end nightly-sequence
 
 
-# frozen-contract: begin stage-outcome
-def stage_outcome(stage, returncode, reply):
-    """The host verdict of one stage: ``Workloads._stage`` on a canned runner exit code and reply."""
+# adapter: may change in Phases 4-7
+# How a device condition reaches the host today: the runner's exit code and the reply line it
+# prints. The Phase 7 envelope changes only this table and stage_outcome below.
+ABSENT_SD = {'status': 'missing_removable', 'error': 'No SD card is visible to the DUT'}
+STAGE_CONDITIONS = {
+    # The load monitor stopped the stage (the CPU reached its thermal limit).
+    'monitoring-error': (1, {'status': 'error', 'error': 'Thermal limit reached',
+                             'telemetry': {'error': 'Thermal limit reached'}}),
+    # The stage found no removable card, and the runner reported it as a stage failure.
+    'absent-sd': (1, ABSENT_SD),
+    # The same reply, but the runner itself ended with an error of its own (exit 2).
+    'absent-sd-with-runner-error': (2, ABSENT_SD),
+    # The runner ended normally without completing the stage.
+    'incomplete': (0, {'status': 'incomplete'}),
+}
+
+
+def stage_outcome(stage, condition, document=None):
+    """What the host does with one stage on a device condition, through today's ``Workloads._stage``.
+
+    ``condition`` is ``'pass'`` (the runner completed the stage and wrote ``document`` as its
+    stage document) or a key of ``STAGE_CONDITIONS``. Returns what the host returns, or
+    raises what it raises.
+    """
+    if condition == 'pass':
+        returncode, reply = 0, document
+    else:
+        returncode, reply = STAGE_CONDITIONS[condition]
     response = SimpleNamespace(returncode=returncode, stdout=json.dumps(reply).encode())
     context = SimpleNamespace(remote='/var/tmp/fone-nightly-outcome', reporting=None,
                               shell=SimpleNamespace(run=lambda *args, **kwargs: response))
     return Workloads(context)._stage(stage)
-# frozen-contract: end stage-outcome
 
 
 # adapter: may change in Phases 4-7

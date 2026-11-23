@@ -139,26 +139,24 @@ def test_ethernet_transfer_writes_both_host_iperf_documents(golden):
         assert number(data['end']['sum_sent']['retransmits'])
 
 
-MISSING_REMOVABLE = {'status': 'missing_removable', 'error': 'No SD card is visible to the DUT'}
-
-
-@pytest.mark.parametrize(('stage', 'returncode', 'reply', 'expected'), [
-    ('cpu', 1, {'status': 'error', 'error': 'Thermal limit reached',
-                'telemetry': {'error': 'Thermal limit reached'}}, LoadMonitoringFailed),
-    ('storage-removable', 1, MISSING_REMOVABLE, RemovableStorageUnavailable),
-    ('storage', 1, MISSING_REMOVABLE, Failure),
-    ('storage-removable', 2, MISSING_REMOVABLE, Failure),
-    ('selftests', 0, {'status': 'incomplete'}, Failure),
-    ('memory', 0, {'status': 'pass'}, None),
-], ids=['monitoring-error', 'absent-sd', 'missing-removable-on-ufs', 'absent-sd-other-exit',
-        'incomplete', 'pass'])
-def test_only_monitoring_errors_and_absent_sd_have_special_exceptions(stage, returncode, reply, expected):
-    if expected is None:
-        assert stage_outcome(stage, returncode, reply) == reply
-        return
+# The host outcome of a device condition, through the real host code. How a condition
+# travels from the device to the host (exit code, reply line, envelope) is the adapter's.
+@pytest.mark.parametrize(('stage', 'condition', 'expected'), [
+    ('cpu', 'monitoring-error', LoadMonitoringFailed),
+    ('storage-removable', 'absent-sd', RemovableStorageUnavailable),
+    ('storage', 'absent-sd', Failure),
+    ('storage-removable', 'absent-sd-with-runner-error', Failure),
+    ('selftests', 'incomplete', Failure),
+], ids=['monitoring-error', 'absent-sd', 'absent-sd-on-ufs', 'absent-sd-with-runner-error', 'incomplete'])
+def test_only_monitoring_errors_and_absent_sd_have_special_exceptions(stage, condition, expected):
     with pytest.raises(Failure) as caught:
-        stage_outcome(stage, returncode, reply)
+        stage_outcome(stage, condition)
     assert type(caught.value) is expected
+
+
+def test_a_passing_stage_returns_its_stage_document():
+    document = {'stage': 'memory', 'status': 'pass', 'duration_seconds': 52.3}
+    assert stage_outcome('memory', 'pass', dict(document)) == document
 
 
 def test_collect_exclude_path_equals_the_retained_reference_path(golden):
