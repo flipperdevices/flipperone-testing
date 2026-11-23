@@ -47,7 +47,7 @@ class Linux(Component):
             '"profile":profile.group(1) if profile else "", '
             '"boot_id":p("/proc/sys/kernel/random/boot_id").read_text().strip()}))'
         )
-        response = ctx.shell.run(['python3', '-c', script], label)
+        response = ctx.shell.run(['python3', '-c', script], label, script='linux-identity')
         observed = json_reply(response.stdout, label)
         if observed['arch'] != 'aarch64':
             raise Failure('SSH target is not the AArch64 DUT')
@@ -65,7 +65,7 @@ class Hardware(Component):
         with self.step('Collect devices, drivers and sysfs readings on the DUT'):
             script = (AGENTS_ROOT / 'inventory.py').read_text()
             label = checkpoint + '-inventory'
-            result = ctx.shell.run(['sudo', '-n', 'python3', '-c', script], label, timeout=45)
+            result = ctx.shell.run(['sudo', '-n', 'python3', '-c', script], label, timeout=45, script='inventory.py')
             snapshot = json_reply(result.stdout, label)
         write_json(ctx.output / f'{checkpoint}-linux-devices.json', snapshot)
         for name in ('dmesg', 'devices_deferred'):

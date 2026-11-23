@@ -56,7 +56,8 @@ class Workloads(Component):
         if name == 'storage-removable':
             argv[2:2] = ['unshare', '--mount', '--propagation', 'private']
         label = 'dut-' + name
-        response = ctx.shell.run(argv, label, timeout, check=False)
+        # The report shows the runner's stage; its results directory is in the log.
+        response = ctx.shell.run(argv, label, timeout, check=False, shown=['dut_runner.py', name, *extra])
         value = json_reply(response.stdout, label)
         if ctx.reporting is not None:
             # Only this locally authored runner's structured result is attached.

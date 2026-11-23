@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+from pathlib import PurePosixPath
 import shlex
 import time
 import uuid
@@ -256,8 +257,10 @@ class WifiClient(Component):
             run['files'].append(result_path)
             with ExitStack() as stack:
                 with self.step('Start the interface-bound listener on the DUT and wait until it accepts connections'):
-                    process = stack.enter_context(ctx.shell.background(['sh', '-c', command], label + '-server',
-                                                                        timeout=35))
+                    process = stack.enter_context(ctx.shell.background(
+                        ['sh', '-c', command], label + '-server', timeout=35,
+                        shown=[PurePosixPath(run['helper']).name, 'http-server', json.dumps(request)],
+                        via=['sh -c', 'sudo', 'python3', 'output > ' + PurePosixPath(result_path).name]))
                     ready = time.monotonic() + readiness
                     while True:
                         output = ctx.shell.run(['cat', result_path], label + '-listener', check=False).stdout

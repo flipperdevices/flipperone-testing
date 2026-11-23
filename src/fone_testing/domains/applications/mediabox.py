@@ -104,7 +104,7 @@ class MediaBoxSmoke(Component):
     def kodi(self, action):
         response = self.context.shell.run(
             ['python3', '-c', (AGENTS_ROOT / 'media_playback.py').read_text(), action],
-            'mediabox-kodi-' + action, timeout=35)
+            'mediabox-kodi-' + action, timeout=35, script='media_playback.py')
         result = json_reply(response.stdout, 'mediabox-kodi-' + action)
         self.attach('Kodi ' + action, result)
         return result

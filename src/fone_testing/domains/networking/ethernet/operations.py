@@ -18,14 +18,14 @@ class Ethernet(Component):
         if any(value not in ('forward', 'reverse') for value in directions):
             raise ValueError('unknown network direction')
         for direction in directions:
+            stage = ['network-server', '--bind', ctx.network['address'], '--port', '5207', '--timeout', '100']
             command = ['sudo', '-n', 'env',
                 f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-                'python3', ctx.remote + '/dut_runner.py', '--output',
-                ctx.remote + '/results', 'network-server',
-                '--bind', ctx.network['address'], '--port', '5207', '--timeout', '100']
+                'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results', *stage]
             with ExitStack() as stack:
                 with self.step('Start the iperf3 server on the DUT'):
-                    server = stack.enter_context(ctx.shell.background(command, 'network-server-' + direction, 100))
+                    server = stack.enter_context(ctx.shell.background(command, 'network-server-' + direction, 100,
+                                                                      shown=['dut_runner.py', *stage]))
                     time.sleep(2)
                     if server.poll() is not None:
                         raise Failure('iperf3 server exited before the test')

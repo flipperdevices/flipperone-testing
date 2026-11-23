@@ -408,6 +408,8 @@ def test_commands(ctx):
     assert parameters['Command print-one']['timeout_seconds'] == '20'
     assert parameters['Command print-one']['command'].endswith("-c 'print(1)'")
     assert parameters['Command print-one']['exit_code'] == '0'
+    # A local command wraps nothing.
+    assert 'via' not in parameters['Command print-one']
     assert parameters['Command tolerated']['exit_code'] == '3'
     assert steps['Command tolerated']['status'] == 'passed'
     assert parameters['Command refused']['exit_code'] == '4'
@@ -416,6 +418,66 @@ def test_commands(ctx):
     assert not any(step.get('attachments') for step in record['steps'])
     assert not list(directory.glob('*-attachment*'))
     assert all('fresh-private-token' not in p.read_text() for p in directory.iterdir())
+
+
+def test_wrapped_commands_show_what_runs_and_name_the_wrappers(tmp_path):
+    proc, directory, records = run_pytest(tmp_path, '''
+from types import SimpleNamespace
+import pytest
+from fone_testing.infrastructure.transports import commands
+from fone_testing.runtime.context import RunContext
+
+REPLY = b'{"status": "pass", "devices": {}, "diagnostics": {}}\\n'
+
+@pytest.fixture
+def ctx(tmp_path, reporting, monkeypatch):
+    context = RunContext(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=300))
+    context.reporting = reporting
+    context.network = {'address': '192.0.2.10', 'username': 'fone', 'password': 'fresh-ssh-password'}
+    context.remote = '/var/tmp/fone-run'
+    context.argv = []
+    def run(argv, **options):
+        context.argv.append(argv)
+        return SimpleNamespace(returncode=0, stdout=REPLY)
+    monkeypatch.setattr(commands.subprocess, 'run', run)
+    return context
+
+def test_commands(ctx):
+    ctx.dut.workloads.baseline()
+    ctx.dut.hardware.snapshot('before')
+    ctx.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
+                   'timeout', '--kill-after=75', '600', 'python3', ctx.remote + '/profile-features-1.py'],
+                  'profiles-1')
+    # What runs is unchanged: the whole wrapper still goes to the DUT.
+    assert ctx.argv[0][:2] == ['sshpass', '-e']
+    assert ctx.argv[0][-1].startswith('sudo -n env PATH=/var/tmp/fone-run/tools/bin:')
+    assert all('fresh-ssh-password' not in part for argv in ctx.argv for part in argv)
+    # The command log keeps the complete line.
+    log = (ctx.output / 'dut-baseline.log').read_text()
+    assert log.startswith('COMMAND sshpass -e ssh -o StrictHostKeyChecking=') and '--output' in log
+''')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    [record] = records
+    parameters = {}
+    for step in record['steps']:
+        for child in [step, *step.get('steps', [])]:
+            for nested in [child, *child.get('steps', [])]:
+                if nested['name'].startswith('Command '):
+                    parameters[nested['name']] = {p['name']: p['value'] for p in nested['parameters']}
+    assert parameters['Command dut-baseline']['command'] == 'dut_runner.py baseline'
+    assert parameters['Command dut-baseline']['via'] == 'ssh fone@192.0.2.10, sudo, env PATH, python3'
+    assert parameters['Command before-udev']['command'] == 'udevadm settle --timeout=30'
+    assert parameters['Command before-udev']['via'] == 'ssh fone@192.0.2.10'
+    # An agent sent as source is named, not repeated.
+    assert parameters['Command before-inventory']['command'] == 'inventory.py'
+    assert parameters['Command before-inventory']['via'] == 'ssh fone@192.0.2.10, sudo, python3 -c'
+    assert parameters['Command profiles-1']['command'] == 'profile-features-1.py'
+    assert parameters['Command profiles-1']['via'] == ('ssh fone@192.0.2.10, sudo, unshare --mount, timeout 600s, '
+                                                       'python3')
+    shown = json.dumps(parameters)
+    for wrapper in ('sshpass', 'StrictHostKeyChecking', 'known_hosts', '--output', 'import json'):
+        assert wrapper not in shown
+    assert all('fresh-ssh-password' not in p.read_text() for p in directory.iterdir())
 
 
 def test_matching_board_contract_needs_no_attachment(tmp_path):

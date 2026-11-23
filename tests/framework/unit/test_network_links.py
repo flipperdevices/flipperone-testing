@@ -212,7 +212,7 @@ def peer_links(tmp_path, run):
 
 
 def test_peer_ssh_loss_is_not_reported_as_dut_transport_loss(tmp_path):
-    def run(argv, label, timeout, check):
+    def run(argv, label, timeout, check, **shown):
         raise ConnectionLost('DUT SSH connection failed (exit 255)')
     with pytest.raises(Failure, match='peer SSH') as raised:
         peer_links(tmp_path, run).peer('observe', {}, 'peer-observe')

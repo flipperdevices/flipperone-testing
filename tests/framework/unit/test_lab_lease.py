@@ -127,7 +127,8 @@ def test_every_request_to_fo_lab_is_one_documented_command_line(tmp_path):
     lab.wait_usb()
     assert calls == [
         (['fo', 'upload', str(tmp_path / 'mcu.uf2')], 'upload-mcu', {'timeout': 60}),
-        (['fo', 'uart', 'dut0', 'mcu-cli', 'i2c search main', '--timeout', '30'], 'mcu-before-i2c', {'timeout': 40}),
+        (['fo', 'uart', 'dut0', 'mcu-cli', 'i2c search main', '--timeout', '30'], 'mcu-before-i2c',
+         {'timeout': 40, 'shown': 'i2c search main', 'via': ['fo uart mcu-cli']}),
         # No line after the UART name: the console is only read.
         (['fo', 'uart', 'dut0', 'cpu-console', '--timeout', '60', '--expect', 'login: '],
          'await-console-login', {'timeout': 70, 'check': False}),
