@@ -6,12 +6,13 @@ prefixes and the fake network tools are frozen contract in
 tests/framework/fakes/frozen/standalone.py and network_tools.py.
 
 The interpreter fake runs a device file as ``__main__`` and changes only the paths
-that file itself builds with ``pathlib.Path`` or ``tempfile`` (``dir=``): an absolute
-path that is ``/`` or lies under one of ``REMAP_PREFIXES`` is moved into the fake
-root. Within that file only, ``os.geteuid`` follows the sudo shim and
-``shutil.disk_usage`` reports at least 64 GiB free, so this machine's free space cannot
-fail a pin. The real standard library is never patched, so modules the file imports see
-the real paths. No device, root or network is needed, on macOS or Linux.
+that file, or a module it loads from its own directory (a delivered sibling), builds with
+``pathlib.Path`` or ``tempfile`` (``dir=``): an absolute path that is ``/`` or lies under
+one of ``REMAP_PREFIXES`` is moved into the fake root. Within those modules only,
+``os.geteuid`` follows the sudo shim and ``shutil.disk_usage`` reports at least 64 GiB
+free, so this machine's free space cannot fail a pin. Only the import hook is replaced:
+the standard library modules themselves are not patched, and other modules see the real
+paths. No device, root or network is needed, on macOS or Linux.
 """
 import json
 import os
@@ -232,17 +233,26 @@ def main():
     module = types.ModuleType('__main__')
     scope = module.__dict__
     real_import = builtins.__import__
+    directory = os.path.dirname(os.path.abspath(script))
+
+    def scenario_module(globals):
+        # The started file, or any module it loads from its own directory (a delivered sibling).
+        if globals is scope:
+            return True
+        source = (globals or {}).get('__file__')
+        return isinstance(source, str) and os.path.dirname(os.path.abspath(source)) == directory
 
     def scoped_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if globals is scope and level == 0 and name in proxies:
+        if level == 0 and name in proxies and scenario_module(globals):
             return proxies[name]
         return real_import(name, globals, locals, fromlist, level)
 
-    names = dict(vars(builtins))
-    names['__import__'] = scoped_import
-    scope.update(__file__=script, __builtins__=names, __cached__=None)
+    # Installed process-wide, so imports inside sibling modules pass through it too; the
+    # standard library itself still gets the real modules.
+    builtins.__import__ = scoped_import
+    scope.update(__file__=script, __builtins__=builtins, __cached__=None)
     sys.argv = list(args)
-    sys.path[0] = os.path.dirname(os.path.abspath(script))
+    sys.path[0] = directory
     sys.modules['__main__'] = module
     with open(script, 'rb') as stream:
         code = compile(stream.read(), script, 'exec', dont_inherit=True)

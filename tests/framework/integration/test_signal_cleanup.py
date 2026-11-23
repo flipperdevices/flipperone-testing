@@ -81,6 +81,19 @@ class DoubleSignalDefect(AssertionError):
     """
 
 
+HOST_VAR_TMP = Path('/var/tmp')
+
+
+@pytest.fixture(autouse=True)
+def nothing_left_in_the_hosts_var_tmp():
+    """A started file writes only into its fake root: no new ``fone-*`` entry in this machine's /var/tmp."""
+    def entries():
+        return set(HOST_VAR_TMP.glob('fone-*')) if HOST_VAR_TMP.is_dir() else set()
+    before = entries()
+    yield
+    assert sorted(map(str, entries() - before)) == []
+
+
 def guarded(request, running):
     """Register the teardown that kills every recorded fake before the test signals anything."""
     request.addfinalizer(lambda: kill_recorded(running))
@@ -142,7 +155,10 @@ def test_family_file_single_sigterm_reaches_cleanup(request, tmp_path, family):
         # The TERM-ignoring sender received the group SIGTERM, so only SIGKILL ended it.
         assert 'term' in events, events
         assert 'detach' in events and events.count('umount') == 2, events
-        assert sorted(running.root.path('/var/tmp').glob('fone-profile-qa-*')) == []
+        # The disposable image lived in the fake root, and nothing of it is left there.
+        image = Path((running.work / 'loop-image').read_text())
+        assert image.resolve().is_relative_to(running.root.root), image
+        assert list(running.root.path('/var/tmp').iterdir()) == []
     assert survivors(running) == []
 
 
