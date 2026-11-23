@@ -1,8 +1,8 @@
 """PIN-04: one signal reaches cleanup with no surviving child (research pin tests P-05 and P-08).
 
 P-05: today's runner, started as a file with a load that ignores SIGTERM and forks a
-grandchild that ignores it too, stops the whole load group on one SIGTERM and leaves a
-non-pass stage document. Two signals in a row are pinned as strict expected failures:
+grandchild that ignores it too, stops the whole load group on one SIGTERM or one SIGHUP
+and leaves a non-pass stage document. Two signals in a row are pinned as strict expected failures:
 the second one aborts the group cleanup before SIGKILL, so the load survives today.
 
 P-08: the two family files whose SIGTERM handler lives only in their ``__main__``
@@ -105,11 +105,12 @@ def survivors(running):
     return [pid for pid in running.pids() if alive(pid)]
 
 
-def test_runner_single_sigterm_stops_the_load_group(request, tmp_path):
+@pytest.mark.parametrize('sig', [signal.SIGTERM, signal.SIGHUP], ids=['sigterm', 'sighup'])
+def test_runner_single_signal_stops_the_load_group(request, tmp_path, sig):
     running = guarded(request, start_runner_load(tmp_path))
     # The load and its TERM-ignoring grandchild are running.
     assert len(running.pids()) >= 2, running.pids()
-    running.process.send_signal(signal.SIGTERM)
+    running.process.send_signal(sig)
     code = running.process.wait(timeout=RUNNER_EXIT_TIMEOUT)
     assert code != 0, running.output()
     assert survivors(running) == []
