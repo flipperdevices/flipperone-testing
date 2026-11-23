@@ -14,6 +14,7 @@ import json
 import math
 from pathlib import Path
 import re
+import shlex
 
 import pytest
 
@@ -182,6 +183,60 @@ def test_ethernet_transfer_writes_both_host_iperf_documents(golden):
         assert number(data['start']['test_start']['duration'])
         assert number(data['end']['sum_received']['bits_per_second'])
         assert number(data['end']['sum_sent']['retransmits'])
+
+
+# MR-C: the exact argv of every workload tool the golden Nightly runs, in order, as the
+# fake tools received it (whatever wraps them), and the host iperf3 client argv as the real
+# Commands.run logged it. The profile id claims these workloads (WORKLOAD_PARAMETERS), and
+# TOOL-01..03 move their construction to the host: this is the contract that move keeps.
+# Paths and the DUT address are normalised. The probes the runner itself uses (dmesg,
+# findmnt, lsblk, sha256sum) are not workload parameters and are not pinned here.
+GOLDEN_TOOL_ARGV = (
+    ('stress-ng', ['--cpu', '0', '--cpu-method', 'all', '--verify', '--timeout', '120s', '--metrics-brief']),
+    ('stress-ng', ['--vm', '2', '--vm-bytes', '512M', '--vm-keep', '--vm-method', 'all', '--verify', '--abort',
+                   '--timeout', '45s', '--metrics-brief']),
+    ('memtester', ['16M', '1']),
+    ('fio', ['--name=nightly-verify', '--filename=data.bin', '--size=134217728', '--rw=write', '--bs=1M',
+             '--ioengine=psync', '--direct=1', '--iodepth=1', '--numjobs=1', '--verify=crc32c', '--do_verify=1',
+             '--verify_fatal=1', '--verify_dump=0', '--end_fsync=1', '--output-format=json',
+             '--output=<remote>/results/storage-fio.json']),
+    ('fio', ['--name=nightly-verify', '--filename=data.bin', '--size=1048576', '--rw=write', '--bs=1M',
+             '--ioengine=psync', '--direct=0', '--iodepth=1', '--numjobs=1', '--verify=crc32c', '--do_verify=1',
+             '--verify_fatal=1', '--verify_dump=0', '--end_fsync=1', '--output-format=json',
+             '--output=<remote>/results/storage-removable-fio.json']),
+    ('iperf3', ['--server', '--one-off', '--bind', '<dut>', '--port', '5207', '--json']),
+    ('iperf3', ['--server', '--one-off', '--bind', '<dut>', '--port', '5207', '--json']),
+    ('pidfd_open_test', []),
+    ('membarrier_test_single_thread', []),
+    ('membarrier_test_multi_thread', []),
+    ('basic_test', []),
+)
+GOLDEN_HOST_IPERF_ARGV = {
+    'forward': ['iperf3', '-c', '<dut>', '-p', '5207', '-t', '60', '-J', '--connect-timeout', '10000', '-P', '2'],
+    'reverse': ['iperf3', '-c', '<dut>', '-p', '5207', '-t', '60', '-J', '--connect-timeout', '10000', '-P', '2',
+                '-R'],
+}
+RUNNER_PROBES = ('dmesg', 'findmnt', 'lsblk', 'sha256sum')
+
+
+def normalised(golden, text):
+    for real, name in ((str(golden.remote), '<remote>'), (golden.removable_mount, '<sd>'),
+                       (str(golden.root), '<root>'), (golden.suite.network['address'], '<dut>')):
+        text = text.replace(real, name)
+    return text
+
+
+def test_every_workload_tool_ran_with_the_pinned_argv(golden):
+    ran = tuple((event['tool'], [normalised(golden, value) for value in event['argv']])
+                for event in golden.tool_events() if event['tool'] not in RUNNER_PROBES)
+    assert ran == GOLDEN_TOOL_ARGV
+
+
+def test_host_iperf_client_ran_with_the_pinned_argv(golden):
+    for direction, expected in GOLDEN_HOST_IPERF_ARGV.items():
+        first = (golden.output / f'iperf-{direction}.log').read_text().splitlines()[0]
+        assert first.startswith('COMMAND '), first
+        assert [normalised(golden, value) for value in shlex.split(first.removeprefix('COMMAND '))] == expected
 
 
 # The host outcome of a device condition, through the real host code. How a condition
