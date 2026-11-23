@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
-import time
 
 from fone_testing.reporting.evidence.redaction import scrub_json, scrub_text
 from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure
@@ -46,23 +45,25 @@ class Commands:
         self.context = context
 
     @contextmanager
-    def record(self, argv, label, timeout):
+    def record(self, argv, label, timeout, *, title='Command '):
+        """Show the command as a step with parameters; its log keeps the output.
+
+        Yields ``add(name, value)`` for facts known when it ends. Steps, not
+        attachment files: the run's evidence archive limits its file count.
+        """
         ctx = self.context
         if ctx.reporting is None:
-            yield
+            yield lambda name, value: None
             return
         for secret in ctx.secrets:
             ctx.reporting.register_secret(secret)
-        record = {'argv': [brief(part) for part in argv], 'timeout_seconds': timeout, 'started_at': time.time()}
-        try:
-            yield
-        finally:
-            record['finished_at'] = time.time()
-            ctx.reporting.attach_json(label + ': command details', record)
+        parameters = {'command': shlex.join(str(brief(part)) for part in argv), 'timeout_seconds': f'{timeout:g}'}
+        with ctx.reporting.command_step(title + label, parameters) as add:
+            yield add
 
     def run(self, argv, label, timeout=60, input=None, check=True, *, cwd=None):
         ctx = self.context
-        with self.record(argv, label, timeout):
+        with self.record(argv, label, timeout) as add:
             with (ctx.output / f'{label}.log').open('ab') as log:
                 log.write(safe_output(('COMMAND ' + shlex.join(argv) + '\n').encode(), ctx.secrets))
                 try:
@@ -74,8 +75,7 @@ class Commands:
                     log.write(safe_output(expired.stdout or b'', ctx.secrets))
                     raise CommandTimeout(f'{label}: no result within {expired.timeout:g} seconds') from None
                 log.write(safe_output(proc.stdout, ctx.secrets))
-            if ctx.reporting is not None:
-                ctx.reporting.attach_json(label + ': command outcome', {'returncode': proc.returncode})
+            add('exit_code', proc.returncode)
             check_connection(argv, proc.returncode)
             if check and proc.returncode:
                 tail = ('See sanitized controller evidence' if label in {'initial-state', 'prepare', 'mcu-identity'}
@@ -95,7 +95,10 @@ class Commands:
     @contextmanager
     def background(self, argv, label, timeout):
         ctx = self.context
-        with self.record(argv, label, timeout), (ctx.output / f'{label}.log').open('wb') as log:
+        # A step spanning the process would adopt every step the test takes meanwhile.
+        with self.record(argv, label, timeout, title='Start background command '):
+            pass
+        with (ctx.output / f'{label}.log').open('wb') as log:
             process = subprocess.Popen(argv, env=ctx.env, stdout=log, stderr=log)
             try:
                 yield process
