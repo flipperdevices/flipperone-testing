@@ -275,7 +275,9 @@ def test_a_passing_stage_returns_its_stage_document():
 
 
 def test_collect_exclude_path_equals_the_retained_reference_path(golden):
-    # The path comes from the device reply, so this survives the constant moving.
+    # PIN-10: the exclude and the removal use the path the device reply names. The file name
+    # itself is pinned too (INV-12, the literal exclude in the collect test above), so moving
+    # the constant fails that test by intent.
     relative = Path(golden.reference['path']).relative_to(golden.remote)
     assert '--exclude=./' + relative.as_posix() in golden.tar_command
     assert golden.rm_command[-1] == str(golden.remote / relative)
