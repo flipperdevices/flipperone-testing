@@ -160,6 +160,17 @@ def test_collected_evidence_gives_the_values_the_frozen_inputs_determine(golden,
     assert 0.3 <= values['memory.duration_seconds'] < 60, values['memory.duration_seconds']
 
 
+def test_the_dut_is_left_clean(golden):
+    # Nothing of the removable stage stays on the card (its fio scratch directory is gone)...
+    assert sorted(Path(golden.removable_mount).iterdir()) == []
+    # ...and every directory of the evidence archive holds at least one archived file.
+    members = golden.members()
+    files = [member.name for member in members if member.isfile()]
+    for member in members:
+        if member.isdir() and member.name.rstrip('/') not in ('.', './results'):
+            assert any(name.startswith(member.name.rstrip('/') + '/') for name in files), member.name
+
+
 def test_every_stage_document_passes_and_baseline_keeps_its_boot_id(golden):
     documents = golden.documents()
     for stage in STAGE_DOCUMENTS:
