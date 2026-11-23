@@ -5,8 +5,10 @@ alone, exactly as the timer starts it, and restores the saved Wi-Fi state. "Alon
 checked twice: the file imports nothing outside the standard library, and the
 interpreter it is started through cannot see this checkout or site-packages.
 P-06: a passphrase that a failing nmcli prints reaches neither the host failure, the
-command log nor any other file of the run output, by structure alone: the canary is
-never handed to a sanitizer or secret list and is shaped so no scrubbing rule masks it.
+command log, any other file of the run output, any file under ``<remote>`` (which
+``Suite.collect`` archives into the uploaded DUT evidence), the rest of the DUT's fake
+root, nor any report step or attachment, by structure alone: the canary is never handed
+to a sanitizer or secret list and is shaped so no scrubbing rule masks it.
 
 The device file is named only through tests/framework/fakes/device_root.py, so a later
 phase that moves it retargets that fake and must pass these pins unedited.
@@ -30,7 +32,7 @@ from tests.framework.fakes.frozen.guard import rebound_names
 from tests.framework.fakes.frozen.network_tools import write_network_tools
 from tests.framework.fakes.frozen.standalone import STANDALONE_PROBE, foreign_imports
 from tests.framework.fakes.frozen.sudo_shim import write_shims
-from tests.framework.fakes.local_dut import local_context
+from tests.framework.fakes.local_dut import local_context, reported_text
 from tests.framework.fakes.wifi import FakeBroker
 
 FROZEN = Path(frozen.__file__).parent
@@ -42,6 +44,8 @@ PREVIOUS = '3d2c1b0a-9f8e-4d7c-8b6a-5e4f00000507'
 CANARY = 'Pin05LeakCanary-q8Zr41'
 # The nmcli call that fails, and the step of the scenario the failure is classified at.
 FAILING = {'load': ('connection load', 'load'), 'up': ('connection up', 'activation')}
+# The fake nmcli's state (it is given the canary) and its call record, at the fake root's top.
+FAKE_TOOL_RECORDS = ('nmcli-state.json', 'calls.jsonl')
 
 
 # sha256 of every frozen file this module relies on, each file whole (D-02).
@@ -162,10 +166,23 @@ def test_failing_nmcli_never_carries_the_passphrase_to_the_host(tmp_path, capsys
     assert wifi_failure(ctx.output) == failed_step
 
     # The structural guarantee: nothing the host keeps or shows carries the passphrase.
+    # Scanned: the run output (reply, command logs), everything under <remote> (Suite.collect
+    # archives it into the uploaded DUT evidence), the rest of the DUT's fake root, and every
+    # text a report step or attachment would carry. Only the fake nmcli's own state and call
+    # record hold the canary by design.
+    remote = Path(ctx.remote)
+    assert any(path.is_file() for path in remote.rglob('*')), 'nothing reached <remote>: the scan would be vacuous'
+    reported = reported_text(ctx)
+    assert reported, 'no report step was recorded: the scan would be vacuous'
+
+    def scanned(path):
+        return path.is_file() and not (path.parent == fake_root.root and path.name in FAKE_TOOL_RECORDS)
+
     assert CANARY not in str(raised.value)
-    leaked = [str(path.relative_to(ctx.output)) for path in sorted(ctx.output.rglob('*'))
-              if path.is_file() and CANARY.encode() in path.read_bytes()]
+    leaked = [str(path) for top in (ctx.output, remote, fake_root.root) for path in sorted(top.rglob('*'))
+              if scanned(path) and CANARY.encode() in path.read_bytes()]
     assert leaked == []
+    assert [text for text in reported if CANARY in text] == []
     assert CANARY not in captured.out
     assert CANARY not in captured.err
     assert list(fake_root.path('/run/NetworkManager/system-connections').iterdir()) == []
