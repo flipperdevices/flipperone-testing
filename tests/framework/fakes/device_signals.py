@@ -17,7 +17,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from tests.framework.fakes.device_root import FakeRoot, device_file, write_interpreter
+from tests.framework.fakes.device_root import FakeRoot, device_closure, write_interpreter
 from tests.framework.fakes.frozen.signal_tools import START_TIMEOUT, kill_recorded, wait_for_line, write_signal_tools
 
 
@@ -75,11 +75,14 @@ class Running:
 
 # adapter: may change in Phases 4-7
 def _start(work, root, interpreter, tools, name, argv, *, stdin=None, document=None, ready=(), family=None):
-    """Copy device file ``name`` alone into an empty directory and start it there through the interpreter fake."""
+    """Copy device file ``name`` with its closure into an empty directory and start it there through the interpreter fake."""
     alone = work / 'alone'
     alone.mkdir()
     copy = alone / argv[0]
-    shutil.copyfile(device_file(name), copy)
+    main, *siblings = device_closure(name)
+    shutil.copyfile(main, copy)
+    for sibling in siblings:
+        shutil.copyfile(sibling, alone / sibling.name)
     env = {'PATH': os.pathsep.join([str(tools), str(interpreter), os.environ.get('PATH', os.defpath)])}
     with open(work / 'stdout.txt', 'wb') as stdout, open(work / 'stderr.txt', 'wb') as stderr:
         process = subprocess.Popen([str(interpreter / 'python3'), str(copy), *argv[1:]], cwd=alone, env=env,

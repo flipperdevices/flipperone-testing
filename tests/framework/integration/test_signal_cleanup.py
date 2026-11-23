@@ -17,16 +17,20 @@ the only edit allowed is removing a strict marker once its phase fixes the defec
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import signal
+import subprocess
 import time
 
 import pytest
 
 from tests.framework.fakes import frozen
+from tests.framework.fakes.device_root import FakeRoot, device_closure, write_interpreter
 from tests.framework.fakes.device_signals import start_family_scenario, start_runner_load
 from tests.framework.fakes.frozen import guard, signal_tools, standalone
 from tests.framework.fakes.frozen.guard import rebound_names
+from tests.framework.fakes.frozen.standalone import STANDALONE_PROBE, foreign_imports
 from tests.framework.fakes.frozen.signal_tools import (FAMILY_EXIT_TIMEOUT, RUNNER_EXIT_TIMEOUT, SETTLE_SECONDS,
                                                        SIGNAL_GAP, START_TIMEOUT, alive, kill_recorded,
                                                        wait_for_line)
@@ -48,7 +52,7 @@ FROZEN_DIGESTS = {
     '__init__.py': 'fcf726a4efc0d5f8ef93c34a29076f73a553f0d3109d49d92d5c081cd48ac0b9',
     'guard.py': 'ee2588385ed74e384adf63d1a2f2b2a541b0cd1a0dda1153359b7838e8c2e62e',
     'signal_tools.py': '46d28f4fbc5eb17e79332f100629c3528fbd5c943c08f9140dca3a1a9ccbbd7a',
-    'standalone.py': 'd0acc89ab9059c5ba7aff52d1c082970b04328dded191834ba38a2377981bf8f',
+    'standalone.py': '266d83b159714d931a138a49a17a45d0ebb171264430990ce4e27fb5b7a53a60',
 }
 FROZEN_MODULES = (frozen, guard, signal_tools, standalone)
 
@@ -139,6 +143,27 @@ def test_family_file_two_sigterms_still_complete_cleanup(request, tmp_path, fami
     running.process.wait(timeout=FAMILY_EXIT_TIMEOUT)
     assert running.cleanup_outcome() == 'passed', running.output()
     assert survivors(running) == []
+
+
+@pytest.mark.parametrize('name', ['workloads.py', 'product_features.py', 'profile_features.py'])
+def test_started_file_imports_only_the_standard_library_and_its_closure(name):
+    # The pins above start these files alone; on the DUT they meet no package either.
+    main, *siblings = device_closure(name)
+    names = [sibling.stem for sibling in siblings]
+    for path in (main, *siblings):
+        assert foreign_imports(path.read_text(), names) == [], path
+
+
+def test_files_started_as_files_cannot_see_this_checkout(tmp_path):
+    # Non-vacuity of the standalone runs: the interpreter they start through hides the editable install.
+    interpreter = write_interpreter(tmp_path / 'interpreter', FakeRoot(tmp_path / 'root'))
+    alone = tmp_path / 'alone'
+    alone.mkdir()
+    (alone / 'probe.py').write_text(STANDALONE_PROBE)
+    proc = subprocess.run([str(interpreter / 'python3'), str(alone / 'probe.py')], cwd=alone,
+                          env={'PATH': os.environ.get('PATH', '')}, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout.splitlines()[-1]) == {'visible': [], 'site': False}
 
 
 def test_frozen_fake_contract_is_unchanged():

@@ -27,6 +27,16 @@ def device_file(name):
 
 
 # adapter: may change in Phases 4-7
+def device_closure(name):
+    """The files deployed with device file ``name`` when it runs as a file: itself first, then its siblings.
+
+    Today every device file is deployed alone. A later phase that deploys a file with
+    siblings names them here; only these may be imported beside the standard library.
+    """
+    return (device_file(name),)
+
+
+# adapter: may change in Phases 4-7
 class FakeRoot:
     """A directory standing in for ``/`` of the DUT."""
 
@@ -153,11 +163,13 @@ def main():
 raise SystemExit(main())
 '''
 
+# -I drops PYTHONPATH, the user site and the script directory; -S also drops site-packages,
+# where the editable install of this checkout would otherwise make fone_testing importable.
 INTERPRETER_SHIM = """#!/bin/sh
 # Interpreter fake for framework pins: start the file with device paths under the fake root.
 FONE_FAKE_DUT_ROOT={root}
 export FONE_FAKE_DUT_ROOT
-exec {python} -I -B {bootstrap} "$@"
+exec {python} -I -S -B {bootstrap} "$@"
 """
 
 
