@@ -87,7 +87,79 @@ event('started')
 sleep_forever()
 '''
 
-SIGNAL_TOOLS = {'stress-ng': STRESS_NG}
+# kodi.service whose stop never takes effect: Kodi keeps running until the unit is started again.
+SYSTEMCTL = r'''
+state = WORK / 'kodi-state'
+if argv == ['is-active', 'kodi.service']:
+    print(state.read_text().strip())
+elif argv == ['stop', 'kodi.service']:
+    event('stop')
+elif argv == ['start', '--no-block', 'kodi.service']:
+    state.write_text('active\n')
+    event('start')
+else:
+    unexpected()
+'''
+
+PGREP = r'''
+if argv != ['-x', 'kodi.bin']:
+    unexpected()
+'''
+
+# `send` ignores SIGTERM (writing `term` each time); `receive` exits 0 on SIGTERM.
+BTRFS = r'''
+if argv[:2] == ['subvolume', 'show'] and len(argv) == 3:
+    print(argv[2])
+    print('\tFlags: \t\t\treadonly')
+elif argv[:2] == ['subvolume', 'create'] and len(argv) == 3:
+    Path(argv[2]).mkdir()
+elif argv[:1] == ['send'] and len(argv) == 2:
+    signal.signal(signal.SIGTERM, lambda signum, frame: event('term'))
+    event('started')
+    sleep_forever()
+elif argv[:1] == ['receive'] and len(argv) == 2:
+    signal.signal(signal.SIGTERM, lambda signum, frame: os._exit(0))
+    event('receiving')
+    sleep_forever()
+else:
+    unexpected()
+'''
+
+LOSETUP = r'''
+image = WORK / 'loop-image'
+if argv[:2] == ['--find', '--show'] and len(argv) == 3:
+    image.write_text(argv[2])
+    print('/dev/loop7')
+elif argv == ['--noheadings', '--output', 'BACK-FILE', '/dev/loop7']:
+    print(image.read_text())
+elif argv[:3] == ['--json', '--list', '--associated'] and argv[4:] == ['--output', 'NAME,BACK-FILE']:
+    attached = image.exists() and image.read_text() == argv[3]
+    print(json.dumps({'loopdevices': [{'name': '/dev/loop7', 'back-file': argv[3]}] if attached else []}))
+elif argv[:1] == ['--detach'] and len(argv) == 2:
+    event('detach')
+else:
+    unexpected()
+'''
+
+FINDMNT = r'''
+if argv == ['-n', '-o', 'FSTYPE', '/']:
+    print('btrfs')
+elif argv == ['-n', '-o', 'UUID', '/']:
+    print('11111111-1111-1111-1111-111111111111')
+else:
+    unexpected()
+'''
+
+SUCCEED = r'''
+pass
+'''
+
+SIGNAL_TOOLS = {
+    'stress-ng': STRESS_NG, 'systemctl': SYSTEMCTL, 'pgrep': PGREP, 'btrfs': BTRFS, 'losetup': LOSETUP,
+    'findmnt': FINDMNT, 'mount': "\nevent('mount')\n", 'umount': "\nevent('umount')\n",
+    'mkfs.btrfs': "\nevent('mkfs')\n", 'create-profile': SUCCEED, 'create-snapshot': SUCCEED,
+    'rename-profile': SUCCEED, 'delete-profile': SUCCEED, 'delete-snapshot': SUCCEED,
+}
 
 
 def write_signal_tools(work, names):
@@ -255,3 +327,36 @@ def start_runner_load(work):
     return _start(work, root, interpreter, tools, 'workloads.py',
                   ['dut_runner.py', '--output', str(results), 'cpu', '--seconds', '120'],
                   document=results / 'cpu.json', ready=('started',))
+
+
+# adapter: may change in Phases 4-7
+PROFILE_TOOLS = ('btrfs', 'mkfs.btrfs', 'losetup', 'mount', 'umount', 'create-profile', 'create-snapshot',
+                 'rename-profile', 'delete-profile', 'delete-snapshot', 'findmnt')
+
+
+# adapter: may change in Phases 4-7
+def start_family_scenario(work, family):
+    """A family file as a file from an empty directory, stopped at its signalled point.
+
+    'product' runs mediabox and returns once Kodi's stop was requested (the stop-wait
+    loop then runs until a signal); 'profile' runs profile-lifecycle and returns once
+    the TERM-ignoring ``btrfs send`` and its receiver are running.
+    """
+    work = Path(work).resolve()
+    root = FakeRoot(work / 'root')
+    if family == 'product':
+        name, request, tools, ready = 'product_features.py', {'action': 'mediabox'}, ('systemctl', 'pgrep'), ('stop',)
+        root.path('/etc/profile_origin').write_text('origin_stock_name=@TV-Media-Box_101_stock\n')
+        display = root.path('/sys/class/drm/card0-HDMI-A-1')
+        display.mkdir(parents=True)
+        (display / 'status').write_text('connected\n')
+        (work / 'kodi-state').write_text('active\n')
+    elif family == 'profile':
+        name, request, tools = 'profile_features.py', {'action': 'profile-lifecycle'}, PROFILE_TOOLS
+        ready = ('started', 'receiving')
+        root.path('/etc/profile_origin').write_text('origin_stock_name=@Desktop_101_stock\n')
+    else:
+        raise ValueError('unknown family: ' + family)
+    interpreter = write_interpreter(work / 'interpreter', root)
+    tools = write_signal_tools(work, tools)
+    return _start(work, root, interpreter, tools, name, [name], stdin=json.dumps(request).encode(), ready=ready)
