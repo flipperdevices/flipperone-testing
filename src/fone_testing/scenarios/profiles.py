@@ -583,14 +583,16 @@ def failure_reply(error):
 
 
 def main(argv, stdin):
+    # The runner names the catalog in argv; a direct call without arguments reads it too.
+    catalog = len(argv) == 1 or argv[1:] == ['catalog']
     try:
-        if len(argv) == 1:
+        if catalog:
             value = snapshot()
         elif len(argv) == 3 and argv[1] == 'live':
             value = live(argv[2], json.load(stdin))
         else:
             raise ValueError('Unexpected profile probe arguments')
-        return 0, json.dumps(value if len(argv) == 1 else {'status': 'passed', 'value': value})
+        return 0, json.dumps(value if catalog else {'status': 'passed', 'value': value})
     except Exception as error:
         return 1, json.dumps(failure_reply(error))
 

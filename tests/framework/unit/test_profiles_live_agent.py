@@ -384,6 +384,18 @@ def test_catalog_probe_mounts_read_only_and_keeps_its_plain_reply(dut):
     assert dut.modes == ['ro'] and dut.settled() and not dut.changes()
 
 
+def test_catalog_word_in_argv_reads_the_same_catalog(dut):
+    # The runner starts `profiles.py catalog`; a direct call without arguments reads the same bare value.
+    code, line = dut.agent.main(['-c', 'catalog'], None)
+    assert (code, line) == dut.agent.main(['-c'], None)
+    assert code == 0 and set(json.loads(line)) == {'root', 'listing', 'entries'}
+    assert dut.modes == ['ro', 'ro'] and dut.settled() and not dut.changes()
+    for argv in (['-c', 'catalog', 'now'], ['-c', 'live'], ['-c', 'snapshot', 'now'],
+                 ['-c', 'live', 'runtime', 'extra']):
+        assert dut.agent.main(argv, io.StringIO('{}')) == (
+            1, json.dumps({'status': 'failed', 'error': 'ValueError: Unexpected profile probe arguments'}))
+
+
 def refuse(action, sabotage, error, message, *, mode, writers=()):
     return pytest.param(action, sabotage, error, message, mode, set(writers),
                         id=action + ': ' + sabotage.__name__.replace('_', ' '))

@@ -5,8 +5,6 @@ import re
 import time
 import uuid
 
-from fone_testing.infrastructure.transports.commands import json_reply
-from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import ConnectionLost, Failure, require_available
 from fone_testing.runtime.steps import step
@@ -43,17 +41,13 @@ class ProfileScenario(Component):
     def _probe(self, action):
         if action not in ('preflight', 'runtime'):
             require_available(self.context)
-        source = scenario_file('profiles').read_text()
         label = 'profile-' + self.request['kind'].lower() + '-' + action
-        response = self.context.shell.run(
-            ['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
-             'python3', '-c', source, 'live', action],
-            label, timeout=210 if action == 'create' and 'stock_pack' in self.request else 90,
-            input=json.dumps(self.request).encode(), check=False, script='profiles.py')
-        value = json_reply(response.stdout, label)
+        code, value = self.context.dut.scenarios.run(
+            'profiles', 'live', self.request, args=(action,), label=label,
+            timeout=210 if action == 'create' and 'stock_pack' in self.request else 90, private_mount=True)
         self.attach('Product profile ' + action, value)
-        if response.returncode or value.get('status') != 'passed':
-            raise Failure('Product profile ' + action + ': ' + str(value.get('error', response.returncode)))
+        if code or value.get('status') != 'passed':
+            raise Failure('Product profile ' + action + ': ' + str(value.get('error', code)))
         return value['value']
 
     def _await_handover(self):

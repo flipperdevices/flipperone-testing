@@ -2,8 +2,6 @@ import os
 import re
 import uuid
 
-from fone_testing.infrastructure.transports.commands import json_reply
-from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.steps import step
@@ -98,11 +96,8 @@ class Profiles(Component):
 
     @step('Read the booted product profile, catalog and boot entries')
     def snapshot(self):
-        source = scenario_file('profiles').read_text()
-        response = self.context.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
-                                           'python3', '-c', source], 'product-profiles', timeout=60,
-                                          script='profiles.py')
-        value = json_reply(response.stdout, 'product-profiles')
+        _, value = self.context.dut.scenarios.run('profiles', 'catalog', label='product-profiles', timeout=60,
+                                                  private_mount=True, check=True)
         value['profiles'] = parse_listing(value['listing'])
         self.attach('Product profile catalog and boot entries', value)
         return value

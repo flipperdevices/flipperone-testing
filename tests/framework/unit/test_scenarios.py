@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from fone_testing.domains.applications.operations import SCENARIOS as APPLICATIONS, Applications
+from fone_testing.domains.profiles.lifecycle import ProfileScenario
 from fone_testing.domains.profiles.operations import Profiles
 from fone_testing.infrastructure.transports.commands import unwrap
 from fone_testing.platforms.linux import scenarios
@@ -264,3 +265,45 @@ def test_profile_tools_launch_under_sudo_a_private_mount_and_an_outer_timeout(tm
         assert call.options == {'shown': ['profile_features.py', action],
                                 'via': ['delivery check', 'unshare --mount', f'timeout {budget}s', 'python3']}
         assert json.loads(call.input)['action'] == action
+
+
+CATALOG = {'root': {'fsroot': '/@Desktop'}, 'entries': [],
+           'listing': 'NAME  TYPE  ID  CREATED  LAST_USED  SIZE  PARENT  ORIGIN\n'
+                      '@Desktop  <- booted  profile  300  today  now  1G  -  -\n'}
+
+
+def test_catalog_and_live_probes_launch_under_sudo_and_a_private_mount(tmp_path):
+    def assert_guarded(call, *launch_words):
+        assert call.argv[:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]
+        assert split_guarded(call.argv).launch == ['unshare', '--mount', '--propagation', 'private', 'python3', '-B',
+                                                   REMOTE + '/scenarios/profiles.py', *launch_words]
+        assert call.options['via'] == ['delivery check', 'unshare --mount', 'python3']
+
+    # The catalog: no request, the bare value as today.
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, (json.dumps(CATALOG) + '\n').encode()))
+    value = Profiles(scenario_context(tmp_path, shell)).snapshot()
+    assert value['profiles'] == [{'name': '@Desktop', 'booted': True, 'id': '300'}]
+    assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/profiles.py']
+    assert len(shell.runs()) == 2
+    for call in shell.runs():
+        assert_guarded(call, 'catalog')
+        assert (call.label, call.timeout, call.input) == ('product-profiles', 60, None)
+
+    # A live probe: its action in argv, its request (with the scenario token) only on stdin.
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, b'{"status": "passed", "value": {"seen": true}}\n'))
+    ctx = scenario_context(tmp_path, shell)
+    ctx.known_hosts = tmp_path / 'known_hosts'
+    scenario = ProfileScenario(ctx, 'Desktop')
+    assert scenario._probe('preflight') == {'seen': True}
+    assert scenario._probe('create') == {'seen': True}
+    scenario.request['stock_pack'] = {'name': 'stock'}
+    assert scenario._probe('create') == {'seen': True}
+    runs = shell.runs()
+    assert [(call.label, call.timeout) for call in runs] == [
+        ('profile-desktop-preflight', 90), ('profile-desktop-preflight', 90), ('profile-desktop-create', 90),
+        ('profile-desktop-create', 210)]
+    for call, action in zip(runs, ['preflight', 'preflight', 'create', 'create']):
+        assert_guarded(call, 'live', action)
+        assert call.options['shown'] == ['profiles.py', 'live', action]
+        assert json.loads(call.input)['token'] == scenario.request['token']
+        assert scenario.request['token'] not in json.dumps(call.argv)
