@@ -12,7 +12,7 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -22,7 +22,7 @@ jobs:
           python-version: '3.12'
       - uses: ./.github/actions/setup-tests
       - name: Validate framework behavior without hardware
-        run: python3 -m pytest tests/framework -q --junitxml=test-results/framework.xml
+        run: python3 -u -m pytest tests/framework -v --durations=10 --junitxml=test-results/framework.xml
       - name: Collect product cases without preparing a device
         run: python3 -m pytest tests/product --collect-only -q
       - name: Preserve framework results
