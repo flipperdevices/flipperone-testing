@@ -50,6 +50,7 @@ run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
 from tests.framework.fakes.device import inventory
 from tests.framework.fakes.mcu import REPLIES, i2c_scan
 from tests.framework.fakes.wifi import FakeBroker
+from tests.framework.fakes.workload_agent import MEMTESTER_OUTPUT
 import fone_testing.infrastructure.equipment.mikrotik
 from fone_testing.domains.networking.wifi.client import WifiClient, WifiConnection
 from fone_testing.platforms.linux.client import LinuxIdentity
@@ -271,6 +272,9 @@ class FakeSuite(run.Suite):
                 raise ConnectionLost('Synthetic lost DUT SSH')
             if mode == 'expired-after-cpu' and name == 'cpu': self.deadline = 0
         if name == 'baseline': self.baseline_available = True
+        if name == 'memory':
+            # The host judges the memtester pass from the output the plan returns.
+            return {'status': 'pass', 'output': {'memory.log': MEMTESTER_OUTPUT}}
         if name == 'storage':
             return {'reference': {'boot_id': self.current_boot, 'sha256': 'a' * 64, 'size_mib': 128,
                                   'filesystem_uuid': 'fake-ufs', 'filesystem_root': '/@linux', 'inode': 42}}
@@ -492,8 +496,11 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn({'stage': 'cpu', 'args': [], 'timeout': 160,
                                    'commands': [['stress-ng', '--cpu', '0', '--cpu-method', 'all', '--verify',
                                                  '--timeout', '120s', '--metrics-brief']]}, commands)
-                    self.assertIn({'stage': 'memory', 'args': ['--memory', '16M', '--iterations', '1', '--timeout', '60'], 'timeout': 90,
-                                   'commands': []}, commands)
+                    self.assertIn({'stage': 'memory', 'args': [], 'timeout': 90,
+                                   'commands': [['stress-ng', '--vm', '2', '--vm-bytes', '512M', '--vm-keep',
+                                                 '--vm-method', 'all', '--verify', '--abort', '--timeout', '45s',
+                                                 '--metrics-brief'],
+                                                ['memtester', '16M', '1']]}, commands)
                     self.assertIn({'stage': 'storage', 'args': ['--size-mib', '128', '--timeout', '60',
                                                                '--retain-reference'], 'timeout': 90,
                                    'commands': []}, commands)

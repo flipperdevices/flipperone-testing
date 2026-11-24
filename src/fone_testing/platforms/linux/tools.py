@@ -18,8 +18,28 @@ class StressNg:
                          '--metrics-brief'],
                 'timeout_seconds': seconds + 30}
 
+    def vm(self):
+        # The qualified memory load is fixed (WORKLOAD_PARAMETERS); --vm-bytes is shared
+        # across workers: two workers use 256 MiB each. 50 s bounds it inside the 60 s budget.
+        return {'argv': ['stress-ng', '--vm', '2', '--vm-bytes', '512M', '--vm-keep', '--vm-method', 'all', '--verify',
+                         '--abort', '--timeout', '45s', '--metrics-brief'],
+                'log': 'memory-stress.log', 'result': 'memory-stress.json', 'timeout_seconds': 50}
+
+
+class Memtester:
+    """memtester command lines; its output is judged on the host (parsers.memtester)."""
+
+    def check(self, memory='16M', iterations=1):
+        if memory != '16M' or type(iterations) is not int or iterations != 1:
+            raise ValueError('memtester is bounded to 16M and one complete iteration')
+        # The rest of the stage budget bounds it. A caller's mask must not silently reduce
+        # the mandatory integrity pass, so it is removed from the tool's environment.
+        return {'argv': ['memtester', memory, str(iterations)], 'timeout_seconds': None,
+                'unset_env': ['MEMTESTER_TEST_MASK'], 'return_output': True}
+
 
 class Tools(Component):
     def __init__(self, context):
         super().__init__(context)
         self.stress_ng = StressNg()
+        self.memtester = Memtester()

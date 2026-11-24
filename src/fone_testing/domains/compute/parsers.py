@@ -1,6 +1,34 @@
-"""compute observations from the MCU diagnostic protocol."""
+"""compute observations from the MCU diagnostic protocol and from DUT tool output."""
 import re
 from fone_testing.platforms.mcu.parsers import clean, require
+from fone_testing.runtime.errors import Failure
+
+MEMTESTER_CHECKS = (
+    'Stuck Address', 'Random Value', 'Compare XOR', 'Compare SUB', 'Compare MUL',
+    'Compare DIV', 'Compare OR', 'Compare AND', 'Sequential Increment', 'Solid Bits',
+    'Block Sequential', 'Checkerboard', 'Bit Spread', 'Bit Flip', 'Walking Ones',
+    'Walking Zeroes', '8-bit Writes', '16-bit Writes',
+)
+
+
+def memtester(text, expected_bytes):
+    """Require a complete, unmasked pass, including the requested allocation.
+
+    memtester exits 0 on a masked or short run too, so its exit code alone is no verdict.
+    """
+    if not isinstance(text, str):
+        raise Failure('memtester output was not returned by the DUT')
+    allocations = re.findall(r'got\s+\d+MB\s+\((\d+) bytes\)', text)
+    if not allocations or int(allocations[-1]) != expected_bytes:
+        raise Failure('memtester did not allocate the complete requested memory')
+    if not re.search(r'^Loop 1/1:\s*$', text, re.M) or not re.search(r'^Done\.\s*$', text, re.M):
+        raise Failure('memtester did not complete its full pass')
+    # Some tests print progress/backspaces before their final 'ok'. Keep the
+    # result's name and terminal status rather than accepting a count alone.
+    checks = re.findall(r'^\s*([A-Za-z0-9][A-Za-z0-9 -]+?)\s*:[^\n]*\bok\s*$', text, re.M)
+    if sorted(checks) != sorted(MEMTESTER_CHECKS):
+        raise Failure('memtester did not complete all required integrity checks')
+    return {'allocated_bytes': expected_bytes, 'iterations': 1, 'checks': checks}
 
 
 def heap(text):

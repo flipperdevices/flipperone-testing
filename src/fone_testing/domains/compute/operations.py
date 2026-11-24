@@ -1,5 +1,6 @@
 """Compute checks executed through the Linux or MCU platform adapters."""
 from fone_testing.runtime.component import Component
+from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.steps import step
 from . import parsers
 
@@ -13,7 +14,20 @@ class Compute(Component):
 
     @step('Run RAM stress and a complete memory integrity pass')
     def memory(self, *, memory='16M', iterations=1, seconds=60):
-        return self.context.dut.workloads._stage('memory', '--memory', memory, '--iterations', str(iterations), '--timeout', str(seconds), timeout=seconds + 30)
+        if isinstance(seconds, bool) or not isinstance(seconds, int) or not 1 <= seconds <= 60:
+            raise ValueError('memory stage budget is bounded to 1-60 seconds')
+        # Built first: an out-of-bounds run fails before any SSH call. One stage, one
+        # budget: the vm load and the integrity pass share the 60 s.
+        tools = self.context.dut.tools
+        commands = [tools.stress_ng.vm(), tools.memtester.check(memory, iterations)]
+        reply = self.context.dut.workloads._stage('memory', commands=commands, budget=seconds,
+                                                  host_verdict='memtester', timeout=seconds + 30)
+        with self.step('Verify the complete memtester pass on the host'):
+            if reply.get('truncated'):
+                raise Failure('memtester output was truncated on the DUT; the pass cannot be verified')
+            # Host result only: the stage file on the DUT keeps host_verdict instead.
+            reply['integrity'] = parsers.memtester(reply.get('output', {}).get('memory.log'), 16 * 1024 * 1024)
+        return reply
 
     @step('Execute kernel selftest {binary}')
     def selftest(self, binary):
