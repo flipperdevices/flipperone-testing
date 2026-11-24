@@ -13,6 +13,7 @@ import subprocess
 import time
 
 from fone_testing.infrastructure.transports.commands import json_reply, safe_output
+from fone_testing.platforms.linux.workloads import SYSTEM_PYTHON
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import SCENARIOS_ROOT
@@ -121,7 +122,8 @@ def _strings(value):
 
 class Scenarios(Component):
     def run(self, name, action, request=None, *, label, timeout, args=(), sudo=True, check=False,
-            budget=None, kill_after=None, private_mount=False, unit=None, runtime=None, secret=False):
+            budget=None, kill_after=None, private_mount=False, unit=None, runtime=None, secret=False,
+            tools_path=False):
         """Start scenario ``name`` on the DUT; ``(returncode, reply)``, reply the last stdout line as a JSON object.
 
         The files are checked by hash in the same SSH call that starts them and delivered
@@ -136,6 +138,9 @@ class Scenarios(Component):
         /run/<unit>.cancelled plus the caller's drain. The guard writes the request into
         <unit>.json (root's, 0600) in the same call, and the scenario reads it from there; a
         request that is ``secret`` or carries a secret is never written to a file.
+
+        ``tools_path`` puts the tool bundle's bin/ before the system directories on PATH and
+        starts the system interpreter by path: env would otherwise find a python3 in that bin/.
         """
         ctx = self.context
         if isinstance(args, str):
@@ -183,9 +188,13 @@ class Scenarios(Component):
         if budget is not None:
             wrappers += ['timeout', f'--kill-after={kill_after}', str(budget)]
             via.append(f'timeout {budget}s')
+        if tools_path:
+            # The first callers are Phase 6's stage scenarios.
+            wrappers += ['env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin']
+            via.append('env PATH')
         # -B keeps bytecode out of the delivered directory.
-        launch = [*wrappers, 'python3', '-B', f'{directory}/{name}.py', action, *args,
-                  *([request_file] if request_file else [])]
+        launch = [*wrappers, SYSTEM_PYTHON if tools_path else 'python3', '-B', f'{directory}/{name}.py', action,
+                  *args, *([request_file] if request_file else [])]
         argv = _guarded(files, directory, request_file, launch, sudo)
 
         def start():

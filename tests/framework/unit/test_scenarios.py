@@ -200,6 +200,31 @@ def test_the_report_step_names_scenario_action_and_wrappers(tmp_path, sudo):
                                   'second-word']
 
 
+@pytest.mark.parametrize('tools_path', [True, False])
+@pytest.mark.parametrize('sudo', [True, False])
+def test_tools_path_runs_the_system_interpreter_after_the_bundle_path(tmp_path, tools_path, sudo):
+    # Under the bundle's PATH, env would find a python3 in tools/bin first; the system one is named by path.
+    shell = ScenarioShell()
+    Scenarios(unit_context(tmp_path, shell)).run('profile_features', 'profile-lifecycle', {}, label='scenario-tools',
+                                                 timeout=1000, sudo=sudo, private_mount=True, budget=900,
+                                                 kill_after=75, tools_path=tools_path)
+    assert len(shell.runs()) == 2
+    bounds = ['unshare', '--mount', '--propagation', 'private', 'timeout', '--kill-after=75', '900']
+    for call in shell.runs():
+        guarded = split_guarded(call.argv)
+        assert guarded.sudo is sudo
+        if tools_path:
+            assert guarded.launch == [*bounds, 'env', f'PATH={REMOTE}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+                                      '/usr/bin/python3', '-B', SCENARIOS_DIR + '/profile_features.py',
+                                      'profile-lifecycle']
+        else:
+            assert guarded.launch == [*bounds, 'python3', '-B', SCENARIOS_DIR + '/profile_features.py',
+                                      'profile-lifecycle']
+            assert 'env' not in call.argv and not [word for word in call.argv if word.startswith('PATH=')]
+        assert call.options['via'] == ['delivery check', 'unshare --mount', 'timeout 900s',
+                                       *(['env PATH'] if tools_path else []), 'python3']
+
+
 def test_args_given_as_a_string_are_refused_before_any_shell_call(tmp_path):
     # 'create' as a string would otherwise start the scenario with the words c, r, e, a, t, e.
     shell = ScenarioShell()

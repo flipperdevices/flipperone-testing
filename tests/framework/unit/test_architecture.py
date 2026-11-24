@@ -1,8 +1,11 @@
 """Source-layout and deployment boundaries must remain valid after moves."""
 import ast
 from pathlib import Path
+import re
 import shutil
 import sys
+
+import pytest
 
 from fone_testing.platforms.linux.scenarios import SIBLINGS
 from fone_testing.runtime.paths import AGENTS_ROOT, ALLURE_ASSETS, PACKAGE_ROOT, PROJECT_ROOT, SCENARIOS_ROOT
@@ -271,17 +274,21 @@ def test_no_device_file_is_named_like_a_standard_library_module():
     assert stdlib_named(AGENTS_ROOT) == []
 
 
-def _reads_scenarios_root(tree):
-    """True when a module names SCENARIOS_ROOT or joins a path with 'scenarios'."""
+def _reads_root(tree, root, directory):
+    """True when a module names the path constant ``root`` or joins a path with ``directory``."""
     for node in ast.walk(tree):
-        if (isinstance(node, ast.Name) and node.id == 'SCENARIOS_ROOT'
-                or isinstance(node, ast.Attribute) and node.attr == 'SCENARIOS_ROOT'
-                or isinstance(node, ast.alias) and 'SCENARIOS_ROOT' in (node.name, node.asname)):
+        if (isinstance(node, ast.Name) and node.id == root
+                or isinstance(node, ast.Attribute) and node.attr == root
+                or isinstance(node, ast.alias) and root in (node.name, node.asname)):
             return True
         if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.right, ast.Constant)
-                and isinstance(node.right.value, str) and node.right.value.split('/')[0] == 'scenarios'):
+                and isinstance(node.right.value, str) and node.right.value.split('/')[0] == directory):
             return True
     return False
+
+
+def _reads_scenarios_root(tree):
+    return _reads_root(tree, 'SCENARIOS_ROOT', 'scenarios')
 
 
 def test_only_user_update_removes_delivered_scenario_files():
@@ -300,6 +307,98 @@ def test_only_the_scenario_runner_reads_the_scenarios_root():
     readers = sorted(path.relative_to(PACKAGE_ROOT).as_posix() for path in PACKAGE_ROOT.rglob('*.py')
                      if _reads_scenarios_root(ast.parse(path.read_text(encoding='utf-8'))))
     assert readers == ['platforms/linux/scenarios.py', 'runtime/paths.py']
+
+
+def test_only_named_modules_read_the_agents_root():
+    # The programs still sent as source (D-03): inventory, the user-update control probe and,
+    # until Phase 6, the workload runner. A scenario is never read from there.
+    readers = sorted(path.relative_to(PACKAGE_ROOT).as_posix() for path in PACKAGE_ROOT.rglob('*.py')
+                     if _reads_root(ast.parse(path.read_text(encoding='utf-8')), 'AGENTS_ROOT', 'agents'))
+    assert readers == ['domains/profiles/user_update.py', 'platforms/linux/client.py', 'platforms/linux/tools.py',
+                       'runtime/paths.py']
+
+
+# The network peer is no DUT: links/client.py sends it network_link.py as source (D-03). The
+# user-update control probe is sent as source from agents/linux/.
+PEER = 'networking/links/client.py'
+SOURCE_SENT = {PEER, 'profiles/user_update.py'}
+RUNNER_MODULE = 'fone_testing.platforms.linux.scenarios'
+
+
+def hand_built_launches(domains):
+    """``module: problem`` for every way a module under ``domains`` starts or reads a scenario file itself.
+
+    A launch prefix (``unshare``, an outer ``--kill-after`` timeout), an interpreter, a
+    scenario file's name or a path into a scenario directory, an import of a scenario path
+    from the runner or of the scenario package, or a read of the scenario root: each is
+    the runner's (dut.scenarios.run/start), apart from the peer's source and the control probe.
+    """
+    stems = '|'.join(sorted(path.stem for path in SCENARIOS_ROOT.glob('*.py') if path.name != '__init__.py'))
+    scenario_name = re.compile(rf'(?<![\w.-])(?:{stems})\.py\b|scenarios/|/scenarios$')
+    interpreter = re.compile(r'\bpython3\b')
+    found = []
+    for path in sorted(Path(domains).rglob('*.py')):
+        module = path.relative_to(domains).as_posix()
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        for value in _string_constants(path):
+            if value == 'unshare' or value.startswith('--kill-after='):
+                found.append(f'{module}: launch prefix {value!r}')
+            if scenario_name.search(value) and module != PEER:
+                found.append(f'{module}: scenario file {value!r}')
+            if interpreter.search(value) and module not in SOURCE_SENT:
+                found.append(f'{module}: interpreter {value!r}')
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == RUNNER_MODULE:
+                allowed = {'Scenarios', *(['scenario_file'] if module == PEER else [])}
+                found += [f'{module}: imports {alias.name}' for alias in node.names if alias.name not in allowed]
+            elif (isinstance(node, ast.ImportFrom) and node.module == 'fone_testing.platforms.linux'
+                  and any(alias.name == 'scenarios' for alias in node.names)
+                  or isinstance(node, ast.Import) and any(alias.name == RUNNER_MODULE for alias in node.names)):
+                found.append(f'{module}: imports the runner module')
+            elif (isinstance(node, ast.Call) and _called(node) == 'scenario_file'
+                  and [ast.unparse(argument) for argument in node.args] != ["'network_link'"]):
+                found.append(f'{module}: reads scenario {ast.unparse(node)}')
+        found += [f'{module}: imports the scenario package' for _ in scenario_imports(tree)]
+        if _reads_scenarios_root(tree):
+            found.append(f'{module}: reads the scenario root')
+    return found
+
+
+def test_domains_start_scenario_files_only_through_the_runner():
+    assert hand_built_launches(PACKAGE_ROOT / 'domains') == []
+
+
+# Ways around the runner a domain module could take, and the module that takes it; each must be found.
+BYPASSES = {
+    'interpreter': ('networking/wifi/client.py', "ARGV = ['sudo', '-n', 'python3', '-B', REMOTE + '/x.py', 'join']\n"),
+    'scenario path': ('applications/mediabox.py',
+                      "def deliver(ctx, data):\n    ctx.shell.upload(ctx.remote + '/scenarios/x.py', data, 'up')\n"),
+    'scenario name': ('networking/wifi/client.py', "SHOWN = ['wifi.py', 'join']\n"),
+    'namespace prefix': ('profiles/operations.py', "PREFIX = ['unshare', '--mount', '--propagation', 'private']\n"),
+    'outer timeout': ('applications/operations.py',
+                      "def bound(after, budget):\n    return ['timeout', f'--kill-after={after}', str(budget)]\n"),
+    'runner import': ('networking/wifi/client.py', 'from fone_testing.platforms.linux.scenarios import closure\n'),
+    'runner module': ('networking/wifi/client.py', 'from fone_testing.platforms.linux import scenarios\n'),
+    'scenario root': ('profiles/operations.py', 'from fone_testing.runtime.paths import SCENARIOS_ROOT\n'),
+    'package join': ('profiles/operations.py',
+                     "def source(root):\n    return (root / 'scenarios' / 'x').read_text()\n"),
+    'scenario package': ('applications/mediabox.py',
+                         "from importlib.resources import files\nSOURCE = files('fone_testing.scenarios')\n"),
+    # The peer may read only its own scenario.
+    'peer reads another': (PEER, "OTHER = scenario_file('wifi').read_text()\n"),
+}
+
+
+@pytest.mark.parametrize('bypass', sorted(BYPASSES))
+def test_the_runner_rule_finds_each_hand_built_launch(tmp_path, bypass):
+    domains = tmp_path / 'domains'
+    shutil.copytree(PACKAGE_ROOT / 'domains', domains)
+    assert hand_built_launches(domains) == []
+    module, source = BYPASSES[bypass]
+    with (domains / module).open('a') as stream:
+        stream.write('\n\n' + source)
+    found = hand_built_launches(domains)
+    assert found and all(problem.startswith(module + ': ') for problem in found)
 
 
 # Loader APIs that run a file by its path, and what names a scenario file's path in tests.
