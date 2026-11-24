@@ -1,11 +1,25 @@
+import json
 import os
 from pathlib import Path
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest import mock
+
+import pytest
+
+from fone_testing.platforms.linux.tools import StressNg
+from fone_testing.platforms.linux.workloads import command_plan
+from tests.framework.fakes.device_root import FakeRoot, device_file, write_interpreter
+from tests.framework.fakes.device_signals import Running
+from tests.framework.fakes.frozen.signal_tools import (SETTLE_SECONDS, START_TIMEOUT, alive, kill_recorded,
+                                                       wait_for_line, write_signal_tools)
 from tests.framework.fakes.workload_agent import runner
 
 
@@ -69,3 +83,246 @@ class DutRunnerTests(unittest.TestCase):
                 self.assertFalse(watcher.is_alive())
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(log.read_text().strip()), 0)
+
+
+# The launcher's lifetime rules as real processes: the stdout lease, flag-only signal
+# handlers and its exit codes. The runner file is started through the interpreter fake
+# with /proc and /sys under a fake root; no device, root or network is needed.
+
+BOOT = 'lease-boot'
+
+
+def runner_root(work, *, baseline=True):
+    """A fake DUT root with one boot id and one thermal zone, and results/ with a passed baseline."""
+    root = FakeRoot(work / 'root')
+    root.path('/proc/sys/kernel/random').mkdir(parents=True)
+    root.path('/proc/sys/kernel/random/boot_id').write_text(BOOT + '\n')
+    zone = root.path('/sys/class/thermal/thermal_zone0')
+    zone.mkdir(parents=True)
+    (zone / 'temp').write_text('42000\n')
+    (zone / 'type').write_text('soc\n')
+    results = work / 'results'
+    if baseline:
+        results.mkdir()
+        (results / 'baseline.json').write_text(json.dumps({'status': 'pass', 'boot_id': BOOT}))
+    return root, results
+
+
+def start_runner(work, root, args, *, stdout, stdin=None, path=()):
+    """The runner file copied alone into ``work`` and started as ``python3 <copy> <args>`` in its own session."""
+    interpreter = write_interpreter(work / 'interpreter', root)
+    copy = work / 'dut_runner.py'
+    shutil.copyfile(device_file('workloads.py'), copy)
+    env = {'PATH': os.pathsep.join([*map(str, path), str(interpreter), os.environ.get('PATH', os.defpath)])}
+    with open(work / 'stderr.txt', 'wb') as stderr:
+        process = subprocess.Popen([str(interpreter / 'python3'), str(copy), *args], cwd=work, env=env,
+                                   stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                                   stdout=stdout, stderr=stderr, start_new_session=True)
+    if stdin is not None:
+        process.stdin.write(stdin)
+        process.stdin.close()
+    return Running(process, work, root)
+
+
+def last_line(text):
+    lines = [line for line in text.splitlines() if line.strip()]
+    return json.loads(lines[-1]) if lines else None
+
+
+def test_lease_stops_the_load_group_when_the_stdout_reader_disappears(tmp_path):
+    work = tmp_path.resolve()
+    root, results = runner_root(work)
+    tools = write_signal_tools(work, ['stress-ng'])
+    plan = json.dumps(command_plan([StressNg().cpu(120)])).encode()
+    read_end, write_end = os.pipe()
+    open_fds = [read_end, write_end]
+    running = None
+    try:
+        running = start_runner(work, root, ['--output', str(results), 'launch', 'cpu'], stdout=write_end,
+                               stdin=plan, path=[tools])
+        os.close(write_end)
+        open_fds.remove(write_end)
+        # The TERM-ignoring load and its TERM-ignoring grandchild run; only SIGKILL ends them.
+        wait_for_line(running.events_file, 'started', START_TIMEOUT, running.process)
+        assert running.process.poll() is None and len(running.pids()) >= 2, running.output()
+        os.close(read_end)
+        open_fds.remove(read_end)
+        code = running.process.wait(timeout=10)
+        assert code == 1, running.output()
+        time.sleep(SETTLE_SECONDS)
+        assert [pid for pid in running.pids() if alive(pid)] == []
+        document = json.loads((results / 'cpu.json').read_text())
+        assert document['status'] == 'interrupted', document
+        assert 'stdout reader' in document['error'], document
+    finally:
+        for fd in open_fds:
+            os.close(fd)
+        if running is not None:
+            kill_recorded(running)
+
+
+def test_non_launch_stage_completes_normally_with_a_pipe_as_stdout(tmp_path):
+    work = tmp_path.resolve()
+    root, results = runner_root(work, baseline=False)
+    for name, text in {'meminfo': 'MemTotal: 4000000 kB', 'cpuinfo': 'processor\t: 0', 'cmdline': 'console=ttyS0',
+                       'mounts': '/dev/root / ext4 rw 0 0', 'uptime': '12.00 40.00'}.items():
+        root.path('/proc/' + name).write_text(text + '\n')
+    tools = work / 'bin'
+    tools.mkdir()
+    dmesg = tools / 'dmesg'
+    dmesg.write_text("#!/bin/sh\nprintf '[    0.000000] Booting Linux on physical CPU 0x0\\n"
+                     "[    0.100000] Machine model: Flipper One\\n'\n")
+    dmesg.chmod(0o755)
+    read_end, write_end = os.pipe()
+    chunks = []
+    reader = threading.Thread(target=lambda: chunks.extend(iter(lambda: os.read(read_end, 65536), b'')))
+    running = None
+    try:
+        running = start_runner(work, root, ['--output', str(results), 'baseline'], stdout=write_end, path=[tools])
+        os.close(write_end)
+        write_end = None
+        # The test keeps reading for as long as the runner writes: the lease stays satisfied.
+        reader.start()
+        code = running.process.wait(timeout=60)
+        reader.join(timeout=10)
+        assert code == 0, (work / 'stderr.txt').read_text()
+        reply = last_line(b''.join(chunks).decode())
+        assert reply['status'] == 'pass', reply
+        assert reply['lease'] == {'state': 'armed', 'stdout': 'fifo'}
+        document = json.loads((results / 'baseline.json').read_text())
+        assert document['status'] == 'pass' and 'lease' not in document, document
+    finally:
+        if write_end is not None:
+            os.close(write_end)
+        if running is not None and running.process.poll() is None:
+            running.process.kill()
+            running.process.wait(timeout=30)
+        reader.join(timeout=10)
+        os.close(read_end)
+
+
+def test_lease_never_trips_on_a_regular_file_stdout(tmp_path):
+    work = tmp_path.resolve()
+    root, results = runner_root(work)
+    plan = command_plan([{'argv': [sys.executable, '-c', 'import time; time.sleep(1)'], 'timeout_seconds': 30}])
+    with open(work / 'stdout.txt', 'wb') as stdout:
+        running = start_runner(work, root, ['--output', str(results), 'launch', 'cpu'], stdout=stdout,
+                               stdin=json.dumps(plan).encode())
+    try:
+        code = running.process.wait(timeout=60)
+    finally:
+        kill_recorded(running)
+    reply = last_line((work / 'stdout.txt').read_text())
+    assert code == 0, running.output()
+    assert reply['status'] == 'pass' and reply['lease'] == {'state': 'off', 'stdout': 'file'}, reply
+    document = json.loads((results / 'cpu.json').read_text())
+    # The lease is reported in the reply only; the stage document is the report contract.
+    assert document['status'] == 'pass' and 'lease' not in document, document
+
+
+@pytest.fixture
+def stop_cleared():
+    """STOP is module state of the shared runner module: no test may leave it set."""
+    runner.STOP.clear()
+    runner.STOP_SIGNALS.clear()
+    yield
+    runner.STOP.clear()
+    runner.STOP_SIGNALS.clear()
+
+
+def test_stop_flag_interrupts_run_command_without_raising_from_the_handler(tmp_path, stop_cleared):
+    installed = {}
+
+    def stage(args, lease):
+        installed.update({sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)})
+        return 0
+    with mock.patch.object(runner, 'run_stage', stage):
+        assert runner.main(['--output', str(tmp_path / 'results'), 'collect']) == 0
+    handler = installed[signal.SIGTERM]
+    assert set(installed.values()) == {handler}
+    assert signal.getsignal(signal.SIGTERM) is not handler
+    assert handler(signal.SIGTERM, None) is None
+    assert handler(signal.SIGHUP, None) is None
+    assert runner.STOP.is_set() and runner.STOP_SIGNALS == [signal.SIGTERM]
+    marker = tmp_path / 'started'
+    with pytest.raises(runner.StageFailure) as caught:
+        runner.run_command([sys.executable, '-c', f'open({str(marker)!r}, "w").close()'], 5, tmp_path / 'stop.log')
+    assert caught.value.status == 'interrupted'
+    assert str(caught.value) == f'Runner interrupted by signal {int(signal.SIGTERM)}'
+    # Refused before its log was opened, so before any process: a killed start leaves the log.
+    assert not marker.exists() and not (tmp_path / 'stop.log').exists()
+
+
+def test_second_signal_during_cleanup_does_not_skip_the_kill(tmp_path, stop_cleared):
+    program = ('import os,signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); '
+               'print(os.getpid(),flush=True); time.sleep(60)')
+    log = tmp_path / 'child.log'
+    pids = []
+
+    def signal_twice():
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not (log.exists() and log.read_text().strip()):
+            time.sleep(0.01)
+        if not (log.exists() and log.read_text().strip()):
+            return
+        pids.append(int(log.read_text().strip()))
+        os.kill(os.getpid(), signal.SIGTERM)
+        # Well inside terminate_group's 2 s grace: the child ignores SIGTERM, so only SIGKILL ends it.
+        time.sleep(0.5)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    previous = signal.signal(signal.SIGTERM, runner.stop_requested)
+    thread = threading.Thread(target=signal_twice)
+    try:
+        thread.start()
+        with pytest.raises(runner.StageFailure) as caught:
+            runner.run_command([sys.executable, '-u', '-c', program], 30, log)
+        thread.join(timeout=10)
+        assert caught.value.status == 'interrupted'
+        assert len(pids) == 1, log.read_text()
+        with pytest.raises(ProcessLookupError):
+            os.kill(pids[0], 0)
+    finally:
+        thread.join(timeout=10)
+        signal.signal(signal.SIGTERM, previous)
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def exit_code_cases():
+    def plan(*argv, timeout=30):
+        return json.dumps(command_plan([{'argv': [sys.executable, '-c', *argv], 'timeout_seconds': timeout}]))
+    launch = ['launch', 'cpu']
+    return {
+        'pass': (launch, plan('pass'), 0),
+        'command-exits-255': (launch, plan('raise SystemExit(255)'), 1),
+        'command-exits-97': (launch, plan('raise SystemExit(97)'), 1),
+        'refused-plan': (launch, plan('pass', timeout=36000), 2),
+        'not-json-plan': (launch, '{not json', 2),
+        # The old cpu subcommand is gone: its argv is now a usage error.
+        'usage-error': (['cpu', '--seconds', '120'], None, 2),
+    }
+
+
+EXIT_CODE_CASES = exit_code_cases()
+
+
+@pytest.mark.parametrize('case', EXIT_CODE_CASES)
+def test_runner_exit_codes_are_only_0_1_or_2(tmp_path, case):
+    args, stdin, expected = EXIT_CODE_CASES[case]
+    work = tmp_path.resolve()
+    root, results = runner_root(work)
+    with open(work / 'stdout.txt', 'wb') as stdout:
+        running = start_runner(work, root, ['--output', str(results), *args], stdout=stdout,
+                               stdin=None if stdin is None else stdin.encode())
+    try:
+        code = running.process.wait(timeout=60)
+    finally:
+        kill_recorded(running)
+    assert code in (0, 1, 2) and code == expected, running.output()
+    text = (work / 'stdout.txt').read_text()
+    if text.strip():
+        assert isinstance(last_line(text), dict), text
