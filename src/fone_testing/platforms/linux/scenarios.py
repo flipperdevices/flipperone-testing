@@ -247,7 +247,7 @@ class Scenarios(Component):
             self._deliver(files, directory, label + '-listener')
 
     def _wait_ready(self, process, path, label, ready, seconds):
-        """``(reply, None)`` once ``ready(reply)`` holds for the last line of ``path``; ``(reply, status)`` if it ended first.
+        """``(reply, None)`` once ``ready(reply)`` holds for the last line of ``path``; ``(reply, status)`` if it ended.
 
         The status is taken before the read: a scenario that printed its ready line and
         then ended counts as ready, and its result follows in the same file.

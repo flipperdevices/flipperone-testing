@@ -8,9 +8,9 @@ import subprocess
 from types import SimpleNamespace
 
 from fone_testing.infrastructure.equipment.mikrotik import RouterError
-from fone_testing.platforms.linux.scenarios import scenario_file
+from fone_testing.platforms.linux.scenarios import RESULT_READ, scenario_file
 from fone_testing.runtime.errors import ConnectionLost, Failure
-from tests.framework.fakes.scenario_shell import split_guarded
+from tests.framework.fakes.scenario_shell import split_guarded, split_output
 
 PAYLOAD_BYTES = 256 * 1024
 CHUNK_BYTES = 16 * 1024
@@ -118,15 +118,16 @@ class FakeStationDut:
     contract: ``corrupt`` holds (exchange, 'upload'|'download') pairs whose DUT digest
     is wrong, ``sticky_link`` keeps the association while the AP is disabled,
     ``never_returns`` keeps it down after the AP is enabled, ``fail_begin`` and
-    ``fail_release`` make those agent calls fail, ``fail_remove`` makes ``rm`` exit
-    nonzero and leave the files in place. ``connection_lost`` names the commands at
-    which the SSH transport is gone: a scenario action (``begin`` for ``join``),
-    ``cat`` or ``rm``. A scenario call answers like the delivery guard: 97 until
-    ``<dir>/wifi.py`` holds today's file.
+    ``fail_release`` make those agent calls fail, ``fail_result`` makes the final read of
+    a listener's result file exit nonzero and leave the file in place.
+    ``connection_lost`` names the commands at which the SSH transport is gone: a
+    scenario action (``begin`` for ``join``) or ``cat`` (a read of a result file, the
+    final read-and-remove included). A scenario call answers like the delivery guard: 97
+    until ``<dir>/wifi.py`` (``<dir>/network_link.py`` for a listener) holds today's file.
     """
 
     def __init__(self, broker, *, log=None, corrupt=(), sticky_link=False, never_returns=False,
-                 fail_begin=False, fail_release=False, fail_remove=False, connection_lost=()):
+                 fail_begin=False, fail_release=False, fail_result=False, connection_lost=()):
         broker.station = self
         self.broker = broker
         self.log = [] if log is None else log
@@ -135,7 +136,7 @@ class FakeStationDut:
         self.never_returns = never_returns
         self.fail_begin = fail_begin
         self.fail_release = fail_release
-        self.fail_remove = fail_remove
+        self.fail_result = fail_result
         self.connection_lost = set(connection_lost)
         self.calls = []
         self.files = {}
@@ -159,7 +160,8 @@ class FakeStationDut:
         guarded = split_guarded(argv)
         # The scenario launch is python3 -B <dir>/wifi.py <action>; join keeps its knob name begin.
         action = guarded.launch[3] if guarded is not None else None
-        point = {'join': 'begin'}.get(action, action) if guarded is not None else argv[0]
+        final = argv[:4] == ['sh', '-c', RESULT_READ, 'fone-scenario-result'] and len(argv) == 5
+        point = {'join': 'begin'}.get(action, action) if guarded is not None else 'cat' if final else argv[0]
         if point in self.connection_lost:
             # Like the real shell: SSH exit 255 raises whatever ``check`` says.
             raise ConnectionLost('DUT SSH connection failed (exit 255); see sanitized command evidence')
@@ -172,30 +174,36 @@ class FakeStationDut:
             handler = {'join': self._begin, 'wait-down': self._wait_down, 'wait-up': self._wait_up,
                        'release': self._release}[action]
             return self._reply(handler(json.loads(input)))
-        if argv[0] == 'cat':
+        if argv[0] == 'cat' and len(argv) == 2:
             data = self.files.get(argv[1])
             return SimpleNamespace(returncode=0 if data is not None else 1, stdout=data or b'')
-        if argv[:2] == ['rm', '-f']:
-            if self.fail_remove:
+        if final:
+            if self.fail_result:
                 # Like the real shell: a checked command that exits nonzero raises.
                 if check:
-                    raise Failure(label + ': exit 1: rm: cannot remove: Read-only file system')
+                    raise Failure(label + ': exit 1: cat: read error: Input/output error')
                 return SimpleNamespace(returncode=1, stdout=b'')
-            for path in argv[2:]:
-                self.files.pop(path, None)
-            return SimpleNamespace(returncode=0, stdout=b'')
+            data = self.files.pop(argv[4], None)
+            return SimpleNamespace(returncode=0 if data is not None else 1, stdout=data or b'')
         raise AssertionError('Unexpected DUT command: ' + shlex.join(argv))
 
     @contextmanager
-    def background(self, argv, label, timeout, **shown):
-        self.calls.append({'kind': 'background', 'argv': list(argv), 'stdin': None, 'label': label,
-                           'timeout': timeout})
+    def background(self, argv, label, timeout, *, input=None, **shown):
+        self.calls.append({'kind': 'background', 'argv': list(argv), 'stdin': input, 'label': label,
+                           'timeout': timeout, 'options': shown})
         process = FakeProcess()
-        command = shlex.split(argv[2])
-        assert argv[:2] == ['sh', '-c'] and command[-2] == '>', argv
-        helper, mode, request, path = command[3], command[4], json.loads(command[5]), command[-1]
-        if (self.files.get(helper) != scenario_file('network_link').read_bytes() or mode != 'http-server'
-                or request.get('interface') != 'wlan0' or request.get('remote_address') != GATEWAY
+        # The output wrapper around the guarded launch: python3 -B <dir>/network_link.py <mode>.
+        path, guarded = split_output(argv)
+        helper = guarded.directory + '/network_link.py'
+        assert guarded.sudo and guarded.launch[:3] == ['python3', '-B', helper] and len(guarded.launch) == 4, argv
+        mode, request = guarded.launch[3], json.loads(input)
+        if path in self.files:
+            # The wrapper refuses an existing result path.
+            process.returncode = 96
+        elif self.files.get(helper) != scenario_file('network_link').read_bytes():
+            # The guard: absent or stale in this root; the wrapper removed the empty result file.
+            process.returncode = 97
+        elif (mode != 'http-server' or request.get('interface') != 'wlan0' or request.get('remote_address') != GATEWAY
                 or not self.associated or request.get('address') != self.address):
             # Binding to an absent address or interface fails before listening.
             self.files[path] = b'{"status": "failed", "error": "OSError: cannot bind"}\n'

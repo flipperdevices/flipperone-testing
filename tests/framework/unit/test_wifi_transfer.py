@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import re
 import sys
 import threading
 from types import SimpleNamespace
@@ -24,11 +25,13 @@ from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext as Suite
 from fone_testing.runtime.errors import ConnectionLost, Failure
 from tests.framework.fakes.scenario_loader import load
-from tests.framework.fakes.scenario_shell import split_guarded
+from tests.framework.fakes.scenario_shell import split_guarded, split_output
 from tests.framework.fakes.wifi import FakeBroker, FakeStationDut
 
 network_link = load('network_link')
 agent = load('wifi')
+# The DUT's own bound on the listener; its host timeout stays above it plus SSH and guard time.
+ALARM = int(re.search(r'signal\.alarm\((\d+)\)', Path(network_link.__file__).read_text()).group(1))
 
 
 GATEWAY = '172.31.250.1'
@@ -272,8 +275,26 @@ def test_transfer_passes_before_and_after_a_real_interruption(tmp_path):
         if call not in begins and call['stdin'] is not None:
             assert PASSPHRASE.encode() not in call['stdin']
     assert all(PASSPHRASE.encode() in call['stdin'] for call in begins)
-    # The uploaded link helper and the listener results are removed again; the scenario file stays.
-    assert sorted(bench.dut.files) == [bench.suite.remote + '/scenarios/wifi.py']
+    # Each listener result file is removed by its final read; the delivered scenario files stay.
+    directory = bench.suite.remote + '/scenarios/'
+    assert sorted(bench.dut.files) == [directory + 'network_link.py', directory + 'wifi.py']
+    assert uploads.count([directory + 'network_link.py']) == 1 and len(uploads) == 2
+    assert not [call for call in bench.dut.calls if call['kind'] == 'run' and 'rm' in call['argv']]
+    # Two listeners through the runner, the first refused once and started again after the delivery.
+    listeners = [call for call in bench.dut.calls if call['kind'] == 'background']
+    label = listeners[0]['label'].removesuffix('-first-exchange')
+    assert [(call['label'], split_output(call['argv'])[0]) for call in listeners] == [
+        (label + '-first-exchange', directory + label + '-first-exchange.1.out'),
+        (label + '-first-exchange', directory + label + '-first-exchange.2.out'),
+        (label + '-second-exchange', directory + label + '-second-exchange.1.out')]
+    for call, exchange in zip(listeners, (first, first, second)):
+        guarded = split_output(call['argv'])[1]
+        assert guarded.sudo and guarded.launch[2:] == [directory + 'network_link.py', 'http-server']
+        # The request on stdin, without the held session's passphrase; the host bound above the DUT alarm.
+        assert json.loads(call['stdin']) == {'interface': 'wlan0', 'address': exchange.address,
+                                             'remote_address': GATEWAY, 'nonce': exchange.nonce}
+        assert call['timeout'] == 45 and call['timeout'] >= ALARM + 10
+        assert call['options']['shown'] == ['network_link.py', 'http-server']
 
 
 def run_failing(tmp_path, match, **knobs):
@@ -417,16 +438,17 @@ def test_exchange_that_ends_after_the_budget_fails_and_still_releases(tmp_path, 
     assert bench.broker.owner is None
 
 
-def test_files_left_on_the_dut_fail_the_case(tmp_path):
-    bench, error = run_failing(tmp_path, 'payload helper files were not removed.*exit 1', fail_remove=True)
-    # The scenario itself passed: the leftover files alone fail it.
-    assert bench.dut.exchanges == 2 and error.__cause__ is None
+def test_a_failing_final_result_read_fails_the_exchange(tmp_path):
+    bench, error = run_failing(tmp_path, '^wifi-transfer-[0-9a-f]{8}-1-first-exchange-result: exit 1: ',
+                               fail_result=True)
+    # The router finished the first exchange; the DUT's result was never read, so nothing
+    # after it ran but the release, and the unread result file stays on the DUT.
+    assert bench.dut.exchanges == 1 and error.__cause__ is None
+    assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'release']
     assert len(agent_calls(bench.dut, 'release')) == 1
-    assert any('/wifi-link-' in path for path in bench.dut.files)
-    bench, error = run_failing(tmp_path / 'failed', 'stayed up.*payload helper files were not removed',
-                               sticky_link=True, fail_remove=True)
-    # A scenario failure stays first and the leftover files are reported with it.
-    assert isinstance(error.__cause__, Failure) and 'stayed up' in str(error.__cause__)
+    [listener] = [call for call in bench.dut.calls if call['kind'] == 'background'][-1:]
+    assert [path for path in bench.dut.files if path.endswith('.out')] == [split_output(listener['argv'])[0]]
+    assert split_output(listener['argv'])[0].endswith('-first-exchange.2.out')
 
 
 def lost_connection(tmp_path, match, *points):
@@ -441,8 +463,7 @@ def lost_connection(tmp_path, match, *points):
 
 
 def test_connection_lost_in_scenario_and_cleanup_stays_connection_lost(tmp_path):
-    bench, error = lost_connection(tmp_path, 'exit 255.*restoration.*payload helper files were not removed',
-                                   'wait-down', 'release', 'rm')
+    bench, error = lost_connection(tmp_path, 'exit 255.*restoration.*exit 255', 'wait-down', 'release')
     assert isinstance(error.__cause__, ConnectionLost)
     assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'ap-disabled']
     assert len(agent_calls(bench.dut, 'release')) == 1
@@ -454,12 +475,18 @@ def test_connection_lost_in_scenario_with_clean_restoration_stays_connection_los
     assert semantic(bench.log)[-1] == 'release'
 
 
-@pytest.mark.parametrize('point,match', [('release', 'restoration.*exit 255'),
-                                         ('rm', 'payload helper files were not removed.*exit 255')])
-def test_connection_lost_only_during_cleanup_is_connection_lost(tmp_path, point, match):
-    bench, error = lost_connection(tmp_path, match, point)
+def test_connection_lost_only_during_cleanup_is_connection_lost(tmp_path):
+    bench, error = lost_connection(tmp_path, 'restoration.*exit 255', 'release')
     # The scenario itself passed.
     assert bench.dut.exchanges == 2 and error.__cause__ is None
+
+
+def test_connection_lost_while_reading_the_listener_keeps_its_type(tmp_path):
+    # The first read of the listener's result file finds the transport gone.
+    bench, error = lost_connection(tmp_path, '^DUT SSH connection failed \\(exit 255\\)', 'cat')
+    assert bench.dut.exchanges == 0 and 'restoration' not in str(error)
+    assert semantic(bench.log)[-1] == 'release'
+    assert len(agent_calls(bench.dut, 'release')) == 1
 
 
 def test_connection_lost_during_cleanup_wins_over_another_scenario_failure(tmp_path):
@@ -472,7 +499,7 @@ def test_connection_lost_during_cleanup_wins_over_another_scenario_failure(tmp_p
 
 def test_failures_without_a_lost_connection_do_not_claim_one(tmp_path):
     for index, knobs in enumerate(({'sticky_link': True, 'fail_release': True}, {'fail_release': True},
-                                   {'fail_remove': True}, {'sticky_link': True})):
+                                   {'fail_result': True}, {'sticky_link': True})):
         _, error = run_failing(tmp_path / str(index), '.', **knobs)
         assert type(error) is Failure, knobs
 

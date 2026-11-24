@@ -2,14 +2,9 @@
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 import hashlib
-import json
-from pathlib import PurePosixPath
-import shlex
 import time
 import uuid
 
-from fone_testing.infrastructure.transports.commands import json_reply
-from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.artifacts import write_json
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import ConnectionLost, Failure
@@ -134,7 +129,6 @@ class WifiClient(Component):
         an activation command. The held session is released in every outcome, and
         a failed release is reported together with the scenario verdict.
         """
-        ctx = self.context
         router = getattr(ap, '_controller', None)
         if router is None:
             raise ValueError('Access point has no active controller')
@@ -144,10 +138,8 @@ class WifiClient(Component):
         self.attach('Requested Wi-Fi connection', router._public_settings(ap))
         self.sequence += 1
         run = {'label': f'wifi-transfer-{self.id}-{self.sequence}',
-               'helper':ctx.remote + f'/wifi-link-{self.id}-{self.sequence}.py',
                # The session token names root-owned DUT paths; it is no credential.
                'session': uuid.uuid4().hex, 'begun': False, 'held': False}
-        run['files'] = [run['helper']]
         try:
             transfer = self._interrupted_transfer(router, ap, run)
         except BaseException as error:
@@ -164,11 +156,8 @@ class WifiClient(Component):
         return transfer
 
     def _interrupted_transfer(self, router, ap, run):
-        ctx = self.context
         label, session = run['label'], run['session']
         self._register_passphrases([ap])
-        with self.step('Upload the interface-bound payload helper'):
-            ctx.shell.upload(run['helper'], scenario_file('network_link').read_bytes(), label + '-upload')
         router.renew()
         deadline = time.monotonic() + SCENARIO_SECONDS
         request = {'gateway': router.info['gateway'], 'subnet': router.info['subnet'],
@@ -241,37 +230,21 @@ class WifiClient(Component):
         ctx = self.context
         nonce = uuid.uuid4().hex
         label = run['label'] + '-' + stage.replace(' ', '-')
-        result_path = ctx.remote + '/wifi-link-' + nonce + '.jsonl'
+        # No credential: the held session's passphrase never reaches the listener.
         request = {'interface': connection.interface, 'address': connection.address,
                    'remote_address': router.info['gateway'], 'nonce': nonce}
-        command = shlex.join(['sudo', '-n', 'python3', run['helper'], 'http-server', json.dumps(request)])
-        command += ' > ' + shlex.quote(result_path)
         with self.step('Exchange 256 KiB of reference data in each direction with the access point router'):
             readiness = self._budget(deadline, stage, 8)
-            run['files'].append(result_path)
             with ExitStack() as stack:
                 with self.step('Start the interface-bound listener on the DUT and wait until it accepts connections'):
-                    process = stack.enter_context(ctx.shell.background(
-                        ['sh', '-c', command], label + '-server', timeout=35,
-                        shown=[PurePosixPath(run['helper']).name, 'http-server', json.dumps(request)],
-                        via=['sh -c', 'sudo', 'python3', 'output > ' + PurePosixPath(result_path).name]))
-                    ready = time.monotonic() + readiness
-                    while True:
-                        output = ctx.shell.run(['cat', result_path], label + '-listener', check=False).stdout
-                        try:
-                            status = json_reply(output, label + '-listener')
-                        except Failure:
-                            status = {}
-                        if status.get('status') == 'listening':
-                            break
-                        if process.poll() is not None or time.monotonic() >= ready:
-                            raise Failure('DUT Wi-Fi payload listener did not become ready')
-                        time.sleep(0.2)
-                client = router.ap_exchange(address=connection.address, port=status['port'], nonce=nonce)
+                    # The host bound stays above the scenario's own signal.alarm(35) plus SSH and guard time.
+                    listener = stack.enter_context(ctx.dut.scenarios.start(
+                        'network_link', 'http-server', request, label=label, timeout=45,
+                        ready=lambda reply: reply.get('status') == 'listening', ready_seconds=readiness))
+                client = router.ap_exchange(address=connection.address, port=listener.ready['port'], nonce=nonce)
                 with self.step('Read the listener result on the DUT'):
-                    process.wait(timeout=8)
-                    server = json_reply(ctx.shell.run(['cat', result_path], label + '-result').stdout,
-                                        label + '-result')
+                    # The read removes the result file on the DUT.
+                    server = listener.result(8)
             write_json(ctx.output / (label + '.json'), {'router': client, 'dut': server})
             reference = reference_digests(nonce)
             transfer = PayloadTransfer(nonce=nonce, address=connection.address,
@@ -295,12 +268,11 @@ class WifiClient(Component):
         return transfer
 
     def _restore(self, run):
-        """Release the held DUT session and remove this run's files.
+        """Release the held DUT session.
 
         Returns the problems found and whether any of them was a lost DUT transport.
         Runs once the begin call was attempted, outside the scenario budget.
         """
-        ctx = self.context
         problems, lost = [], False
         if run['begun']:
             try:
@@ -320,10 +292,4 @@ class WifiClient(Component):
             except Failure as error:
                 lost = lost or isinstance(error, ConnectionLost)
                 problems.append('DUT did not confirm complete Wi-Fi restoration: ' + str(error))
-        try:
-            with self.step('Remove the payload helper and its results from the DUT'):
-                ctx.shell.run(['rm', '-f', *run['files']], run['label'] + '-cleanup', timeout=10)
-        except Failure as error:
-            lost = lost or isinstance(error, ConnectionLost)
-            problems.append('DUT payload helper files were not removed: ' + str(error))
         return problems, lost

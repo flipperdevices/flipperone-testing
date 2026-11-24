@@ -755,7 +755,8 @@ def test_start_fails_when_the_scenario_ends_before_ready_or_never_gets_ready(tmp
     shell.files[SCENARIOS_DIR + '/net-listener.1.out'] = b'planted\n'
     with pytest.raises(Failure) as failure, start(shell):
         pass
-    assert str(failure.value) == f'net-listener: the result file {SCENARIOS_DIR}/net-listener.1.out already exists on the DUT'
+    assert str(failure.value) == (f'net-listener: the result file {SCENARIOS_DIR}/net-listener.1.out '
+                                  'already exists on the DUT')
     assert [call.kind for call in shell.calls] == ['background', 'run']
     # Refused twice by the guard.
     shell = ScenarioShell()
