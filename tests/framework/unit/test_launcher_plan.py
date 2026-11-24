@@ -1,0 +1,339 @@
+"""The launch stage's plan rules and load-stage services, without a device.
+
+``runner.main`` runs in-process with the plan on a patched stdin, ``PROC``/``SYS``
+pointing at a fake root (one boot id, one 45000 mC thermal zone) and commands that
+are short ``python -c`` programs.
+"""
+import contextlib
+import datetime as dt
+import csv
+import io
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import sys
+import time
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+
+from fone_testing.platforms.linux.workloads import command_plan
+from fone_testing.reporting.evidence.redaction import SENSITIVE_KEY
+from tests.framework.fakes.workload_agent import runner
+
+
+BOOT = 'boot-1'
+
+
+@pytest.fixture
+def dut(tmp_path):
+    root = tmp_path / 'dut'
+    (root / 'proc/sys/kernel/random').mkdir(parents=True)
+    (root / 'proc/sys/kernel/random/boot_id').write_text(BOOT + '\n')
+    zone = root / 'sys/class/thermal/thermal_zone0'
+    zone.mkdir(parents=True)
+    (zone / 'temp').write_text('45000\n')
+    (zone / 'type').write_text('soc\n')
+    with mock.patch.object(runner, 'PROC', root / 'proc'), mock.patch.object(runner, 'SYS', root / 'sys'):
+        yield SimpleNamespace(results=tmp_path / 'results', tmp=tmp_path)
+
+
+def program(code):
+    return [sys.executable, '-c', code]
+
+
+def marker_program(path, code=''):
+    """A command whose only trace of having started is the file it creates."""
+    return program(f'open({str(path)!r}, "w").close()\n' + code)
+
+
+def passed_baseline(results, boot=BOOT):
+    results.mkdir(exist_ok=True)
+    runner.write_json(results / 'baseline.json', {'stage': 'baseline', 'status': 'pass', 'boot_id': boot})
+
+
+def launch(results, stage, plan):
+    """Run ``launch <stage>`` with ``plan`` (a dict, or raw text) on stdin; (exit code, reply)."""
+    text = plan if isinstance(plan, str) else json.dumps(plan)
+    printed = io.StringIO()
+    with mock.patch.object(sys, 'stdin', io.StringIO(text)), contextlib.redirect_stdout(printed):
+        code = runner.main(['--output', str(results), 'launch', stage])
+    return code, json.loads(printed.getvalue().strip().splitlines()[-1])
+
+
+def files(directory):
+    return sorted(str(path.relative_to(directory)) for path in directory.rglob('*')) if directory.exists() else []
+
+
+def document(results, stage='cpu'):
+    return json.loads((results / (stage + '.json')).read_text())
+
+
+def test_plan_above_the_hard_ceiling_is_refused_before_anything_runs(dut):
+    passed_baseline(dut.results)
+    marker = dut.tmp / 'started'
+    plan = command_plan([{'argv': marker_program(marker), 'timeout_seconds': 36000}])
+    code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 2
+    assert reply['status'] == 'refused'
+    assert 'ceiling' in reply['error']
+    assert files(dut.results) == ['baseline.json']
+    assert not marker.exists()
+
+
+def _valid_plan():
+    return command_plan([{'argv': program('pass'), 'timeout_seconds': 5}])
+
+
+def _with_command(**changes):
+    plan = _valid_plan()
+    plan['commands'][0].update(changes)
+    return json.dumps(plan)
+
+
+INVALID_PLANS = {
+    'unknown-plan-key': (lambda: json.dumps({**_valid_plan(), 'shell': True}), 'unknown keys'),
+    'unknown-command-key': (lambda: _with_command(shell=True), 'unknown keys'),
+    'empty-argv': (lambda: _with_command(argv=[]), 'argv'),
+    'log-outside-results': (lambda: _with_command(log='../x.log'), 'log'),
+    'log-not-starting-with-stage': (lambda: _with_command(log='memory.log'), 'log'),
+    'null-timeout-without-budget': (lambda: _with_command(timeout_seconds=None), 'budget_seconds'),
+    'nine-commands': (lambda: json.dumps(command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 9)),
+                      'commands'),
+    # Valid JSON: only its size breaks a rule.
+    'oversized-plan': (lambda: json.dumps(_valid_plan()) + ' ' * runner.MAX_PLAN_BYTES, 'bytes'),
+    'not-json': (lambda: '{"commands": [', 'not valid JSON'),
+}
+
+
+@pytest.mark.parametrize('case', list(INVALID_PLANS))
+def test_invalid_plans_are_refused(dut, case):
+    build, reason = INVALID_PLANS[case]
+    passed_baseline(dut.results)
+    code, reply = launch(dut.results, 'cpu', build())
+    assert code == 2
+    assert reply['status'] == 'refused'
+    assert reason in reply['error']
+    assert files(dut.results) == ['baseline.json']
+
+
+@pytest.mark.parametrize('stage', ['baseline', 'final-check', 'storage', 'storage-removable',
+                                   'storage-after-reboot', 'selftests', 'collect'])
+def test_reserved_stage_names_are_refused(dut, stage):
+    passed_baseline(dut.results)
+    existing = dut.results / (stage + '.json')
+    if stage != 'baseline':
+        runner.write_json(existing, {'stage': stage, 'status': 'pass'})
+    before = existing.read_text()
+    marker = dut.tmp / 'started'
+    code, reply = launch(dut.results, stage, command_plan([{'argv': marker_program(marker), 'timeout_seconds': 5}]))
+    assert code == 2
+    assert reply['status'] == 'refused'
+    assert existing.read_text() == before
+    assert not (dut.results / 'history').exists()
+    assert not marker.exists()
+
+
+def test_monitored_stage_requires_a_passed_baseline_with_the_same_boot_id(dut):
+    marker = dut.tmp / 'started'
+    plan = command_plan([{'argv': marker_program(marker), 'timeout_seconds': 5}])
+    code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 1
+    assert reply['status'] == 'error'
+    assert 'baseline' in reply['error']
+    assert not marker.exists()
+
+    passed_baseline(dut.results, boot='boot-before-a-reboot')
+    code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 1
+    assert 'boot_id' in reply['telemetry']['error']
+    assert not marker.exists()
+
+
+def test_first_sample_precedes_the_load_and_rows_repeat_every_sample_period(dut):
+    passed_baseline(dut.results)
+    plan = command_plan([{'argv': program('import time; time.sleep(0.5)'), 'timeout_seconds': 5}])
+    with mock.patch.object(runner, 'SAMPLE_SECONDS', 0.05):
+        code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 0, reply
+    with (dut.results / 'telemetry.csv').open() as handle:
+        rows = [row for row in csv.DictReader(handle) if row['stage'] == 'cpu' and row['kind'] == 'temperature']
+    assert len(rows) >= 4
+    first = dt.datetime.fromisoformat(rows[0]['timestamp_utc'])
+    assert first <= dt.datetime.fromisoformat(document(dut.results)['started_at'])
+
+
+def test_each_command_is_bounded_by_its_own_wall_clock(dut):
+    passed_baseline(dut.results)
+    pidfile = dut.tmp / 'sleeper.pid'
+    sleeper = program('import os, signal, time\n'
+                      'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                      f'open({str(pidfile)!r}, "w").write(str(os.getpid()))\n'
+                      'time.sleep(30)\n')
+    pid = None
+    try:
+        started = time.monotonic()
+        code, reply = launch(dut.results, 'cpu', command_plan([{'argv': sleeper, 'timeout_seconds': 0.3}]))
+        elapsed = time.monotonic() - started
+        pid = int(pidfile.read_text())
+        assert code == 1
+        assert reply['status'] == 'timeout'
+        assert elapsed < 5
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        if pid is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def test_shared_budget_bounds_the_commands_together_and_is_recorded(dut):
+    passed_baseline(dut.results)
+    plan = command_plan([{'argv': program('import time; time.sleep(0.2)'), 'timeout_seconds': 2,
+                          'result': 'cpu-first.json'},
+                         {'argv': program('pass'), 'timeout_seconds': None}], budget=3)
+    code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 0, reply
+    stage = document(dut.results)
+    assert stage['budget_seconds'] == 3
+    # The second command gets what the first left of the budget.
+    assert 0 < stage['timeout_seconds'] <= 3 - 0.2
+
+    plan = command_plan([{'argv': program('import time; time.sleep(1)'), 'timeout_seconds': 2}], budget=0.5)
+    code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 1
+    assert reply['status'] == 'timeout'
+    # Stopped at the budget, not after the command's own 1 s run.
+    assert reply['duration_seconds'] < 1
+
+
+def test_stage_document_carries_the_last_command_argv_and_whole_stage_duration(dut):
+    passed_baseline(dut.results)
+    first = program('import time; time.sleep(0.3)')
+    second = program('print("x" * 64)')
+    plan = command_plan([{'argv': first, 'timeout_seconds': 5, 'result': 'cpu-first.json'},
+                         {'argv': second, 'timeout_seconds': 5, 'return_output': True}])
+    # A capped output makes the reply carry output and truncated, which the document must not.
+    with mock.patch.object(runner, 'OUTPUT_LIMIT_BYTES', 16):
+        code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 0, reply
+    stage = document(dut.results)
+    earlier = json.loads((dut.results / 'cpu-first.json').read_text())
+    assert stage['argv'] == second
+    assert earlier['argv'] == first
+    assert stage['duration_seconds'] >= earlier['duration_seconds']
+    assert not {'steps', 'output', 'truncated'} & set(stage)
+    assert reply['output'] and reply['truncated'] is True
+    assert reply['steps'] == [{'title': shlex.join(first), 'status': 'passed'},
+                              {'title': shlex.join(second), 'status': 'passed'}]
+
+
+def test_failing_second_command_is_a_failed_step_after_a_passed_one(dut):
+    passed_baseline(dut.results)
+    first, second = program('pass'), program('raise SystemExit(3)')
+    plan = command_plan([{'argv': first, 'timeout_seconds': 5}, {'argv': second, 'timeout_seconds': 5}])
+    code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 1
+    assert reply['status'] == 'error'
+    assert [row['status'] for row in reply['steps']] == ['passed', 'failed']
+    assert [row['title'] for row in reply['steps']] == [shlex.join(first), shlex.join(second)]
+    assert 'exited 3' in reply['steps'][1]['error']
+    assert 'error' not in reply['steps'][0]
+
+
+def test_unset_env_removes_a_variable_from_the_command_environment(dut):
+    passed_baseline(dut.results)
+    probe = program('import os; print(os.environ.get("FONE_PLAN_PROBE"))')
+    with mock.patch.dict(os.environ, {'FONE_PLAN_PROBE': 'present'}):
+        _, kept = launch(dut.results, 'cpu', command_plan([
+            {'argv': probe, 'timeout_seconds': 5, 'return_output': True, 'env': {'FONE_OTHER': '1'}}]))
+        _, removed = launch(dut.results, 'cpu', command_plan([
+            {'argv': probe, 'timeout_seconds': 5, 'return_output': True, 'env': {'FONE_OTHER': '1'},
+             'unset_env': ['FONE_PLAN_PROBE']}]))
+    assert kept['output']['cpu.log'].strip() == 'present'
+    assert removed['status'] == 'pass', removed
+    assert removed['output']['cpu.log'].strip() == 'None'
+
+
+def test_returned_output_is_capped_and_flagged_truncated(dut):
+    passed_baseline(dut.results)
+    plan = command_plan([{'argv': program('import sys; sys.stdout.write("y" * 64)'), 'timeout_seconds': 5,
+                          'return_output': True}])
+    with mock.patch.object(runner, 'OUTPUT_LIMIT_BYTES', 16):
+        code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 0, reply
+    assert len(reply['output']['cpu.log']) == 16
+    assert reply['truncated'] is True
+
+    code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 0, reply
+    assert reply['output']['cpu.log'] == 'y' * 64
+    assert 'truncated' not in reply
+
+
+def test_max_temp_mc_is_a_plan_field_that_stops_the_load(dut):
+    passed_baseline(dut.results)
+    marker = dut.tmp / 'started'
+    command = {'argv': marker_program(marker), 'timeout_seconds': 5}
+    code, reply = launch(dut.results, 'cpu', command_plan([command], max_temp_mc=1000))
+    assert code == 1
+    assert 'Thermal limit' in reply['telemetry']['error']
+    assert not marker.exists()
+
+    code, reply = launch(dut.results, 'cpu', command_plan([command]))
+    assert code == 0, reply
+    assert reply['telemetry']['error'] is None
+    assert marker.exists()
+
+
+def test_host_verdict_is_recorded_in_the_stage_document(dut):
+    passed_baseline(dut.results)
+    plan = command_plan([{'argv': program('pass'), 'timeout_seconds': 5}], host_verdict='memtester')
+    code, reply = launch(dut.results, 'memory', plan)
+    assert code == 0, reply
+    assert document(dut.results, 'memory')['host_verdict'] == 'memtester'
+
+
+def test_plain_run_needs_no_baseline_and_writes_nothing_into_results(dut):
+    dut.results.mkdir()
+    argv = program('print("plain output")')
+    plan = command_plan([{'argv': argv, 'timeout_seconds': 5, 'return_output': True}], monitored=False)
+    code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 0, reply
+    assert files(dut.results) == []
+    assert reply['argv'] == argv
+    assert reply['returncode'] == 0
+    assert reply['output']['cpu.log'].strip() == 'plain output'
+    assert 'telemetry' not in reply
+
+
+def test_repeated_stage_rotates_its_earlier_files_into_history(dut):
+    passed_baseline(dut.results)
+    plan = command_plan([{'argv': program('print("first run")'), 'timeout_seconds': 5}])
+    assert launch(dut.results, 'cpu', plan)[0] == 0
+    plan = command_plan([{'argv': program('print("second run")'), 'timeout_seconds': 5}])
+    assert launch(dut.results, 'cpu', plan)[0] == 0
+    rotated = list((dut.results / 'history').iterdir())
+    assert len(rotated) == 1
+    assert rotated[0].name.startswith('cpu-') and rotated[0].name[len('cpu-'):].isdigit()
+    assert {'cpu.json', 'cpu.log'} <= {path.name for path in rotated[0].iterdir()}
+    assert (rotated[0] / 'cpu.log').read_text().strip() == 'first run'
+    assert (dut.results / 'cpu.log').read_text().strip() == 'second run'
+
+
+def test_plan_field_names_do_not_match_the_redaction_key(dut):
+    passed_baseline(dut.results)
+    command = {'argv': program('print("z" * 64)'), 'timeout_seconds': 5, 'log': 'cpu.log', 'result': 'cpu-one.json',
+               'env': {}, 'unset_env': [], 'cwd': None, 'return_output': True}
+    plan = command_plan([command], budget=10, max_temp_mc=90000, host_verdict='stress-ng')
+    with mock.patch.object(runner, 'OUTPUT_LIMIT_BYTES', 16):
+        code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 0, reply
+    assert set(command) == runner.COMMAND_KEYS
+    assert set(plan) == runner.PLAN_KEYS
+    assert {'steps', 'output', 'truncated', 'host_verdict', 'budget_seconds'} <= set(reply)
+    keys = {*plan, *command, *reply, *(key for row in reply['steps'] for key in row), *reply['output']}
+    assert [key for key in keys if SENSITIVE_KEY.search(key)] == []
