@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from fone_testing.infrastructure.equipment.mikrotik import RouterError
 from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.errors import ConnectionLost, Failure
+from tests.framework.fakes.scenario_shell import split_guarded
 
 PAYLOAD_BYTES = 256 * 1024
 CHUNK_BYTES = 16 * 1024
@@ -119,8 +120,9 @@ class FakeStationDut:
     ``never_returns`` keeps it down after the AP is enabled, ``fail_begin`` and
     ``fail_release`` make those agent calls fail, ``fail_remove`` makes ``rm`` exit
     nonzero and leave the files in place. ``connection_lost`` names the commands at
-    which the SSH transport is gone: an agent mode (``begin`` for the stdin-only
-    call), ``cat`` or ``rm``.
+    which the SSH transport is gone: a scenario action (``begin`` for ``join``),
+    ``cat`` or ``rm``. A scenario call answers like the delivery guard: 97 until
+    ``<dir>/wifi.py`` holds today's file.
     """
 
     def __init__(self, broker, *, log=None, corrupt=(), sticky_link=False, never_returns=False,
@@ -151,21 +153,25 @@ class FakeStationDut:
         self.log.append('upload')
         self.files[path] = contents
 
-    def run(self, argv, label, timeout=60, input=None, check=True):
-        self.calls.append({'kind': 'run', 'argv': list(argv), 'stdin': input, 'label': label, 'timeout': timeout})
-        agent = argv[:3] == ['sudo', '-n', 'python3'] and argv[3].endswith('/wifi_client.py')
-        point = (argv[4] if len(argv) > 4 else 'begin') if agent else argv[0]
+    def run(self, argv, label, timeout=60, input=None, check=True, **options):
+        self.calls.append({'kind': 'run', 'argv': list(argv), 'stdin': input, 'label': label, 'timeout': timeout,
+                           'options': options})
+        guarded = split_guarded(argv)
+        # The scenario launch is python3 -B <dir>/wifi.py <action>; join keeps its knob name begin.
+        action = guarded.launch[3] if guarded is not None else None
+        point = {'join': 'begin'}.get(action, action) if guarded is not None else argv[0]
         if point in self.connection_lost:
             # Like the real shell: SSH exit 255 raises whatever ``check`` says.
             raise ConnectionLost('DUT SSH connection failed (exit 255); see sanitized command evidence')
-        if argv[:3] == ['sudo', '-n', 'python3'] and argv[3].endswith('/wifi_client.py'):
-            if self.files.get(argv[3]) != scenario_file('wifi').read_bytes():
-                return self._reply({'status': 'failed', 'error': 'python3: agent not uploaded'})
-            mode = argv[4] if len(argv) > 4 else None
-            request = json.loads(input)
-            handler = {None: self._begin, '--wait-down': self._wait_down, '--wait-up': self._wait_up,
-                       '--release': self._release}[mode]
-            return self._reply(handler(request))
+        if guarded is not None:
+            agent = guarded.directory + '/wifi.py'
+            assert guarded.launch[:3] == ['python3', '-B', agent] and len(guarded.launch) == 4, argv
+            if self.files.get(agent) != scenario_file('wifi').read_bytes():
+                # The guard: absent or stale in this root, the host delivers and runs again.
+                return SimpleNamespace(returncode=97, stdout=b'')
+            handler = {'join': self._begin, 'wait-down': self._wait_down, 'wait-up': self._wait_up,
+                       'release': self._release}[action]
+            return self._reply(handler(json.loads(input)))
         if argv[0] == 'cat':
             data = self.files.get(argv[1])
             return SimpleNamespace(returncode=0 if data is not None else 1, stdout=data or b'')

@@ -453,9 +453,11 @@ def run(request):
             shutil.rmtree(root)
 
 
-MODES = {'--wait-down': lambda request: wait_link(request, 'down'),
-         '--wait-up': lambda request: wait_link(request, 'up'),
-         '--release': release}
+# The action is the only argument; the request is on stdin.
+MODES = {'join': lambda request: run(request),
+         'wait-down': lambda request: wait_link(request, 'down'),
+         'wait-up': lambda request: wait_link(request, 'up'),
+         'release': lambda request: release(request)}
 
 
 def main():
@@ -463,9 +465,11 @@ def main():
         cleanup(sys.argv[2])
         shutil.rmtree(Path(sys.argv[2]).parent, ignore_errors=True)
         return 0
-    handler = MODES[sys.argv[1]] if len(sys.argv) == 2 and sys.argv[1] in MODES else run
     try:
-        result = handler(json.load(sys.stdin))
+        if len(sys.argv) != 2 or sys.argv[1] not in MODES:
+            # Never a join by default: an unknown call touches nothing.
+            raise ValueError('Unexpected Wi-Fi scenario arguments')
+        result = MODES[sys.argv[1]](json.load(sys.stdin))
     except Exception as error:
         # Only our fixed exceptions escape command(); do not dump traceback/args.
         result = {'status': 'failed', 'error': type(error).__name__ + ': ' + str(error)}

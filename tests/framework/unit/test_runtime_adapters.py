@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.framework.fakes.scenario_shell import ScenarioShell
 from tests.framework.fakes.wifi import FakeBroker
 from tests.framework.fakes.workload_bundle import fake_bundle
 from fone_testing.runtime.context import RunContext as Suite
@@ -122,29 +123,35 @@ def test_each_reboot_attempt_uses_its_own_transient_unit_after_request_failure(t
 def test_wifi_component_uses_owned_aps_and_sends_credentials_only_as_stdin(tmp_path):
     suite = controller(tmp_path)
     requests = []
-    def run(argv, label, *, input, **kwargs):
+
+    def reply(launch, input, label):
         request = json.loads(input)
-        requests.append((argv, request))
+        requests.append((launch, request))
         rows = [{**{name: ap[name] for name in ('ssid', 'security', 'band', 'bssid')},
                  'interface': 'wlan0', 'address': '172.31.250.10', 'channel': 1,
                  'seconds': 1.0, 'gateway_ping': 'passed', 'default_route_unchanged': True}
                 for ap in request['aps']]
-        return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'passed', 'connections': rows,
+        return 0, json.dumps({'status': 'passed', 'connections': rows,
             'restoration': {'radio': 'enabled', 'autoconnect': 'yes',
-                            'temporary_profiles_removed': len(rows)}}).encode())
-    with MikroTik(FakeBroker(), register_secret=suite.reporting.register_secret) as router, \
-            patch.object(suite.shell, 'upload') as upload, patch.object(suite.shell, 'run', side_effect=run):
+                            'temporary_profiles_removed': len(rows)}}).encode()
+    shell = ScenarioShell(reply=reply)
+    suite.shell = shell
+    with MikroTik(FakeBroker(), register_secret=suite.reporting.register_secret) as router:
         ap = router.create('Example', passphrase='private-wifi-value')
         connection = suite.dut.wifi.connect(ap)
+        # The file is in the fake root now: the next call is checked and started, not delivered.
+        assert [call.options['path'] for call in shell.uploads()] == [suite.remote + '/scenarios/wifi.py']
         switched = suite.dut.wifi.switch(ap, ap)
         assert connection.bssid == ap.bssid
         assert len(switched) == 2
-        assert upload.call_count == 1
+        assert len(shell.uploads()) == 1
         assert '_controller' not in asdict(ap)
-    assert len(requests) == 2
-    for argv, request in requests:
-        assert 'private-wifi-value' not in json.dumps(argv)
-        assert request['aps'][0]['passphrase'] == 'private-wifi-value'
+    assert len(shell.runs()) == 3 and len(requests) == 2
+    for call in shell.runs():
+        assert 'private-wifi-value' not in json.dumps(call.argv)
+        assert json.loads(call.input)['aps'][0]['passphrase'] == 'private-wifi-value'
+    for launch, request in requests:
+        assert launch == ['python3', '-B', suite.remote + '/scenarios/wifi.py', 'join']
 
 
 def test_workload_upload_contains_the_actual_dut_runner_and_removes_local_archive(tmp_path, monkeypatch):

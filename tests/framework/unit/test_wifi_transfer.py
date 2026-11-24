@@ -24,6 +24,7 @@ from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext as Suite
 from fone_testing.runtime.errors import ConnectionLost, Failure
 from tests.framework.fakes.scenario_loader import load
+from tests.framework.fakes.scenario_shell import split_guarded
 from tests.framework.fakes.wifi import FakeBroker, FakeStationDut
 
 network_link = load('network_link')
@@ -233,10 +234,11 @@ def semantic(log):
     return log[:1] + [event for event in log[1:] if event not in ('prerequisite', 'upload')]
 
 
-def agent_calls(dut, mode=None):
-    """Calls of the uploaded Wi-Fi agent; ``mode`` None selects the stdin-only begin call."""
-    return [call for call in dut.calls if call['kind'] == 'run' and len(call['argv']) > 3
-            and call['argv'][3].endswith('/wifi_client.py') and call['argv'][4:5] == ([mode] if mode else [])]
+def agent_calls(dut, action):
+    """Guarded starts of the Wi-Fi scenario with ``action``, a start the guard refused (97) included."""
+    guarded = [(call, split_guarded(call['argv'])) for call in dut.calls if call['kind'] == 'run']
+    return [call for call, launch in guarded if launch is not None and launch.launch[2].endswith('/scenarios/wifi.py')
+            and launch.launch[3:] == [action]]
 
 
 def test_transfer_passes_before_and_after_a_real_interruption(tmp_path):
@@ -258,17 +260,20 @@ def test_transfer_passes_before_and_after_a_real_interruption(tmp_path):
     assert transfer.after.ssid == transfer.before.ssid == bench.ap.ssid
     # DHCP after the rejoin gave another address; the second exchange used it.
     assert first.address == transfer.before.address != transfer.after.address == second.address
-    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert len(agent_calls(bench.dut, 'release')) == 1
     assert bench.broker.owner is None and bench.broker.aps == {}
-    begins = agent_calls(bench.dut)
-    assert len(begins) == 1
+    # One join: the guard refuses the first start, the host delivers wifi.py, the same call runs once more.
+    begins = agent_calls(bench.dut, 'join')
+    assert len(begins) == 2
+    uploads = [call['argv'] for call in bench.dut.calls if call['kind'] == 'upload']
+    assert uploads.count([bench.suite.remote + '/scenarios/wifi.py']) == 1
     for call in bench.dut.calls:
         assert PASSPHRASE not in json.dumps(call['argv'])
-        if call is not begins[0] and call['stdin'] is not None:
+        if call not in begins and call['stdin'] is not None:
             assert PASSPHRASE.encode() not in call['stdin']
-    assert PASSPHRASE.encode() in begins[0]['stdin']
-    # The uploaded link helper and the listener results are removed again.
-    assert sorted(bench.dut.files) == [bench.suite.remote + '/wifi_client.py']
+    assert all(PASSPHRASE.encode() in call['stdin'] for call in begins)
+    # The uploaded link helper and the listener results are removed again; the scenario file stays.
+    assert sorted(bench.dut.files) == [bench.suite.remote + '/scenarios/wifi.py']
 
 
 def run_failing(tmp_path, match, **knobs):
@@ -288,7 +293,7 @@ def test_checksum_mismatch_fails_and_releases_the_dut(tmp_path, exchange, direct
     assert events.count('exchange') == exchange
     # Nothing after the failed exchange except the release.
     assert events[events.index('exchange') if exchange == 1 else len(events) - 2:] == ['exchange', 'release']
-    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert len(agent_calls(bench.dut, 'release')) == 1
 
 
 def test_interruption_that_keeps_the_link_up_fails(tmp_path):
@@ -296,7 +301,7 @@ def test_interruption_that_keeps_the_link_up_fails(tmp_path):
                            sticky_link=True)
     assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'ap-disabled', 'wait-down', 'release']
     assert bench.dut.exchanges == 1
-    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert len(agent_calls(bench.dut, 'release')) == 1
 
 
 def test_dut_that_does_not_rejoin_fails(tmp_path):
@@ -304,7 +309,7 @@ def test_dut_that_does_not_rejoin_fails(tmp_path):
                            never_returns=True)
     assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'ap-disabled', 'wait-down',
                                    'ap-enabled', 'wait-up', 'release']
-    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert len(agent_calls(bench.dut, 'release')) == 1
 
 
 @pytest.mark.parametrize('stage,knobs,match', [
@@ -316,7 +321,7 @@ def test_dut_that_does_not_rejoin_fails(tmp_path):
 ])
 def test_failed_scenario_releases_dut_and_router(tmp_path, stage, knobs, match):
     bench, error = run_failing(tmp_path, match, **knobs)
-    releases = agent_calls(bench.dut, '--release')
+    releases = agent_calls(bench.dut, 'release')
     assert len(releases) == 1
     reply = json.loads(bench.suite.output.joinpath(releases[0]['label'] + '.json').read_text())
     # session: absent is the expected reply only when the begin call did not hold a session.
@@ -343,7 +348,7 @@ def test_cleanup_failure_is_reported_with_the_scenario_failure(tmp_path):
     bench, error = run_failing(tmp_path, 'stayed up.*restoration', sticky_link=True, fail_release=True)
     assert 'restoration failed' in str(error)
     assert isinstance(error.__cause__, Failure) and 'stayed up' in str(error.__cause__)
-    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert len(agent_calls(bench.dut, 'release')) == 1
     bench, error = run_failing(tmp_path / 'passed', 'restoration', fail_release=True)
     # The scenario itself passed: the restoration failure alone fails it.
     assert bench.dut.exchanges == 2 and error.__cause__ is None
@@ -389,9 +394,9 @@ def test_scenario_budget_expiry_fails_and_still_releases(tmp_path, monkeypatch, 
             bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
     events = semantic(clock)
     assert events[events.index(after) + 1:][-1:] == ['release']
-    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert len(agent_calls(bench.dut, 'release')) == 1
     # The release is outside the budget: it keeps its own cap.
-    assert agent_calls(bench.dut, '--release')[0]['timeout'] == 120
+    assert agent_calls(bench.dut, 'release')[0]['timeout'] == 120
     assert bench.broker.owner is None
 
 
@@ -408,7 +413,7 @@ def test_exchange_that_ends_after_the_budget_fails_and_still_releases(tmp_path, 
     assert events.count('exchange') == occurrence
     # Nothing follows the late exchange except the release.
     assert events[-2:] == ['exchange', 'release']
-    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert len(agent_calls(bench.dut, 'release')) == 1
     assert bench.broker.owner is None
 
 
@@ -416,7 +421,7 @@ def test_files_left_on_the_dut_fail_the_case(tmp_path):
     bench, error = run_failing(tmp_path, 'payload helper files were not removed.*exit 1', fail_remove=True)
     # The scenario itself passed: the leftover files alone fail it.
     assert bench.dut.exchanges == 2 and error.__cause__ is None
-    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert len(agent_calls(bench.dut, 'release')) == 1
     assert any('/wifi-link-' in path for path in bench.dut.files)
     bench, error = run_failing(tmp_path / 'failed', 'stayed up.*payload helper files were not removed',
                                sticky_link=True, fail_remove=True)
@@ -437,19 +442,19 @@ def lost_connection(tmp_path, match, *points):
 
 def test_connection_lost_in_scenario_and_cleanup_stays_connection_lost(tmp_path):
     bench, error = lost_connection(tmp_path, 'exit 255.*restoration.*payload helper files were not removed',
-                                   '--wait-down', '--release', 'rm')
+                                   'wait-down', 'release', 'rm')
     assert isinstance(error.__cause__, ConnectionLost)
     assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'ap-disabled']
-    assert len(agent_calls(bench.dut, '--release')) == 1
+    assert len(agent_calls(bench.dut, 'release')) == 1
 
 
 def test_connection_lost_in_scenario_with_clean_restoration_stays_connection_lost(tmp_path):
-    bench, error = lost_connection(tmp_path, 'exit 255', '--wait-down')
+    bench, error = lost_connection(tmp_path, 'exit 255', 'wait-down')
     assert 'restoration' not in str(error)
     assert semantic(bench.log)[-1] == 'release'
 
 
-@pytest.mark.parametrize('point,match', [('--release', 'restoration.*exit 255'),
+@pytest.mark.parametrize('point,match', [('release', 'restoration.*exit 255'),
                                          ('rm', 'payload helper files were not removed.*exit 255')])
 def test_connection_lost_only_during_cleanup_is_connection_lost(tmp_path, point, match):
     bench, error = lost_connection(tmp_path, match, point)
@@ -459,7 +464,7 @@ def test_connection_lost_only_during_cleanup_is_connection_lost(tmp_path, point,
 
 def test_connection_lost_during_cleanup_wins_over_another_scenario_failure(tmp_path):
     with pytest.raises(ConnectionLost, match='stayed up.*restoration.*exit 255') as raised:
-        with station_transfer(tmp_path, sticky_link=True, connection_lost={'--release'}) as bench:
+        with station_transfer(tmp_path, sticky_link=True, connection_lost={'release'}) as bench:
             bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
     assert type(raised.value.__cause__) is Failure and 'stayed up' in str(raised.value.__cause__)
     assert bench.broker.owner is None
@@ -477,7 +482,7 @@ def test_stage_timeouts_are_capped_by_the_time_left(tmp_path, monkeypatch):
     monkeypatch.setattr(wifi_client, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda _: None))
     with station_transfer(tmp_path, log=clock) as bench:
         bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
-    begin, down, up = (agent_calls(bench.dut, mode)[0] for mode in (None, '--wait-down', '--wait-up'))
+    begin, down, up = (agent_calls(bench.dut, action)[-1] for action in ('join', 'wait-down', 'wait-up'))
     assert begin['timeout'] == 150
     assert json.loads(down['stdin'])['timeout'] == 30
     # 40 s were left when the rejoin wait started: less than its 90 s cap.

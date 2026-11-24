@@ -81,7 +81,6 @@ class InterruptedTransfer:
 class WifiClient(Component):
     def __init__(self, context):
         super().__init__(context)
-        self.uploaded = False
         self.sequence = 0
         self.id = uuid.uuid4().hex[:8]
 
@@ -102,25 +101,19 @@ class WifiClient(Component):
             raise ValueError('Access point has no active controller')
         for ap in aps:
             router._owned(ap)
+        self._register_passphrases(aps)
         self.attach('Requested Wi-Fi connections', [router._public_settings(ap) for ap in aps])
-        if not self.uploaded:
-            script = scenario_file('wifi').read_bytes()
-            with self.step('Upload the bounded Wi-Fi scenario runner'):
-                ctx.shell.upload(ctx.remote + '/wifi_client.py', script, 'wifi-upload')
-            self.uploaded = True
         router.renew()
         self.sequence += 1
         label = f'wifi-{self.id}-{self.sequence}'
         request = {'gateway': router.info['gateway'], 'subnet': router.info['subnet'],
                    'aps': [asdict(ap) for ap in aps]}
         with self.step('Join each requested network on the DUT, ping its gateway and restore the Wi-Fi settings'):
-            response = ctx.shell.run(['sudo', '-n', 'python3', ctx.remote + '/wifi_client.py'],
-                label, input=json.dumps(request).encode(), timeout=240, check=False)
-            # Without a reply the cleanup watchdogs on the DUT remain armed.
-            result = json_reply(response.stdout, label)
+            # Without a reply the runner raises and the cleanup watchdogs on the DUT remain armed.
+            code, result = ctx.dut.scenarios.run('wifi', 'join', request, label=label, timeout=240)
             write_json(ctx.output / (label + '.json'), result)
             self.attach('Wi-Fi connections and restoration', result)
-            if response.returncode or result.get('status') != 'passed':
+            if code or result.get('status') != 'passed':
                 raise Failure('Wi-Fi scenario failed: ' + result.get('error', 'DUT helper failed'))
         with self.step('Verify reported restoration of the DUT Wi-Fi settings'):
             restoration = result.get('restoration')
@@ -150,8 +143,8 @@ class WifiClient(Component):
         router.require_ap_exchange()
         self.attach('Requested Wi-Fi connection', router._public_settings(ap))
         self.sequence += 1
-        run = {'label': f'wifi-transfer-{self.id}-{self.sequence}', 'agent': ctx.remote + '/wifi_client.py',
-               'helper': ctx.remote + f'/wifi-link-{self.id}-{self.sequence}.py',
+        run = {'label': f'wifi-transfer-{self.id}-{self.sequence}',
+               'helper':ctx.remote + f'/wifi-link-{self.id}-{self.sequence}.py',
                # The session token names root-owned DUT paths; it is no credential.
                'session': uuid.uuid4().hex, 'begun': False, 'held': False}
         run['files'] = [run['helper']]
@@ -172,12 +165,8 @@ class WifiClient(Component):
 
     def _interrupted_transfer(self, router, ap, run):
         ctx = self.context
-        label, agent, session = run['label'], run['agent'], run['session']
-        if not self.uploaded:
-            script = scenario_file('wifi').read_bytes()
-            with self.step('Upload the bounded Wi-Fi scenario runner'):
-                ctx.shell.upload(agent, script, 'wifi-upload')
-            self.uploaded = True
+        label, session = run['label'], run['session']
+        self._register_passphrases([ap])
         with self.step('Upload the interface-bound payload helper'):
             ctx.shell.upload(run['helper'], scenario_file('network_link').read_bytes(), label + '-upload')
         router.renew()
@@ -187,7 +176,7 @@ class WifiClient(Component):
         with self.step('Join the network on the DUT and hold the connection'):
             timeout = self._budget(deadline, 'begin', 150)
             run['begun'] = True
-            result = self._agent(agent, None, request, label + '-begin', timeout)
+            result = self._agent('join', request, label + '-begin', timeout)
             if result.get('status') != 'held' or result.get('session') != session:
                 raise Failure('Wi-Fi scenario failed: ' + str(result.get('error', 'DUT helper failed')))
             run['held'] = True
@@ -197,7 +186,7 @@ class WifiClient(Component):
             router.update(ap, enabled=False)
         with self.step('Wait until the DUT reports the Wi-Fi link down'):
             seconds = self._budget(deadline, 'wait-down', 30)
-            down = self._agent(agent, '--wait-down', {'session': session, 'timeout': seconds},
+            down = self._agent('wait-down', {'session': session, 'timeout': seconds},
                                label + '-wait-down', seconds + SSH_MARGIN)
             if down.get('status') != 'passed' or down.get('link') != 'down' or down.get('carrier') == '1':
                 raise Failure('Wi-Fi link did not go down while the access point was disabled: '
@@ -209,7 +198,7 @@ class WifiClient(Component):
                 raise Failure('The access point came back with another BSSID')
         with self.step('Wait until the DUT rejoins the same network by itself'):
             seconds = self._budget(deadline, 'wait-up', 90)
-            up = self._agent(agent, '--wait-up', {'session': session, 'timeout': seconds},
+            up = self._agent('wait-up', {'session': session, 'timeout': seconds},
                              label + '-wait-up', seconds + SSH_MARGIN)
             if up.get('status') != 'passed' or up.get('link') != 'up':
                 raise Failure('DUT did not rejoin the same Wi-Fi network by itself: '
@@ -230,16 +219,21 @@ class WifiClient(Component):
             raise Failure(f'Wi-Fi transfer scenario budget of {SCENARIO_SECONDS} s exhausted before {stage}')
         return int(min(cap, left))
 
-    def _agent(self, agent, mode, request, label, timeout):
-        """One call of the uploaded Wi-Fi agent; only the begin request carries a credential."""
+    def _register_passphrases(self, aps):
+        """Command logs mask each passphrase from now on (D-06); it still travels on stdin only."""
+        secrets = self.context.secrets
+        for ap in aps:
+            if ap.passphrase and ap.passphrase not in secrets:
+                secrets.append(ap.passphrase)
+
+    def _agent(self, mode, request, label, timeout):
+        """One call of the Wi-Fi scenario (join, wait-down, wait-up, release); only join carries a credential."""
         ctx = self.context
-        argv = ['sudo', '-n', 'python3', agent] + ([mode] if mode else [])
-        response = ctx.shell.run(argv, label, input=json.dumps(request).encode(), timeout=timeout, check=False)
-        result = json_reply(response.stdout, label)
+        code, result = ctx.dut.scenarios.run('wifi', mode, request, label=label, timeout=timeout)
         write_json(ctx.output / (label + '.json'), result)
-        self.attach('Wi-Fi agent reply: ' + (mode or 'begin').removeprefix('--'), result)
-        if response.returncode and result.get('status') in ('passed', 'held'):
-            return {'status': 'failed', 'error': 'DUT helper exited ' + str(response.returncode)}
+        self.attach('Wi-Fi agent reply: ' + ('begin' if mode == 'join' else mode), result)
+        if code and result.get('status') in ('passed', 'held'):
+            return {'status': 'failed', 'error': 'DUT helper exited ' + str(code)}
         return result
 
     def _exchange(self, router, run, connection, stage, deadline):
@@ -311,8 +305,7 @@ class WifiClient(Component):
         if run['begun']:
             try:
                 with self.step('Release the held Wi-Fi session and verify the DUT Wi-Fi settings are restored'):
-                    result = self._agent(run['agent'], '--release', {'session': run['session']},
-                                         run['label'] + '-release', 120)
+                    result = self._agent('release', {'session': run['session']}, run['label'] + '-release', 120)
                     if result.get('status') != 'passed':
                         raise Failure(str(result.get('error', 'release failed')))
                     # A begin that never held a session restored the DUT itself.

@@ -92,10 +92,10 @@ class _DeliveryShell:
 def delivered_files(name, work):
     """``{path: bytes}`` the real host code delivers to the DUT to run device file ``name``.
 
-    The host's own delivery runs (Workloads.install packing its bundle, the Wi-Fi client
-    uploading its helper, the scenario runner delivering a product or profile scenario)
-    against a transport that keeps the files and stops at the first command that would run
-    them.
+    The host's own delivery runs (Workloads.install packing its bundle, the scenario runner
+    delivering the Wi-Fi, product or profile scenario) against a transport that keeps the
+    files and stops at the first command that would run them. The Wi-Fi client adds its
+    passphrase to the context's secrets, so they are a list.
     """
     from fone_testing.domains.applications.operations import Applications
     from fone_testing.domains.networking.wifi.client import WifiClient
@@ -115,7 +115,7 @@ def delivered_files(name, work):
     (tools / 'SHA256SUMS').write_text(hashlib.sha256(b'#!/bin/sh\n').hexdigest() + '  bin/stress-ng\n')
     ctx = SimpleNamespace(remote='/var/tmp/fone-delivery-check', reporting=None, shell=shell, output=work,
                           run_id='delivery-check', remote_created=False, remaining=lambda cap: cap,
-                          args=SimpleNamespace(tools_dir=str(tools)), secrets=())
+                          args=SimpleNamespace(tools_dir=str(tools)), secrets=[])
     ctx.dut = SimpleNamespace(tools=Tools(ctx), scenarios=Scenarios(ctx))
     try:
         if name == 'workloads.py':
