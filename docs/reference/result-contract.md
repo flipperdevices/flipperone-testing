@@ -102,8 +102,9 @@ Each workload requires its own successful on-device baseline, matching boot ID,
 and readable thermal sensors. A previous monitoring failure does not itself veto
 another stage; unavailable monitoring fails that stage before load starts.
 The workload agent enforces an upper temperature only when an explicit limit is
-supplied: for a tool launch it is the `max_temp_mc` field of the command plan,
-for the runner's other stages the `--max-temp-mc` option. The qualification
+supplied: for a tool launch it is the `max_temp_mc` field of the command plan
+(the option is a usage error there), for the runner's other stages the
+`--max-temp-mc` option. The qualification
 profile leaves both unset (`WORKLOAD_PARAMETERS` has no such key). Temperature
 measurements alone are not a thermal safety verdict.
 The runner stops the load when its controller is gone: for every stage it runs
