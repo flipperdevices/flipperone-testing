@@ -5,6 +5,7 @@ from fone_testing.platforms.mcu.client import Mcu
 from fone_testing.domains.boot.operations import Boot
 from fone_testing.platforms.linux.workloads import Workloads
 from fone_testing.platforms.linux.tools import Tools
+from fone_testing.platforms.linux.scenarios import Scenarios
 from fone_testing.domains.compute.operations import Compute
 from fone_testing.domains.storage.operations import Storage
 from fone_testing.domains.power.operations import Power
@@ -23,6 +24,7 @@ class Dut:
         self.boot = Boot(context)
         self.workloads = Workloads(context)
         self.tools = Tools(context)
+        self.scenarios = Scenarios(context)
         self.compute = Compute(context)
         self.storage = Storage(context)
         self.power = Power(context)

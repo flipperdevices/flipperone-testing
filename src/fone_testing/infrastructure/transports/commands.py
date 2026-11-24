@@ -14,6 +14,18 @@ from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure
 
 SSH_USERNAME = re.compile(r'[a-z_][a-z0-9_-]*')
 
+# Ssh.upload: $1 the directory, $2 the file name, $3 the sha256 of what stdin carries. The
+# file appears complete or not at all, and never through a link: a symlinked or missing
+# directory is refused, and the rename replaces a symbolic link at $1/$2 instead of writing
+# through it (a directory there would take the file inside, so it is refused too).
+UPLOAD = ('umask 077; mkdir -p -- "$1" || exit 1;'
+          ' if [ -L "$1" ] || ! [ -d "$1" ]; then echo "upload: $1 is not a plain directory" >&2; exit 1; fi;'
+          ' if [ -d "$1/$2" ]; then echo "upload: $1/$2 is a directory" >&2; exit 1; fi;'
+          ' tmp=$(mktemp "$1/.upload.XXXXXX") || exit 1;'
+          ' if cat > "$tmp" && printf "%s  %s\\n" "$3" "$tmp" | sha256sum --check --status --strict -'
+          ' && mv -f -- "$tmp" "$1/$2"; then exit 0; fi;'
+          ' rm -f -- "$tmp"; echo "upload: $1/$2 was not written intact" >&2; exit 1')
+
 
 def check_connection(argv, returncode):
     if returncode == 255 and argv[0] in ('ssh', 'sshpass'):
@@ -279,9 +291,10 @@ class Ssh:
                                          check=check, shown=source, via=[self._via()])
 
     def upload(self, path, contents, label):
-        source = 'umask 077; mkdir -p ' + shlex.quote(str(Path(path).parent))
-        source += '; cat > ' + shlex.quote(str(path))
-        return self.script(source, label, input=contents)
+        """Write ``contents`` to the DUT file ``path`` whole or not at all: a checked temporary file renamed over it."""
+        path = PurePosixPath(path)
+        argv = ['sh', '-c', UPLOAD, 'fone-upload', str(path.parent), path.name, hashlib.sha256(contents).hexdigest()]
+        return self.run(argv, label, input=contents, shown=['upload', str(path)], via=['verified rename'])
 
     def extract(self, archive, destination, label, timeout=240):
         self.run(['mkdir', '-p', destination], 'create-workspace')
