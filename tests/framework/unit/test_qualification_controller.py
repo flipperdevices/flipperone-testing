@@ -2,6 +2,7 @@ import copy
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -152,6 +153,36 @@ class RunContracts(unittest.TestCase):
             self.assertEqual(archive.read_bytes(), payload.getvalue())
             self.assertFalse(partial.exists())
             self.assertTrue(run.complete(suite.results))
+
+    def test_collect_excludes_the_scenarios_directory(self):
+        # Delivered scenario files and their request files never leave the lab with the evidence.
+        with tempfile.TemporaryDirectory() as directory:
+            suite, root, environment = self.collector(directory)
+            suite.network = {'address': '192.0.2.10'}
+            suite.remote_created = True
+            remote = root / 'remote'
+            for name in ('results/x.json', 'scenarios/wifi.py', 'scenarios/fone-user-update-unit.service.json'):
+                (remote / name).parent.mkdir(parents=True, exist_ok=True)
+                (remote / name).write_text('{}')
+            suite.remote = str(remote)
+            recorded = []
+
+            def download(argv, destination, label, timeout=100):
+                recorded.append(argv)
+                # The recorded tar options, run by this machine's tar over the stand-in tree.
+                self.assertEqual(argv[:3], ['sudo', '-n', 'tar'])
+                with Path(destination).open('wb') as stream:
+                    subprocess.run(['tar', *argv[3:]], stdout=stream, check=True,
+                                   env={**run.os.environ, 'COPYFILE_DISABLE': '1'})
+            with patch.dict(run.os.environ, environment, clear=True), \
+                    patch.object(suite.shell, 'download', side_effect=download):
+                suite.collect()
+            [argv] = recorded
+            self.assertIn('--exclude=tools', argv)
+            self.assertIn('--exclude=scenarios', argv)
+            with tarfile.open(suite.output / 'dut-evidence.tar.gz') as archive:
+                names = sorted(member.name for member in archive.getmembers())
+            self.assertEqual([name for name in names if name not in ('.', './results')], ['./results/x.json'])
 
     def test_collector_without_dut_connection_removes_previous_archive(self):
         with tempfile.TemporaryDirectory() as directory:
