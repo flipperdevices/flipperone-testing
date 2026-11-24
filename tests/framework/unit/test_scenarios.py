@@ -5,6 +5,7 @@ guard answers from its scenario directory. The request and label rules also run 
 a local DUT (LocalShell, a real ``sh``), where the real ``Commands`` writes the log files
 and report steps.
 """
+from dataclasses import asdict
 import json
 import re
 import shutil
@@ -13,18 +14,23 @@ from types import SimpleNamespace
 import pytest
 
 from fone_testing.domains.applications.operations import SCENARIOS as APPLICATIONS, Applications
+from fone_testing.domains.networking.wifi.client import WifiClient
 from fone_testing.domains.profiles.lifecycle import ProfileScenario
 from fone_testing.domains.profiles.operations import Profiles
+from fone_testing.infrastructure.equipment.mikrotik import MikroTik
 from fone_testing.infrastructure.transports.commands import unwrap
 from fone_testing.platforms.linux import scenarios
 from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD, Scenarios, closure, scenario_file
+from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.redaction import REDACTED
 from fone_testing.reporting.evidence.sanitize import Sanitizer
+from fone_testing.runtime.context import RunContext as Suite
 from fone_testing.runtime.errors import Failure
 from tests.framework.fakes.device_root import FakeRoot, write_interpreter
 from tests.framework.fakes.frozen.sudo_shim import write_shims
 from tests.framework.fakes.local_dut import RecordingReporting, local_context, reported_text
 from tests.framework.fakes.scenario_shell import ScenarioShell, split_guarded
+from tests.framework.fakes.wifi import FakeBroker, FakeStationDut
 
 REMOTE = '/var/tmp/fone-unit'
 # A value that must reach the scenario's stdin and nothing else. Not a profile token, so
@@ -462,3 +468,128 @@ def test_catalog_and_live_probes_launch_under_sudo_and_a_private_mount(tmp_path)
         assert call.options['shown'] == ['profiles.py', 'live', action]
         assert json.loads(call.input)['token'] == scenario.request['token']
         assert scenario.request['token'] not in json.dumps(call.argv)
+
+
+WIFI_PASSPHRASE = 'wifi-masked-Passphrase-61'
+
+
+def wifi_reply(launch, input, label):
+    """A passed join of every requested AP, shaped like scenarios/wifi.py's reply."""
+    aps = json.loads(input)['aps']
+    rows = [{**{key: ap[key] for key in ('ssid', 'security', 'band', 'bssid')}, 'interface': 'wlan0',
+             'address': '172.31.250.10', 'channel': 6, 'seconds': 1.0, 'gateway_ping': 'passed',
+             'default_route_unchanged': True} for ap in aps]
+    return 0, (json.dumps({'status': 'passed', 'connections': rows, 'scans': [],
+                           'restoration': {'connection_uuid': 'user-uuid', 'radio': 'enabled', 'autoconnect': 'yes',
+                                           'temporary_profiles_removed': len(rows)}}) + '\n').encode()
+
+
+def station_bench(tmp_path):
+    """A run context whose DUT is FakeStationDut, for the transfer across an interruption."""
+    suite = Suite(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=900))
+    suite.reporting = Reporting(Sanitizer(), enabled=False)
+    broker = FakeBroker()
+    suite.shell = FakeStationDut(broker)
+    return suite, broker
+
+
+def test_wifi_passphrase_is_a_registered_command_log_secret(tmp_path):
+    # The real Commands writes the log; the DUT echoes its whole request, passphrase included,
+    # before the reply, as a scenario that printed its input would.
+    ctx = local_context(tmp_path / 'output', tmp_path / 'remote')
+    with MikroTik(FakeBroker()) as router:
+        ap = router.create('MaskedNetwork', passphrase=WIFI_PASSPHRASE)
+        reply = wifi_reply(None, json.dumps({'aps': [asdict(ap)]}).encode(), None)[1].decode()
+        commands = []
+
+        def echo(command):
+            commands.append(command)
+            return ['sh', '-c', 'cat; echo; printf "%s" "$1"', 'fone-echo', reply]
+        ctx.shell._argv = echo
+        ctx.dut.wifi.connect(ap)
+    assert ctx.secrets == [WIFI_PASSPHRASE]
+    [log] = ctx.output.glob('wifi-*.log')
+    text = log.read_text()
+    # Non-vacuity: the request did come back, with its passphrase masked.
+    assert '"passphrase": "' + REDACTED + '"' in text
+    assert [path.name for path in ctx.output.rglob('*') if path.is_file()
+            and WIFI_PASSPHRASE.encode() in path.read_bytes()] == []
+    assert not [text for text in reported_text(ctx) if WIFI_PASSPHRASE in text]
+    assert len(commands) == 1 and WIFI_PASSPHRASE not in commands[0]
+
+    # The transfer registers it before its first DUT call too.
+    suite, broker = station_bench(tmp_path / 'transfer')
+    station, known = suite.shell, []
+    for name in ('run', 'upload'):
+        def recording(*args, call=getattr(station, name), **kwargs):
+            known.append(WIFI_PASSPHRASE in suite.secrets)
+            return call(*args, **kwargs)
+        setattr(station, name, recording)
+    with MikroTik(broker) as router:
+        suite.dut.wifi.transfer_across_interruption(router.create('Held', passphrase=WIFI_PASSPHRASE))
+    assert known and all(known) and suite.secrets == [WIFI_PASSPHRASE]
+
+
+def test_an_open_network_registers_no_secret(tmp_path):
+    shell = ScenarioShell(reply=wifi_reply)
+    ctx = scenario_context(tmp_path, shell)
+    with MikroTik(FakeBroker()) as router:
+        open_ap = router.create('OpenNetwork', security='open')
+        WifiClient(ctx).connect(open_ap)
+        assert ctx.secrets == []
+        secured = router.create('SecuredNetwork', passphrase=WIFI_PASSPHRASE)
+        WifiClient(ctx).switch(open_ap, secured, secured)
+    # Once, and never the empty passphrase of the open network.
+    assert ctx.secrets == [WIFI_PASSPHRASE]
+
+
+def test_wifi_calls_launch_under_sudo_and_name_scenario_and_action(tmp_path):
+    def assert_launch(argv, options, action, remote):
+        assert argv[:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]
+        guarded = split_guarded(argv)
+        assert guarded.sudo and guarded.request_path is None and set(guarded.checks) == {'wifi.py'}
+        assert guarded.launch == ['python3', '-B', remote + '/scenarios/wifi.py', action]
+        # The report step: the scenario and its action, every wrapper in via.
+        assert options == {'shown': ['wifi.py', action], 'via': ['delivery check', 'python3']}
+        assert [*unwrap(argv)[1], *options['via']] == ['sudo', 'delivery check', 'python3']
+
+    # join, from connect.
+    shell = ScenarioShell(reply=wifi_reply)
+    with MikroTik(FakeBroker()) as router:
+        WifiClient(scenario_context(tmp_path, shell)).connect(router.create('Launch', passphrase=WIFI_PASSPHRASE))
+    assert len(shell.runs()) == 2
+    for call in shell.runs():
+        assert_launch(call.argv, call.options, 'join', REMOTE)
+        assert (call.timeout, json.loads(call.input)['aps'][0]['passphrase']) == (240, WIFI_PASSPHRASE)
+
+    # join and the held-session actions, from the transfer across an interruption.
+    suite, broker = station_bench(tmp_path / 'transfer')
+    station = suite.shell
+    with MikroTik(broker) as router:
+        suite.dut.wifi.transfer_across_interruption(router.create('Held', passphrase=WIFI_PASSPHRASE))
+    guarded = [call for call in station.calls if call['kind'] == 'run' and split_guarded(call['argv'])]
+    actions = [split_guarded(call['argv']).launch[3] for call in guarded]
+    assert actions == ['join', 'join', 'wait-down', 'wait-up', 'release']
+    for call, action in zip(guarded, actions):
+        assert_launch(call['argv'], call['options'], action, suite.remote)
+        assert (WIFI_PASSPHRASE.encode() in call['stdin']) is (action == 'join')
+
+
+def test_wifi_file_removed_between_two_joins_is_delivered_again(tmp_path):
+    shell = ScenarioShell(reply=wifi_reply)
+    wifi = WifiClient(scenario_context(tmp_path, shell))
+    path = REMOTE + '/scenarios/wifi.py'
+    with MikroTik(FakeBroker()) as router:
+        ap = router.create('Healing', passphrase=WIFI_PASSPHRASE)
+        wifi.connect(ap)
+        assert [call.kind for call in shell.calls] == ['run', 'upload', 'run']
+        # A profile handover: the next root's /var/tmp has no scenario file. The same client,
+        # with no memory of the first delivery, sees the guard refuse and delivers again.
+        del shell.files[path]
+        wifi.connect(ap)
+        assert [call.kind for call in shell.calls[3:]] == ['run', 'upload', 'run']
+        # Present and current: checked and started, nothing delivered.
+        wifi.connect(ap)
+    assert [call.kind for call in shell.calls[6:]] == ['run']
+    assert [call.options['path'] for call in shell.uploads()] == [path, path]
+    assert shell.files[path] == scenario_file('wifi').read_bytes()

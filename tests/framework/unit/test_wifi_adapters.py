@@ -311,5 +311,57 @@ class WifiControllerTests(unittest.TestCase):
         self.assertEqual(called.call_count, 1)
 
 
+class Stdin:
+    """A request on stdin that records whether the scenario read it."""
+
+    def __init__(self, text):
+        self.text, self.read_by = text, []
+
+    def read(self, *args):
+        self.read_by.append('read')
+        return self.text
+
+
+def start_main(monkeypatch, capsys, argv):
+    """Run wifi.py's main as python3 <dir>/wifi.py <argv> does; returns the exit code, reply, handler calls, stdin."""
+    calls = []
+    monkeypatch.setattr(dut_client, 'run', lambda request: calls.append(('join', request)) or {'status': 'passed'})
+    monkeypatch.setattr(dut_client, 'wait_link',
+                        lambda request, expected: calls.append(('wait-' + expected, request)) or {'status': 'passed'})
+    monkeypatch.setattr(dut_client, 'release',
+                        lambda request: calls.append(('release', request)) or {'status': 'passed'})
+    monkeypatch.setattr(dut_client, 'cleanup', lambda state: calls.append(('cleanup', state)))
+    stdin = Stdin('{"session": "' + 'a' * 32 + '"}')
+    monkeypatch.setattr(dut_client.sys, 'stdin', stdin)
+    monkeypatch.setattr(dut_client.sys, 'argv', ['/var/tmp/fone/scenarios/wifi.py', *argv])
+    code = dut_client.main()
+    output = capsys.readouterr().out
+    return code, (json.loads(output.splitlines()[-1]) if output else None), calls, stdin
+
+
+def test_wifi_main_maps_actions_and_keeps_the_cleanup_entry(monkeypatch, capsys, tmp_path):
+    request = {'session': 'a' * 32}
+    for action in ('join', 'wait-down', 'wait-up', 'release'):
+        code, reply, calls, stdin = start_main(monkeypatch, capsys, [action])
+        assert (code, reply, calls) == (0, {'status': 'passed'}, [(action, request)]), action
+        assert stdin.read_by == ['read']
+
+    # The watchdog's entry: the command the rollback timer records, exactly as wifi.py arms it.
+    session = tmp_path / 'fone-wifi-session'
+    session.mkdir()
+    state = session / 'state.json'
+    state.write_text('{}')
+    code, reply, calls, stdin = start_main(monkeypatch, capsys, ['--cleanup', str(state)])
+    assert (code, reply, calls, stdin.read_by) == (0, None, [('cleanup', str(state))], [])
+    assert not session.exists()
+
+    # Anything else touches nothing: no join by default, no request read.
+    for argv in ([], ['--wait-down'], ['--release'], ['run'], ['begin'], ['JOIN'], ['join', 'extra'],
+                 ['--cleanup'], ['--cleanup', str(state), 'extra'], ['cleanup', str(state)]):
+        code, reply, calls, stdin = start_main(monkeypatch, capsys, argv)
+        assert (code, reply, calls, stdin.read_by) == (
+            1, {'status': 'failed', 'error': 'ValueError: Unexpected Wi-Fi scenario arguments'}, [], []), argv
+
+
 if __name__ == '__main__':
     unittest.main()
