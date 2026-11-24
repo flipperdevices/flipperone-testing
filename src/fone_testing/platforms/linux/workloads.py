@@ -164,20 +164,19 @@ class Workloads(Component):
         return value
 
     @contextmanager
-    def _background(self, name, commands, *, label, timeout, host_verdict=None, ready_seconds=None):
+    def _background(self, name, commands, *, label, timeout, host_verdict=None):
         """Start stage ``name`` in the background; yields a ServerStage once its launcher says it is ready.
 
         The plan goes on stdin through the same bundle guard as ``_stage``. Leaving the
         context ends the local ssh; the launcher's lease then stops the device side.
         """
         ctx = self.context
-        ready_seconds = READY_SECONDS if ready_seconds is None else ready_seconds
         plan = json.dumps(command_plan(commands, host_verdict=host_verdict)).encode()
         argv, shown, via = self._launch(name, commands)
         log = ctx.output / (label + '.log')
         for attempt in (1, 2):
             with ctx.shell.background(argv, label, timeout, input=plan, shown=shown, via=via) as process:
-                status = _wait_ready(process, log, label, ready_seconds)
+                status = _wait_ready(process, log, label, READY_SECONDS)
                 if status is None:
                     # Only the launcher the guard let run prints a ready line.
                     ctx.remote_created = True
