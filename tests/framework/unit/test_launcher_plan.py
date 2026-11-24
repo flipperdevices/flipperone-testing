@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import shlex
 import signal
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -38,7 +39,7 @@ def dut(tmp_path):
     (zone / 'temp').write_text('45000\n')
     (zone / 'type').write_text('soc\n')
     with mock.patch.object(runner, 'PROC', root / 'proc'), mock.patch.object(runner, 'SYS', root / 'sys'):
-        yield SimpleNamespace(results=tmp_path / 'results', tmp=tmp_path)
+        yield SimpleNamespace(results=tmp_path / 'results', tmp=tmp_path, proc=root / 'proc')
 
 
 def program(code):
@@ -55,13 +56,19 @@ def passed_baseline(results, boot=BOOT):
     runner.write_json(results / 'baseline.json', {'stage': 'baseline', 'status': 'pass', 'boot_id': boot})
 
 
-def launch(results, stage, plan):
-    """Run ``launch <stage>`` with ``plan`` (a dict, or raw text) on stdin; (exit code, reply)."""
+def launch_lines(results, stage, plan):
+    """Run ``launch <stage>`` with ``plan`` (a dict, or raw text) on stdin; (exit code, stdout lines)."""
     text = plan if isinstance(plan, str) else json.dumps(plan)
     printed = io.StringIO()
     with mock.patch.object(sys, 'stdin', io.StringIO(text)), contextlib.redirect_stdout(printed):
         code = runner.main(['--output', str(results), 'launch', stage])
-    return code, json.loads(printed.getvalue().strip().splitlines()[-1])
+    return code, printed.getvalue().strip().splitlines()
+
+
+def launch(results, stage, plan):
+    """Like ``launch_lines``; (exit code, reply)."""
+    code, lines = launch_lines(results, stage, plan)
+    return code, json.loads(lines[-1])
 
 
 def files(directory):
@@ -327,7 +334,7 @@ def test_repeated_stage_rotates_its_earlier_files_into_history(dut):
 def test_plan_field_names_do_not_match_the_redaction_key(dut):
     passed_baseline(dut.results)
     command = {'argv': program('print("z" * 64)'), 'timeout_seconds': 5, 'log': 'cpu.log', 'result': 'cpu-one.json',
-               'env': {}, 'unset_env': [], 'cwd': None, 'return_output': True}
+               'env': {}, 'unset_env': [], 'cwd': None, 'return_output': True, 'ready_tcp_port': None}
     plan = command_plan([command], budget=10, max_temp_mc=90000, host_verdict='stress-ng')
     with mock.patch.object(runner, 'OUTPUT_LIMIT_BYTES', 16):
         code, reply = launch(dut.results, 'cpu', plan)
@@ -337,3 +344,110 @@ def test_plan_field_names_do_not_match_the_redaction_key(dut):
     assert {'steps', 'output', 'truncated', 'host_verdict', 'budget_seconds'} <= set(reply)
     keys = {*plan, *command, *reply, *(key for row in reply['steps'] for key in row), *reply['output']}
     assert [key for key in keys if SENSITIVE_KEY.search(key)] == []
+
+
+# /proc/net/tcp{,6} as the kernel prints them: a header, then one socket per row with
+# local_address and rem_address as hex address:port and st the state (0A LISTEN, 01 ESTABLISHED).
+TCP_HEADER = ('  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n')
+TCP_TAIL = ' 00000000:00000000 00:00000000 00000000     0        0 4242 1 0000000000000000 100 0 0 10 0\n'
+ANY6 = '0' * 32
+
+
+def tcp_row(local, remote, state):
+    return f'   0: {local} {remote} {state}' + TCP_TAIL
+
+
+def tcp_table(proc, name, *rows):
+    (proc / 'net').mkdir(exist_ok=True)
+    (proc / 'net' / name).write_text(TCP_HEADER + ''.join(rows))
+
+
+READY = json.dumps({'event': 'ready', 'port': 5207})
+
+
+def ready_plan(argv, port=5207):
+    return command_plan([{'argv': argv, 'timeout_seconds': 5, 'ready_tcp_port': port}])
+
+
+def test_ready_line_is_printed_once_the_port_listens(dut):
+    passed_baseline(dut.results)
+    # Bound to one address (127.0.0.1): only the port is compared.
+    tcp_table(dut.proc, 'tcp', tcp_row('0100007F:1457', '00000000:0000', '0A'))
+    code, lines = launch_lines(dut.results, 'cpu', ready_plan(program('import time; time.sleep(0.3)')))
+    assert code == 0, lines
+    assert lines[:-1] == [READY]
+    reply = json.loads(lines[-1])
+    assert reply['stage'] == 'cpu' and reply['status'] == 'pass'
+
+
+def test_ready_line_is_also_found_in_tcp6(dut):
+    passed_baseline(dut.results)
+    # No tcp file at all; the listener is on :: in tcp6.
+    tcp_table(dut.proc, 'tcp6', tcp_row(ANY6 + ':1457', ANY6 + ':0000', '0A'))
+    code, lines = launch_lines(dut.results, 'cpu', ready_plan(program('import time; time.sleep(0.3)')))
+    assert code == 0, lines
+    assert lines[:-1] == [READY]
+
+
+def test_no_ready_line_without_a_listener(dut):
+    passed_baseline(dut.results)
+    tcp_table(dut.proc, 'tcp',
+              tcp_row('0100007F:1457', '0100007F:9C40', '01'),
+              tcp_row('0100007F:9C40', '0100007F:1457', '01'),
+              tcp_row('00000000:1458', '00000000:0000', '0A'))
+    tcp_table(dut.proc, 'tcp6', tcp_row(ANY6 + ':1457', ANY6 + ':0000', '06'))
+    plan = ready_plan(program('print("own result")'))
+    plan['commands'][0]['return_output'] = True
+    code, lines = launch_lines(dut.results, 'cpu', plan)
+    assert code == 0, lines
+    assert len(lines) == 1
+    reply = json.loads(lines[0])
+    assert reply['status'] == 'pass' and reply['returncode'] == 0
+    assert reply['output']['cpu.log'].strip() == 'own result'
+
+
+@pytest.mark.parametrize('port', [0, 65536, -1, True, '5207', 5207.0])
+def test_ready_tcp_port_out_of_range_is_refused(dut, port):
+    passed_baseline(dut.results)
+    marker = dut.tmp / 'started'
+    code, lines = launch_lines(dut.results, 'cpu', ready_plan(marker_program(marker), port))
+    assert code == 2
+    reply = json.loads(lines[-1])
+    assert reply['status'] == 'refused' and 'ready_tcp_port' in reply['error']
+    assert len(lines) == 1
+    assert not marker.exists()
+
+
+def test_ready_line_for_a_command_that_ends_at_once(dut):
+    passed_baseline(dut.results)
+    tcp_table(dut.proc, 'tcp', tcp_row('00000000:1457', '00000000:0000', '0A'))
+    real = subprocess.Popen
+
+    def exited(*args, **kwargs):
+        # The command has ended before the launcher first looks at it.
+        process = real(*args, **kwargs)
+        process.wait(timeout=5)
+        return process
+
+    with mock.patch.object(runner.subprocess, 'Popen', exited):
+        code, lines = launch_lines(dut.results, 'cpu', ready_plan(program('pass')))
+    assert code == 0, lines
+    assert lines[:-1] == [READY]
+    assert json.loads(lines[-1])['status'] == 'pass'
+
+
+def test_ready_line_is_seen_while_the_command_runs(dut):
+    passed_baseline(dut.results)
+    tcp_table(dut.proc, 'tcp')
+    table = dut.proc / 'net/tcp'
+    # The port listens for 0.5 s in the middle of the run and is gone before the command ends,
+    # so only a check made while the command runs can see it.
+    listener = program('import time\n'
+                       'time.sleep(0.2)\n'
+                       f'open({str(table)!r}, "w").write({TCP_HEADER + tcp_row("00000000:1457", "00000000:0000", "0A")!r})\n'
+                       'time.sleep(0.5)\n'
+                       f'open({str(table)!r}, "w").write({TCP_HEADER!r})\n'
+                       'time.sleep(0.2)\n')
+    code, lines = launch_lines(dut.results, 'cpu', ready_plan(listener))
+    assert code == 0, lines
+    assert lines[:-1] == [READY]

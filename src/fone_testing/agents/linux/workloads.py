@@ -64,7 +64,10 @@ STOP_SIGNALS = []
 # The SSH channel: the controller is gone when the reader of this descriptor is.
 LEASE_FD = 1
 lease_armed = False
-COMMAND_KEYS = {"argv", "log", "timeout_seconds", "result", "env", "unset_env", "cwd", "return_output"}
+COMMAND_KEYS = {"argv", "log", "timeout_seconds", "result", "env", "unset_env", "cwd", "return_output",
+                "ready_tcp_port"}
+# The state column of /proc/net/tcp{,6} for a listening socket (TCP_LISTEN).
+TCP_LISTEN = "0A"
 # Explicit kernel fault signatures; ordinary words such as error/failed/warning
 # are deliberately not a blanket failure rule.
 KERNEL_EVENTS = (
@@ -316,8 +319,48 @@ class Monitor:
                 self.error = str(exc)
 
 
-def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, unset_env=()):
-    """No shell; every command owns a process group and has a wall clock bound."""
+def listening(port):
+    """True when the kernel lists a TCP socket listening on ``port``, on any local address.
+
+    Read from /proc/net/tcp and tcp6, never by connecting: a probe connection would be
+    the one client of a one-off server. A missing or unreadable table lists nothing.
+    """
+    for name in ("tcp", "tcp6"):
+        try:
+            rows = (PROC / "net" / name).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            # sl, local_address (hex address:port), rem_address, st, ...
+            columns = row.split()
+            if len(columns) < 4 or columns[3] != TCP_LISTEN:
+                continue
+            try:
+                if int(columns[1].rpartition(":")[2], 16) == port:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+def announce_ready(port):
+    """Print the ready line once ``port`` listens; True once printed (or nobody can read it)."""
+    if not listening(port):
+        return False
+    try:
+        print(json.dumps({"event": "ready", "port": port}), flush=True)
+    except BrokenPipeError:
+        # The lease check ends the stage; a ready line never fails it.
+        pass
+    return True
+
+
+def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, unset_env=(), ready=None):
+    """No shell; every command owns a process group and has a wall clock bound.
+
+    ``ready()`` is called before the first wait, on every tick and once after the
+    command exits, until it returns True: a command that ends at once is still seen.
+    """
     if not shutil.which(argv[0]):
         raise StageFailure(f"Required executable is missing: {argv[0]}", "missing_dependency")
     if unset_env:
@@ -338,7 +381,11 @@ def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, uns
                     raise StageFailure(monitor.error)
                 if time.monotonic() - started >= timeout:
                     raise StageFailure(f"Command exceeded {timeout} seconds: {argv[0]}", "timeout")
+                if ready is not None and ready():
+                    ready = None
                 time.sleep(0.1)
+            if ready is not None:
+                ready()
             result["returncode"] = process.returncode
     finally:
         if process is not None:
@@ -807,7 +854,7 @@ def plan_command(stage, command, budget):
     if unknown:
         raise PlanRefused(f"Plan command has unknown keys: {sorted(unknown)}")
     command = {"log": stage + ".log", "timeout_seconds": None, "result": None, "env": {}, "unset_env": [],
-               "cwd": None, "return_output": False, **command}
+               "cwd": None, "return_output": False, "ready_tcp_port": None, **command}
     argv = command.get("argv")
     if not (isinstance(argv, list) and argv and argv[0] and all(
             isinstance(part, str) and len(part) <= MAX_ARGUMENT_CHARACTERS and "\x00" not in part
@@ -840,6 +887,9 @@ def plan_command(stage, command, budget):
         raise PlanRefused("Plan command cwd must be an absolute path or null")
     if not isinstance(command["return_output"], bool):
         raise PlanRefused("Plan command return_output must be true or false")
+    port = command["ready_tcp_port"]
+    if port is not None and not (isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535):
+        raise PlanRefused("Plan command ready_tcp_port must be a TCP port 1-65535 or null")
     return command
 
 
@@ -908,9 +958,12 @@ def launch(args, plan, monitor, output):
             env = {**os.environ, **command["env"]} if command["env"] else None
             step = {"title": shlex.join(argv), "status": "failed"}
             steps.append(step)
+            port = command["ready_tcp_port"]
+            # A port condition, not tool knowledge: the host polls stdout for this line.
+            ready = None if port is None else (lambda port=port: announce_ready(port))
             try:
                 result = run_command(argv, timeout, log, monitor, env=env, cwd=command["cwd"],
-                                     unset_env=command["unset_env"])
+                                     unset_env=command["unset_env"], ready=ready)
             except Exception as exc:
                 step["error"] = str(exc)
                 raise
