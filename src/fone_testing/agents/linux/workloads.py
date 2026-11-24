@@ -10,7 +10,6 @@ from contextlib import ExitStack, contextmanager
 import csv
 import datetime as dt
 import fcntl
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -682,24 +681,6 @@ def load_baseline(output):
 def workload(args, monitor, *, reference_path=None):
     output = args.output
     log = output / (args.stage + ".log")
-    if args.stage == "network-server":
-        address = ipaddress.ip_address(args.bind)
-        if address.is_unspecified or address.is_multicast:
-            raise StageFailure("iperf3 must bind one concrete DUT address")
-        # A single server instance handles exactly one client. The controller
-        # launches a new instance for the reverse-direction test.
-        result = run_command(["iperf3", "--server", "--one-off", "--bind", args.bind,
-                              "--port", str(args.port), "--json"], args.timeout, log, monitor)
-        try:
-            data = json.loads(log.read_text())
-        except ValueError as exc:
-            raise StageFailure("iperf3 server did not produce valid JSON") from exc
-        if data.get("error"):
-            raise StageFailure(f"iperf3 server error: {data['error']}")
-        if not data.get("end"):
-            raise StageFailure("iperf3 server did not report a completed transfer")
-        result["iperf3"] = data
-        return result
     if args.stage in {"storage", "storage-removable"}:
         removable = args.stage == "storage-removable"
         reference = None
@@ -1017,10 +998,6 @@ def parse_args(argv=None):
     command.add_argument("--expected-inode", type=positive_int, required=True)
     command.add_argument("--size-mib", type=positive_int, default=128)
     command.add_argument("--timeout", type=positive_int, default=60)
-    command = commands.add_parser("network-server")
-    command.add_argument("--bind", required=True)
-    command.add_argument("--port", type=positive_int, default=5201)
-    command.add_argument("--timeout", type=positive_int, default=90)
     command = commands.add_parser("selftests")
     command.add_argument("--selftest-dir", required=True, type=Path)
     command.add_argument("--test", choices=SELFTESTS,
@@ -1041,8 +1018,6 @@ def parse_args(argv=None):
         parser.error("Retained storage reference requires the workload output filesystem")
     if args.stage == "storage-after-reboot" and not re.fullmatch(r"[0-9a-f]{64}", args.expected_sha256):
         parser.error("Expected SHA-256 must contain 64 lowercase hexadecimal digits")
-    if args.stage == "network-server" and (args.port > 65535 or args.timeout > 180):
-        parser.error("Network server needs a valid port and timeout <=180 seconds")
     if args.stage == "selftests" and args.timeout > 300:
         parser.error("Selftest timeout cannot exceed 300 seconds per binary")
     return args

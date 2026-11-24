@@ -429,15 +429,6 @@ class DutRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(runner.StageFailure, "not verified UFS"):
                 runner.verify_ufs_storage(self.root, self.root)
 
-    def test_network_server_rejects_json_error_even_with_zero_exit(self):
-        args = SimpleNamespace(stage="network-server", output=self.root, bind="192.0.2.10", port=5201, timeout=90)
-        def command(argv, timeout, logfile, monitor):
-            Path(logfile).write_text(json.dumps({"error": "connection interrupted"}))
-            return {"returncode": 0}
-        with mock.patch.object(runner, "run_command", side_effect=command):
-            with self.assertRaisesRegex(runner.StageFailure, "iperf3 server error"):
-                runner.workload(args, None)
-
     def test_selftest_cannot_pass_by_skipping_every_case(self):
         for relative in runner.SELFTESTS:
             binary = self.root / relative
@@ -505,16 +496,10 @@ class DutRunnerTests(unittest.TestCase):
         invalid = [
             ["storage", "--size-mib", "129"],
             ["storage", "--timeout", "61"],
-            ["network-server", "--bind", "127.0.0.1", "--port", "65536"],
-            ["network-server", "--bind", "127.0.0.1", "--timeout", "181"],
-            ["network-server", "--bind", "127.0.0.1", "--timeout", "0"],
+            # The iperf3 server is a host-built command now (tests/framework/unit/test_ethernet_server.py).
+            ["network-server", "--bind", "127.0.0.1"],
         ]
         for args in invalid:
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     runner.parse_args(["--output", str(self.root), *args])
-
-    def test_network_server_accepts_160_seconds_for_120_second_client(self):
-        args = runner.parse_args(["--output", str(self.root), "network-server",
-                                  "--bind", "192.0.2.10", "--timeout", "160"])
-        self.assertEqual(args.timeout, 160)
