@@ -80,11 +80,12 @@ def test_cpu_sends_the_tool_plan_on_stdin_and_shows_the_tool_command(tmp_path):
     assert plan['commands'] == [{'argv': STRESS_NG_CPU, 'timeout_seconds': 150}]
     assert plan['max_temp_mc'] is None
     assert plan['monitored'] is True
+    assert argv[:4] == ['sudo', '-n', 'sh', '-c']
     assert argv[-2:] == ['launch', 'cpu']
     assert argv[argv.index('--output') - 1:argv.index('--output') + 2] == [
         '/var/tmp/fone-run/dut_runner.py', '--output', '/var/tmp/fone-run/results']
     assert kwargs['shown'] == STRESS_NG_CPU
-    assert kwargs['via'] == ['dut_runner.py launch cpu']
+    assert kwargs['via'] == ['bundle check', 'env PATH', 'python3', 'dut_runner.py launch cpu']
     assert kwargs['check'] is False
     assert label == 'dut-cpu'
     assert timeout == 160
@@ -201,7 +202,7 @@ def test_memory_runs_one_stage_with_two_commands_and_a_shared_budget(tmp_path):
          'return_output': True},
     ]
     assert kwargs['shown'] == shlex.join(STRESS_NG_VM) + '\n' + shlex.join(MEMTESTER)
-    assert kwargs['via'] == ['dut_runner.py launch memory']
+    assert kwargs['via'] == ['bundle check', 'env PATH', 'python3', 'dut_runner.py launch memory']
     # Both tool lines are replayed in order with their outcome, then the host verdict passes.
     titles = [title for title, _ in reporting.steps]
     assert titles == ['Run RAM stress and a complete memory integrity pass', shlex.join(STRESS_NG_VM),

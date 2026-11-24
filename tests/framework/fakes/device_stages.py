@@ -20,6 +20,7 @@ contract in tests/framework/fakes/frozen/stage_tools.py and nightly.py. The pin 
 hand the frozen sequence to ``run_golden_nightly``.
 """
 from contextlib import ExitStack, contextmanager, redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -125,6 +126,11 @@ def _write_root(root):
         _write_tool(remote / 'tools/bin' / name, TOOL_SOURCE)
     for relative in SELFTESTS:
         _write_tool(remote / 'tools/selftests' / relative, TOOL_SOURCE)
+    # The bundle's checksum list, as the build writes it: the host digests it for the launch guard.
+    tools = remote / 'tools'
+    (tools / 'SHA256SUMS').write_text(''.join(
+        hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.relative_to(tools).as_posix() + '\n'
+        for path in sorted(tools.rglob('*')) if path.is_file()))
     (root / 'sd').mkdir()
     (root / 'output').mkdir()
     return dut, remote
@@ -384,12 +390,14 @@ def run_golden_nightly(root, sequence):
     dut_root, remote = _write_root(root)
     shims = write_shims(root / 'shims')
     suite = local_context(root / 'output', remote, shims, factory=Suite)
+    # The host's bundle is the one already in place: a tool launch builds its guard from it.
+    # Suite.collect archives results/ because a launch passed the guard (remote_created).
+    suite.args.tools_dir = str(remote / 'tools')
     golden = GoldenRun(suite, root, dut_root, remote)
     with mock.patch.object(commands_module, 'subprocess', _Subprocess(golden)), \
             mock.patch.object(ethernet_operations, 'time', _NoSleep()):
         for _title, action in sequence:
             action(golden)
-        suite.remote_created = True
         suite.results = [{'name': name, 'status': 'passed', 'seconds': 0} for name in REQUIRED_PHASES]
         with mock.patch.dict(os.environ):
             os.environ.pop('FO_LOG_DIR', None)

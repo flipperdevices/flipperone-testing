@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from tests.framework.fakes.wifi import FakeBroker
+from tests.framework.fakes.workload_bundle import fake_bundle
 from fone_testing.runtime.context import RunContext as Suite
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.sanitize import Sanitizer
@@ -69,7 +70,9 @@ def test_ssh_connection_loss_is_distinct_from_a_remote_check_failure(tmp_path, c
     ('error', 0, None, Failure), ('error', 1, 'DUT boot_id changed', LoadMonitoringFailed),
 ])
 def test_workload_guard_failure_is_distinct_from_a_product_failure(tmp_path, status, returncode, monitor_error, error_type):
-    suite = controller(tmp_path)
+    suite = controller(tmp_path / 'results')
+    fake_bundle(tmp_path / 'tools')
+    suite.args.tools_dir = str(tmp_path / 'tools')
     value = {'status': status, 'error': 'computation failed', 'telemetry': {'error': monitor_error}}
     response = SimpleNamespace(returncode=returncode, stdout=json.dumps(value).encode())
     with patch.object(suite.shell, 'run', return_value=response) as invoked:
@@ -149,6 +152,8 @@ def test_workload_upload_contains_the_actual_dut_runner_and_removes_local_archiv
     tools = tmp_path / 'tools'
     tools.mkdir()
     (tools / 'manifest.json').write_text('{}')
+    (tools / 'SHA256SUMS').write_text('')
+    suite.args.tools_dir = str(tools)
     monkeypatch.setenv('RUNNER_TEMP', str(tmp_path))
     archives = []
     def extract(path, *args, **kwargs):
@@ -157,8 +162,11 @@ def test_workload_upload_contains_the_actual_dut_runner_and_removes_local_archiv
             assert 'dut_runner.py' in archive.getnames()
             source = archive.extractfile('dut_runner.py').read()
             assert b'def main(' in source
+    # The bundle check finds no bundle, then the delivered one.
+    checks = iter([SimpleNamespace(returncode=97), SimpleNamespace(returncode=0)])
+    run = lambda argv, *args, **kwargs: next(checks) if argv[:2] == ['sh', '-c'] else SimpleNamespace(returncode=0)
     with patch.object(suite.dut.workloads, 'validate_bundle', return_value=tools), \
             patch.object(suite.shell, 'extract', side_effect=extract), \
-            patch.object(suite.shell, 'run'), patch.object(suite.shell, 'script'):
+            patch.object(suite.shell, 'run', side_effect=run), patch.object(suite.shell, 'script'):
         suite.dut.workloads.install('kernel')
     assert len(archives) == 1 and not Path(archives[0]).exists()

@@ -1,16 +1,14 @@
 """Shared Linux workload installation, dispatch and diagnostic protocol."""
 import json
-import os
 from pathlib import Path
 import shlex
 import shutil
-import tarfile
 
 from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.platforms.linux.tools import bundle_guard
 from fone_testing.runtime.artifacts import read_json
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, RemovableStorageUnavailable
-from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
 
@@ -50,26 +48,9 @@ class Workloads(Component):
 
     @step('Install verified workload tools on Linux')
     def install(self, revision):
-        ctx = self.context
-        tools_dir = self.validate_bundle(revision)
-        archive = Path(os.getenv('RUNNER_TEMP', '/tmp')) / ('nightly-tools-' + ctx.run_id + '.tar.gz')
-        try:
-            with self.step('Pack the workload tools and the DUT runner'):
-                with tarfile.open(archive, 'w:gz') as tar:
-                    tar.add(tools_dir, arcname='tools')
-                    tar.add(AGENTS_ROOT / 'workloads.py', arcname='dut_runner.py')
-            ctx.remote_created = True
-            with self.step('Upload and extract the tools on the DUT'):
-                ctx.shell.extract(archive, ctx.remote, 'upload-tools', timeout=240)
-            with self.step('Verify passwordless sudo on the DUT'):
-                ctx.shell.run(['sudo', '-n', 'true'], 'sudo-preflight')
-            with self.step('Verify tool checksums and versions on the DUT'):
-                ctx.shell.script('cd ' + shlex.quote(ctx.remote + '/tools')
-                         + ' && sha256sum -c --quiet SHA256SUMS'
-                         + ' && bin/stress-ng --version && bin/fio --version && bin/iperf3 --version',
-                         'dut-tools-preflight', timeout=120)
-        finally:
-            archive.unlink(missing_ok=True)
+        # The explicit preparation step; a tool launch delivers the same way when it finds no bundle.
+        self.validate_bundle(revision)
+        self.context.dut.tools.ensure()
 
     def _stage(self, name, *extra, timeout=650, commands=None, budget=None, monitored=True, max_temp_mc=None,
                host_verdict=None):
@@ -93,9 +74,23 @@ class Workloads(Component):
         # The report shows the tools that run; the launcher is the last wrapper.
         shown = (commands[0]['argv'] if len(commands) == 1
                  else '\n'.join(shlex.join(command['argv']) for command in commands))
-        response = ctx.shell.run([*argv, 'launch', name], label, timeout, input=json.dumps(plan).encode(),
-                                 check=False, shown=shown, via=['dut_runner.py launch ' + name], facts=lease_fact)
+        # The bundle check runs before the bundle's bin/ is on PATH, in the same SSH call.
+        argv = ['sudo', '-n', *bundle_guard(ctx, launch=True), *argv[2:], 'launch', name]
+
+        def launch():
+            return ctx.shell.run(argv, label, timeout, input=json.dumps(plan).encode(), check=False, shown=shown,
+                                 via=['bundle check', 'env PATH', 'python3', 'dut_runner.py launch ' + name],
+                                 facts=lease_fact)
+        response = launch()
+        if response.returncode == 97:
+            # Absent or stale in this root: deliver, then the same launch once more.
+            ctx.dut.tools.ensure()
+            response = launch()
+            if response.returncode == 97:
+                raise Failure(label + ': the workload bundle is still not verified on the DUT')
         value = json_reply(response.stdout, label)
+        # Only the launcher the guard let run prints a reply.
+        ctx.remote_created = True
         # Each attempted command is its own step with its outcome, also when the stage fails.
         self.replay(value.get('steps'))
         self._judge(name, response.returncode, value)

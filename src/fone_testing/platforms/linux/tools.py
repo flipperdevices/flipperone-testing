@@ -4,7 +4,46 @@ The host builds every tool argv and checks its limits before any SSH call: a wro
 argument fails here with a ValueError instead of on the device, and the report shows
 the real tool command. The DUT launcher only runs the resulting command plan.
 """
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import tarfile
+
 from fone_testing.runtime.component import Component
+from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.paths import AGENTS_ROOT
+from fone_testing.runtime.steps import step
+
+# Exit 97 means the bundle under $1 is absent or is not the host's: tools/SHA256SUMS and
+# dut_runner.py must have the host digests $2 and $3, and every bundle file the digest
+# SHA256SUMS lists. Every value is a positional parameter; the text never changes. The
+# checks run in a subshell so a launch keeps its working directory, and the bundle check
+# reads no stdin: the launcher reads its plan from it.
+BUNDLE_CHECK = ('(cd -- "$1"'
+                ' && printf "%s  %s\\n" "$2" tools/SHA256SUMS "$3" dut_runner.py'
+                ' | sha256sum --check --status --strict -'
+                ' && cd tools && sha256sum --check --status --strict SHA256SUMS </dev/null) || exit 97')
+LAUNCH_GUARD = BUNDLE_CHECK + '; shift 3; exec "$@"'
+
+
+def _digest(path):
+    with open(path, 'rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def bundle_guard(context, *, launch):
+    """The ``sh -c`` prefix that checks the DUT bundle against this host's files (and with ``launch`` runs the rest).
+
+    The digests are taken from the host files on every call: the host keeps no record of
+    what it delivered, since each root of the DUT has its own /var/tmp.
+    """
+    tools_dir = getattr(context.args, 'tools_dir', None)
+    sums = Path(tools_dir).resolve() / 'SHA256SUMS' if tools_dir else None
+    if sums is None or not sums.is_file():
+        raise Failure('This run has no workload bundle (--nightly-tools-dir); dut.tools cannot run the workload tools')
+    return ['sh', '-c', LAUNCH_GUARD if launch else BUNDLE_CHECK, 'fone-bundle-check', context.remote,
+            _digest(sums), _digest(AGENTS_ROOT / 'workloads.py')]
 
 
 class StressNg:
@@ -43,3 +82,43 @@ class Tools(Component):
         super().__init__(context)
         self.stress_ng = StressNg()
         self.memtester = Memtester()
+
+    def _check(self):
+        """0 when the DUT holds this host's bundle, 97 when it is absent or stale."""
+        response = self.context.shell.run(bundle_guard(self.context, launch=False), 'dut-tools-preflight', timeout=120,
+                                          check=False, shown=['sha256sum', '--check', 'SHA256SUMS'],
+                                          via=['bundle check'])
+        if response.returncode not in (0, 97):
+            raise Failure(f'dut-tools-preflight: the bundle check ended with exit {response.returncode}')
+        return response.returncode
+
+    @step('Verify the workload bundle on the DUT')
+    def ensure(self):
+        """Check by hash on the DUT on every call; deliver the bundle and the runner when they differ."""
+        ctx = self.context
+        if self._check() == 0:
+            ctx.remote_created = True
+            return
+        tools_dir = Path(ctx.args.tools_dir).resolve()
+        archive = Path(os.getenv('RUNNER_TEMP', '/tmp')) / ('nightly-tools-' + ctx.run_id + '.tar.gz')
+        try:
+            with self.step('Pack the workload tools and the DUT runner'):
+                with tarfile.open(archive, 'w:gz') as tar:
+                    tar.add(tools_dir, arcname='tools')
+                    tar.add(AGENTS_ROOT / 'workloads.py', arcname='dut_runner.py')
+            ctx.remote_created = True
+            with self.step('Upload and extract the tools on the DUT'):
+                ctx.shell.extract(archive, ctx.remote, 'upload-tools', timeout=240)
+            with self.step('Verify passwordless sudo on the DUT'):
+                ctx.shell.run(['sudo', '-n', 'true'], 'sudo-preflight')
+            with self.step('Verify tool checksums and versions on the DUT'):
+                # memtester prints its version line, then exits 1 on the unknown option.
+                ctx.shell.script('cd ' + shlex.quote(ctx.remote + '/tools')
+                                 + ' && sha256sum -c --quiet SHA256SUMS'
+                                 + ' && bin/stress-ng --version && bin/fio --version && bin/iperf3 --version'
+                                 + " && bin/memtester --version 2>&1 | grep '^memtester version '",
+                                 'dut-tools-preflight', timeout=120)
+        finally:
+            archive.unlink(missing_ok=True)
+        if self._check() != 0:
+            raise Failure('the workload bundle on the DUT does not match the host bundle after delivery')

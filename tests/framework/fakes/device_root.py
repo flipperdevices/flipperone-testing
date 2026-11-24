@@ -14,6 +14,7 @@ free, so this machine's free space cannot fail a pin. Only the import hook is re
 the standard library modules themselves are not patched, and other modules see the real
 paths. No device, root or network is needed, on macOS or Linux.
 """
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -68,6 +69,9 @@ class _DeliveryShell:
     def run(self, argv, label, timeout=60, input=None, check=True, **options):
         if list(argv[:2]) == ['rm', '-f']:
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
+        if list(argv[:2]) == ['sh', '-c']:
+            # The bundle check of Tools.ensure: nothing delivered yet, so the host delivers.
+            return SimpleNamespace(returncode=97, stdout=b'', stderr=b'')
         raise _Delivered(label)
 
     def script(self, source, label, timeout=60, input=None, check=True):
@@ -86,6 +90,7 @@ def delivered_files(name, work):
     from fone_testing.domains.networking.wifi.client import WifiClient
     from fone_testing.domains.profiles.operations import Profiles
     from fone_testing.infrastructure.equipment.mikrotik import MikroTik
+    from fone_testing.platforms.linux.tools import Tools
     from fone_testing.platforms.linux.workloads import Workloads
     from tests.framework.fakes.wifi import FakeBroker
 
@@ -94,9 +99,12 @@ def delivered_files(name, work):
     tools = work / 'tools'
     (tools / 'bin').mkdir(parents=True, exist_ok=True)
     (tools / 'bin' / 'stress-ng').write_text('#!/bin/sh\n')
+    # The host digests the bundle's checksum list for its bundle check.
+    (tools / 'SHA256SUMS').write_text(hashlib.sha256(b'#!/bin/sh\n').hexdigest() + '  bin/stress-ng\n')
     ctx = SimpleNamespace(remote='/var/tmp/fone-delivery-check', reporting=None, shell=shell, output=work,
                           run_id='delivery-check', remote_created=False, remaining=lambda cap: cap,
                           args=SimpleNamespace(tools_dir=str(tools)), secrets=())
+    ctx.dut = SimpleNamespace(tools=Tools(ctx))
     try:
         if name == 'workloads.py':
             workloads = Workloads(ctx)
