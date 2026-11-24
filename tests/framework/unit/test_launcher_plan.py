@@ -122,6 +122,9 @@ INVALID_PLANS = {
     'two-commands-with-the-default-log': (
         lambda: json.dumps(command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 2)), 'twice'),
     'log-equals-result': (lambda: _with_command(log='cpu-a.json', result='cpu-a.json'), 'twice'),
+    'relative-cwd': (lambda: _with_command(cwd='relative'), 'cwd'),
+    'cwd-not-text': (lambda: _with_command(cwd=5), 'cwd'),
+    'cwd-with-nul': (lambda: _with_command(cwd='/tmp\x00x'), 'cwd'),
     'null-timeout-without-budget': (lambda: _with_command(timeout_seconds=None), 'budget_seconds'),
     'nine-commands': (lambda: json.dumps(command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 9)),
                       'commands'),
@@ -271,6 +274,61 @@ def test_shared_budget_bounds_the_commands_together_and_is_recorded(dut):
     assert reply['status'] == 'timeout'
     # Stopped at the budget, not after the command's own 1 s run.
     assert reply['duration_seconds'] < 1
+
+
+def test_budget_overrun_after_the_last_command_times_the_stage_out(dut):
+    passed_baseline(dut.results)
+    real = runner.terminate_group
+
+    def slow_cleanup(process, grace=2.0):
+        # Each command passed within its share; cleaning up afterwards takes the stage past its budget.
+        real(process, grace)
+        time.sleep(1.2)
+
+    plan = command_plan([{'argv': program('pass'), 'timeout_seconds': None}], budget=1)
+    with mock.patch.object(runner, 'terminate_group', slow_cleanup):
+        code, reply = launch(dut.results, 'cpu', plan)
+    assert code == 1
+    assert reply['status'] == 'timeout'
+    assert reply['error'] == 'Stage cpu exceeded its 1 s budget'
+    assert [row['status'] for row in reply['steps']] == ['passed']
+
+
+@pytest.fixture
+def stop_cleared():
+    """STOP is module state of the shared runner module: no test may leave it set."""
+    runner.STOP.clear()
+    runner.STOP_SIGNALS.clear()
+    yield
+    runner.STOP.clear()
+    runner.STOP_SIGNALS.clear()
+
+
+def test_stop_requested_during_the_final_sample_interrupts_the_stage(dut, stop_cleared):
+    passed_baseline(dut.results)
+    real = runner.Monitor.__exit__
+
+    def final_sample_then_signal(monitor, *exc_info):
+        real(monitor, *exc_info)
+        # A SIGTERM that arrives while the last telemetry sample is taken, after every command passed.
+        runner.stop_requested(signal.SIGTERM, None)
+
+    with mock.patch.object(runner.Monitor, '__exit__', final_sample_then_signal):
+        code, reply = launch(dut.results, 'cpu', command_plan([{'argv': program('pass'), 'timeout_seconds': 5}]))
+    assert code == 1
+    assert reply['status'] == 'interrupted'
+    assert reply['error'] == f'Runner interrupted by signal {int(signal.SIGTERM)}'
+    assert [row['status'] for row in reply['steps']] == ['passed']
+    assert document(dut.results)['status'] == 'interrupted'
+
+
+def test_a_stop_left_by_an_earlier_in_process_call_does_not_interrupt_the_next(dut, stop_cleared):
+    passed_baseline(dut.results)
+    # The golden run and these tests call main() repeatedly in one process; an earlier call was signalled.
+    runner.stop_requested(signal.SIGTERM, None)
+    code, reply = launch(dut.results, 'cpu', command_plan([{'argv': program('pass'), 'timeout_seconds': 5}]))
+    assert code == 0, reply
+    assert reply['status'] == 'pass'
 
 
 def test_stage_document_carries_the_last_command_argv_and_whole_stage_duration(dut):

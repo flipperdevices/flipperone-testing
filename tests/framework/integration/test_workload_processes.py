@@ -1,8 +1,10 @@
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -129,12 +131,21 @@ def last_line(text):
     return json.loads(lines[-1]) if lines else None
 
 
-def test_lease_stops_the_load_group_when_the_stdout_reader_disappears(tmp_path):
+def stdout_channel(kind):
+    """``(reader fd, writer fd)`` for the runner's stdout: a pipe, as OpenSSH gives it, or a socket pair."""
+    if kind == 'pipe':
+        return os.pipe()
+    reader, writer = socket.socketpair()
+    return reader.detach(), writer.detach()
+
+
+@pytest.mark.parametrize('kind', ['pipe', 'socket'])
+def test_lease_stops_the_load_group_when_the_stdout_reader_disappears(tmp_path, kind):
     work = tmp_path.resolve()
     root, results = runner_root(work)
     tools = write_signal_tools(work, ['stress-ng'])
     plan = json.dumps(command_plan([StressNg().cpu(120)])).encode()
-    read_end, write_end = os.pipe()
+    read_end, write_end = stdout_channel(kind)
     open_fds = [read_end, write_end]
     running = None
     try:
@@ -159,6 +170,43 @@ def test_lease_stops_the_load_group_when_the_stdout_reader_disappears(tmp_path):
             os.close(fd)
         if running is not None:
             kill_recorded(running)
+
+
+# What poll() reports on the armed lease descriptor (E2 of the Phase 4 review): Linux, the DUT,
+# reports a pipe whose reader closed as POLLERR, macOS as POLLHUP; a closed socket peer is POLLHUP
+# on both. The real-pipe test above only sees this machine's condition, so each is fed here.
+POLL_CONDITIONS = {
+    'linux-pipe-reader-gone': (select.POLLERR | select.POLLOUT, True),
+    'macos-pipe-or-socket-reader-gone': (select.POLLHUP | select.POLLOUT, True),
+    'descriptor-closed': (select.POLLNVAL, True),
+    'reader-present': (select.POLLOUT, False),
+    'reader-present-pipe-full': (0, False),
+}
+
+
+@pytest.mark.parametrize('kind', ['fifo', 'socket'])
+@pytest.mark.parametrize('condition', POLL_CONDITIONS)
+def test_reader_gone_reads_each_poll_condition(monkeypatch, kind, condition):
+    events, gone = POLL_CONDITIONS[condition]
+
+    class Poll:
+        def register(self, fd, mask):
+            assert (fd, mask) == (runner.LEASE_FD, select.POLLOUT)
+
+        def poll(self, timeout):
+            assert timeout == 0
+            return [(runner.LEASE_FD, events)] if events else []
+
+    monkeypatch.setattr(runner.select, 'poll', Poll)
+    monkeypatch.setattr(runner, 'stdout_kind', lambda: kind)
+    monkeypatch.setattr(runner, 'lease_armed', True)
+    assert runner.reader_gone() is gone
+    # An unarmed lease, or a stdout that is no channel, never trips.
+    monkeypatch.setattr(runner, 'lease_armed', False)
+    assert runner.reader_gone() is False
+    monkeypatch.setattr(runner, 'lease_armed', True)
+    monkeypatch.setattr(runner, 'stdout_kind', lambda: 'file')
+    assert runner.reader_gone() is False
 
 
 def test_non_launch_stage_completes_normally_with_a_pipe_as_stdout(tmp_path):

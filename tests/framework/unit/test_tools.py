@@ -151,6 +151,15 @@ def test_a_plan_run_keeps_the_monitoring_and_failure_mapping(tmp_path, outcome):
     assert reply['error'] in str(caught.value)
 
 
+@pytest.mark.parametrize('returncode', [1, 2])
+def test_passing_reply_with_a_failing_exit_code_fails(tmp_path, returncode):
+    # The exit code and the reply disagree: either one failing fails the stage.
+    reply = {'stage': 'cpu', 'status': 'pass', 'steps': [passed(STRESS_NG_CPU)]}
+    ctx = tool_context(tmp_path, reply, returncode=returncode)
+    with pytest.raises(Failure, match='^Workload cpu failed: DUT runner failed$'):
+        ctx.dut.compute.cpu()
+
+
 @pytest.mark.parametrize('lease', [{'state': 'armed', 'stdout': 'fifo'}, None], ids=['armed', 'no-lease'])
 def test_lease_state_becomes_a_parameter_of_the_command_step(tmp_path, lease):
     reporting = RecordingReporting(Sanitizer())
