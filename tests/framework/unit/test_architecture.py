@@ -1,7 +1,12 @@
 """Source-layout and deployment boundaries must remain valid after moves."""
 import ast
+from pathlib import Path
+import shutil
+import sys
 
+from fone_testing.platforms.linux.scenarios import SIBLINGS
 from fone_testing.runtime.paths import AGENTS_ROOT, ALLURE_ASSETS, PACKAGE_ROOT, PROJECT_ROOT, SCENARIOS_ROOT
+from tests.framework.fakes.frozen.standalone import foreign_imports
 
 
 def test_operational_packages_do_not_import_execution_profiles_or_pytest_adapters():
@@ -195,3 +200,144 @@ def test_public_component_operations_report_steps():
                         and (cls.name, node.name) not in factories and not _reports_a_step(node)):
                     silent.append(f'{path.relative_to(PROJECT_ROOT)}: {cls.name}.{node.name}')
     assert not silent, 'Component operations without a report step: ' + ', '.join(silent)
+
+
+def scenario_import_problems(directory, siblings):
+    """``{file name: foreign imports}`` of the scenario files in ``directory``; empty when all are clean.
+
+    On the DUT a scenario file can import only the standard library of its Python and the
+    siblings delivered with it (``siblings``: {scenario stem: sibling stems}).
+    """
+    problems = {}
+    for path in sorted(Path(directory).glob('*.py')):
+        if path.name != '__init__.py':
+            found = foreign_imports(path.read_text(encoding='utf-8'), siblings.get(path.stem, ()))
+            if found:
+                problems[path.name] = found
+    return problems
+
+
+def test_scenario_files_import_only_the_standard_library_and_their_declared_siblings():
+    assert len(list(SCENARIOS_ROOT.glob('*.py'))) > 2
+    assert scenario_import_problems(SCENARIOS_ROOT, SIBLINGS) == {}
+
+
+def test_the_device_import_rule_fails_when_a_host_package_import_is_added(tmp_path):
+    for path in SCENARIOS_ROOT.glob('*.py'):
+        shutil.copyfile(path, tmp_path / path.name)
+    assert scenario_import_problems(tmp_path, SIBLINGS) == {}
+    with (tmp_path / 'profiles.py').open('a') as stream:
+        stream.write('\n\ndef later():\n    from fone_testing.runtime import paths\n    return paths\n')
+    with (tmp_path / 'user_update.py').open('a') as stream:
+        stream.write('\nimport fone_testing\n')
+    assert scenario_import_problems(tmp_path, SIBLINGS) == {'profiles.py': ['fone_testing'],
+                                                           'user_update.py': ['fone_testing']}
+
+
+# Started without a delivered sibling: wifi.py as the self-contained copy the rollback timer
+# runs, network_link.py by the link listeners, and every agents/linux file sent as source.
+# user_update_control.py also travels over the UART, whose line bound is pinned by
+# test_console_recovery.py::test_shipping_shutdown_probe_fits_the_tty_bound.
+def self_contained_files():
+    return [SCENARIOS_ROOT / 'wifi.py', SCENARIOS_ROOT / 'network_link.py',
+            *sorted(path for path in AGENTS_ROOT.glob('*.py') if path.name != '__init__.py')]
+
+
+def test_the_self_contained_set_imports_no_sibling():
+    files = self_contained_files()
+    assert {'inventory.py', 'user_update_control.py', 'workloads.py'} <= {path.name for path in files}
+    for path in files:
+        assert foreign_imports(path.read_text(encoding='utf-8')) == [], path
+        assert path.stem not in SIBLINGS, path
+
+
+def test_declared_siblings_exist_and_are_imported():
+    for scenario, siblings in SIBLINGS.items():
+        source = (SCENARIOS_ROOT / (scenario + '.py')).read_text(encoding='utf-8')
+        for sibling in siblings:
+            assert (SCENARIOS_ROOT / (sibling + '.py')).is_file(), sibling
+            # Not a standard-library name, so foreign_imports without siblings reports it.
+            assert sibling in foreign_imports(source), (scenario, sibling)
+
+
+def stdlib_named(directory):
+    """Device files in ``directory`` whose stem would shadow a standard-library module for its neighbours."""
+    return sorted(path.name for path in Path(directory).glob('*.py')
+                  if not path.name.startswith('__') and path.stem in sys.stdlib_module_names)
+
+
+def test_no_device_file_is_named_like_a_standard_library_module():
+    assert stdlib_named(SCENARIOS_ROOT) == []
+    assert stdlib_named(AGENTS_ROOT) == []
+
+
+def _reads_scenarios_root(tree):
+    """True when a module names SCENARIOS_ROOT or joins a path with 'scenarios'."""
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Name) and node.id == 'SCENARIOS_ROOT'
+                or isinstance(node, ast.Attribute) and node.attr == 'SCENARIOS_ROOT'
+                or isinstance(node, ast.alias) and 'SCENARIOS_ROOT' in (node.name, node.asname)):
+            return True
+        if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.right, ast.Constant)
+                and isinstance(node.right.value, str) and node.right.value.split('/')[0] == 'scenarios'):
+            return True
+    return False
+
+
+def test_only_the_scenario_runner_reads_the_scenarios_root():
+    # Every host path to a scenario file comes from platforms/linux/scenarios.py, so a
+    # scenario cannot be started or delivered without its declared siblings.
+    readers = sorted(path.relative_to(PACKAGE_ROOT).as_posix() for path in PACKAGE_ROOT.rglob('*.py')
+                     if _reads_scenarios_root(ast.parse(path.read_text(encoding='utf-8'))))
+    assert readers == ['platforms/linux/scenarios.py', 'runtime/paths.py']
+
+
+# Loader APIs that run a file by its path, and what names a scenario file's path in tests.
+LOADER_CALLS = frozenset({'spec_from_file_location', 'SourceFileLoader', 'SourcelessFileLoader', 'spec_from_loader',
+                          'run_path'})
+SCENARIO_PATHS = frozenset({'SCENARIOS_ROOT', 'scenario_file', 'closure', 'device_file', 'device_closure'})
+
+
+def _called(node):
+    function = node.func
+    return function.id if isinstance(function, ast.Name) else getattr(function, 'attr', None)
+
+
+def scenario_imports(tree):
+    """Line numbers where a module imports the scenario package or loads a file whose path names scenarios/."""
+    package = 'fone_testing.scenarios'
+    # A module that loads a file by its path may build that path anywhere in it.
+    names_a_scenario_path = (
+        bool(SCENARIO_PATHS & {part.id if isinstance(part, ast.Name) else part.attr for part in ast.walk(tree)
+                               if isinstance(part, (ast.Name, ast.Attribute))})
+        or any(isinstance(part, ast.Constant) and isinstance(part.value, str)
+               and ('scenarios/' in part.value or part.value == 'scenarios') for part in ast.walk(tree)))
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            hit = any(alias.name == package or alias.name.startswith(package + '.') for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ''
+            hit = (module == package or module.startswith(package + '.')
+                   or module == 'fone_testing' and any(alias.name == 'scenarios' for alias in node.names))
+        elif isinstance(node, ast.Call) and _called(node) in LOADER_CALLS:
+            hit = names_a_scenario_path
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+            # importlib.import_module('fone_testing.scenarios.x'), mock.patch('fone_testing.scenarios.x.y').
+            text = node.args[0].value
+            hit = isinstance(text, str) and (text == package or text.startswith(package + '.'))
+        else:
+            hit = False
+        if hit:
+            found.append(node.lineno)
+    return found
+
+
+def test_tests_load_scenario_files_only_through_the_dut_import_path():
+    # On the DUT a scenario is a top-level module of its directory; tests import it the same
+    # way through fakes/scenario_loader.py, so there is one module object per scenario.
+    loader = PROJECT_ROOT / 'tests/framework/fakes/scenario_loader.py'
+    assert scenario_imports(ast.parse(loader.read_text(encoding='utf-8')))  # the rule sees the loader's own load
+    found = [f'{path.relative_to(PROJECT_ROOT)}:{line}' for path in sorted((PROJECT_ROOT / 'tests').rglob('*.py'))
+             if path != loader for line in scenario_imports(ast.parse(path.read_text(encoding='utf-8')))]
+    assert not found, 'Scenario files loaded outside the DUT import path: ' + ', '.join(found)
