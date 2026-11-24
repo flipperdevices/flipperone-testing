@@ -239,12 +239,14 @@ A tool launch is one SSH call:
 
 ```text
 sudo -n sh -c '<guard>' fone-bundle-check <remote> <sha256 of host tools/SHA256SUMS> <sha256 of host dut_runner.py> \
-  env PATH=<remote>/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin python3 <remote>/dut_runner.py --output <remote>/results launch <stage>
+  env PATH=<remote>/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/python3 <remote>/dut_runner.py --output <remote>/results launch <stage>
 ```
 
 Before the bundle's `bin/` is on `PATH`, the guard compares `tools/SHA256SUMS`
-and `dut_runner.py` with the host digests and checks every file the list names.
-When the bundle is absent or differs it exits 97 and runs nothing. The host then
+and `dut_runner.py` with the host digests, checks every file the list names and
+checks that `tools/bin/` holds no entry the list does not name (hidden entries
+and links included), since `bin/` comes first on the launcher's `PATH`. When the
+bundle is absent or differs it exits 97 and runs nothing. The host then
 calls `dut.tools.ensure()` and repeats the launch once under the same label; a
 second 97 fails with `<label>: the workload bundle is still not verified on the
 DUT`. The whole bundle is hashed on every launch.
@@ -256,10 +258,12 @@ DUT, checks `sudo -n`, the checksums and the tool versions, including the
 is the explicit preparation step and calls it. A run without a workload bundle
 (`--nightly-tools-dir`) fails before any SSH call.
 
-Known gap: the guard checks only the files `SHA256SUMS` lists. An extra file in
-the bundle's `bin/` directory, such as `tools/bin/python3` written into the
-user-writable remote directory, is not rejected, is found first through
-`PATH` and runs as root. The exposure predates the guard; the Phase 5 delivery design closes it.
+The launcher itself runs under the system interpreter `/usr/bin/python3`, named
+by path, so `env` never looks `python3` up in the bundle's `bin/`. What remains:
+the guard checks the files once, before `exec`, and the owner of the remote
+directory (who has passwordless sudo) could change them in between; the runner
+stages (`baseline`, `final-check`, `storage*`, `selftests`, `collect`) still run
+`python3` through the same `PATH` without the guard until Phase 6.
 
 ### Step shape
 

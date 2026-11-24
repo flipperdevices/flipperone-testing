@@ -223,7 +223,8 @@ class _Subprocess:
         parts = shlex.split(argv[2])
         runner_path = str(self._golden.remote / 'dut_runner.py')
         for index in range(len(parts) - 1):
-            if parts[index] == 'python3' and parts[index + 1] == runner_path:
+            # Runner stages start `python3`, tool launches the system interpreter by path.
+            if parts[index] in ('python3', '/usr/bin/python3') and parts[index + 1] == runner_path:
                 return parts[index + 2:]
         return None
 

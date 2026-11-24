@@ -17,14 +17,19 @@ from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
 # Exit 97 means the bundle under $1 is absent or is not the host's: tools/SHA256SUMS and
-# dut_runner.py must have the host digests $2 and $3, and every bundle file the digest
-# SHA256SUMS lists. Every value is a positional parameter; the text never changes. The
-# checks run in a subshell so a launch keeps its working directory, and the bundle check
-# reads no stdin: the launcher reads its plan from it.
+# dut_runner.py must have the host digests $2 and $3, every bundle file the digest
+# SHA256SUMS lists, and tools/bin/ must hold nothing SHA256SUMS does not list (its
+# entries come first on the launcher's PATH). Every value is a positional parameter; the
+# text never changes. The checks run in a subshell so a launch keeps its working
+# directory, and the bundle check reads no stdin: the launcher reads its plan from it.
+# A SHA256SUMS line is 64 hex digits, two characters, then the name from column 67.
 BUNDLE_CHECK = ('(cd -- "$1"'
                 ' && printf "%s  %s\\n" "$2" tools/SHA256SUMS "$3" dut_runner.py'
                 ' | sha256sum --check --status --strict -'
-                ' && cd tools && sha256sum --check --status --strict SHA256SUMS </dev/null) || exit 97')
+                ' && cd tools && sha256sum --check --status --strict SHA256SUMS </dev/null'
+                ' && for entry in bin/* bin/.[!.]* bin/..?*; do'
+                ' { [ -e "$entry" ] || [ -L "$entry" ]; } || continue;'
+                ' cut -c67- SHA256SUMS | grep -qxF -e "$entry" || exit 97; done) || exit 97')
 LAUNCH_GUARD = BUNDLE_CHECK + '; shift 3; exec "$@"'
 
 

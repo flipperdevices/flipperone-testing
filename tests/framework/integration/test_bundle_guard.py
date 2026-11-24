@@ -2,7 +2,8 @@
 
 The guard checks the bundle the DUT holds against this host's files before the
 launcher starts: tools/SHA256SUMS and dut_runner.py against the host digests, then
-every bundle file against that list. Anything else ends with exit 97 and runs nothing.
+every bundle file against that list, and nothing in bin/ that the list does not name.
+Anything else ends with exit 97 and runs nothing.
 Paths contain spaces so that a missing quote of a positional parameter shows. The DUT's
 ``sh`` is dash (Debian); where dash is installed the guard also runs under it.
 """
@@ -62,10 +63,25 @@ def remove_remote(remote):
     shutil.rmtree(remote)
 
 
+def unlisted_entry(name, *, link=False):
+    """An extra entry in the DUT bundle's bin/, which comes first on the launcher's PATH."""
+    def add(remote):
+        path = remote / 'tools/bin' / name
+        if link:
+            path.symlink_to('/bin/sh')
+        else:
+            path.write_text('#!/bin/sh\necho "this ran as root"\n')
+            path.chmod(0o755)
+    return add
+
+
 # The guard's own argv names `sh`; the same text also runs under dash where it exists.
 SHELLS = ['sh', *(['dash'] if shutil.which('dash') else [])]
 STALE = {'changed-tool-file': change_tool_file, 'changed-SHA256SUMS': change_checksum_list,
-         'missing-runner': remove_runner, 'stale-runner': stale_runner, 'absent-remote': remove_remote}
+         'missing-runner': remove_runner, 'stale-runner': stale_runner, 'absent-remote': remove_remote,
+         'unlisted-bin-python3': unlisted_entry('python3'), 'unlisted-hidden-bin-entry': unlisted_entry('.python3'),
+         'unlisted-dot-dot-bin-entry': unlisted_entry('..python3'),
+         'unlisted-bin-link': unlisted_entry('env', link=True)}
 
 
 def run_guard(argv, shell):

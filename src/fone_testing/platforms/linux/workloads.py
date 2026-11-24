@@ -36,6 +36,9 @@ def lease_fact(stdout):
     return {'lease': f"{lease.get('state')} ({lease.get('stdout')})"}
 
 
+# The DUT's interpreter for a tool launch (Debian's python3, bench record: 3.13).
+SYSTEM_PYTHON = '/usr/bin/python3'
+
 # How long a background server may take to listen, seen from the host. Bench B15: 0.69-0.82 s
 # from the host; the bundle check of the guard runs first and is part of this wait.
 READY_SECONDS = 10
@@ -111,19 +114,21 @@ class Workloads(Component):
         self.validate_bundle(revision)
         self.context.dut.tools.ensure()
 
-    def _runner(self):
+    def _runner(self, python='python3'):
         """The DUT runner as ``sudo`` starts it, with the bundle's tools first on PATH."""
         ctx = self.context
         return ['env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-                'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results']
+                python, ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results']
 
     def _launch(self, name, commands):
         """``(argv, shown, via)`` of a guarded ``launch`` of stage ``name`` running ``commands``."""
         # The report shows the tools that run; the launcher is the last wrapper.
         shown = (commands[0]['argv'] if len(commands) == 1
                  else '\n'.join(shlex.join(command['argv']) for command in commands))
-        # The bundle check runs before the bundle's bin/ is on PATH, in the same SSH call.
-        argv = ['sudo', '-n', *bundle_guard(self.context, launch=True), *self._runner(), 'launch', name]
+        # The bundle check runs before the bundle's bin/ is on PATH, in the same SSH call. The
+        # interpreter is the system's, by path: env would otherwise look it up in the bundle's bin/.
+        argv = ['sudo', '-n', *bundle_guard(self.context, launch=True), *self._runner(SYSTEM_PYTHON),
+                'launch', name]
         return argv, shown, ['bundle check', 'env PATH', 'python3', 'dut_runner.py launch ' + name]
 
     def _stage(self, name, *extra, timeout=650, commands=None, budget=None, monitored=True, max_temp_mc=None,

@@ -369,6 +369,8 @@ def test_tool_stage_guard_precedes_the_tools_path(tmp_path, monkeypatch):
     assert 'sha256sum' in argv[4] and 'PATH' not in argv[4] and 4 < env
     assert not any(part.startswith('PATH=') for part in argv[:env])
     assert argv[env + 1] == 'PATH=/var/tmp/fone-run/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+    # The system interpreter by path: env must not find a python3 in the bundle's bin/.
+    assert argv[env + 2:env + 4] == ['/usr/bin/python3', '/var/tmp/fone-run/dut_runner.py']
     assert argv[5:8] == ['fone-bundle-check', '/var/tmp/fone-run', sha256(tmp_path / 'tools/SHA256SUMS')]
     assert argv[8] == sha256(AGENTS_ROOT / 'workloads.py')
     assert argv[-2:] == ['launch', 'cpu']
