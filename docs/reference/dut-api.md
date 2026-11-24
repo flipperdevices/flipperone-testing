@@ -195,7 +195,9 @@ built. The host sends it as one JSON object on the stdin of
 | `ready_tcp_port` | Once a listening socket on this local port appears, print `{"event": "ready", "port": N}` on stdout before the reply |
 
 The launcher refuses the whole plan when any key or value breaks these rules,
-when the plan exceeds 65536 bytes or when its total bound exceeds 600 s: the
+when the plan exceeds 65536 bytes, when it is not one UTF-8 JSON object (too
+deep a nesting and over-long integers included) or when its total bound
+exceeds 600 s: the
 reply has `status: refused`, the exit code is 2, no file is written and nothing
 starts. Each command runs in its own process group. The reply is the last
 stdout line: the stage-file fields plus `steps` (one per attempted command,

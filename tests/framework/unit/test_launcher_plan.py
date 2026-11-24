@@ -113,6 +113,14 @@ INVALID_PLANS = {
     # Valid JSON: only its size breaks a rule.
     'oversized-plan': (lambda: json.dumps(_valid_plan()) + ' ' * runner.MAX_PLAN_BYTES, 'bytes'),
     'not-json': (lambda: '{"commands": [', 'not valid JSON'),
+    # Far below the size cap, far above the decoder's recursion limit.
+    'deeply-nested': (lambda: '{"commands": ' + '[' * 20000 + ']' * 20000 + '}', 'RecursionError'),
+    'top-level-array': (lambda: json.dumps([_valid_plan()]), 'JSON object'),
+    'top-level-number': (lambda: '1e999', 'JSON object'),
+    # Python refuses to convert integers of more than 4300 digits.
+    'huge-integer': (lambda: json.dumps(_valid_plan()).replace('"timeout_seconds": 5', '"timeout_seconds": ' + '9' * 5000),
+                     'not valid JSON'),
+    'infinite-budget': (lambda: json.dumps(_valid_plan())[:-1] + ', "budget_seconds": 1e999}', 'budget_seconds'),
 }
 
 
@@ -124,6 +132,21 @@ def test_invalid_plans_are_refused(dut, case):
     assert code == 2
     assert reply['status'] == 'refused'
     assert reason in reply['error']
+    assert files(dut.results) == ['baseline.json']
+
+
+@pytest.mark.parametrize('errors', ['strict', 'surrogateescape'])
+def test_plan_that_is_not_utf8_is_refused(dut, errors):
+    # A UTF-8 stdin decodes strictly; under the C locale Python reads stdin with surrogateescape.
+    passed_baseline(dut.results)
+    raw = json.dumps(_valid_plan()).encode().replace(b'"monitored"', b'"\xffmonitored"')
+    stdin = io.TextIOWrapper(io.BytesIO(raw), encoding='utf-8', errors=errors)
+    printed = io.StringIO()
+    with mock.patch.object(sys, 'stdin', stdin), contextlib.redirect_stdout(printed):
+        code = runner.main(['--output', str(dut.results), 'launch', 'cpu'])
+    reply = json.loads(printed.getvalue().strip().splitlines()[-1])
+    assert code == 2
+    assert reply['status'] == 'refused' and 'not valid JSON' in reply['error'], reply
     assert files(dut.results) == ['baseline.json']
 
 

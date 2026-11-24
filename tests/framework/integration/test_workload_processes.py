@@ -302,6 +302,10 @@ def exit_code_cases():
         'command-exits-97': (launch, plan('raise SystemExit(97)'), 1),
         'refused-plan': (launch, plan('pass', timeout=36000), 2),
         'not-json-plan': (launch, '{not json', 2),
+        # A refusal, not a traceback: deep nesting raises RecursionError while decoding.
+        'deeply-nested-plan': (launch, '{"commands": ' + '[' * 20000 + ']' * 20000 + '}', 2),
+        'not-utf8-plan': (launch, b'{"commands": "\xff"}', 2),
+        'top-level-array-plan': (launch, '[]', 2),
         # The old cpu subcommand is gone: its argv is now a usage error.
         'usage-error': (['cpu', '--seconds', '120'], None, 2),
     }
@@ -317,7 +321,7 @@ def test_runner_exit_codes_are_only_0_1_or_2(tmp_path, case):
     root, results = runner_root(work)
     with open(work / 'stdout.txt', 'wb') as stdout:
         running = start_runner(work, root, ['--output', str(results), *args], stdout=stdout,
-                               stdin=None if stdin is None else stdin.encode())
+                               stdin=stdin.encode() if isinstance(stdin, str) else stdin)
     try:
         code = running.process.wait(timeout=60)
     finally:
@@ -326,3 +330,6 @@ def test_runner_exit_codes_are_only_0_1_or_2(tmp_path, case):
     text = (work / 'stdout.txt').read_text()
     if text.strip():
         assert isinstance(last_line(text), dict), text
+    if expected == 2 and stdin is not None:
+        # A refused plan always gets its reply.
+        assert last_line(text)['status'] == 'refused', text

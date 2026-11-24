@@ -887,8 +887,10 @@ def read_plan(stage):
         if len(text.encode()) > MAX_PLAN_BYTES:
             raise PlanRefused(f"Command plan exceeds {MAX_PLAN_BYTES} bytes")
         plan = json.loads(text)
-    except ValueError as exc:
-        raise PlanRefused(f"Command plan is not valid JSON: {exc}") from None
+    except (ValueError, RecursionError) as exc:
+        # ValueError also covers bytes that are not UTF-8 and over-long integers;
+        # deep nesting raises RecursionError. Either is a refusal, never a traceback.
+        raise PlanRefused(f"Command plan is not valid JSON: {type(exc).__name__}: {exc}") from None
     if not isinstance(plan, dict):
         raise PlanRefused("Command plan must be a JSON object")
     unknown = set(plan) - PLAN_KEYS
