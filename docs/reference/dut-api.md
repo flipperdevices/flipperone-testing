@@ -165,10 +165,17 @@ tools it copies) and that no domain starts `dut_runner.py` itself.
    output is the verdict, set `return_output`, pass `host_verdict='<name>'` and
    judge the returned `output` in a host step.
 
-The launcher needs no change: the stage name of a plan names its stage file
-`results/<stage>.json`, its history rotation and its telemetry rows. It refuses
-the reserved names `baseline`, `final-check`, `storage`, `storage-removable`,
-`storage-after-reboot`, `selftests` and `collect`.
+The stage name of a plan names its stage file `results/<stage>.json`, its
+history rotation and its telemetry rows, so the launcher runs only the stages of
+its allow-list `LAUNCH_STAGES`: `cpu`, `memory` and `network-server`; any other
+name is refused. A new tool that reuses one of these stages needs no launcher
+change. A new stage is the extension point: add its name to `LAUNCH_STAGES` in
+`agents/linux/workloads.py`. The name must not share a prefix with another stage
+or with a file the runner writes itself (`baseline*`, `final-*`, `new-dmesg.log`,
+`kernel-events.json`, `network-counters-final.json`, `storage*`, `selftest*`,
+`collect.json`, `telemetry.csv`, `history/`, `.storage-reference.bin`), because
+history rotation takes every file that starts with the stage name;
+`test_launch_stages_own_their_file_names` checks the list.
 
 ### Command plan
 
@@ -188,8 +195,8 @@ built. The host sends it as one JSON object on the stdin of
 | --- | --- |
 | `argv` | Non-empty list of strings, each at most 4096 characters without NUL; resolved through the bundle's `PATH` |
 | `timeout_seconds` | The command's bound; null only inside a `budget_seconds` |
-| `log` | Output file, default `<stage>.log`; a plain file name starting with the stage name, never `<stage>.json` |
-| `result` | Optional file for the command's own result document, same naming rule |
+| `log` | Output file, default `<stage>.log`; exactly `<stage>.log` or `<stage>-<suffix>.log`/`.json`, where the suffix matches `[a-z0-9][a-z0-9_-]{0,31}` (no separator, no dot) |
+| `result` | Optional file for the command's own result document, same naming rule. No two `log`/`result` names of one plan may be equal, so two commands that both write the default log are refused |
 | `env`, `unset_env`, `cwd` | Environment additions, variables to remove, an absolute working directory |
 | `return_output` | Return the log in the reply's `output`. All returned logs together are capped at 262144 bytes; a cut reply carries `truncated: true`, and the host fails the case |
 | `ready_tcp_port` | Once a listening socket on this local port appears while the command runs, print `{"event": "ready", "port": N}` on stdout before the reply. A port that already listens before the command starts fails the stage with `error` (`TCP port N already listens before <argv[0]> starts`) and nothing starts; a port seen only after the command ended announces nothing |

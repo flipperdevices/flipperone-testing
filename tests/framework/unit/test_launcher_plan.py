@@ -107,6 +107,21 @@ INVALID_PLANS = {
     'empty-argv': (lambda: _with_command(argv=[]), 'argv'),
     'log-outside-results': (lambda: _with_command(log='../x.log'), 'log'),
     'log-not-starting-with-stage': (lambda: _with_command(log='memory.log'), 'log'),
+    # Traversal that starts with the stage name.
+    'log-traversal-after-the-stage': (lambda: _with_command(log='cpu/../x.log'), 'log'),
+    'log-deep-traversal-after-the-stage': (lambda: _with_command(log='cpu/../../etc/x'), 'log'),
+    'result-traversal-in-the-suffix': (lambda: _with_command(result='cpu-../x.json'), 'result'),
+    # Outside the stage's own namespace: a longer name, an empty suffix, another extension.
+    'log-sharing-only-a-prefix': (lambda: _with_command(log='cpuinfo.log'), 'log'),
+    'log-with-an-empty-suffix': (lambda: _with_command(log='cpu-.log'), 'log'),
+    'log-with-another-extension': (lambda: _with_command(log='cpu-a.txt'), 'log'),
+    'log-hidden': (lambda: _with_command(log='.cpu.log'), 'log'),
+    'result-is-the-stage-file': (lambda: _with_command(result='cpu.json'), 'result'),
+    'log-is-the-stage-file': (lambda: _with_command(log='cpu.json'), 'log'),
+    # One file, two writers.
+    'two-commands-with-the-default-log': (
+        lambda: json.dumps(command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 2)), 'twice'),
+    'log-equals-result': (lambda: _with_command(log='cpu-a.json', result='cpu-a.json'), 'twice'),
     'null-timeout-without-budget': (lambda: _with_command(timeout_seconds=None), 'budget_seconds'),
     'nine-commands': (lambda: json.dumps(command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 9)),
                       'commands'),
@@ -151,7 +166,10 @@ def test_plan_that_is_not_utf8_is_refused(dut, errors):
 
 
 @pytest.mark.parametrize('stage', ['baseline', 'final-check', 'storage', 'storage-removable',
-                                   'storage-after-reboot', 'selftests', 'collect'])
+                                   'storage-after-reboot', 'selftests', 'collect',
+                                   # A prefix of a file the runner writes, or of another stage's files.
+                                   'base', 'final', 't', 'telemetry', 'history', 'selftest', 'storage-x', 'network',
+                                   'cp', 'memory-stress', 'kernel-events', 'new-dmesg'])
 def test_reserved_stage_names_are_refused(dut, stage):
     passed_baseline(dut.results)
     existing = dut.results / (stage + '.json')
@@ -165,6 +183,21 @@ def test_reserved_stage_names_are_refused(dut, stage):
     assert existing.read_text() == before
     assert not (dut.results / 'history').exists()
     assert not marker.exists()
+
+
+# What the runner itself writes in results/ (names, or the prefix of a family of names), and the
+# prefixes its own stages rotate into history.
+RUNNER_FILES = ('baseline', 'final-check', 'final-dmesg.log', 'new-dmesg.log', 'kernel-events.json',
+                'network-counters-final.json', 'storage', 'selftest', 'collect.json', 'telemetry.csv', 'history',
+                runner.STORAGE_REFERENCE)
+
+
+def test_launch_stages_own_their_file_names():
+    # The extension point: a stage added to LAUNCH_STAGES must keep this namespace. History
+    # rotation copies every file whose name starts with the stage, so no prefix may be shared.
+    for stage in runner.LAUNCH_STAGES:
+        for name in [*RUNNER_FILES, *(other for other in runner.LAUNCH_STAGES if other != stage)]:
+            assert not name.startswith(stage) and not stage.startswith(name), (stage, name)
 
 
 def test_monitored_stage_requires_a_passed_baseline_with_the_same_boot_id(dut):
@@ -223,7 +256,7 @@ def test_each_command_is_bounded_by_its_own_wall_clock(dut):
 def test_shared_budget_bounds_the_commands_together_and_is_recorded(dut):
     passed_baseline(dut.results)
     plan = command_plan([{'argv': program('import time; time.sleep(0.2)'), 'timeout_seconds': 2,
-                          'result': 'cpu-first.json'},
+                          'log': 'cpu-first.log', 'result': 'cpu-first.json'},
                          {'argv': program('pass'), 'timeout_seconds': None}], budget=3)
     code, reply = launch(dut.results, 'cpu', plan)
     assert code == 0, reply
@@ -244,7 +277,7 @@ def test_stage_document_carries_the_last_command_argv_and_whole_stage_duration(d
     passed_baseline(dut.results)
     first = program('import time; time.sleep(0.3)')
     second = program('print("x" * 64)')
-    plan = command_plan([{'argv': first, 'timeout_seconds': 5, 'result': 'cpu-first.json'},
+    plan = command_plan([{'argv': first, 'timeout_seconds': 5, 'log': 'cpu-first.log', 'result': 'cpu-first.json'},
                          {'argv': second, 'timeout_seconds': 5, 'return_output': True}])
     # A capped output makes the reply carry output and truncated, which the document must not.
     with mock.patch.object(runner, 'OUTPUT_LIMIT_BYTES', 16):
@@ -264,7 +297,8 @@ def test_stage_document_carries_the_last_command_argv_and_whole_stage_duration(d
 def test_failing_second_command_is_a_failed_step_after_a_passed_one(dut):
     passed_baseline(dut.results)
     first, second = program('pass'), program('raise SystemExit(3)')
-    plan = command_plan([{'argv': first, 'timeout_seconds': 5}, {'argv': second, 'timeout_seconds': 5}])
+    plan = command_plan([{'argv': first, 'timeout_seconds': 5, 'log': 'cpu-first.log'},
+                         {'argv': second, 'timeout_seconds': 5}])
     code, reply = launch(dut.results, 'cpu', plan)
     assert code == 1
     assert reply['status'] == 'error'

@@ -48,12 +48,14 @@ MAX_ARGUMENT_CHARACTERS = 4096
 OUTPUT_LIMIT_BYTES = 262144
 # Telemetry period of a monitored stage; a module constant so tests can shorten it.
 SAMPLE_SECONDS = 5
-# Stages with their own subcommands, statuses and rotation rules; launch never runs them.
-RESERVED_STAGES = ("baseline", "final-check", "storage", "storage-removable", "storage-after-reboot",
-                   "selftests", "collect")
-STAGE_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
-# A plain file name directly in the output directory: no separator, no leading dot.
-FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# The only stages launch runs. A stage name is the prefix of every file its plan writes and
+# of its history rotation, so no entry may equal another stage or a file this runner writes
+# itself, nor be followed by "-" or "." at the start of one (base/baseline, t/telemetry.csv,
+# history). Extension point: a later stage is added here, and
+# test_launch_stages_own_their_file_names in tests/framework/unit/test_launcher_plan.py checks it.
+LAUNCH_STAGES = ("cpu", "memory", "network-server")
+# What follows "<stage>-" in a plan's log or result name: no separator, no dot, so no "..".
+FILE_SUFFIX = r"[a-z0-9][a-z0-9_-]{0,31}"
 HOST_VERDICT = re.compile(r"[a-z0-9-]{1,32}")
 PLAN_KEYS = {"monitored", "budget_seconds", "max_temp_mc", "host_verdict", "commands"}
 # Set by the signal handlers, turned into an interrupted stage by run_command's loop. A
@@ -841,16 +843,16 @@ def plan_command(stage, command, budget):
             for part in argv)):
         raise PlanRefused(f"Plan command argv must be a non-empty list of strings of at most "
                           f"{MAX_ARGUMENT_CHARACTERS} characters without NUL")
-    # Names stay inside the output directory and start with the stage, so history
-    # rotation moves them with the stage file they belong to.
+    # Names stay inside the output directory and in the stage's own namespace, so history
+    # rotation moves them with the stage file they belong to and no other file is touched.
+    names = re.compile(re.escape(stage) + r"(?:\.log|-" + FILE_SUFFIX + r"\.(?:log|json))")
     for key in ("log", "result"):
         name = command[key]
         if key == "result" and name is None:
             continue
-        if not (isinstance(name, str) and FILE_NAME.fullmatch(name) and name.startswith(stage)
-                and name != stage + ".json"):
-            raise PlanRefused(f"Plan command {key} must be a plain file name starting with {stage!r}, "
-                              f"other than {stage}.json: {name!r}")
+        if not (isinstance(name, str) and names.fullmatch(name)):
+            raise PlanRefused(f"Plan command {key} must be {stage}.log or {stage}-<suffix>.log/.json "
+                              f"with a suffix matching {FILE_SUFFIX}: {name!r}")
     timeout = command["timeout_seconds"]
     if timeout is None and budget is None:
         raise PlanRefused("Plan command timeout_seconds may be null only within a budget_seconds")
@@ -879,8 +881,8 @@ def read_plan(stage):
     The plan reaches a process running under sudo, so every key and value is checked
     here rather than trusted; a refusal writes no file and starts no command.
     """
-    if not STAGE_NAME.fullmatch(stage) or stage in RESERVED_STAGES:
-        raise PlanRefused(f"launch does not run stage {stage!r}")
+    if stage not in LAUNCH_STAGES:
+        raise PlanRefused(f"launch does not run stage {stage!r}; it runs {', '.join(LAUNCH_STAGES)}")
     try:
         text = sys.stdin.read(MAX_PLAN_BYTES + 1)
         if len(text.encode()) > MAX_PLAN_BYTES:
@@ -910,7 +912,11 @@ def read_plan(stage):
     if not isinstance(commands, list) or not 1 <= len(commands) <= MAX_COMMANDS:
         raise PlanRefused(f"Command plan must carry 1-{MAX_COMMANDS} commands")
     plan["commands"] = [plan_command(stage, command, budget) for command in commands]
-    bound = budget if budget is not None else sum(command["timeout_seconds"] for command in plan["commands"])
+    written = [command[key] for command in plan["commands"] for key in ("log", "result") if command[key]]
+    if len(written) != len(set(written)):
+        # A second writer would overwrite the first command's log or result.
+        raise PlanRefused(f"Command plan names a log or result file twice: {sorted(written)}")
+    bound =budget if budget is not None else sum(command["timeout_seconds"] for command in plan["commands"])
     if bound > HARD_CEILING_SECONDS:
         raise PlanRefused(f"Command plan bound {bound:g} s exceeds the {HARD_CEILING_SECONDS} s ceiling")
     return plan
