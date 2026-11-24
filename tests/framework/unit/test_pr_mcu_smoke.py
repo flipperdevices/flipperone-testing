@@ -6,7 +6,6 @@ import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
-import zipfile
 
 import pytest
 
@@ -22,17 +21,19 @@ SPEC.loader.exec_module(smoke)
 
 @pytest.fixture
 def smoke_request():
-    return {'schema': 1, 'request_id': 'mcu-123-2', 'run_id': 123, 'run_attempt': 2,
-        'artifact_id': 456, 'pr_number': 99, 'firmware_commit': 'a'*40, 'source_sha': 'b'*40,
-        'uf2_name': 'flipper-one-mcu-f2-firmware-pr99.uf2',
-        'table_name': 'flipper-one-mcu-partition-table-pr99.uf2',
-        'uf2_sha256': 'c'*64, 'table_sha256': 'd'*64,
+    base = smoke.FIRMWARE_BASE + 'ssecsd/pr99/'
+    suffix = 'ssecsd_pr99-24112026-aaaaaaaa.uf2'
+    return {'schema': 2, 'request_id': 'mcu-123-2', 'run_id': 123, 'run_attempt': 2,
+        'pr_number': 99, 'firmware_commit': 'a'*40, 'source_sha': 'b'*40,
+        'uf2_url': base + 'flipper-one-mcu-f2-firmware-' + suffix,
+        'table_url': base + 'flipper-one-mcu-partition-table-' + suffix,
+        'uf2_sha256': 'c'*64, 'table_sha256': 'd'*64, 'uf2_size': 512, 'table_size': 512,
         'linux_build_number': 137, 'linux_channel': 'release-candidate'}
 
 
-@pytest.mark.parametrize('field,value', [('run_id', True), ('artifact_id', 0), ('request_id', 'mcu-123-1'),
-    ('firmware_commit', 'a'*8), ('uf2_sha256', 'a'*63), ('uf2_name', '../evil.uf2'),
-    ('uf2_name', 'flipper-one-mcu-f1-firmware-pr99.uf2'), ('linux_build_number', ''),
+@pytest.mark.parametrize('field,value', [('run_id', True), ('uf2_size', 0), ('request_id', 'mcu-123-1'),
+    ('firmware_commit', 'a'*8), ('uf2_sha256', 'a'*63), ('uf2_url', 'https://other.invalid/image.uf2'),
+    ('uf2_url', smoke.FIRMWARE_BASE + '../evil.uf2'), ('linux_build_number', ''),
     ('linux_channel', 'latest')])
 def test_request_rejects_ambiguous_identity(smoke_request, field, value):
     smoke_request[field] = value
@@ -45,50 +46,54 @@ def source(smoke_request):
     return {
         '/actions/runs/123': {'event': 'pull_request', 'path': '.github/workflows/build.yml',
                              'head_sha': 'a'*40, 'run_attempt': 2},
-        '/pulls/99': {'state': 'open', 'head': {'sha': 'a'*40, 'repo': {'full_name': smoke.SOURCE}}},
-        '/actions/artifacts/456': {'name': 'firmware-f2', 'expired': False,
-                                   'workflow_run': {'id': 123}, 'size_in_bytes': 512},
+        '/pulls/99': {'state': 'open', 'head': {'sha': 'a'*40, 'ref': 'ssecsd/pr99',
+                                               'repo': {'full_name': smoke.SOURCE}}},
+        '/actions/runs/123/attempts/2/jobs?per_page=100': {'jobs': [{'name': 'publish', 'conclusion': 'success'}]},
     }
 
 
-def test_source_must_be_the_current_internal_pr_and_exact_artifact(smoke_request, source):
-    assert smoke.verify_source(smoke_request, source.__getitem__)['name'] == 'firmware-f2'
+def test_source_must_be_the_current_internal_pr_and_successful_publication(smoke_request, source):
+    smoke.verify_source(smoke_request, source.__getitem__)
     mutations = [('/actions/runs/123', 'event', 'push'), ('/actions/runs/123', 'run_attempt', 1),
-                 ('/actions/runs/123', 'head_sha', 'e'*40), ('/actions/artifacts/456', 'expired', True)]
+                 ('/actions/runs/123', 'head_sha', 'e'*40)]
     for path, key, value in mutations:
         bad = copy.deepcopy(source)
         bad[path][key] = value
         with pytest.raises(ValueError):
             smoke.verify_source(smoke_request, bad.__getitem__)
-    for field, value in [('sha', 'f'*40), ('repo', {'full_name': 'someone/fork'})]:
+    for field, value in [('sha', 'f'*40), ('repo', {'full_name': 'someone/fork'}), ('ref', 'other-branch')]:
         bad = copy.deepcopy(source)
         bad['/pulls/99']['head'][field] = value
-        with pytest.raises(ValueError, match='stale, closed or from a fork'):
+        with pytest.raises(ValueError):
             smoke.verify_source(smoke_request, bad.__getitem__)
-    source['/actions/artifacts/456']['workflow_run']['id'] = 124
-    with pytest.raises(ValueError, match='Artifact'):
+    source['/actions/runs/123/attempts/2/jobs?per_page=100']['jobs'][0]['conclusion'] = 'failure'
+    with pytest.raises(ValueError, match='publication'):
         smoke.verify_source(smoke_request, source.__getitem__)
 
 
-def zip_images(smoke_request, data):
-    output = io.BytesIO()
-    with zipfile.ZipFile(output, 'w') as archive:
-        for name in (smoke_request['uf2_name'], smoke_request['table_name']):
-            archive.writestr(name, data[name])
-        archive.writestr('../../never-extract-me', b'not executable')
-    return output.getvalue()
+@pytest.mark.parametrize('replacement', [('f2-firmware', 'f1-firmware'), ('aaaaaaaa.uf2', 'bbbbbbbb.uf2')])
+def test_source_rejects_a_different_target_or_commit_url(smoke_request, source, replacement):
+    smoke_request['uf2_url'] = smoke_request['uf2_url'].replace(*replacement)
+    with pytest.raises(ValueError, match='URL'):
+        smoke.verify_source(smoke_request, source.__getitem__)
 
 
 @pytest.mark.parametrize('build,channel', [(137, 'release-candidate'), (None, 'nightly')])
-def test_pr_preparation_uses_exact_uf2_and_pinned_linux(smoke_request, tmp_path, monkeypatch, conversion, build, channel):
+def test_pr_preparation_uses_exact_s3_uf2_and_pinned_linux(smoke_request, tmp_path, monkeypatch, conversion, build, channel):
     smoke_request.update(linux_build_number=build, linux_channel=channel)
     selected, images, _, _ = conversion
-    data = {smoke_request['uf2_name']: images['firmware'], smoke_request['table_name']: images['table']}
-    for name, field in (('uf2_name', 'uf2_sha256'), ('table_name', 'table_sha256')):
-        smoke_request[field] = hashlib.sha256(data[smoke_request[name]]).hexdigest()
-    archive = zip_images(smoke_request, data)
-    monkeypatch.setattr(smoke, 'verify_source', lambda value: {'digest': 'sha256:' + hashlib.sha256(archive).hexdigest()})
-    monkeypatch.setattr(smoke, 'artifact_zip', lambda artifact_id: archive)
+    data = {smoke_request['uf2_url']: images['firmware'], smoke_request['table_url']: images['table']}
+    for field in ('uf2', 'table'):
+        body = data[smoke_request[field + '_url']]
+        smoke_request[field + '_sha256'] = hashlib.sha256(body).hexdigest()
+        smoke_request[field + '_size'] = len(body)
+    monkeypatch.setattr(smoke, 'verify_source', lambda value: None)
+    downloads = []
+    def open_url(url, timeout):
+        assert isinstance(url, str) and timeout == 60  # No API token on public downloads.
+        downloads.append(url)
+        return io.BytesIO(data[url])
+    monkeypatch.setattr(smoke, 'urlopen', open_url)
     expected = {'schema': 1, 'hardware': 'flipper-one',
                 'linux': {'sha256': 'f'*64, 'expect': {'BUILD_ID': '1371', 'kernel': 'kernel', 'profile': 'Desktop'}}}
     def resolve(client, build, **kwargs):
@@ -102,12 +107,11 @@ def test_pr_preparation_uses_exact_uf2_and_pinned_linux(smoke_request, tmp_path,
     provenance = json.loads((tmp_path / 'candidate/provenance.json').read_text())
     assert candidate['linux'] == expected['linux']
     assert candidate['mcu']['expect']['rp2350_firmware_commit'] == 'aaaaaaa'
-    assert provenance['mcu_pr']['artifact_id'] == 456
-    assert provenance['mcu']['firmware']['sha256'] == smoke_request['uf2_sha256']
-    assert not (tmp_path / 'never-extract-me').exists()
+    assert provenance['mcu']['firmware']['url'] == smoke_request['uf2_url']
+    assert downloads == [smoke_request['uf2_url'], smoke_request['table_url']]
     smoke_request['uf2_sha256'] = 'f'*64
     with pytest.raises(ValueError, match='SHA-256 mismatch'):
-        smoke.read_images(archive, smoke_request)
+        smoke.prepare(smoke_request, tmp_path / 'bad-candidate')
 
 
 def test_mcu_profile_rejects_an_unpinned_linux_baseline(tmp_path):
@@ -211,6 +215,12 @@ def test_units_entrypoint_forwards_same_lease_preparation_and_a_separate_result_
 
 def test_receipt_returns_both_test_step_outcomes(smoke_request, tmp_path, monkeypatch):
     monkeypatch.setenv('GITHUB_RUN_ID', '789')
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '3')
+    from unittest.mock import Mock
+    client = Mock()
+    monkeypatch.setattr(smoke.publication, 'make_client', lambda region: client)
+    verify = Mock()
+    monkeypatch.setattr(smoke.publication, 'verify_public', verify)
     monkeypatch.setenv('TEST_OUTCOME', 'failure')
     monkeypatch.setenv('SYSTEM_OUTCOME', 'success')
     monkeypatch.setenv('UNITS_OUTCOME', 'failure')
@@ -219,6 +229,13 @@ def test_receipt_returns_both_test_step_outcomes(smoke_request, tmp_path, monkey
     assert value['system_outcome'] == 'success'
     assert value['units_outcome'] == value['test_outcome'] == 'failure'
     assert value['request_id'] == smoke_request['request_id']
+    assert value['run_attempt'] == 3 and value['table_sha256'] == smoke_request['table_sha256']
+    uploaded = client.put_object.call_args.kwargs
+    assert uploaded['Key'].endswith('/pr-mcu-smoke/789/3/mcu-smoke-result.json')
+    assert uploaded['ContentType'] == 'application/json' and uploaded['IfNoneMatch'] == '*'
+    assert json.loads(uploaded['Body']) == value
+    verify.assert_called_once()
+    assert verify.call_args.args[0].endswith('/pr-mcu-smoke/789/3/mcu-smoke-result.json')
 
 
 def test_led_success_checks_both_mcu_values_and_restores_the_register(tmp_path, monkeypatch):

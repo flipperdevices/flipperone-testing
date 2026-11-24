@@ -216,20 +216,16 @@ jobs:
           testops_username: ${{ inputs.ALLURE_USERNAME }}
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
-      - name: Record the result for the source MCU PR
+      - name: Publish the result receipt beside the Allure report
         if: always() && inputs.mcu_request != ''
+        timeout-minutes: 2
         env:
           MCU_REQUEST: ${{ inputs.mcu_request }}
           TEST_OUTCOME: ${{ steps.tests.outcome }}
           SYSTEM_OUTCOME: ${{ steps.system_tests.outcome }}
           UNITS_OUTCOME: ${{ steps.unit_tests.outcome }}
           REPORT_URL: ${{ steps.allure.outputs.report_url }}
-        run: python3 tools/pr_mcu_smoke.py receipt --output "$RUNNER_TEMP/mcu-smoke-result.json"
-      - name: Return the result to the source workflow
-        if: always() && inputs.mcu_request != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: mcu-smoke-result-${{ fromJSON(inputs.mcu_request).request_id }}
-          path: ${{ runner.temp }}/mcu-smoke-result.json
-          retention-days: 14
-          if-no-files-found: error
+          AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: '"$RUNNER_TEMP/fone-report-venv/bin/python" tools/pr_mcu_smoke.py receipt --output "$RUNNER_TEMP/mcu-smoke-result.json"'
