@@ -299,10 +299,15 @@ reply exists, so its lease is the separate step `Launcher lease: …`. The
 outside a launch is the step `Command dut-tools-preflight` with
 `command: sha256sum --check SHA256SUMS` and `via: ssh …, bundle check`.
 
-A background server is ready when its launcher prints the ready line. The host
-polls `<label>.log` every 0.1 s for at most 10 s (`READY_SECONDS`), the bundle
-check included. A launcher that ends before the line fails with
-`<label>: the server exited before it was ready`; an exit 97 delivers the
-bundle and starts the server once more. Leaving the operation ends the local
+A background server is ready when its launcher prints the ready line, which it
+does only while the server command runs; a launcher that printed it and has
+already ended still counts as ready. The host polls `<label>.log` every 0.1 s
+for at most 10 s (`READY_SECONDS`), the bundle check included. A launcher that
+ends before the line is judged like a foreground stage: its reply's steps are
+replayed, a monitoring failure raises `LoadMonitoringFailed` (so the
+`workloads-safe` prerequisite fails), and a failed stage raises
+`Workload <stage> failed: <error>`. Without a reply, or with a passing one, it
+fails with `<label>: the server exited before it was ready`. An exit 97 delivers
+the bundle and starts the server once more. Leaving the operation ends the local
 `ssh`, and the lease stops the server on the DUT; the plan's 100 s bound covers
 a silent link.

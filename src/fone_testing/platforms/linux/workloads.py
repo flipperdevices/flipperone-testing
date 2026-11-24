@@ -184,6 +184,14 @@ class Workloads(Component):
                     yield ServerStage(self, name, label, process, log)
                     return
             if status != 97:
+                try:
+                    value = json_reply(log.read_bytes(), label)
+                except Failure:
+                    raise Failure(label + ': the server exited before it was ready') from None
+                # Only the launcher the guard let run prints a reply; judge it like a foreground stage.
+                ctx.remote_created = True
+                self.replay(value.get('steps'))
+                self._judge(name, status, value)
                 raise Failure(label + ': the server exited before it was ready')
             if attempt == 2:
                 raise Failure(label + ': the workload bundle is still not verified on the DUT')

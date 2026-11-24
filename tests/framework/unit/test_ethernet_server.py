@@ -13,7 +13,7 @@ from fone_testing.infrastructure.transports.commands import Ssh
 from fone_testing.platforms.linux import workloads as linux_workloads
 from fone_testing.platforms.linux.tools import LAUNCH_GUARD
 from fone_testing.runtime.context import RunContext
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import Failure, LoadMonitoringFailed
 from tests.framework.fakes.frozen.stage_tools import host_iperf
 from tests.framework.fakes.workload_bundle import fake_bundle
 from tests.framework.unit.test_tools import OutcomeReporting
@@ -204,14 +204,54 @@ def test_server_reply_that_is_not_json_fails(tmp_path, output):
     assert run_transfer(tmp_path, reply) == 'iperf3 server did not produce valid JSON'
 
 
-def test_server_exit_before_readiness_fails_without_running_the_client(tmp_path):
-    reply = {'stage': 'network-server', 'status': 'error', 'error': 'Required executable is missing: iperf3'}
+def test_server_exit_before_readiness_fails_with_the_launcher_error_without_running_the_client(tmp_path):
+    reporting = OutcomeReporting()
+    error = 'TCP port 5207 already listens before iperf3 starts'
+    reply = {'stage': 'network-server', 'status': 'error', 'error': error,
+             'steps': [{'title': shlex.join(SERVER_ARGV), 'status': 'failed', 'error': error}]}
+    ctx = server_context(tmp_path, [(BANNER + json.dumps(reply).encode() + b'\n', Server(status=1, returncode=1))],
+                         reporting=reporting)
+    with pytest.raises(Failure) as caught:
+        ctx.dut.ethernet.transfer('forward')
+    # The launcher's own reason, not a generic one; its command is a step with its outcome.
+    assert type(caught.value) is Failure
+    assert str(caught.value) == 'Workload network-server failed: ' + error
+    assert dict(reporting.steps)[shlex.join(SERVER_ARGV)] == error
+    ctx.commands.run.assert_not_called()
+    assert ctx.shell.closed == ['network-server-forward']
+    # A reply exists only when the guard let the launcher run.
+    assert ctx.remote_created is True
+
+
+def test_monitoring_failure_before_readiness_marks_the_workloads_unsafe(tmp_path):
+    # The first telemetry sample failed: no command ran, and the load gate must see it.
+    reply = {'stage': 'network-server', 'status': 'error', 'error': 'DUT boot_id changed during the stage',
+             'steps': [], 'telemetry': {'samples': 0, 'maximum_temperature_mc': None,
+                                        'error': 'DUT boot_id changed during the stage'}}
     ctx = server_context(tmp_path, [(BANNER + json.dumps(reply).encode() + b'\n', Server(status=1, returncode=1))])
+    with pytest.raises(LoadMonitoringFailed, match='Workload monitoring failed: DUT boot_id changed'):
+        ctx.dut.ethernet.transfer('forward')
+    ctx.commands.run.assert_not_called()
+
+
+@pytest.mark.parametrize('log', [BANNER, BANNER + json.dumps(server_reply()).encode() + b'\n'],
+                         ids=['no-reply', 'passing-reply'])
+def test_server_exit_before_readiness_without_a_launcher_error_says_so(tmp_path, log):
+    # No reply at all (the connection's own failure), or a stage that passed without ever listening.
+    ctx = server_context(tmp_path, [(log, Server(status=0, returncode=0))])
     with pytest.raises(Failure, match='network-server-forward: the server exited before it was ready'):
         ctx.dut.ethernet.transfer('forward')
     ctx.commands.run.assert_not_called()
+
+
+def test_server_that_printed_ready_and_has_already_ended_is_ready(tmp_path):
+    # The launcher prints the ready line only while its command runs; it may end before the host
+    # looks (a one-off server whose client was quick). The log is read before the exit status.
+    log, _ = started(server_reply())
+    ctx = server_context(tmp_path, [(log, Server(status=0, returncode=0))])
+    ctx.dut.ethernet.transfer('forward')
+    ctx.commands.run.assert_called_once()
     assert ctx.shell.closed == ['network-server-forward']
-    assert ctx.remote_created is False
 
 
 def test_server_not_ready_in_time_fails(tmp_path):
