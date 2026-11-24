@@ -192,7 +192,7 @@ built. The host sends it as one JSON object on the stdin of
 | `result` | Optional file for the command's own result document, same naming rule |
 | `env`, `unset_env`, `cwd` | Environment additions, variables to remove, an absolute working directory |
 | `return_output` | Return the log in the reply's `output`. All returned logs together are capped at 262144 bytes; a cut reply carries `truncated: true`, and the host fails the case |
-| `ready_tcp_port` | Once a listening socket on this local port appears, print `{"event": "ready", "port": N}` on stdout before the reply |
+| `ready_tcp_port` | Once a listening socket on this local port appears while the command runs, print `{"event": "ready", "port": N}` on stdout before the reply. A port that already listens before the command starts fails the stage with `error` (`TCP port N already listens before <argv[0]> starts`) and nothing starts; a port seen only after the command ended announces nothing |
 
 The launcher refuses the whole plan when any key or value breaks these rules,
 when the plan exceeds 65536 bytes, when it is not one UTF-8 JSON object (too

@@ -357,8 +357,9 @@ def announce_ready(port):
 def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, unset_env=(), ready=None):
     """No shell; every command owns a process group and has a wall clock bound.
 
-    ``ready()`` is called before the first wait, on every tick and once after the
-    command exits, until it returns True: a command that ends at once is still seen.
+    ``ready()`` is called before the first wait and on every tick until it returns
+    True, only while the command runs: a port that listens after the command ended
+    is not that command's server.
     """
     if not shutil.which(argv[0]):
         raise StageFailure(f"Required executable is missing: {argv[0]}", "missing_dependency")
@@ -383,8 +384,6 @@ def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, uns
                 if ready is not None and ready():
                     ready = None
                 time.sleep(0.1)
-            if ready is not None:
-                ready()
             result["returncode"] = process.returncode
     finally:
         if process is not None:
@@ -942,6 +941,11 @@ def launch(args, plan, monitor, output):
             step = {"title": shlex.join(argv), "status": "failed"}
             steps.append(step)
             port = command["ready_tcp_port"]
+            if port is not None and listening(port):
+                # Readiness would then be another socket's: the host would run its client
+                # against whatever holds the port. Nothing is started.
+                step["error"] = f"TCP port {port} already listens before {argv[0]} starts"
+                raise StageFailure(step["error"])
             # A port condition, not tool knowledge: the host polls stdout for this line.
             ready = None if port is None else (lambda port=port: announce_ready(port))
             try:

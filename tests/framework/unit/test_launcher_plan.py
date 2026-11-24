@@ -392,11 +392,18 @@ def ready_plan(argv, port=5207):
     return command_plan([{'argv': argv, 'timeout_seconds': 5, 'ready_tcp_port': port}])
 
 
+def listens_while_running(proc, name, row, code='import time; time.sleep(0.3)'):
+    """A command that lists ``row`` in the fake /proc/net/<name> once it has started, then runs ``code``."""
+    table = proc / 'net' / name
+    return program(f'open({str(table)!r}, "w").write({TCP_HEADER + row!r})\n' + code)
+
+
 def test_ready_line_is_printed_once_the_port_listens(dut):
     passed_baseline(dut.results)
+    tcp_table(dut.proc, 'tcp')
     # Bound to one address (127.0.0.1): only the port is compared.
-    tcp_table(dut.proc, 'tcp', tcp_row('0100007F:1457', '00000000:0000', '0A'))
-    code, lines = launch_lines(dut.results, 'cpu', ready_plan(program('import time; time.sleep(0.3)')))
+    listener = listens_while_running(dut.proc, 'tcp', tcp_row('0100007F:1457', '00000000:0000', '0A'))
+    code, lines = launch_lines(dut.results, 'cpu', ready_plan(listener))
     assert code == 0, lines
     assert lines[:-1] == [READY]
     reply = json.loads(lines[-1])
@@ -406,10 +413,30 @@ def test_ready_line_is_printed_once_the_port_listens(dut):
 def test_ready_line_is_also_found_in_tcp6(dut):
     passed_baseline(dut.results)
     # No tcp file at all; the listener is on :: in tcp6.
-    tcp_table(dut.proc, 'tcp6', tcp_row(ANY6 + ':1457', ANY6 + ':0000', '0A'))
-    code, lines = launch_lines(dut.results, 'cpu', ready_plan(program('import time; time.sleep(0.3)')))
+    (dut.proc / 'net').mkdir()
+    listener = listens_while_running(dut.proc, 'tcp6', tcp_row(ANY6 + ':1457', ANY6 + ':0000', '0A'))
+    code, lines = launch_lines(dut.results, 'cpu', ready_plan(listener))
     assert code == 0, lines
     assert lines[:-1] == [READY]
+
+
+@pytest.mark.parametrize('table', ['tcp', 'tcp6'])
+def test_a_port_that_already_listens_is_refused_before_the_command_starts(dut, table):
+    passed_baseline(dut.results)
+    # Another socket holds the port (a leaked server, a product service): its readiness is not ours.
+    local = ('0100007F' if table == 'tcp' else ANY6) + ':1457'
+    tcp_table(dut.proc, table, tcp_row(local, local[:-4] + '0000', '0A'))
+    marker = dut.tmp / 'started'
+    code, lines = launch_lines(dut.results, 'cpu', ready_plan(marker_program(marker)))
+    assert code == 1, lines
+    assert len(lines) == 1
+    reply = json.loads(lines[0])
+    assert reply['status'] == 'error'
+    assert reply['error'] == 'TCP port 5207 already listens before ' + sys.executable + ' starts'
+    assert reply['steps'] == [{'title': shlex.join(marker_program(marker)), 'status': 'failed',
+                               'error': reply['error']}]
+    assert not marker.exists()
+    assert document(dut.results)['status'] == 'error'
 
 
 def test_no_ready_line_without_a_listener(dut):
@@ -441,22 +468,25 @@ def test_ready_tcp_port_out_of_range_is_refused(dut, port):
     assert not marker.exists()
 
 
-def test_ready_line_for_a_command_that_ends_at_once(dut):
+def test_no_ready_line_for_a_port_seen_only_after_the_command_ended(dut):
     passed_baseline(dut.results)
-    tcp_table(dut.proc, 'tcp', tcp_row('00000000:1457', '00000000:0000', '0A'))
+    tcp_table(dut.proc, 'tcp')
     real = subprocess.Popen
 
     def exited(*args, **kwargs):
-        # The command has ended before the launcher first looks at it.
+        # The command has listed the port and ended before the launcher first looks at it:
+        # whatever listens now is not a running server of this command.
         process = real(*args, **kwargs)
         process.wait(timeout=5)
         return process
 
+    listener = listens_while_running(dut.proc, 'tcp', tcp_row('00000000:1457', '00000000:0000', '0A'), code='')
     with mock.patch.object(runner.subprocess, 'Popen', exited):
-        code, lines = launch_lines(dut.results, 'cpu', ready_plan(program('pass')))
+        code, lines = launch_lines(dut.results, 'cpu', ready_plan(listener))
+    assert runner.listening(5207)
     assert code == 0, lines
-    assert lines[:-1] == [READY]
-    assert json.loads(lines[-1])['status'] == 'pass'
+    assert len(lines) == 1
+    assert json.loads(lines[0])['status'] == 'pass'
 
 
 def test_ready_line_is_seen_while_the_command_runs(dut):

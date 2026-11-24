@@ -85,6 +85,45 @@ def stage_outcome(stage, condition, document=None):
 RUNNER_FILE = Path(workload_agent.spec.origin)
 runner = workload_agent.runner
 
+# adapter: may change in Phases 4-7
+# The launcher announces a server once its port listens while the command runs, and refuses a
+# port that listens before. The fake iperf3 answers at once; a DUT server listens from its start
+# until its one client is done. A server command therefore runs behind this stand-in: it lists
+# port 5207 (0x1457) in the fake /proc/net/tcp, runs the fake tool, stays a moment longer so the
+# launcher sees a running server that listens, and leaves the port free for the next start.
+TCP_HEADER = ('  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid'
+              '  timeout inode\n')
+SERVER_ROW = ('   0: 0A00020A:1457 00000000:0000 0A 00000000:00000000 00:00000000 00000000'
+              '     0        0 12345 1 0000000000000000 100 0 0 10 0\n')
+LISTENING_SERVER = r'''
+import subprocess, sys, time
+table, header, row = sys.argv[1:4]
+with open(table, "w") as stream:
+    stream.write(header + row)
+try:
+    code = subprocess.call(sys.argv[4:])
+    time.sleep(0.3)
+finally:
+    with open(table, "w") as stream:
+        stream.write(header)
+sys.exit(code)
+'''
+
+
+class _ListeningServers:
+    """The ``subprocess`` module as the in-process runner sees it: a server command runs behind LISTENING_SERVER."""
+
+    def __init__(self, table):
+        self._table = table
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+    def Popen(self, argv, *args, **kwargs):
+        if list(argv[:2]) == ['iperf3', '--server']:
+            argv = [sys.executable, '-c', LISTENING_SERVER, str(self._table), TCP_HEADER, SERVER_ROW, *argv]
+        return subprocess.Popen(argv, *args, **kwargs)
+
 
 def normalise(path):
     """``history/<stage>-<digits>/`` becomes ``history/<stage>-<n>/``."""
@@ -107,11 +146,8 @@ def _write_root(root):
         'proc/mounts': '/dev/sda4 / ext4 rw,relatime 0 0',
         'proc/cmdline': 'console=ttyS0,1500000 root=/dev/sda4 rw',
         'proc/uptime': '100.00 700.00',
-        # The iperf3 server's port 5207 (0x1457) listens, so the launcher prints its ready line.
-        'proc/net/tcp': ('  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid'
-                         '  timeout inode\n'
-                         '   0: 0A00020A:1457 00000000:0000 0A 00000000:00000000 00:00000000 00000000'
-                         '     0        0 12345 1 0000000000000000 100 0 0 10 0'),
+        # Nothing listens until a server command runs (_ListeningServers).
+        'proc/net/tcp': TCP_HEADER.rstrip('\n'),
         'sys/class/thermal/thermal_zone0/type': THERMAL_ZONE[0],
         'sys/class/thermal/thermal_zone0/temp': str(THERMAL_ZONE[1]),
         'sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq': str(CPU_FREQUENCY_KHZ),
@@ -344,6 +380,8 @@ class GoldenRun:
                 stack.enter_context(mock.patch.object(runner.os, 'stat', device_stat))
                 stack.enter_context(mock.patch.object(runner, 'pin_removable_mount', pinned))
                 stack.enter_context(mock.patch.object(runner, 'shutil', _AmpleDisk()))
+                stack.enter_context(mock.patch.object(runner, 'subprocess',
+                                                      _ListeningServers(self.dut_root / 'proc/net/tcp')))
                 stack.enter_context(redirect_stdout(captured))
                 stack.enter_context(mock.patch.object(sys, 'stdin', io.StringIO((stdin or b'').decode())))
                 stack.enter_context(_device_imports_only())
