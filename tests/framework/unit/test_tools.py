@@ -1,15 +1,22 @@
-"""The host side of a tool run: limits before SSH, the plan on stdin, replay before judging."""
+"""The host side of a tool run: limits before SSH, the bundle guard, the plan on stdin, replay before judging."""
 from contextlib import contextmanager
+import hashlib
 import json
+from pathlib import Path
 import shlex
+import tarfile
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 
+from fone_testing.execution.qualification import Suite
+from fone_testing.infrastructure.transports.commands import Ssh
+from fone_testing.platforms.linux.tools import BUNDLE_CHECK, LAUNCH_GUARD
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext
-from fone_testing.runtime.errors import Failure, LoadMonitoringFailed
+from fone_testing.runtime.errors import ConnectionLost, Failure, LoadMonitoringFailed
+from fone_testing.runtime.paths import AGENTS_ROOT
 from tests.framework.fakes.local_dut import RecordingReporting
 from tests.framework.fakes.workload_agent import MEMTESTER_OUTPUT
 from tests.framework.fakes.workload_bundle import fake_bundle
@@ -233,3 +240,190 @@ def test_memory_returns_the_host_integrity_result(tmp_path):
     assert result['integrity']['iterations'] == 1
     assert len(result['integrity']['checks']) == 18
     assert result['host_verdict'] == 'memtester'
+
+
+CPU_PASS = (0, (json.dumps({'stage': 'cpu', 'status': 'pass', 'steps': [passed(STRESS_NG_CPU)]}) + '\n').encode())
+
+
+class BundleShell:
+    """A DUT shell for the bundle tests: answers bundle checks and launches in order, records every call.
+
+    ``checks`` are exit codes of ``Tools.ensure``'s check (``sh -c`` without sudo);
+    ``launches`` are ``(exit code, stdout)`` of guarded launches, or an exception to raise.
+    """
+
+    def __init__(self, checks=(), launches=()):
+        self.checks, self.launches = list(checks), list(launches)
+        self.calls, self.argvs, self.archives, self.scripts, self.downloads = [], [], [], [], []
+
+    def run(self, argv, label, timeout=60, input=None, check=True, **options):
+        self.argvs.append(list(argv))
+        if argv[:2] == ['sh', '-c']:
+            self.calls.append(('check', label))
+            return SimpleNamespace(returncode=self.checks.pop(0), stdout=b'')
+        if argv[:4] == ['sudo', '-n', 'sh', '-c']:
+            self.calls.append(('launch', label))
+            answer = self.launches.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return SimpleNamespace(returncode=answer[0], stdout=answer[1])
+        self.calls.append(('run', label))
+        return SimpleNamespace(returncode=0, stdout=b'')
+
+    def extract(self, archive, destination, label, timeout=240):
+        self.calls.append(('extract', label))
+        with tarfile.open(archive) as tar:
+            self.archives.append({member.name: tar.extractfile(member).read()
+                                  for member in tar.getmembers() if member.isfile()})
+
+    def script(self, source, label, timeout=60, input=None, check=True):
+        self.calls.append(('script', label))
+        self.scripts.append(source)
+
+    def download(self, argv, destination, label, timeout=100):
+        self.calls.append(('download', label))
+        self.downloads.append(list(argv))
+        Path(destination).write_bytes(b'collected results')
+
+
+def bundle_context(tmp_path, monkeypatch, shell, factory=RunContext):
+    tools = tmp_path / 'tools'
+    fake_bundle(tools)
+    monkeypatch.setenv('RUNNER_TEMP', str(tmp_path))
+    ctx = factory(SimpleNamespace(output=tmp_path / 'run', started_at=None, timeout_seconds=300,
+                                  tools_dir=str(tools)))
+    ctx.remote = '/var/tmp/fone-run'
+    ctx.shell = shell
+    return ctx
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+PREFLIGHT = ('check', 'dut-tools-preflight')
+
+
+def test_ensure_checks_by_hash_on_the_dut_on_every_call(tmp_path, monkeypatch):
+    shell = BundleShell(checks=[0, 0])
+    ctx = bundle_context(tmp_path, monkeypatch, shell)
+    ctx.dut.tools.ensure()
+    ctx.dut.tools.ensure()
+    # No memory of the first call: the second asks the DUT again, and nothing is delivered.
+    assert shell.calls == [PREFLIGHT, PREFLIGHT]
+    assert shell.argvs[0] == ['sh', '-c', BUNDLE_CHECK, 'fone-bundle-check', '/var/tmp/fone-run',
+                              sha256(tmp_path / 'tools/SHA256SUMS'), sha256(AGENTS_ROOT / 'workloads.py')]
+    assert ctx.remote_created is True
+
+
+def test_ensure_delivers_on_mismatch_and_checks_versions_including_memtester(tmp_path, monkeypatch):
+    shell = BundleShell(checks=[97, 0])
+    ctx = bundle_context(tmp_path, monkeypatch, shell)
+    ctx.dut.tools.ensure()
+    assert shell.calls == [PREFLIGHT, ('extract', 'upload-tools'), ('run', 'sudo-preflight'),
+                           ('script', 'dut-tools-preflight'), PREFLIGHT]
+    delivered, = shell.archives
+    assert delivered['dut_runner.py'] == (AGENTS_ROOT / 'workloads.py').read_bytes()
+    assert delivered['tools/SHA256SUMS'] == (tmp_path / 'tools/SHA256SUMS').read_bytes()
+    assert 'tools/bin/stress-ng' in delivered
+    version_check, = shell.scripts
+    assert "bin/memtester --version 2>&1 | grep '^memtester version '" in version_check
+    assert 'sha256sum -c --quiet SHA256SUMS' in version_check
+    assert ctx.remote_created is True
+    assert not list(tmp_path.glob('nightly-tools-*'))
+
+
+def test_ensure_fails_when_the_bundle_does_not_verify_after_delivery(tmp_path, monkeypatch):
+    shell = BundleShell(checks=[97, 97])
+    ctx = bundle_context(tmp_path, monkeypatch, shell)
+    with pytest.raises(Failure, match='does not match the host bundle after delivery'):
+        ctx.dut.tools.ensure()
+    assert shell.calls[-1] == PREFLIGHT and len(shell.archives) == 1
+
+
+@pytest.mark.parametrize('second', ['pass', 'still-stale'])
+def test_tool_stage_delivers_and_repeats_once_when_the_bundle_check_fails(tmp_path, monkeypatch, second):
+    shell = BundleShell(launches=[(97, b''), CPU_PASS if second == 'pass' else (97, b'')])
+    ctx = bundle_context(tmp_path, monkeypatch, shell)
+    with patch.object(ctx.dut.tools, 'ensure', side_effect=lambda: shell.calls.append(('ensure', None))) as ensure:
+        if second == 'pass':
+            assert ctx.dut.compute.cpu()['status'] == 'pass'
+        else:
+            with pytest.raises(Failure, match='dut-cpu: the workload bundle is still not verified on the DUT'):
+                ctx.dut.compute.cpu()
+    ensure.assert_called_once_with()
+    # The same launch under the same label: no new command label, no new log file.
+    assert shell.calls == [('launch', 'dut-cpu'), ('ensure', None), ('launch', 'dut-cpu')]
+    assert shell.argvs[0] == shell.argvs[1]
+
+
+def test_tool_stage_guard_precedes_the_tools_path(tmp_path, monkeypatch):
+    shell = BundleShell(launches=[CPU_PASS])
+    ctx = bundle_context(tmp_path, monkeypatch, shell)
+    with patch.object(shell, 'run', wraps=shell.run) as run:
+        ctx.dut.compute.cpu()
+    argv, = shell.argvs
+    env = argv.index('env')
+    assert argv[:5] == ['sudo', '-n', 'sh', '-c', LAUNCH_GUARD]
+    # sha256sum runs with sudo's PATH: the bundle's bin/ comes only after the check.
+    assert 'sha256sum' in argv[4] and 'PATH' not in argv[4] and 4 < env
+    assert not any(part.startswith('PATH=') for part in argv[:env])
+    assert argv[env + 1] == 'PATH=/var/tmp/fone-run/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+    assert argv[5:8] == ['fone-bundle-check', '/var/tmp/fone-run', sha256(tmp_path / 'tools/SHA256SUMS')]
+    assert argv[8] == sha256(AGENTS_ROOT / 'workloads.py')
+    assert argv[-2:] == ['launch', 'cpu']
+    kwargs = run.call_args.kwargs
+    assert kwargs['via'] == ['bundle check', 'env PATH', 'python3', 'dut_runner.py launch cpu']
+    # The report step: the tool command, and the guard named only in via.
+    ctx.network = {'address': '192.0.2.10', 'username': 'user'}
+    assert Ssh(ctx)._shown(argv, shown=kwargs['shown'], via=kwargs['via']) == {
+        'shown': STRESS_NG_CPU,
+        'via': ['ssh user@192.0.2.10', 'sudo', 'bundle check', 'env PATH', 'python3', 'dut_runner.py launch cpu']}
+
+
+def test_collect_downloads_the_dut_archive_after_a_lazy_ensure(tmp_path, monkeypatch):
+    shell = BundleShell(checks=[97, 0], launches=[(97, b''), CPU_PASS])
+    suite = bundle_context(tmp_path, monkeypatch, shell, factory=Suite)
+    suite.network = {'address': '192.0.2.10', 'username': 'user'}
+    monkeypatch.delenv('FO_LOG_DIR', raising=False)
+    monkeypatch.delenv('FO_LEASE', raising=False)
+    with patch.object(suite.dut.workloads, 'install') as install:
+        suite.dut.compute.cpu()
+        suite.collect()
+    install.assert_not_called()
+    assert shell.calls == [('launch', 'dut-cpu'), PREFLIGHT, ('extract', 'upload-tools'), ('run', 'sudo-preflight'),
+                           ('script', 'dut-tools-preflight'), PREFLIGHT, ('launch', 'dut-cpu'), ('download', 'collect')]
+    download, = shell.downloads
+    assert download[:7] == ['sudo', '-n', 'tar', '-czf', '-', '-C', '/var/tmp/fone-run']
+    assert suite.remote_created is True
+    assert (suite.output / 'dut-evidence.tar.gz').read_bytes() == b'collected results'
+
+
+@pytest.mark.parametrize('case', ['sudo-password', 'ensure-fails', 'connection-lost', 'launched'])
+def test_remote_created_only_after_the_guard_ran(tmp_path, monkeypatch, case):
+    launches = {'sudo-password': [(1, b'sudo: a password is required\n')], 'ensure-fails': [(97, b'')],
+                'connection-lost': [ConnectionLost('DUT SSH connection failed (exit 255)')], 'launched': [CPU_PASS]}
+    # The bundle check itself fails (not 0, not 97): ensure stops before any delivery.
+    shell = BundleShell(checks=[1], launches=launches[case])
+    ctx = bundle_context(tmp_path, monkeypatch, shell)
+    if case == 'launched':
+        ctx.dut.compute.cpu()
+        assert ctx.remote_created is True
+        return
+    with pytest.raises(Failure):
+        ctx.dut.compute.cpu()
+    assert ctx.remote_created is False
+
+
+@pytest.mark.parametrize('missing', ['tools-dir', 'checksum-list'])
+def test_tool_run_without_a_workload_bundle_fails_before_ssh(tmp_path, monkeypatch, missing):
+    shell = BundleShell(launches=[CPU_PASS])
+    ctx = bundle_context(tmp_path, monkeypatch, shell)
+    if missing == 'tools-dir':
+        del ctx.args.tools_dir
+    else:
+        (tmp_path / 'tools/SHA256SUMS').unlink()
+    for operation in (ctx.dut.compute.cpu, ctx.dut.tools.ensure):
+        with pytest.raises(Failure, match=r'This run has no workload bundle \(--nightly-tools-dir\)'):
+            operation()
+    assert shell.calls == []
