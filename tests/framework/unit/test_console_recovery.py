@@ -1,14 +1,13 @@
 """Leased UART recovery frames results without SSH, resets or credential reporting."""
-from contextlib import nullcontext, redirect_stdout
-import base64
-import io
+from contextlib import nullcontext
 import json
 import os
 import re
 import shlex
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
-import zlib
 
 import pytest
 
@@ -17,32 +16,44 @@ from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 
 
-def bench(auto=False, prompt='user@flipper:~$ '):
+def bench(auto=False, prompt='user@flipper:~$ ', *, lose_byte=False):
     calls = []
+    received = []
+    corrupted = False
     reporter = SimpleNamespace(step=lambda _: nullcontext(), register_secret=Mock(), attach_json=Mock())
     context = SimpleNamespace(secrets=[], reporting=reporter)
     network = {'username': 'user', 'password': '-private-console-password', 'address': '192.0.2.1'}
     def run(argv, label, **kwargs):
+        nonlocal corrupted
         assert argv[:2] == ['fo', 'uart'] and argv[-2] == '--'
         assert 'cpu-console' in argv
         assert network['password'] in context.secrets
         line = argv[-1];calls.append(line)
         if line == '\x03':
             text = 'flipper login: user (automatic login)\n' + prompt if auto else 'flipper login: '
-        elif line == '':text = 'flipper login: '
+        elif line == '':text = prompt if auto else 'flipper login: '
         elif line == network['username']:text = 'Password: '
         elif line == network['password']:text = prompt
         elif line == 'exit':text = 'flipper login: '
         else:
             assert line.startswith(' HISTFILE=/dev/null; ')
-            assert len(line.encode()) <= 3000
-            decoder = shlex.split(line)[-1]
-            encoded = re.search(r"b64decode\('([^']+)'\)", decoder)[1]
-            program = zlib.decompress(base64.b64decode(encoded)).decode()
-            output = io.StringIO()
-            with redirect_stdout(output):exec(program, {})
-            text = 'echoed command: ' + line + '\n' + output.getvalue() + prompt
-        return SimpleNamespace(returncode=0, stdout=text.encode())
+            assert len(line.encode()) < 512
+            part = re.search(r'_fone_probe=(?:"\$_fone_probe")?([A-Za-z0-9+/=]+)', line)
+            if lose_byte and part and not corrupted:
+                line = line[:part.start(1)] + line[part.start(1) + 1:]
+                corrupted = True
+            received.append(line)
+            # Use a real shell for quoting/expansion. Only sudo and the Python
+            # path are substituted; the recovery source is harmless test code.
+            script = ('sudo() { shift; "$@"; }\npython3() { ' + shlex.quote(sys.executable)
+                      + ' "$@"; }\n' + '\n'.join(received))
+            result = subprocess.run(['/bin/sh', '-c', script], capture_output=True, text=True, timeout=5)
+            assert result.returncode == 0, result.stderr
+            text = 'echoed command: ' + line + '\n' + result.stdout + prompt
+        # Echoed printf literals must not satisfy a transfer acknowledgement.
+        matched = re.search(argv[argv.index('--expect') + 1], text, re.S)
+        assert matched is not None, text
+        return SimpleNamespace(returncode=0, stdout=text[:matched.end()].encode())
     context.commands = SimpleNamespace(run=run)
     return Lab(context), context, network, calls
 
@@ -65,14 +76,14 @@ def test_console_probe_preserves_failure_and_logs_out():
     assert calls[-1] == 'exit'
 
 
-def test_console_probe_rejects_an_overlong_tty_line_before_sending_anything():
+def test_console_probe_rejects_an_overlong_payload_before_sending_anything():
     lab, _, network, calls = bench()
-    with pytest.raises(Failure, match='TTY line size'):
+    with pytest.raises(Failure, match='payload size'):
         lab.console_probe('value=' + repr(os.urandom(6000).hex()), network)
     assert calls == []
 
 
-def test_shipping_shutdown_probe_fits_the_tty_bound():
+def test_shipping_shutdown_probe_fits_the_payload_bound():
     source = (AGENTS_ROOT / 'user_update_control.py').read_text().split('\nif __name__ ==', 1)[0]
     source += '\nvalue=[stop("fone-user-boot-' + 'a' * 32 + '-' + 'b' * 32 + '.service",' \
               '"00000000-0000-0000-0000-000000000001")]\n'
@@ -81,6 +92,42 @@ def test_shipping_shutdown_probe_fits_the_tty_bound():
     with pytest.raises(Failure, match='fixture UART intercept'):
         Lab(context).console_probe(source, {'username': 'user', 'password': 'private'})
     context.commands.run.assert_called_once()
+
+
+def test_console_probe_sends_a_large_payload_in_acknowledged_short_lines():
+    lab, _, network, calls = bench()
+    value = os.urandom(1024).hex()
+    assert lab.console_probe('value=' + repr(value), network) == value
+    transfers = [line for line in calls if '_fone_probe=' in line]
+    assert len(transfers) > 10
+    assert max(len(line.encode()) for line in calls) < 512
+    assert calls[-1] == 'exit'
+
+
+def test_console_probe_refuses_to_execute_a_payload_with_a_lost_uart_byte():
+    lab, _, network, calls = bench(lose_byte=True)
+    with pytest.raises(Failure, match='payload checksum mismatch; probe was not executed'):
+        lab.console_probe('value=' + repr(os.urandom(1024).hex()), network)
+    assert not any('zlib.decompress' in line for line in calls)
+    assert calls[-1] == 'exit'
+
+
+def test_console_probe_bounds_transfer_time_and_logs_out(monkeypatch):
+    import fone_testing.infrastructure.lab.client as client
+    lab, context, network, calls = bench()
+    clock = [0]
+    monkeypatch.setattr(client.time, 'monotonic', lambda: clock[0])
+    original = context.commands.run
+    def slow_transfer(argv, *args, **kwargs):
+        reply = original(argv, *args, **kwargs)
+        if '_fone_probe=' in argv[-1]:
+            clock[0] = 16
+        return reply
+    context.commands.run = slow_transfer
+    with pytest.raises(Failure, match='payload transfer timed out'):
+        lab.console_probe('value=' + repr(os.urandom(1024).hex()), network)
+    assert not any('zlib.decompress' in line for line in calls)
+    assert calls[-1] == 'exit'
 
 
 @pytest.mark.parametrize('changed_mac', [False, True])

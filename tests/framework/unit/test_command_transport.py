@@ -1,11 +1,12 @@
 """Command timeouts, reply framing and SSH destinations, without a device."""
+from contextlib import contextmanager
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from fone_testing.infrastructure.transports.commands import check_ssh_target, json_reply
+from fone_testing.infrastructure.transports.commands import check_ssh_target, json_reply, unwrap
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext
@@ -94,3 +95,46 @@ def test_report_names_an_embedded_script_instead_of_repeating_it():
     assert brief('systemctl') == 'systemctl' and brief(7) == 7
     assert len(shown) < 260 and shown.startswith('import json') and f'{len(script)} characters, sha256 ' in shown
     assert brief(script) == shown and brief(script + 'y') != shown
+
+
+@pytest.mark.parametrize('argv,script,shown,via', [
+    (['sudo', '-n', 'systemctl', 'stop', 'unit'], None, ['systemctl', 'stop', 'unit'], ['sudo']),
+    (['sudo', '-n', 'true'], None, ['true'], ['sudo']),
+    (['sudo', '-n', 'env', 'PATH=/r/tools/bin:/usr/bin', 'LANG=C', 'python3', '/r/dut_runner.py', 'cpu'], None,
+     ['dut_runner.py', 'cpu'], ['sudo', 'env PATH LANG', 'python3']),
+    (['sudo', '-n', 'systemd-run', '--unit=u', '--on-active=2s', 'systemctl', 'reboot'], None,
+     ['systemctl', 'reboot'], ['sudo', 'systemd-run --on-active=2s']),
+    (['sudo', '-n', 'systemd-run', '--quiet', '--wait', '--pipe', '--unit=u', 'unshare', '--mount', '--propagation',
+      'private', 'python3', '-B', '/r/user_update.py', 'create', '/r/u.json'], None,
+     ['user_update.py', 'create', '/r/u.json'], ['sudo', 'systemd-run', 'unshare --mount', 'python3']),
+    (['sudo', '-n', 'python3', '-B', '-c', 'print(1)', 'unit'], 'control.py', ['control.py', 'unit'],
+     ['sudo', 'python3 -c']),
+    # Unnamed inline source and shell scripts are shown as they are.
+    (['python3', '-c', 'print(1)'], None, ['python3', '-c', 'print(1)'], []),
+    (['sudo', '-n', 'sh', '-c', 'echo $1', 'sh', 'x'], None, ['sh', '-c', 'echo $1', 'sh', 'x'], ['sudo']),
+    (['timeout', '180'], None, ['timeout', '180'], []),
+])
+def test_report_shows_the_command_without_its_launch_prefixes(argv, script, shown, via):
+    assert unwrap(argv, script) == (shown, via)
+
+
+def test_ssh_command_is_shown_as_the_remote_command_and_its_hop(tmp_path):
+    ctx = context(tmp_path)
+    ctx.network = {'address': '192.0.2.10', 'username': 'user', 'port': 2222, 'password': 'private-login'}
+    steps = []
+
+    @contextmanager
+    def command_step(title, parameters):
+        steps.append((title, parameters))
+        yield lambda name, value: None
+    ctx.reporting.command_step = command_step
+    with patch(RUN, return_value=SimpleNamespace(returncode=0, stdout=b'')):
+        ctx.shell.run(['sudo', '-n', 'python3', '-c', 'print(1)' * 400], 'inventory', script='inventory.py')
+        ctx.shell.script('cd /r && true', 'preflight')
+    assert steps == [
+        ('Command inventory', {'command': 'inventory.py', 'via': 'ssh user@192.0.2.10 -p 2222, sudo, python3 -c',
+                               'timeout_seconds': '60'}),
+        ('Command preflight', {'command': 'cd /r && true', 'via': 'ssh user@192.0.2.10 -p 2222',
+                               'timeout_seconds': '60'})]
+    log = (tmp_path / 'inventory.log').read_text()
+    assert log.startswith('COMMAND sshpass -e ssh ') and 'print(1)' in log and 'private-login' not in log

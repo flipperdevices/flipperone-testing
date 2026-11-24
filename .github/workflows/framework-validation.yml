@@ -1,0 +1,34 @@
+name: framework-validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/setup-tests
+      - name: Validate framework behavior without hardware
+        run: python3 -u -m pytest tests/framework -v --durations=10 --junitxml=test-results/framework.xml
+      - name: Collect product cases without preparing a device
+        run: python3 -m pytest tests/product --collect-only -q
+      - name: Preserve framework results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: framework-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/framework.xml
+          if-no-files-found: ignore

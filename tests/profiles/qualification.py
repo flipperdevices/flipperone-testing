@@ -67,6 +67,10 @@ MCU_UPTIME = Selection('mcu-runtime', ('tests/support/test_mcu.py::test_mcu_upti
                        requires=('candidate-ready',), provides=('mcu-uptime',))
 MCU_RUNTIME = (
     MCU_IDENTITY,
+    Selection('mcu-runtime', ('tests/product/firmware/test_identity.py::test_prepared_linux_identity',),
+              'mcu-before', requires=('mcu-written', 'linux-online')),
+    Selection('mcu-runtime', ('tests/product/controls/test_mcu_interconnect.py::TestMcuInterconnect',),
+              'mcu-before', requires=('mcu-written', 'linux-online')),
     Selection('mcu-runtime', (MCU + 'test_mcu_runtime',), 'mcu-before',
               requires=('candidate-ready',)),
     MCU_UPTIME,
@@ -147,4 +151,9 @@ LINUX_INSTALL = (
 )
 LINUX_QUALIFICATION = TOOLS_PREFLIGHT + LINUX_INSTALL + (MCU_IDENTITY, MCU_UPTIME) + LINUX_RUNTIME
 MCU_QUALIFICATION = INSTALL_CANDIDATE + MCU_STANDALONE + MCU_RUNTIME
+# Run the Linux-online unit command as a separate CI step on the same lease.
+# Keep standalone embedded units in their original standalone checkpoint.
+MCU_UNITS = tuple(selection for selection in MCU_RUNTIME
+                  if selection.tests == (MCU + 'test_embedded_unit_tests',))
+MCU_SYSTEM = tuple(selection for selection in MCU_QUALIFICATION if selection not in MCU_UNITS)
 QUALIFICATION = TOOLS_PREFLIGHT + MCU_QUALIFICATION + LINUX_RUNTIME

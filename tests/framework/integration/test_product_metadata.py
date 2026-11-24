@@ -35,7 +35,7 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 120), ('qualification', 259)])
+@pytest.mark.parametrize('profile,count', [('product', 122), ('qualification', 262)])
 @pytest.mark.parametrize('removable_mount', [None, '/mnt/test-sd'])
 def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, count, removable_mount):
     if removable_mount is None:
@@ -142,7 +142,7 @@ def test_type_filters_are_disjoint_and_complete(tmp_path, profile):
     assert not selected['functional'] & selected['nonfunctional']
     assert selected['functional'] | selected['nonfunctional'] == complete
     if profile == 'product':
-        assert len(selected['functional']) == 107
+        assert len(selected['functional']) == 109
         assert len(selected['nonfunctional']) == 13
 
 
@@ -183,7 +183,7 @@ def test_full_nightly_covers_every_product_parameter_variant(tmp_path):
         return {(row['fullName'], json.dumps(row['parameters'], sort_keys=True))
                 for row in rows if not row['support']}
     assert identities(inventories['product']) == identities(inventories['qualification'])
-    assert len(identities(inventories['product'])) == 120
+    assert len(identities(inventories['product'])) == 122
 
 
 def test_new_unowned_product_case_cannot_silently_escape_nightly():

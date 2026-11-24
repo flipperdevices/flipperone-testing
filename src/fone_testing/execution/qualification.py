@@ -15,7 +15,7 @@ from fone_testing.reporting.evidence.probe import export_probe_events
 from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.reporting.evidence.sanitize import sanitize_artifact
 from fone_testing.execution.profiles import (
-    CPU_ADMISSION_SECONDS, REPORT_SUITES, REQUIRED_PHASES,
+    CPU_ADMISSION_SECONDS, MCU_PROFILES, REPORT_SUITES, REQUIRED_PHASES,
     WORKLOAD_PARAMETERS, WORKLOAD_PROFILE, expected_profile_counts,
 )
 
@@ -46,7 +46,7 @@ class Suite(RunContext):
                 'profile': self.profile, 'budgets': {'controller_seconds': self.args.timeout_seconds},
                 'status': status,
                 'restoration': 'pending-external-observer', 'phases': self.results}
-        if self.profile != 'qualification-mcu':
+        if self.profile not in MCU_PROFILES:
             data.update(workload_profile=WORKLOAD_PROFILE, workload_parameters=WORKLOAD_PARAMETERS)
             data['budgets']['required_remaining_before_cpu_seconds'] = CPU_ADMISSION_SECONDS
         write_json(self.output / 'summary.json', data)
@@ -80,11 +80,9 @@ class Suite(RunContext):
         candidate_dir = Path(self.args.candidate_dir)
         self.candidate = read_json(candidate_dir / 'candidate.json')
         self.provenance = read_json(candidate_dir / 'provenance.json')
-        if self.profile == 'qualification-mcu':
-            if 'linux' in self.candidate:
-                raise Failure('MCU qualification requires an MCU-only candidate')
-        else:
-            self.expected = self.candidate['linux']['expect']
+        if 'linux' not in self.candidate:
+            raise Failure('Qualification requires an explicitly pinned Linux candidate')
+        self.expected = self.candidate['linux']['expect']
         if 'mcu' not in self.candidate:
             raise Failure('Nightly requires an explicitly selected MCU candidate')
         for name in ('candidate.json', 'provenance.json'):

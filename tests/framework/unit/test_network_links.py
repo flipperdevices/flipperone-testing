@@ -161,7 +161,7 @@ def test_station_topology_reuses_broker_credentials(tmp_path):
 def test_terminating_background_ssh_preserves_the_actual_transfer_error(tmp_path):
     process = mock.Mock()
     process.poll.side_effect = [None, 255]
-    commands = Commands(SimpleNamespace(output=tmp_path, reporting=None, env={}))
+    commands = Commands(SimpleNamespace(output=tmp_path, reporting=None, env={}, secrets=[]))
     with mock.patch('subprocess.Popen', return_value=process):
         with pytest.raises(Failure, match='Payload mismatch') as raised:
             with commands.background(['ssh'], 'listener', 35):
@@ -212,7 +212,7 @@ def peer_links(tmp_path, run):
 
 
 def test_peer_ssh_loss_is_not_reported_as_dut_transport_loss(tmp_path):
-    def run(argv, label, timeout, check):
+    def run(argv, label, timeout, check, **shown):
         raise ConnectionLost('DUT SSH connection failed (exit 255)')
     with pytest.raises(Failure, match='peer SSH') as raised:
         peer_links(tmp_path, run).peer('observe', {}, 'peer-observe')

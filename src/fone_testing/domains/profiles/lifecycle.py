@@ -49,7 +49,7 @@ class ProfileScenario(Component):
             ['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
              'python3', '-c', source, 'live', action],
             label, timeout=210 if action == 'create' and 'stock_pack' in self.request else 90,
-            input=json.dumps(self.request).encode(), check=False)
+            input=json.dumps(self.request).encode(), check=False, script='profiles.py')
         value = json_reply(response.stdout, label)
         self.attach('Product profile ' + action, value)
         if response.returncode or value.get('status') != 'passed':

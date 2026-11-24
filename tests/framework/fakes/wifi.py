@@ -181,7 +181,7 @@ class FakeStationDut:
         raise AssertionError('Unexpected DUT command: ' + shlex.join(argv))
 
     @contextmanager
-    def background(self, argv, label, timeout):
+    def background(self, argv, label, timeout, **shown):
         self.calls.append({'kind': 'background', 'argv': list(argv), 'stdin': None, 'label': label,
                            'timeout': timeout})
         process = FakeProcess()

@@ -1,4 +1,11 @@
 """Synthetic MCU CLI replies for the diagnostics added on top of the runtime smoke."""
+import time
+
+
+def uptime_reply(started, *, now=None):
+    elapsed = (time.monotonic() if now is None else now) - started
+    seconds = 100 + int(elapsed)
+    return f'Uptime: {seconds // 3600}h{seconds // 60 % 60}m{seconds % 60}s\n'
 
 TOP_ROW = '%-25s %-20s %-10s %5d   0x%08x %6d %10d %7d %5.1f\r\n'
 TOP = ('Threads: 2, ISR Time: 0.10%, Uptime: 0h1m40s\r\n'
