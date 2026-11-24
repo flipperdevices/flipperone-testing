@@ -7,9 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from fone_testing.agents.linux import profile_features as agent
 from fone_testing.domains.profiles.operations import Profiles
 from fone_testing.runtime.errors import Failure
+from tests.framework.fakes.scenario_loader import load
+
+agent = load('profile_features')
 
 
 @pytest.fixture

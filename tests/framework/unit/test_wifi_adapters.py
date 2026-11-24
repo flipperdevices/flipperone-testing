@@ -8,9 +8,11 @@ from unittest import mock
 
 from tests.framework.fakes.wifi import FakeBroker
 from fone_testing.infrastructure.equipment.mikrotik import MikroTik, RouterError, SSHTransport
-from fone_testing.agents.linux import wifi as dut_client
 from fone_testing.infrastructure.equipment.mikrotik.client import ros_string
 from fone_testing.infrastructure.equipment.mikrotik.provision import render, render_upgrade, ssh_command
+from tests.framework.fakes.scenario_loader import load
+
+dut_client = load('wifi')
 
 
 class WifiControllerTests(unittest.TestCase):

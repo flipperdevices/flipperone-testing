@@ -4,7 +4,6 @@ No real mount, btrfs or product tool runs here. The fake ``mount`` moves a prepa
 top-level volume under the mountpoint, so anything that deleted below a mountpoint
 would delete the fake product filesystem and fail these tests.
 """
-import importlib.util
 import inspect
 import io
 import json
@@ -18,7 +17,7 @@ import pytest
 
 from fone_testing.domains.profiles.lifecycle import ProfileScenario
 from fone_testing.domains.profiles.operations import Profiles
-from fone_testing.runtime.paths import AGENTS_ROOT
+from tests.framework.fakes.scenario_loader import fresh
 
 
 TOKEN, OTHER_TOKEN = 'a' * 32, 'b' * 32
@@ -33,10 +32,7 @@ SLOW_TOOLS = {'create-profile', 'create-snapshot', 'delete-profile', 'delete-sna
 
 def load_agent():
     """A private copy of the delivered file, so module state never leaks between tests."""
-    spec = importlib.util.spec_from_file_location('profiles_live_agent', AGENTS_ROOT / 'profiles.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return fresh('profiles')
 
 
 def tree(root):

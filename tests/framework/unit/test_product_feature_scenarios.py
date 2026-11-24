@@ -8,8 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from fone_testing.agents.linux import product_features as apps
-from fone_testing.agents.linux import profile_features as profiles
+from tests.framework.fakes.scenario_loader import load
+
+apps = load('product_features')
+profiles = load('profile_features')
 
 
 class FrameResponse(io.BytesIO):

@@ -24,24 +24,27 @@ import tarfile
 from types import SimpleNamespace
 from unittest import mock
 
-from fone_testing.runtime.paths import AGENTS_ROOT
+from fone_testing.platforms.linux.scenarios import closure
+from fone_testing.runtime.paths import AGENTS_ROOT, SCENARIOS_ROOT
 from tests.framework.fakes.frozen.standalone import REMAP_PREFIXES
 
 
 # adapter: may change in Phases 4-7
 def device_file(name):
-    """Where the device file ``name`` lives today; later phases retarget only this function."""
-    return AGENTS_ROOT / name
+    """Where the device file ``name`` lives today: scenarios/, or agents/linux/ for a source-sent program."""
+    scenario = SCENARIOS_ROOT / name
+    return scenario if scenario.exists() else AGENTS_ROOT / name
 
 
 # adapter: may change in Phases 4-7
 def device_closure(name):
     """The files deployed with device file ``name`` when it runs as a file: itself first, then its siblings.
 
-    Today every device file is deployed alone. A later phase that deploys a file with
-    siblings names them here; only these may be imported beside the standard library.
+    A scenario file brings the siblings the host module declares; only these may be imported
+    beside the standard library. A program in agents/linux/ is deployed alone.
     """
-    return (device_file(name),)
+    path = device_file(name)
+    return closure(path.stem) if path.parent == SCENARIOS_ROOT else (path,)
 
 
 

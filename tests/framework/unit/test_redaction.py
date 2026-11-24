@@ -56,10 +56,11 @@ def test_every_reporting_boundary_applies_the_same_rules(tmp_path):
 
 
 def test_no_other_module_keeps_its_own_credential_patterns():
-    # A second rule table is how the copies diverged before. DUT agents are
-    # standalone files and do not publish evidence themselves.
+    # A second rule table is how the copies diverged before.
     owners = [path.relative_to(PACKAGE_ROOT).as_posix() for path in PACKAGE_ROOT.rglob('*.py')
-              if 'agents' not in path.parts and re.search(r'passwd|[\'"]password[\'"]\s*,\s*[\'"]', path.read_text())]
+              # device files: standalone, publish no evidence
+              if 'agents' not in path.parts and 'scenarios' not in path.parts
+              and re.search(r'passwd|[\'"]password[\'"]\s*,\s*[\'"]', path.read_text())]
     assert owners == ['reporting/evidence/redaction.py']
 
 

@@ -6,9 +6,9 @@ import time
 from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.infrastructure.lab.contracts import network_from_lease
 from fone_testing.infrastructure.lab.lease import read_lease
+from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
-from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
 
@@ -103,7 +103,7 @@ class MediaBoxSmoke(Component):
     @step('Control Kodi: {action}')
     def kodi(self, action):
         response = self.context.shell.run(
-            ['python3', '-c', (AGENTS_ROOT / 'media_playback.py').read_text(), action],
+            ['python3', '-c', scenario_file('media_playback').read_text(), action],
             'mediabox-kodi-' + action, timeout=35, script='media_playback.py')
         result = json_reply(response.stdout, 'mediabox-kodi-' + action)
         self.attach('Kodi ' + action, result)

@@ -6,10 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from fone_testing.agents.linux import product_features, profile_features
 from fone_testing.runtime.component import JOURNAL_ROWS, Component
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.steps import step
+from tests.framework.fakes.scenario_loader import load
+
+product_features = load('product_features')
+profile_features = load('profile_features')
 
 
 class Recorder:

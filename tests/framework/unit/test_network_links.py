@@ -11,10 +11,12 @@ from unittest import mock
 
 import pytest
 
-from fone_testing.agents.linux import network_link as agent
 from fone_testing.domains.networking.links.client import NetworkLinks, load_topology
 from fone_testing.infrastructure.transports.commands import Commands
 from fone_testing.runtime.errors import ConnectionLost, Failure
+from tests.framework.fakes.scenario_loader import load
+
+agent = load('network_link')
 
 
 def topology(tmp_path):

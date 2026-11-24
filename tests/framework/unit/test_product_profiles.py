@@ -1,5 +1,6 @@
 import pytest
 from fone_testing.domains.profiles.operations import parse_listing, entry_profile
+from tests.framework.fakes.scenario_loader import load
 
 LISTING='''NAME  TYPE  ID  CREATED  LAST_USED  SIZE  PARENT  ORIGIN
 @Desktop  <- booted  profile  300  today  now  1G  @Desktop_1299_stock (250)  @Desktop_1299_stock (250)
@@ -34,7 +35,7 @@ def test_profile_json_framing_accepts_the_real_ssh_banner_but_not_missing_result
 
 
 def test_bls_artifacts_resolve_against_the_top_level_filesystem_not_boot(tmp_path):
-    from fone_testing.agents.linux.profiles import boot_entries
+    boot_entries = load('profiles').boot_entries
     boot=tmp_path/'boot'/'loader'/'entries';boot.mkdir(parents=True)
     top=tmp_path/'top';modules=top/'@Minimal'/'usr'/'lib'/'modules'/'7.3';modules.mkdir(parents=True)
     (modules/'vmlinuz').write_bytes(b'kernel');(modules/'initrd').write_bytes(b'initrd')
@@ -46,7 +47,7 @@ def test_bls_artifacts_resolve_against_the_top_level_filesystem_not_boot(tmp_pat
 
 
 def test_bls_path_escape_is_not_accepted_as_a_profile_artifact(tmp_path):
-    from fone_testing.agents.linux.profiles import boot_entries
+    boot_entries = load('profiles').boot_entries
     boot=tmp_path/'entries';boot.mkdir();top=tmp_path/'top';top.mkdir()
     (tmp_path/'outside').write_bytes(b'not-a-kernel')
     (boot/'escape.conf').write_text('linux /../outside\n')
@@ -54,7 +55,7 @@ def test_bls_path_escape_is_not_accepted_as_a_profile_artifact(tmp_path):
 
 
 def test_boot_catalog_fingerprint_includes_unparsed_fields(tmp_path):
-    from fone_testing.agents.linux.profiles import boot_entries
+    boot_entries = load('profiles').boot_entries
     entry = tmp_path / 'profile.conf'
     entry.write_text('title Original\nversion 7.3\noptions rootflags=subvol=@Desktop\n')
     before = boot_entries(tmp_path, tmp_path)[0]

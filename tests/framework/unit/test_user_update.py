@@ -15,18 +15,19 @@ from unittest.mock import Mock
 import pytest
 import sys
 
-from fone_testing.agents.linux import profiles, profile_features
 from fone_testing.domains.profiles.user_update import UserUpdateScenario
 from fone_testing.runtime.paths import AGENTS_ROOT
+from tests.framework.fakes.scenario_loader import fresh, load
+
+profiles = load('profiles')
+profile_features = load('profile_features')
 
 
 @pytest.fixture
 def agent(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, 'profiles', profiles)
     monkeypatch.setitem(sys.modules, 'profile_features', profile_features)
-    spec = importlib.util.spec_from_file_location('user_update_agent', AGENTS_ROOT / 'user_update.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = fresh('user_update')
     module.SCRATCH = str(tmp_path)
     return module
 

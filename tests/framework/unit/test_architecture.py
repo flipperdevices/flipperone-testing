@@ -1,7 +1,7 @@
 """Source-layout and deployment boundaries must remain valid after moves."""
 import ast
 
-from fone_testing.runtime.paths import AGENTS_ROOT, ALLURE_ASSETS, PACKAGE_ROOT, PROJECT_ROOT
+from fone_testing.runtime.paths import AGENTS_ROOT, ALLURE_ASSETS, PACKAGE_ROOT, PROJECT_ROOT, SCENARIOS_ROOT
 
 
 def test_operational_packages_do_not_import_execution_profiles_or_pytest_adapters():
@@ -16,7 +16,7 @@ def test_operational_packages_do_not_import_execution_profiles_or_pytest_adapter
 
 
 def test_delivered_agents_are_independent_of_the_host_package():
-    for path in AGENTS_ROOT.glob('*.py'):
+    for path in (*AGENTS_ROOT.glob('*.py'), *SCENARIOS_ROOT.rglob('*.py')):
         for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
             names = ([node.module] if isinstance(node, ast.ImportFrom) and node.module
                      else [alias.name for alias in node.names] if isinstance(node, ast.Import) else [])
@@ -24,8 +24,10 @@ def test_delivered_agents_are_independent_of_the_host_package():
 
 
 def test_packaged_resource_locations_resolve_to_the_required_runtime_files():
-    for name in ('inventory.py', 'wifi.py', 'workloads.py'):
+    for name in ('inventory.py', 'user_update_control.py', 'workloads.py'):
         assert (AGENTS_ROOT / name).is_file()
+    for name in ('wifi.py', 'network_link.py', 'profiles.py', 'user_update.py'):
+        assert (SCENARIOS_ROOT / name).is_file()
     for name in ('generate.mjs', 'allurerc.mjs', 'package.json', 'package-lock.json'):
         assert (ALLURE_ASSETS / name).is_file()
     router = PACKAGE_ROOT / 'infrastructure/equipment/mikrotik/routeros'

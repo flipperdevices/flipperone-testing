@@ -9,13 +9,13 @@ import time
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.artifacts import write_json
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import ConnectionLost, Failure
-from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
-# The http-server mode of agents/linux/network_link.py: 16 chunks of 16 KiB each way.
+# The http-server mode of scenarios/network_link.py: 16 chunks of 16 KiB each way.
 PAYLOAD_BYTES = 256 * 1024
 CHUNK_BYTES = 16 * 1024
 # Begin to second exchange; below the 300 s DUT cleanup timer armed at begin.
@@ -104,7 +104,7 @@ class WifiClient(Component):
             router._owned(ap)
         self.attach('Requested Wi-Fi connections', [router._public_settings(ap) for ap in aps])
         if not self.uploaded:
-            script = (AGENTS_ROOT / 'wifi.py').read_bytes()
+            script = scenario_file('wifi').read_bytes()
             with self.step('Upload the bounded Wi-Fi scenario runner'):
                 ctx.shell.upload(ctx.remote + '/wifi_client.py', script, 'wifi-upload')
             self.uploaded = True
@@ -174,12 +174,12 @@ class WifiClient(Component):
         ctx = self.context
         label, agent, session = run['label'], run['agent'], run['session']
         if not self.uploaded:
-            script = (AGENTS_ROOT / 'wifi.py').read_bytes()
+            script = scenario_file('wifi').read_bytes()
             with self.step('Upload the bounded Wi-Fi scenario runner'):
                 ctx.shell.upload(agent, script, 'wifi-upload')
             self.uploaded = True
         with self.step('Upload the interface-bound payload helper'):
-            ctx.shell.upload(run['helper'], (AGENTS_ROOT / 'network_link.py').read_bytes(), label + '-upload')
+            ctx.shell.upload(run['helper'], scenario_file('network_link').read_bytes(), label + '-upload')
         router.renew()
         deadline = time.monotonic() + SCENARIO_SECONDS
         request = {'gateway': router.info['gateway'], 'subnet': router.info['subnet'],

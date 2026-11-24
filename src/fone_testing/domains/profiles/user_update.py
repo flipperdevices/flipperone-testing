@@ -8,6 +8,7 @@ import time
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, require_available
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
@@ -49,9 +50,9 @@ class UserUpdateScenario(ProfileScenario):
         # /var/tmp belongs to each profile root. Upload again after a handover,
         # including the original root when returning for cleanup.
         with self.step('Install the probe in the currently running profile'):
-            for name in ('user_update.py', 'profiles.py', 'profile_features.py'):
-                self.context.shell.upload(self.remote + '/' + name, (AGENTS_ROOT / name).read_bytes(),
-                                          'user-update-upload-' + name.removesuffix('.py'))
+            for name in ('user_update', 'profiles', 'profile_features'):
+                self.context.shell.upload(self.remote + '/' + name + '.py', scenario_file(name).read_bytes(),
+                                          'user-update-upload-' + name)
         command = ['unshare', '--mount', '--propagation', 'private',
                    'python3', '-B', self.remote + '/user_update.py', action]
         payload = json.dumps(self.request).encode()

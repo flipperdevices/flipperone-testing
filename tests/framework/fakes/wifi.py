@@ -8,8 +8,8 @@ import subprocess
 from types import SimpleNamespace
 
 from fone_testing.infrastructure.equipment.mikrotik import RouterError
+from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.errors import ConnectionLost, Failure
-from fone_testing.runtime.paths import AGENTS_ROOT
 
 PAYLOAD_BYTES = 256 * 1024
 CHUNK_BYTES = 16 * 1024
@@ -113,7 +113,7 @@ class FakeStationDut:
 
     Association follows the broker: disabling the owned AP drops the station and
     enabling it lets the held profile rejoin with a new DHCP address. Replies have
-    the shapes of agents/linux/wifi.py and network_link.py. Each knob breaks one
+    the shapes of scenarios/wifi.py and network_link.py. Each knob breaks one
     contract: ``corrupt`` holds (exchange, 'upload'|'download') pairs whose DUT digest
     is wrong, ``sticky_link`` keeps the association while the AP is disabled,
     ``never_returns`` keeps it down after the AP is enabled, ``fail_begin`` and
@@ -159,7 +159,7 @@ class FakeStationDut:
             # Like the real shell: SSH exit 255 raises whatever ``check`` says.
             raise ConnectionLost('DUT SSH connection failed (exit 255); see sanitized command evidence')
         if argv[:3] == ['sudo', '-n', 'python3'] and argv[3].endswith('/wifi_client.py'):
-            if self.files.get(argv[3]) != (AGENTS_ROOT / 'wifi.py').read_bytes():
+            if self.files.get(argv[3]) != scenario_file('wifi').read_bytes():
                 return self._reply({'status': 'failed', 'error': 'python3: agent not uploaded'})
             mode = argv[4] if len(argv) > 4 else None
             request = json.loads(input)
@@ -188,7 +188,7 @@ class FakeStationDut:
         command = shlex.split(argv[2])
         assert argv[:2] == ['sh', '-c'] and command[-2] == '>', argv
         helper, mode, request, path = command[3], command[4], json.loads(command[5]), command[-1]
-        if (self.files.get(helper) != (AGENTS_ROOT / 'network_link.py').read_bytes() or mode != 'http-server'
+        if (self.files.get(helper) != scenario_file('network_link').read_bytes() or mode != 'http-server'
                 or request.get('interface') != 'wlan0' or request.get('remote_address') != GATEWAY
                 or not self.associated or request.get('address') != self.address):
             # Binding to an absent address or interface fails before listening.

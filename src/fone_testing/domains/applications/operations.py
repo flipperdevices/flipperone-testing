@@ -3,9 +3,9 @@ import json
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
-from fone_testing.runtime.paths import AGENTS_ROOT
 
 
 # One helper run performs a whole scenario on the DUT; its title names that scenario.
@@ -35,7 +35,7 @@ class Applications(Component):
             token = uuid.uuid4().hex[:12]
             remote = ctx.remote + '/product-features-' + token + '.py'
             with self.step('Upload the scenario helper to the DUT'):
-                ctx.shell.upload(remote, (AGENTS_ROOT / 'product_features.py').read_bytes(),
+                ctx.shell.upload(remote, scenario_file('product_features').read_bytes(),
                                  'applications-upload-' + token)
             try:
                 with self.step('Run the scenario on the DUT'):

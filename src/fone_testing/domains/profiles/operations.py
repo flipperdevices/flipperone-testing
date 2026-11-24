@@ -4,9 +4,9 @@ import re
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
-from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
 
@@ -87,7 +87,7 @@ class Profiles(Component):
         token = uuid.uuid4().hex[:12]
         remote = ctx.remote + '/profile-features-' + token + '.py'
         with self.step('Upload the scenario helper to the DUT'):
-            ctx.shell.upload(remote, (AGENTS_ROOT / 'profile_features.py').read_bytes(), 'profiles-upload-' + token)
+            ctx.shell.upload(remote, scenario_file('profile_features').read_bytes(), 'profiles-upload-' + token)
         try:
             with self.step('Run the scenario on the DUT in a private mount namespace'):
                 response = ctx.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
@@ -107,7 +107,7 @@ class Profiles(Component):
 
     @step('Read the booted product profile, catalog and boot entries')
     def snapshot(self):
-        source = (AGENTS_ROOT / 'profiles.py').read_text()
+        source = scenario_file('profiles').read_text()
         response = self.context.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
                                            'python3', '-c', source], 'product-profiles', timeout=60,
                                           script='profiles.py')

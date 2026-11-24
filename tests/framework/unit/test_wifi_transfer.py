@@ -16,8 +16,6 @@ from unittest import mock
 
 import pytest
 
-from fone_testing.agents.linux import network_link
-from fone_testing.agents.linux import wifi as agent
 from fone_testing.domains.networking.wifi import client as wifi_client
 from fone_testing.domains.networking.wifi.client import PAYLOAD_BYTES, InterruptedTransfer, reference_digests
 from fone_testing.infrastructure.equipment.mikrotik import MikroTik, RouterError
@@ -25,7 +23,11 @@ from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext as Suite
 from fone_testing.runtime.errors import ConnectionLost, Failure
+from tests.framework.fakes.scenario_loader import load
 from tests.framework.fakes.wifi import FakeBroker, FakeStationDut
+
+network_link = load('network_link')
+agent = load('wifi')
 
 
 GATEWAY = '172.31.250.1'
@@ -673,7 +675,7 @@ def test_agent_wait_timeout_is_bounded(monkeypatch, tmp_path, timeout):
 
 
 def test_router_scripts_clean_the_exchange_rule_on_release_and_expiry():
-    routeros = Path(agent.__file__).parents[2] / 'infrastructure/equipment/mikrotik/routeros'
+    routeros = Path(agent.__file__).parents[1] / 'infrastructure/equipment/mikrotik/routeros'
     control = (routeros / 'control.rsc').read_text()
     watchdog = (routeros / 'watchdog.rsc').read_text()
     allowlist = next(line for line in control.splitlines() if 'do={:error "unknown operation"}' in line)

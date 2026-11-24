@@ -6,6 +6,7 @@ import pytest
 from fone_testing.domains.applications.mediabox import HdmiAnalyzer, MediaBoxSmoke, paused_crc
 from fone_testing.domains.profiles.media_stock import media_stock_pack
 from fone_testing.runtime.errors import Failure
+from tests.framework.fakes.scenario_loader import load
 
 
 def test_analyzer_reads_a_fragmented_response_after_an_unsolicited_event():
@@ -80,7 +81,7 @@ def test_hdmi_scenario_requires_its_clip_before_mutating_profiles(tmp_path):
 @pytest.mark.parametrize('fault', ['digest', 'parent', 'name'])
 def test_stock_receive_rejects_corruption_or_an_unrelated_increment(tmp_path, monkeypatch, fault):
     import hashlib
-    from fone_testing.agents.linux import profiles
+    profiles = load('profiles')
 
     parent = '11111111-2222-3333-4444-555555555555'
     source = tmp_path / '@stock-snapshots/@TV-Media-Box_1305_stock'

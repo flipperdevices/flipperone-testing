@@ -13,9 +13,9 @@ import time
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import ConnectionLost, Failure
-from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
 
@@ -252,7 +252,7 @@ class NetworkLinks(Component):
     @step('Run the link helper on the reserved network peer in {mode} mode')
     def peer(self, mode, request, label):
         settings = self.topology['peer']
-        source = (AGENTS_ROOT / 'network_link.py').read_text()
+        source = scenario_file('network_link').read_text()
         command = shlex.join(['sudo', '-n', 'python3', '-c', source, mode, json.dumps(request)])
         argv = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                 '-o', 'UserKnownHostsFile=' + settings['known_hosts'], '-o', 'ConnectTimeout=5',
@@ -317,7 +317,7 @@ class NetworkLinks(Component):
         result_path = ctx.remote + '/network-link-' + token + '.jsonl'
         try:
             with self.step('Upload the link helper to the DUT'):
-                ctx.shell.upload(script, (AGENTS_ROOT / 'network_link.py').read_bytes(), 'network-link-upload-' + token)
+                ctx.shell.upload(script, scenario_file('network_link').read_bytes(), 'network-link-upload-' + token)
             if self.router:
                 self.router.require_station_fetch()
                 peer, dut_request['remote_address'] = self.associate_station(script, dut_request)

@@ -6,9 +6,9 @@ import time
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import ConnectionLost, Failure, require_available
-from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
 # fo-lab resets a CPU whose console stays silent for 5 s, and that cold boot starts the
@@ -43,7 +43,7 @@ class ProfileScenario(Component):
     def _probe(self, action):
         if action not in ('preflight', 'runtime'):
             require_available(self.context)
-        source = (AGENTS_ROOT / 'profiles.py').read_text()
+        source = scenario_file('profiles').read_text()
         label = 'profile-' + self.request['kind'].lower() + '-' + action
         response = self.context.shell.run(
             ['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
