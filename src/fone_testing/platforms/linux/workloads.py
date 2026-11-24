@@ -21,19 +21,22 @@ def command_plan(commands, *, budget=None, monitored=True, max_temp_mc=None, hos
             'host_verdict': host_verdict, 'commands': [dict(command) for command in commands]}
 
 
-def lease_fact(stdout):
-    """The launcher's stdout lease as a Command step parameter; {} when the reply has none.
+def lease_text(reply):
+    """The launcher's stdout lease as the report shows it, or None when the reply has none.
 
     A lease that is "off" leaves the load bounded only by its wall clock, so the report shows it.
     """
+    lease = reply.get('lease')
+    return f"{lease.get('state')} ({lease.get('stdout')})" if isinstance(lease, dict) else None
+
+
+def lease_fact(stdout):
+    """``lease_text`` of the reply in ``stdout`` as a Command step parameter; {} without one."""
     try:
-        reply = json.loads(stdout.decode().strip().splitlines()[-1])
-    except (ValueError, IndexError):
+        lease = lease_text(json_reply(stdout, 'lease'))
+    except Failure:
         return {}
-    lease = reply.get('lease') if isinstance(reply, dict) else None
-    if not isinstance(lease, dict):
-        return {}
-    return {'lease': f"{lease.get('state')} ({lease.get('stdout')})"}
+    return {'lease': lease} if lease else {}
 
 
 # The DUT's interpreter for a tool launch (Debian's python3, bench record: 3.13).
@@ -82,11 +85,10 @@ class ServerStage:
         except subprocess.TimeoutExpired:
             raise Failure(f'{self.label}: no result within {timeout:g} s') from None
         # The reply is the last line; the ready line and the ssh banner before it are never attached.
-        stdout = self.log.read_bytes()
-        value = json_reply(stdout, self.label)
+        value = json_reply(self.log.read_bytes(), self.label)
         # Each attempted command is its own step with its outcome, also when the stage fails.
         self.workloads.replay(value.get('steps'))
-        lease = lease_fact(stdout).get('lease')
+        lease = lease_text(value)
         if lease:
             # The start step closed before the reply existed, so the lease is a step of its own.
             with self.workloads.step('Launcher lease: ' + lease):
