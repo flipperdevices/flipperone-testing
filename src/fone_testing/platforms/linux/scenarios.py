@@ -54,29 +54,47 @@ def closure(name):
 
 
 class Scenarios(Component):
-    def run(self, name, action, request=None, *, label, timeout, args=(), sudo=True, check=False):
+    def run(self, name, action, request=None, *, label, timeout, args=(), sudo=True, check=False,
+            budget=None, kill_after=None, private_mount=False):
         """Start scenario ``name`` on the DUT; ``(returncode, reply)``, reply the last stdout line as a JSON object.
 
         The files are checked by hash in the same SSH call that starts them and delivered
         only when the check fails; the host remembers nothing of what it delivered, since
         each root of the DUT has its own /var/tmp. The request travels on stdin only.
+        ``private_mount`` runs the scenario in its own mount namespace, so a mount it leaves
+        behind dies with it; ``budget`` with ``kill_after`` bounds it on the DUT itself,
+        whatever happens to the SSH session.
         """
         ctx = self.context
+        if isinstance(args, str):
+            # A string would pass each of its characters as a word.
+            raise ValueError(f'scenario args must be a sequence of words, not {args!r}')
         for word in (name, action, *args):
             if not isinstance(word, str) or not _WORD.fullmatch(word):
                 raise ValueError(f'invalid scenario word {word!r}')
+        if (budget is None) != (kill_after is None) or budget is not None and not all(
+                type(value) is int and value > 0 for value in (budget, kill_after)):
+            raise ValueError(f'budget and kill_after are positive whole seconds given together, '
+                             f'not {budget!r} and {kill_after!r}')
         files = closure(name)
         directory = ctx.remote + '/scenarios'
         checks = ''.join(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name + '\n' for path in files)
+        wrappers, via = [], ['delivery check']
+        if private_mount:
+            wrappers += ['unshare', '--mount', '--propagation', 'private']
+            via.append('unshare --mount')
+        if budget is not None:
+            wrappers += ['timeout', f'--kill-after={kill_after}', str(budget)]
+            via.append(f'timeout {budget}s')
         # -B keeps bytecode out of the delivered directory.
-        launch = ['python3', '-B', f'{directory}/{name}.py', action, *args]
+        launch = [*wrappers, 'python3', '-B', f'{directory}/{name}.py', action, *args]
         argv = [*(['sudo', '-n'] if sudo else []), 'sh', '-c', SCENARIO_GUARD, 'fone-scenario-check', directory,
                 checks, '', *launch]
         payload = None if request is None else json.dumps(request).encode()
 
         def start():
-            return ctx.shell.run(argv, label, timeout, input=payload, check=False, shown=[name + '.py', action, *args],
-                                 via=['delivery check', 'python3'])
+            return ctx.shell.run(argv, label, timeout=timeout, input=payload, check=False,
+                                 shown=[name + '.py', action, *args], via=[*via, 'python3'])
         response = start()
         if response.returncode == 97:
             # Absent or stale in this root: deliver, then the same call once more.

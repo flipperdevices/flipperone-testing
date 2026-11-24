@@ -37,7 +37,8 @@ class ScenarioShell:
 
     ``reply(launch, input, label)`` returns ``(returncode, stdout)`` for a launch whose
     files match (default: exit 0 and an empty JSON object). Any other argv goes to
-    ``handler(argv, label, input)``, and without one it is a test error.
+    ``handler(argv, label, input)``, and without one it is a test error. A run call keeps
+    its ssh ``timeout`` too.
     """
 
     def __init__(self, reply=None, handler=None):
@@ -52,7 +53,8 @@ class ScenarioShell:
         self.files[str(path)] = bytes(contents)
 
     def run(self, argv, label, timeout=60, input=None, check=True, **options):
-        self.calls.append(SimpleNamespace(kind='run', argv=list(argv), label=label, input=input, options=options))
+        self.calls.append(SimpleNamespace(kind='run', argv=list(argv), label=label, input=input, timeout=timeout,
+                                          options=options))
         guarded = split_guarded(argv)
         if guarded is None:
             if self.handler is None:

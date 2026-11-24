@@ -27,6 +27,7 @@ from unittest import mock
 from fone_testing.platforms.linux.scenarios import closure
 from fone_testing.runtime.paths import AGENTS_ROOT, SCENARIOS_ROOT
 from tests.framework.fakes.frozen.standalone import REMAP_PREFIXES
+from tests.framework.fakes.scenario_shell import split_guarded
 
 
 # adapter: may change in Phases 4-7
@@ -70,6 +71,12 @@ class _DeliveryShell:
                     self.files[member.name.removeprefix('./')] = bundle.extractfile(member).read()
 
     def run(self, argv, label, timeout=60, input=None, check=True, **options):
+        guarded = split_guarded(argv)
+        if guarded is not None:
+            # The scenario guard: 97 until every listed file has been delivered, then the launch.
+            if not all(name in self.files for name in guarded.checks):
+                return SimpleNamespace(returncode=97, stdout=b'', stderr=b'')
+            raise _Delivered(label)
         if list(argv[:2]) == ['rm', '-f']:
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
         if list(argv[:2]) == ['sh', '-c']:
@@ -85,14 +92,16 @@ class _DeliveryShell:
 def delivered_files(name, work):
     """``{path: bytes}`` the real host code delivers to the DUT to run device file ``name``.
 
-    The host's own delivery runs (Workloads.install packing its bundle, the Wi-Fi, product
-    and profile clients uploading their helper) against a transport that keeps the files
-    and stops at the first command that would run them.
+    The host's own delivery runs (Workloads.install packing its bundle, the Wi-Fi client
+    uploading its helper, the scenario runner delivering a product or profile scenario)
+    against a transport that keeps the files and stops at the first command that would run
+    them.
     """
     from fone_testing.domains.applications.operations import Applications
     from fone_testing.domains.networking.wifi.client import WifiClient
     from fone_testing.domains.profiles.operations import Profiles
     from fone_testing.infrastructure.equipment.mikrotik import MikroTik
+    from fone_testing.platforms.linux.scenarios import Scenarios
     from fone_testing.platforms.linux.tools import Tools
     from fone_testing.platforms.linux.workloads import Workloads
     from tests.framework.fakes.wifi import FakeBroker
@@ -107,7 +116,7 @@ def delivered_files(name, work):
     ctx = SimpleNamespace(remote='/var/tmp/fone-delivery-check', reporting=None, shell=shell, output=work,
                           run_id='delivery-check', remote_created=False, remaining=lambda cap: cap,
                           args=SimpleNamespace(tools_dir=str(tools)), secrets=())
-    ctx.dut = SimpleNamespace(tools=Tools(ctx))
+    ctx.dut = SimpleNamespace(tools=Tools(ctx), scenarios=Scenarios(ctx))
     try:
         if name == 'workloads.py':
             workloads = Workloads(ctx)

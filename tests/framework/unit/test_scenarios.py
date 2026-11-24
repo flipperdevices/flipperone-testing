@@ -6,14 +6,16 @@ a local DUT (LocalShell, a real ``sh``), where the real ``Commands`` writes the 
 and report steps.
 """
 import json
+import re
 import shutil
 from types import SimpleNamespace
 
 import pytest
 
+from fone_testing.domains.applications.operations import SCENARIOS as APPLICATIONS, Applications
 from fone_testing.infrastructure.transports.commands import unwrap
 from fone_testing.platforms.linux import scenarios
-from fone_testing.platforms.linux.scenarios import Scenarios, closure, scenario_file
+from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD, Scenarios, closure, scenario_file
 from fone_testing.reporting.evidence.redaction import REDACTED
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.errors import Failure
@@ -184,3 +186,59 @@ def test_the_report_step_names_scenario_action_and_wrappers(tmp_path, sudo):
         assert guarded.directory == REMOTE + '/scenarios'
         assert guarded.launch == ['python3', '-B', REMOTE + '/scenarios/user_update.py', 'preflight', 'first',
                                   'second-word']
+
+
+def test_args_given_as_a_string_are_refused_before_any_shell_call(tmp_path):
+    # 'create' as a string would otherwise start the scenario with the words c, r, e, a, t, e.
+    shell = ScenarioShell()
+    with pytest.raises(ValueError, match='sequence of words'):
+        Scenarios(unit_context(tmp_path, shell)).run('profiles', 'live', {}, args='create', label='scenario-args',
+                                                     timeout=60)
+    assert shell.calls == []
+
+
+@pytest.mark.parametrize(('budget', 'kill_after'), [
+    (180, None), (None, 30), (0, 30), (180, 0), (-180, 30), (180.0, 30), ('180', 30), (True, 30), (180, '30')])
+def test_an_outer_timeout_needs_both_positive_whole_seconds(tmp_path, budget, kill_after):
+    shell = ScenarioShell()
+    with pytest.raises(ValueError, match='budget and kill_after'):
+        Scenarios(unit_context(tmp_path, shell)).run('product_features', 'mediabox', {}, label='scenario-budget',
+                                                     timeout=60, budget=budget, kill_after=kill_after)
+    assert shell.calls == []
+
+
+def scenario_context(tmp_path, shell):
+    """A context whose call sites reach the runner over ``shell``, with all the time they ask for."""
+    ctx = unit_context(tmp_path, shell)
+    ctx.remaining = lambda cap: cap
+    ctx.dut = SimpleNamespace(scenarios=Scenarios(ctx))
+    return ctx
+
+
+def observed(launch, input, label):
+    return 0, b'{"ok": true, "observation": {"seen": true}, "steps": []}\n'
+
+
+@pytest.mark.parametrize('action', sorted(APPLICATIONS))
+def test_applications_start_product_features_under_sudo_and_an_outer_timeout(tmp_path, action):
+    shell = ScenarioShell(reply=observed)
+    assert Applications(scenario_context(tmp_path, shell)).observe(action) == {'seen': True}
+    # Delivered by the first call; the only upload is the scenario file into the scenario directory.
+    assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/product_features.py']
+    assert len(shell.runs()) == 2
+    for call in shell.runs():
+        assert call.argv[:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]
+        assert split_guarded(call.argv).launch == ['timeout', '--kill-after=30', '180', 'python3', '-B',
+                                                   REMOTE + '/scenarios/product_features.py', action]
+        assert call.timeout == 220 and re.fullmatch('applications-[0-9a-f]{12}', call.label)
+        assert call.options == {'shown': ['product_features.py', action],
+                                'via': ['delivery check', 'timeout 180s', 'python3']}
+
+
+def test_applications_send_the_same_action_in_argv_and_on_stdin(tmp_path):
+    # product_features.py reads its scenario from the request (D-09); argv names it for the report.
+    shell = ScenarioShell(reply=observed)
+    Applications(scenario_context(tmp_path, shell)).observe('apps-unknown', port=8123)
+    for call in shell.runs():
+        assert json.loads(call.input) == {'action': 'apps-unknown', 'port': 8123}
+        assert split_guarded(call.argv).launch[-1] == 'apps-unknown'

@@ -1,9 +1,6 @@
 """Run each product scenario independently on the prepared Linux device."""
-import json
 import uuid
 
-from fone_testing.infrastructure.transports.commands import json_reply
-from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
 
@@ -33,26 +30,17 @@ class Applications(Component):
             if ctx.remaining(260) < 260:
                 raise Failure('Application scenario needs 260 seconds remaining in --system-timeout-seconds')
             token = uuid.uuid4().hex[:12]
-            remote = ctx.remote + '/product-features-' + token + '.py'
-            with self.step('Upload the scenario helper to the DUT'):
-                ctx.shell.upload(remote, scenario_file('product_features').read_bytes(),
-                                 'applications-upload-' + token)
-            try:
-                with self.step('Run the scenario on the DUT'):
-                    response = ctx.shell.run(['sudo', '-n', 'timeout', '--kill-after=30', '180', 'python3', remote],
-                                             'applications-' + token,
-                                             input=json.dumps({'action': action, 'port': port}).encode(),
-                                             timeout=220, check=False)
-                    result = json_reply(response.stdout, 'applications-' + token)
-                    self.attach('Application scenario: ' + action, result)
-                    self.replay(result.get('steps'))
-                    if response.returncode or result.get('ok') is not True:
-                        if (action == 'apps-lifecycle' and response.returncode == 1 and result.get('ok') is False
-                                and result.get('error_code') == 'hello_app_close_timeout'
-                                and not result.get('diagnostics', {}).get('cleanup_error')):
-                            raise HelloAppCloseTimeout(result['error'])
-                        raise Failure('Application scenario failed: ' + str(result.get('error', 'unknown error')))
-                return result['observation']
-            finally:
-                with self.step('Remove the scenario helper from the DUT'):
-                    ctx.shell.run(['rm', '-f', remote], 'applications-remove-helper-' + token, timeout=10)
+            with self.step('Run the scenario on the DUT'):
+                # The file reads the scenario from the request; argv carries it too, so the report names it.
+                code, result = ctx.dut.scenarios.run('product_features', action, {'action': action, 'port': port},
+                                                     label='applications-' + token, timeout=220,
+                                                     budget=180, kill_after=30)
+                self.attach('Application scenario: ' + action, result)
+                self.replay(result.get('steps'))
+                if code or result.get('ok') is not True:
+                    if (action == 'apps-lifecycle' and code == 1 and result.get('ok') is False
+                            and result.get('error_code') == 'hello_app_close_timeout'
+                            and not result.get('diagnostics', {}).get('cleanup_error')):
+                        raise HelloAppCloseTimeout(result['error'])
+                    raise Failure('Application scenario failed: ' + str(result.get('error', 'unknown error')))
+            return result['observation']

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from fone_testing.platforms.linux.scenarios import Scenarios
 from fone_testing.runtime.component import JOURNAL_ROWS, Component
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.steps import step
@@ -174,12 +175,14 @@ def test_scenario_operation_replays_the_helper_journal_under_its_named_step(tmp_
         run=lambda argv, label, **kwargs: SimpleNamespace(
             returncode=1, stdout=(json.dumps(reply) + '\n').encode()) if 'python3' in argv else None)
     context = SimpleNamespace(reporting=reporting, remote='/var/tmp/fone', shell=shell, remaining=lambda cap: cap)
+    context.dut = SimpleNamespace(scenarios=Scenarios(context))
     with pytest.raises(Failure, match='App Manager rejected Hello World launch'):
         Applications(context).observe('apps-lifecycle')
+    # The runner's delivery and launch are one Command step of the transport, not a step of their own.
     assert reporting.titles == [
-        SCENARIOS['apps-lifecycle'], 'Upload the scenario helper to the DUT', 'Run the scenario on the DUT',
+        SCENARIOS['apps-lifecycle'], 'Run the scenario on the DUT',
         'Install Hello World through the app manager and verify its SHA-256 and size',
-        'Launch Hello World and wait for its focused window', 'Remove the scenario helper from the DUT']
+        'Launch Hello World and wait for its focused window']
     assert reporting.failed[0] == 'Launch Hello World and wait for its focused window'
     with pytest.raises(ValueError, match='Unknown application scenario'):
         Applications(context).observe('apps-reinstall')
@@ -207,6 +210,7 @@ def test_hello_close_timeout_retains_cleanup_failures(monkeypatch, capsys, clean
         run=lambda argv, label, **kwargs: SimpleNamespace(
             returncode=returncode, stdout=stdout) if 'python3' in argv else None)
     context = SimpleNamespace(reporting=None, remote='/var/tmp/fone', shell=shell, remaining=lambda cap: cap)
+    context.dut = SimpleNamespace(scenarios=Scenarios(context))
     with pytest.raises(Failure, match='Close input did not terminate') as error:
         Applications(context).observe('apps-lifecycle')
     assert type(error.value) is (Failure if cleanup_fails else HelloAppCloseTimeout)
