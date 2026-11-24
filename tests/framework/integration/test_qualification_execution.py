@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import pytest
 
 import fone_testing.execution.qualification as run
 
@@ -19,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 import fone_testing.execution.qualification as run
 from fone_testing.execution.nightly import main as nightly_main
-from fone_testing.runtime.errors import ConnectionLost, LoadMonitoringFailed
+from fone_testing.runtime.errors import ConnectionLost, LoadMonitoringFailed, RemovableStorageUnavailable
 from fone_testing.execution.profiles import MCU_PROFILES
 import fone_testing.reporting.allure.workload_metrics
 
@@ -38,7 +39,7 @@ if len(sys.argv) > 3 and profile != 'qualification-mcu':
     os.environ['FONE_NIGHTLY_REMOVABLE_MOUNT'] = '/mnt/test-sd'
 candidate = output / 'candidate'
 candidate_spec = {'mcu': {'sha256': 'e'*64, 'expect': {'rp2350_firmware_commit': 'fake'}},
-                  'linux': {'sha256': 'f'*64, 'expect': {'BUILD_ID': 'fake', 'kernel': 'fake', 'profile': 'fake'}}}
+                  'linux': {'sha256': 'f'*64, 'expect': {'BUILD_ID': '101', 'kernel': 'fake', 'profile': 'Desktop'}}}
 if profile in MCU_PROFILES:
     candidate.mkdir(parents=True)
     uf2 = b'synthetic MCU image'
@@ -66,6 +67,17 @@ def wifi_connect(self, *aps):
     if mode == 'wifi-failed': raise run.Failure('Synthetic association failure')
     return tuple(WifiConnection(ap.ssid, ap.security, ap.band, ap.bssid, 'wlan0', '172.31.250.10', 36 if ap.band == '5ghz' else 1, 0.01, 'passed', True) for ap in aps)
 WifiClient._scenario = wifi_connect
+
+from fone_testing.domains.networking.wifi.client import (InterruptedTransfer, LinkInterruption, PayloadTransfer,
+                                                         reference_digests)
+def wifi_transfer(self, ap):
+    self.context.event('wifi-transfer')
+    connection = WifiConnection(ap.ssid, ap.security, ap.band, ap.bssid, 'wlan0', '172.31.250.10', 36 if ap.band == '5ghz' else 1, 0.01, 'passed', True)
+    # Real reference digests of two different nonces, so the product assertions compare real values.
+    first, second = (PayloadTransfer(nonce, '172.31.250.10', 262144, 262144, *reference_digests(nonce), *reference_digests(nonce))
+                     for nonce in ('a' * 32, 'b' * 32))
+    return InterruptedTransfer(connection, first, LinkInterruption('0', 0.5, 5.0, 0), connection, second)
+WifiClient.transfer_across_interruption = wifi_transfer
 
 def application_observation(self, action, port=8899):
     self.context.event('functional-app-' + action)
@@ -111,33 +123,6 @@ def profile_observation(self, action):
             'rollback_system': 'discard forced system changes\n',
             'boot_entries': ['updated.conf'], 'rollback_entries': ['original.conf']}
 
-def profile_scenario(self, kind):
-    # A clone of a shipped profile that boots and returns, as the on-device probe reports it.
-    from contextlib import contextmanager
-    self.context.event('functional-boot-' + kind)
-    release = {'BUILD_ID': '101'}
-    def runtime(name, subvolume):
-        return {'fstype': 'btrfs', 'uuid': 'filesystem', 'fsroot': '/' + name, 'kernel': 'kernel',
-                'profile': {'subvolume': subvolume, 'release': release, 'hostname': 'flipper', 'machine_id': 'a' * 32},
-                'hostname': 'flipper', 'running_hostname': 'flipper', 'ssh_active': 'active',
-                'ssh_invocation': 'b' * 32, 'default_target_active': 'active',
-                'default_target': 'multi-user.target', 'failed_units': '', 'system_running': 'running',
-                'origin_sentinel': None}
-    origin = {'UUID': 'origin'}
-    original = {'name': '@Desktop', 'name_new': '@' + kind + '_FoTest', 'filesystem_uuid': 'filesystem',
-                'subvolume': origin, 'stock_subvolume': {'UUID': 'stock'}, 'stock_release': release,
-                'stock_kernels': ['kernel'], 'stock_default_target': 'multi-user.target',
-                'runtime': runtime('@Desktop', origin), 'guard': {}, 'catalog': {}, 'entries': []}
-    created = {'name': original['name_new'], 'subvolume': {'UUID': 'clone', 'Parent UUID': 'stock'},
-               'release': release, 'machine_id': 'uninitialized'}
-    scenario = SimpleNamespace(original=original, create=lambda: created, boot=runtime,
-                               runtime=lambda: runtime(created['name'], created['subvolume']),
-                               restored={'runtime': original['runtime'], 'guard': {}, 'catalog': {}, 'entries': []})
-    @contextmanager
-    def booted():
-        yield scenario
-    return booted()
-
 def network_topology(path, kind):
     if mode == 'functional-network-setup-failed' and kind == 'usb':
         raise ValueError('Synthetic missing reserved USB peer')
@@ -152,7 +137,6 @@ def network_observation(self, kind):
 # phase guards and reporting still execute; no live application or peer is used.
 Applications.observe = application_observation
 Profiles.observe = profile_observation
-Profiles.scenario = profile_scenario
 link_client.load_topology = network_topology
 link_client.NetworkLinks.verify = network_observation
 link_client.AccessPoint.clear_fallback = lambda self: None
@@ -220,12 +204,12 @@ class FakeSuite(run.Suite):
         if mode == 'rebooted' and label in ('after-stress', 'before-reboot'):
             self.current_boot = 'unexpected'
         boot = self.current_boot
-        build = 'unexpected' if mode == 'linux-identity-failed' and label in ('before', 'mcu-units-start') else 'fake'
+        build = 'unexpected' if mode == 'linux-identity-failed' and label in ('before', 'mcu-units-start') else '101'
         if mode == 'planned-identity-failed' and label in ('before-reboot', 'before-usb-reboot'):
             build = 'other-build'
         if mode == 'wrong-live-functional-identity' and label == 'functional-test_flipctl_ipc':
             build = 'another-live-build'
-        return LinuxIdentity(build, 'fake', 'fake', 'aarch64', boot)
+        return LinuxIdentity(build, 'fake', 'Desktop', 'aarch64', boot)
     def check_mcu_identity(self, **kwargs):
         if kwargs.get('checkpoint') == 'mcu-standalone': assert self.runtime_state == 'mcu-standalone'
         self.event('mcu')
@@ -311,7 +295,9 @@ class FakeSuite(run.Suite):
                             '--expected-sha256', 'a' * 64, '--size-mib', '128',
                             '--expected-uuid', 'fake-ufs', '--expected-fsroot', '/@linux', '--expected-inode', '42')
         if name == 'storage-removable':
-            assert args == ('--storage-root', '/mnt/test-sd')
+            if mode == 'missing-sd':
+                raise RemovableStorageUnavailable('Synthetic SD card is absent')
+            assert args in ((), ('--storage-root', '/mnt/test-sd'))
         return SimpleNamespace(stdout=b'{}')
     def network_test(self, direction=None): self.event('network-'+str(direction))
     def reboot(self, expected, old_boot):
@@ -339,8 +325,9 @@ class FakeSuite(run.Suite):
             if mode == 'standalone-wrong-state' and state == 'mcu-standalone':
                 response['report']['state'] = 'mcu'
             run.write_json(Path(argv[argv.index('--report') + 1]), response)
-            lease = {'lease': 'synthetic-shared-lease', 'duts': [{'name': 'dut0', 'state': state,
-                'uarts': dict.fromkeys(['cpu-console', 'mcu-cli', 'mcu-log', 'probe-cli'], {}),
+            lease = {'lease': 'synthetic-shared-lease', 'duts': [{'name': 'dut0', 'place': 'fone01', 'kind': 'probe', 'state': state,
+                'uarts': {**dict.fromkeys(['cpu-console', 'mcu-cli', 'mcu-log', 'probe-cli'], {}),
+                          'hdmi-rx': {'path': '/dev/fo/fone01/hdmi-rx', 'baud': 57600}},
                 'usb': {'dut': {}}, 'network': {'address': '192.0.2.2', 'username': 'fake'}}]}
             os.environ['FO_LEASE'] = str(self.output / 'lease.json')
             run.write_json(Path(os.environ['FO_LEASE']), lease)
@@ -382,6 +369,8 @@ class FakeSuite(run.Suite):
 
 pytest.register_assert_rewrite('fone_testing.pytest_plugin.qualification')
 import fone_testing.pytest_plugin.qualification as qualification_adapter
+from tests.framework.fakes.full_product import install as install_full_product_io
+install_full_product_io(FakeSuite, mode)
 qualification_adapter.Suite = FakeSuite
 def measure(results, native_dir):
     (Path(results) / 'fake-measurements-called').write_text('yes')
@@ -398,12 +387,14 @@ if mode == 'maxfail': options += ['--maxfail=1']
 if mode == 'filtered':
     options += ['-k', 'test_prepared_mcu_identity' if profile == 'qualification-mcu'
                 else 'test_tool_bundle_matches_selected_kernel']
+if mode in ('type-functional', 'type-nonfunctional'):
+    options += ['-m', mode.removeprefix('type-')]
 if mode == 'filtered-case': options += ['-k', 'not (TestControlsInitialization and test_rgb_led_initialized and link and before)']
 class Faults:
     def pytest_runtest_teardown(self, item):
         if mode == 'provider-teardown-failed' and item.originalname == 'test_mcu_uptime_baseline':
             raise run.Failure('Synthetic provider cleanup failure')
-        if mode == 'last-teardown-failed' and item.originalname == 'test_hidden_wifi_connection':
+        if mode == 'last-teardown-failed' and item.originalname == 'test_invalid_package_rejection_and_recovery':
             raise run.Failure('Synthetic final cleanup failure')
 code = pytest.main(options, plugins=[Faults()])
 raise SystemExit(int(code))
@@ -443,8 +434,8 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if expected_pass else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 249)
-                    self.assertEqual(len(native), 249)
+                    self.assertEqual(len(checks), 262)
+                    self.assertEqual(len(native), 262)
                     # The only cases not passed are the expected failures of a reported defect.
                     known = [row for row in native if row['status'] != 'passed']
                     self.assertEqual(len(known), 3)
@@ -477,11 +468,12 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('reboot-from-after-1', calls)
                     self.assertEqual(calls.count('network-forward'), 1)
                     self.assertEqual(calls.count('network-reverse'), 1)
-                    self.assertEqual(calls.count('wifi-acquire'), 9)
-                    self.assertEqual(calls.count('wifi-release'), 9)
+                    self.assertEqual(calls.count('wifi-acquire'), 10)
+                    self.assertEqual(calls.count('wifi-release'), 10)
                     self.assertEqual(calls.count('wifi-connect'), 10)
+                    self.assertEqual(calls.count('wifi-transfer'), 1)
                     functional = [row for row in checks if row['phase'] == 'functional-features']
-                    self.assertEqual(len(functional), 12)
+                    self.assertEqual(len(functional), 18)
                     for row in functional:
                         name = row['nodeid'].split('::')[-1].split('[')[0]
                         self.assertIn('functional-' + name, calls)
@@ -526,7 +518,7 @@ class NativeNightly(unittest.TestCase):
                                                                '--retain-reference'], 'timeout': 90}, commands)
                     self.assertLess(calls.index('storage'), calls.index('reboot'))
                     self.assertLess(calls.index('reboot'), calls.index('storage-after-reboot'))
-                    self.assertNotIn('storage-removable', calls)
+                    self.assertIn('storage-removable', calls)
                 elif mode == 'install-failed':
                     self.assertEqual(calls[-2:], ['install', 'collect'])
                     self.assertEqual(len(checks), 2)  # preflight and failed installation only
@@ -597,12 +589,12 @@ class NativeNightly(unittest.TestCase):
                     usb = next(row for row in native if row['fullName'].endswith('#test_dut_usb_returns_after_reboot'))
                     self.assertEqual(usb['status'], 'passed')
                 elif mode == 'filtered-case':
-                    self.assertEqual(len(checks), 248)
+                    self.assertEqual(len(checks), 261)
                     self.assertIn('cpu', calls)
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
                 elif mode == 'wifi-setup-failed':
-                    self.assertEqual(calls.count('wifi-acquire'), 9)
+                    self.assertEqual(calls.count('wifi-acquire'), 10)
                     self.assertEqual(calls.count('selftests'), 4)
                 elif mode == 'load-monitor-failed':
                     self.assertNotIn('memory', calls)
@@ -619,7 +611,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('usb-after-reboot', calls)
                 elif mode == 'last-teardown-failed':
                     self.assertEqual(checks[-1]['status'], 'failed')
-                    phase = next(row for row in summary['phases'] if row['name'] == 'functional-features')
+                    phase = next(row for row in summary['phases'] if row['name'] == 'user-update')
                     self.assertEqual(phase['status'], 'failed')
                 elif mode == 'expired-after-cpu':
                     self.assertNotIn('memory', calls)
@@ -690,8 +682,8 @@ class NativeNightly(unittest.TestCase):
                 elif mode in ('functional-application-failed', 'functional-profile-failed',
                               'functional-network-setup-failed', 'wrong-live-functional-identity'):
                     functional = [row for row in checks if row['phase'] == 'functional-features']
-                    self.assertEqual(len(functional), 12)
-                    self.assertEqual(sum(row['status'] == 'passed' for row in functional), 11)
+                    self.assertEqual(len(functional), 18)
+                    self.assertEqual(sum(row['status'] == 'passed' for row in functional), 17)
                     failed = [row for row in functional if row['status'] == 'failed']
                     expected = {
                         'functional-application-failed': 'test_flipctl_ipc',
@@ -709,8 +701,8 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('functional-boot-Router', calls)
                     self.assertIn('functional-profile-linux-update', calls)
                     self.assertIn('functional-network-ap', calls)
-                    self.assertEqual(calls.count('wifi-acquire'), 9)
-                    self.assertEqual(calls.count('wifi-release'), 9)
+                    self.assertEqual(calls.count('wifi-acquire'), 10)
+                    self.assertEqual(calls.count('wifi-release'), 10)
                     self.assertEqual(calls.count('wifi-connect'), 10)
                     if mode == 'wrong-live-functional-identity':
                         self.assertNotIn('functional-app-ipc', calls)
@@ -718,7 +710,7 @@ class NativeNightly(unittest.TestCase):
                     if mode == 'functional-network-setup-failed':
                         self.assertNotIn('functional-network-usb', calls)
                     self.assertTrue(all(row['status'] == 'passed' for row in summary['phases']
-                                        if row['name'] in run.REQUIRED_PHASES[:-1]))
+                                        if row['name'] in set(run.REQUIRED_PHASES) - {'functional-features'}))
                     phase = next(row for row in summary['phases'] if row['name'] == 'functional-features')
                     self.assertEqual(phase['status'], 'failed')
                 if mode != 'one-skipped':
@@ -727,10 +719,10 @@ class NativeNightly(unittest.TestCase):
     def test_split_profiles_cover_every_combined_checkpoint_and_gate_completion(self):
         cases = {}
         runs = (
-            ('qualification', 'passed', 250),
-            ('qualification-linux', 'passed', 228),
-            ('qualification-linux', 'ufs-failed', 228),
-            ('qualification-linux', 'removable-failed', 228),
+            ('qualification', 'passed', 262),
+            ('qualification-linux', 'passed', 240),
+            ('qualification-linux', 'ufs-failed', 240),
+            ('qualification-linux', 'removable-failed', 240),
             ('qualification-mcu', 'passed', 26),
             ('qualification-mcu', 'filtered', 26),
         )
@@ -870,3 +862,57 @@ class NativeNightly(unittest.TestCase):
                                   if r['fullName'].endswith('#test_mcu_runtime')})
                 self.assertEqual(len(histories[-1]), 6)
         self.assertEqual(histories[0], histories[1])
+
+
+@pytest.mark.parametrize('selection', ['functional', 'nonfunctional'])
+def test_type_filter_cannot_pass_incomplete_qualification(tmp_path, selection):
+    output = tmp_path / 'results'
+    proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, 'type-' + selection,
+                           str(output), 'qualification-mcu'], cwd=ROOT,
+                          capture_output=True, text=True, timeout=45)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert run.read_json(output / 'summary.json')['status'] == 'failed'
+    native = run.read_json(output / 'native-checks.json')
+    assert len(native['checks']) < native['expected_cases']
+
+
+@pytest.mark.parametrize('fault,case', [
+    ('hdmi-failed', 'test_mediabox_hdmi_smoke'),
+    ('profile-boot-failed', 'test_create_change_rollback_return'),
+    ('user-update-failed', 'test_release_update_boot_and_persistence'),
+])
+def test_new_full_catalog_failures_do_not_hide_other_cases(tmp_path, fault, case):
+    output = tmp_path / 'results'
+    proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, fault, str(output), 'qualification-linux'],
+                          cwd=ROOT, capture_output=True, text=True, timeout=45)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert run.read_json(output / 'summary.json')['status'] == 'failed'
+    checks = run.read_json(output / 'native-checks.json')['checks']
+    assert len(checks) == 240
+    assert any(case in row['nodeid'] and row['status'] == 'failed' for row in checks)
+    expected = {'test_mediabox_hdmi_smoke', 'test_create_change_rollback_return',
+                'test_release_update_boot_and_persistence', 'test_invalid_package_rejection_and_recovery',
+                'test_removable_file_write_and_crc32c_read'}
+    assert all(any(name in row['nodeid'] for row in checks) for name in expected)
+
+
+def test_absent_sd_is_reported_as_a_skip_without_hiding_any_other_case(tmp_path):
+    output = tmp_path / 'results'
+    proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, 'missing-sd', str(output), 'qualification-linux'],
+                          cwd=ROOT, capture_output=True, text=True, timeout=45)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    summary = run.read_json(output / 'summary.json')
+    assert summary['status'] == 'passed'
+    checks = run.read_json(output / 'native-checks.json')['checks']
+    assert len(checks) == 240
+    skipped = [row for row in checks if row['status'] == 'skipped']
+    assert len(skipped) == 1
+    assert skipped[0]['unavailable_resource'] == 'SD card'
+    assert 'SD card is absent' in skipped[0]['skip_reason']
+    phase = next(row for row in summary['phases'] if row['name'] == 'removable-file-integrity')
+    assert phase['skipped_checks'] == [{'nodeid': skipped[0]['nodeid'], 'reason': skipped[0]['skip_reason']}]
+    assert not any(row['status'] == 'failed' for row in checks)
+    allure = [json.loads(path.read_text()) for path in (output / 'allure-results').glob('*-result.json')]
+    result = next(row for row in allure if 'test_removable_file_write_and_crc32c_read' in row['fullName'])
+    assert result['status'] == 'skipped'
+    assert 'SD card is absent' in result['statusDetails']['message']

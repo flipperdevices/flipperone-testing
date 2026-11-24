@@ -8,6 +8,7 @@ from fone_testing.runtime.errors import Failure
 @allure.epic('Platform')
 @allure.feature('CPU computation under load')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='CPU',
     suite='Stability',
     level='Component',
@@ -15,7 +16,7 @@ from fone_testing.runtime.errors import Failure
     primary_system='CPU Linux',
     systems=('CPU Linux',),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestCpuWorkload:
@@ -29,6 +30,7 @@ class TestCpuWorkload:
 @allure.epic('Platform')
 @allure.feature('Memory integrity under load')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='RAM',
     suite='Integrity',
     level='Component',
@@ -36,7 +38,7 @@ class TestCpuWorkload:
     primary_system='CPU Linux',
     systems=('CPU Linux',),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestMemoryWorkload:

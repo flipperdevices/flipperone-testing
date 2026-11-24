@@ -1,0 +1,15 @@
+{
+  "mode": "yolo",
+  "granularity": "coarse",
+  "parallelization": false,
+  "commit_docs": true,
+  "model_profile": "inherit",
+  "response_language": "ru",
+  "workflow": {
+    "code_review": true,
+    "research": false,
+    "plan_check": true,
+    "verifier": true,
+    "use_worktrees": false
+  }
+}

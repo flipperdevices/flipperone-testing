@@ -13,5 +13,19 @@ class LoadMonitoringFailed(Failure):
     """Boot/thermal monitoring no longer permits additional workloads."""
 
 
+class RemovableStorageUnavailable(Failure):
+    """Automatic discovery found no SD card attached to the DUT."""
+
+
 class CommandTimeout(Failure):
     """A bounded command did not finish; its partial output is in the command log."""
+
+
+def require_available(context):
+    """Fail before new device operations after unsafe cleanup or termination."""
+    reason = getattr(context, 'quarantined', None)
+    if reason:
+        raise Failure('DUT controller is quarantined: ' + str(reason))
+    if (getattr(context, 'user_update_interrupted', False)
+            and not getattr(context, 'user_update_cleanup_active', False)):
+        raise Failure('User-update run was interrupted; no new DUT operations are allowed')

@@ -7,8 +7,17 @@ from fone_testing.runtime.artifacts import write_json
 from fone_testing.execution.profiles import EXPECTED_COUNTS
 from fone_testing.domains.boot import parsers as boot_parsers
 from fone_testing.domains.boot.contracts import require_identity
+from fone_testing.pytest_plugin.resource_skips import MissingRemovableMedia
 # A case that ran to its verdict: it passed, or observed a reported product defect.
 COMPLETED = ('passed', 'xfailed')
+
+
+def accepted(row):
+    return row['status'] in COMPLETED or (
+        row['status'] == 'skipped' and row.get('unavailable_resource') == 'SD card'
+        and row['phase'] == 'removable-file-integrity')
+
+
 PREREQUISITES = {
     'candidate-installed', 'mcu-written', 'candidate-ready', 'linux-online',
     'linux-baseline', 'workload-bundle', 'workload-baseline', 'workloads-safe',
@@ -56,7 +65,7 @@ class NightlyState:
         # inputs (including workload baseline, boot and thermal admission).
         if phase not in ('tools-preflight', 'install-candidate'):
             self.ensure_runtime(item)
-        if phase == 'functional-features':
+        if phase in ('functional-features', 'user-update'):
             # A successful earlier install is not evidence for this operation.
             # Re-read both identities before each feature, including after a
             # failed install or a previous helper's cleanup/transport failure.
@@ -105,8 +114,12 @@ class NightlyState:
 
     def close_phase(self, error=None):
         if self.context is not None:
-            passed = sum(row['phase'] == self.active and row['status'] in COMPLETED
+            phase = self.active
+            passed = sum(row['phase'] == self.active and accepted(row)
                          for row in self.checks.values())
+            skipped = [{'nodeid': row['nodeid'], 'reason': row['skip_reason']}
+                       for row in self.checks.values() if row['phase'] == self.active
+                       and row['status'] == 'skipped' and accepted(row)]
             expected = self.expected_counts[self.active]
             if not error and passed != expected:
                 error = f'{self.active}: mandatory native checks did not complete ({passed}/{expected})'
@@ -117,6 +130,11 @@ class NightlyState:
                 context.__exit__(Failure, failure, None)
             else:
                 context.__exit__(None, None, None)
+            if skipped:
+                for result in self.suite.results:
+                    if result['name'] == phase:
+                        result['skipped_checks'] = skipped
+                self.suite.save_summary()
 
     def record(self, item, report, error=None):
         marker = item.get_closest_marker('nightly_phase')
@@ -141,6 +159,9 @@ class NightlyState:
         elif report.skipped and row['status'] != 'failed':
             # An expected failure ran and observed a reported product defect.
             row['status'] = 'xfailed' if hasattr(report, 'wasxfail') else 'skipped'
+            if (report.when == 'call' and row['phase'] == 'removable-file-integrity'
+                    and isinstance(error, MissingRemovableMedia)):
+                row.update(unavailable_resource='SD card', skip_reason=str(error))
         elif report.when == 'call' and row['status'] == 'running':
             row['status'] = 'passed'
         if item.nodeid in self.blocked_cases:
@@ -167,9 +188,9 @@ class NightlyState:
     def finish(self):
         self.close_phase(self.halted)
         self.suite.results[:] = [row for row in self.suite.results if row['name'] != 'native-coverage']
-        counts = {name: sum(row['phase'] == name and row['status'] in COMPLETED
+        counts = {name: sum(row['phase'] == name and accepted(row)
                             for row in self.checks.values()) for name in self.expected_counts}
-        if counts != self.expected_counts or any(row['status'] not in COMPLETED for row in self.checks.values()):
+        if counts != self.expected_counts or any(not accepted(row) for row in self.checks.values()):
             self.suite.results.append({'name': 'native-coverage', 'status': 'failed', 'seconds': 0,
                 'error': 'Mandatory native checks were failed, skipped, interrupted, or filtered',
                 'expected': self.expected_counts, 'passed': counts})

@@ -7,7 +7,7 @@ import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import ConnectionLost, Failure
+from fone_testing.runtime.errors import ConnectionLost, Failure, require_available
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
@@ -22,11 +22,16 @@ HANDOVER_FINISH = 60  # the next profile shows a console login prompt within thi
 
 
 class ProfileScenario(Component):
-    def __init__(self, context, kind):
+    def __init__(self, context, kind, *, media_smoke=False):
+        require_available(context)
         super().__init__(context)
         if kind not in ('Desktop', 'Minimal', 'Router', 'TV-Media-Box'):
             raise ValueError('Unknown shipped product profile')
+        if media_smoke and kind != 'TV-Media-Box':
+            raise ValueError('MediaBox smoke requires TV-Media-Box')
         self.request = {'token': uuid.uuid4().hex, 'kind': kind}
+        if media_smoke:
+            self.request['media_smoke'] = True
         self.original = None
         self.target = None
         self.old_hosts = context.known_hosts
@@ -36,12 +41,15 @@ class ProfileScenario(Component):
         self.restored = None
 
     def _probe(self, action):
+        if action not in ('preflight', 'runtime'):
+            require_available(self.context)
         source = (AGENTS_ROOT / 'profiles.py').read_text()
         label = 'profile-' + self.request['kind'].lower() + '-' + action
         response = self.context.shell.run(
             ['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
              'python3', '-c', source, 'live', action],
-            label, timeout=90, input=json.dumps(self.request).encode(), check=False)
+            label, timeout=210 if action == 'create' and 'stock_pack' in self.request else 90,
+            input=json.dumps(self.request).encode(), check=False)
         value = json_reply(response.stdout, label)
         self.attach('Product profile ' + action, value)
         if response.returncode or value.get('status') != 'passed':
@@ -61,6 +69,9 @@ class ProfileScenario(Component):
                 raise Failure(f'The running profile was still up {HANDOVER_START} seconds after the boot request')
         self.context.dut.lab.await_console_login(HANDOVER_FINISH)
 
+    def _rediscover(self):
+        self.context.dut.lab.switch_runtime('linux')
+
     @step('Record the original root, shipped golden base, configuration and boot catalog')
     def begin(self):
         self.original = self._probe('preflight')
@@ -70,7 +81,15 @@ class ProfileScenario(Component):
         return self.original
 
     @step('Create a new bootable product profile from its installed Flipper golden base')
-    def create(self):
+    def create(self, *, media_clip=None):
+        if self.request.get('media_smoke'):
+            if not media_clip:
+                raise ValueError('MediaBox requires a local smoke clip on the DUT')
+            self.request['media_clip'] = media_clip
+            if self.original['stock_subvolume'] is None:
+                from fone_testing.domains.profiles.media_stock import media_stock_pack
+                self.request['stock_pack'] = media_stock_pack(self.original['media_build'])
+                self.attach('MediaBox stock artifact', self.request['stock_pack'])
         # A failed command can still leave a partial clone/sentinel. Always finalize.
         self.mutated = True
         self.target = self._probe('create')
@@ -94,25 +113,33 @@ class ProfileScenario(Component):
         self.request['target_uuid'] = value['subvolume']['UUID']
         return value
 
+    def _schedule_boot(self, name, *, cold):
+        unit = 'fone-profile-' + uuid.uuid4().hex[:16]
+        with self.step('Request the profile boot'):
+            # A transient timer is allowed to fire up to a minute late unless told otherwise.
+            self.context.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit, '--on-active=2s',
+                                    '--timer-property=AccuracySec=100ms', 'boot-profile',
+                                    *(['--no-pivot'] if cold else []), name],
+                                   'request-profile-boot', timeout=15)
+
+    def _select_hosts(self, subvolume):
+        self.context.known_hosts = self.hosts.setdefault(subvolume['UUID'],
+            self.context.output / ('.known_hosts-profile-' + subvolume['UUID']))
+
     @step('Boot product profile {name} and rediscover the leased DUT through its CPU console')
-    def boot(self, name, subvolume):
+    def boot(self, name, subvolume, *, cold=False):
+        require_available(self.context)
         if not re.fullmatch(r'@[A-Za-z0-9_-]+', name):
             raise ValueError('Invalid profile boot target')
         if name not in (self.original['name'], self.original['name_new']):
             raise ValueError('Boot target is outside this profile scenario')
         prior = self.last or self._probe('runtime')
-        unit = 'fone-profile-' + uuid.uuid4().hex[:16]
-        with self.step('Request the profile boot'):
-            # A transient timer is allowed to fire up to a minute late unless told otherwise.
-            self.context.shell.run(['sudo', '-n', 'systemd-run', '--unit=' + unit, '--on-active=2s',
-                                    '--timer-property=AccuracySec=100ms', 'boot-profile', name],
-                                   'request-profile-boot', timeout=15)
+        self._schedule_boot(name, cold=cold)
         self._await_handover()
         # This state-only call uses MCU/probe/CPU UART independently of the old
         # SSH address. It neither installs a profile nor restores a baseline.
-        self.context.dut.lab.switch_runtime('linux')
-        self.context.known_hosts = self.hosts.setdefault(subvolume['UUID'],
-            self.context.output / ('.known_hosts-profile-' + subvolume['UUID']))
+        self._rediscover()
+        self._select_hosts(subvolume)
         with self.step('Read the running root, kernel and services over SSH'):
             observed = self._probe('runtime')
             self.last = observed
@@ -168,8 +195,9 @@ class ProfileScenario(Component):
 
 
 @contextmanager
-def profile_scenario(context, kind):
-    scenario = ProfileScenario(context, kind)
+def profile_scenario(context, kind, *, media_smoke=False):
+    scenario = (ProfileScenario(context, kind, media_smoke=True) if media_smoke
+                else ProfileScenario(context, kind))
     scenario.begin()
     try:
         yield scenario

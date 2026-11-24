@@ -19,6 +19,7 @@ def reading(value, name):
 
 @allure.epic('Platform')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='MCU',
     suite='Runtime',
     level='Component',
@@ -31,7 +32,10 @@ def reading(value, name):
 )
 class TestMcuRuntime:
     @allure.feature('MCU runtime diagnostics')
-    @pytest.mark.parametrize('check', ['heap', 'desktop'])
+    @pytest.mark.parametrize('check', [
+        pytest.param('heap', marks=pytest.mark.fone_metadata(test_type='Non-functional')),
+        'desktop',
+    ])
     @allure.title('MCU runtime health: {check}')
     def test_mcu_runtime(self, check, reporting, dut, checkpoint, mcu_log_evidence):
         operation = {'heap': dut.compute.heap, 'desktop': dut.boot.desktop}[check]
@@ -39,6 +43,7 @@ class TestMcuRuntime:
 
     @allure.feature('MCU runtime diagnostics')
     @allure.title('Verify every MCU thread keeps stack headroom')
+    @pytest.mark.fone_metadata(test_type='Non-functional')
     def test_thread_stack_headroom(self, reporting, dut, checkpoint):
         threads = dut.compute.threads(checkpoint=checkpoint)['threads']
         with reporting.step(f'Verify every thread kept at least {STACK_HEADROOM_BYTES} bytes of its stack free'):
@@ -77,6 +82,7 @@ class TestMcuRuntime:
 
     @allure.feature('MCU runtime continuity')
     @allure.title('Verify MCU uptime continuity')
+    @pytest.mark.fone_metadata(test_type='Non-functional')
     def test_uptime_continuity(self, suite, reporting, dut, checkpoint):
         with reporting.step('Verify an MCU uptime baseline was recorded earlier in this run'):
             assert hasattr(suite, 'mcu_uptime_before') and hasattr(suite, 'mcu_uptime_clock'), (

@@ -6,6 +6,25 @@ import ipaddress
 
 import pytest
 
+from fone_testing.domains.networking.wifi.client import reference_digests
+
+PAYLOAD_BYTES = 256 * 1024
+
+
+def assert_wifi_transfer(transfer, reporting):
+    with reporting.step('Verify the reference data exchange over Wi-Fi: complete in both directions '
+                        'and SHA-256 equal to the reference'):
+        upload, download = reference_digests(transfer.nonce)
+        expected = {'upload_bytes': PAYLOAD_BYTES, 'download_bytes': PAYLOAD_BYTES,
+                    'upload_sha256': upload, 'download_sha256': download}
+        observed = {name: getattr(transfer, name) for name in expected}
+        reporting.attach_json('Wi-Fi transfer comparison', {'nonce': transfer.nonce, 'address': transfer.address,
+                                                             'expected': expected, 'observed': observed})
+        assert transfer.upload_bytes == PAYLOAD_BYTES, 'Incomplete Wi-Fi upload'
+        assert transfer.download_bytes == PAYLOAD_BYTES, 'Incomplete Wi-Fi download'
+        assert transfer.upload_sha256 == upload, 'Wi-Fi upload checksum differs from the reference'
+        assert transfer.download_sha256 == download, 'Wi-Fi download checksum differs from the reference'
+
 
 def assert_wifi_connection(connection, ap, subnet, reporting):
     with reporting.step(f'Verify the connection to {ap.ssid}: identity, addressing, gateway traffic '
@@ -26,6 +45,7 @@ pytestmark = pytest.mark.fone_platform('linux')
 @allure.epic("Networking")
 @allure.feature("Wi-Fi connectivity")
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Wi-Fi',
     suite='Connectivity',
     level='Integration',
@@ -33,7 +53,7 @@ pytestmark = pytest.mark.fone_platform('linux')
     primary_system='Network',
     systems=('CPU Linux', 'Network'),
     interfaces=('CLI', 'Network'),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='High',
 )
 class TestWifiConnectivity:
@@ -74,9 +94,10 @@ class TestWifiConnectivity:
 @allure.epic('Networking')
 @allure.feature('Wi-Fi connectivity')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Wi-Fi', suite='Connectivity', level='Integration', intent='Business',
     primary_system='Network', systems=('CPU Linux', 'Network'), interfaces=('CLI', 'Network'),
-    release_lanes=('Nightly', 'Regression'), criticality='High',
+    release_lanes=('RC', 'Nightly', 'Regression'), criticality='High',
 )
 class TestHiddenWifiConnectivity:
     @allure.title('Join a hidden Wi-Fi SSID and restore the original connection')
@@ -85,3 +106,31 @@ class TestHiddenWifiConnectivity:
                              passphrase=secrets.token_urlsafe(18))
         connection = dut.wifi.connect(ap)
         assert_wifi_connection(connection, ap, wifi_aps.info['subnet'], reporting)
+
+
+@allure.epic('Networking')
+@allure.feature('Wi-Fi connectivity')
+@pytest.mark.fone_metadata(
+    test_type='Functional',
+    component='Wi-Fi', suite='Connectivity', level='Integration', intent='Business',
+    primary_system='Network', systems=('CPU Linux', 'Network'), interfaces=('CLI', 'Network'),
+    release_lanes=('RC', 'Nightly', 'Regression'), criticality='High',
+)
+class TestWifiStationTransfer:
+    @allure.title('Transfer reference data over Wi-Fi before and after an access point interruption')
+    def test_wifi_transfer_survives_interruption(self, wifi_aps, dut, reporting):
+        # WPA2 on 2.4 GHz; create() registers the passphrase with the report sanitizer.
+        ap = wifi_aps.create('FONE-' + wifi_aps.token[:8] + '-transfer', passphrase=secrets.token_urlsafe(18))
+        transfer = dut.wifi.transfer_across_interruption(ap)
+        subnet = wifi_aps.info['subnet']
+        assert_wifi_connection(transfer.before, ap, subnet, reporting)
+        assert_wifi_transfer(transfer.first, reporting)
+        with reporting.step('Verify the Wi-Fi link was down while the access point was disabled'):
+            reporting.attach_json('Wi-Fi link interruption', asdict(transfer.interruption))
+            assert transfer.interruption.carrier != '1', 'The Wi-Fi link never went down'
+        assert_wifi_connection(transfer.after, ap, subnet, reporting)
+        with reporting.step('Verify the DUT rejoined the same network and exchanged fresh data'):
+            assert transfer.after.ssid == transfer.before.ssid, 'The DUT rejoined another SSID'
+            assert transfer.after.bssid == transfer.before.bssid, 'The DUT rejoined another BSSID'
+            assert transfer.second.nonce != transfer.first.nonce, 'The second exchange reused the first data'
+        assert_wifi_transfer(transfer.second, reporting)

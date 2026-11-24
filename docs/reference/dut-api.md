@@ -19,6 +19,7 @@ observations. Code ownership is defined in [project architecture](architecture.m
 | `dut.workloads` | Linux workload protocol, installation, baseline and health |
 | `dut.ethernet.transfer` | Ethernet transfer in the requested direction |
 | `dut.wifi.connect`, `dut.wifi.switch` | Wi-Fi connectivity observations |
+| `dut.wifi.transfer_across_interruption` | Checksummed station transfers with the access point router before and after an AP-side outage, with link-down and rejoin observations |
 
 ## Fixtures
 

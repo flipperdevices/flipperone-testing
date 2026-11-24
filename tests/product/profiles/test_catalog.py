@@ -14,14 +14,16 @@ def product_profile_snapshot(dut):
 @allure.epic('Boot & Profiles')
 @allure.feature('Product profile selection')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Profiles', suite='Boot catalog', level='Integration',
     intent='Business', primary_system='CPU Linux', systems=('CPU Linux', 'Storage'),
-    interfaces=('CLI',), release_lanes=('Regression', 'Nightly'), criticality='Core',
+    interfaces=('CLI',), release_lanes=('RC', 'Regression', 'Nightly'), criticality='Core',
 )
 class TestProductProfiles:
     @allure.title('Running profile agrees with the mounted root and profile catalog')
-    def test_booted_profile_matches_root(self, product_profile_snapshot, pytestconfig, reporting):
-        expected = pytestconfig.getoption('--expected-product-profile')
+    def test_booted_profile_matches_root(self, product_profile_snapshot, pytestconfig, suite, reporting):
+        expected = (suite.expected.get('profile') if getattr(suite, 'profile', None)
+                    else pytestconfig.getoption('--expected-product-profile'))
         if not expected:
             pytest.fail('Profile behavior requires an explicit --expected-product-profile')
         value = product_profile_snapshot

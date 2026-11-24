@@ -116,6 +116,11 @@ class Profiles(Component):
         return value
 
 
-    def scenario(self, kind):
+    def scenario(self, kind, *, media_smoke=False):
         from .lifecycle import profile_scenario
-        return profile_scenario(self.context, kind)
+        return profile_scenario(self.context, kind, media_smoke=media_smoke)
+
+    @step('Create a live user update scenario from the selected release build')
+    def user_update(self, source_build, target_build):
+        from .user_update import user_update_scenario
+        return user_update_scenario(self.context, source_build, target_build)

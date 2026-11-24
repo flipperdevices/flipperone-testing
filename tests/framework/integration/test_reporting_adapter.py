@@ -24,7 +24,7 @@ def run_pytest(tmp_path, source, *, run_id='10', checkpoint='before', suite='syn
     (directory / 'test_sample.py').write_text(source)
     lease = directory / 'lease.json'
     lease.write_text(json.dumps({'duts': [{'network': {'password': 'synthetic-private-value'}}]}))
-    pytest_args = ['-q', str(directory / 'test_sample.py'), '--fone-checkpoint', checkpoint,
+    pytest_args = ['-q', str(directory / 'test_sample.py'), '--junitxml', str(directory / 'junit.xml'), '--fone-checkpoint', checkpoint,
                    '--fone-workload-profile', 'cpu120']
     if wrapper:
         command = [sys.executable, '-m', 'fone_testing.reporting.allure.run', '--suite', suite, '--no-html',
@@ -78,6 +78,23 @@ def test_assertion_failure(reporting):
     assert metadata['sanitization']['status'] == 'passed'
     assert metadata['result_ids'] == sorted(record['uuid'] for record in records)
     assert metadata['result_count'] == len(records) == 2
+
+
+def test_registered_console_password_is_scrubbed_from_traceback_arguments_and_junit(tmp_path):
+    result, directory, records = run_pytest(tmp_path, '''
+import json, os
+def fail_with_network(network):
+    raise RuntimeError('synthetic console discovery failure')
+def test_console_failure(reporting):
+    network = json.load(open(os.environ['FO_LEASE']))['duts'][0]['network']
+    reporting.register_secret(network['password'])
+    fail_with_network(network)
+''')
+    assert result.returncode == 1
+    assert 'synthetic console discovery failure' in result.stdout
+    assert 'synthetic-private-value' not in result.stdout + result.stderr
+    assert 'synthetic-private-value' not in (directory.parent / 'junit.xml').read_text()
+    assert 'synthetic-private-value' not in json.dumps(records)
 
 
 def test_native_history_excludes_run_identity_but_keeps_checkpoint(tmp_path):
@@ -277,7 +294,7 @@ def test_component(reporting, expected):
 def test_case_metadata_survives_inheritance_parameters_and_fixture_failure(tmp_path):
     result, _, records = run_pytest(tmp_path, '''
 import pytest
-pytestmark = pytest.mark.fone_metadata(component='Wi-Fi', suite='Connectivity', level='Integration')
+pytestmark = pytest.mark.fone_metadata(component='Wi-Fi', suite='Connectivity', level='Integration', test_type='Functional')
 
 @pytest.fixture
 def unavailable():
@@ -288,7 +305,7 @@ class SharedChecks:
     def test_connection(self, band):
         assert band
 
-    @pytest.mark.fone_metadata(suite='Recovery')
+    @pytest.mark.fone_metadata(suite='Recovery', test_type='Non-functional')
     def test_recovery(self, unavailable):
         pass
 
@@ -310,6 +327,10 @@ class TestQualification(TestStandalone):
                 ('systems_involved', 'Network'), ('release_lane', 'Nightly'),
                 ('release_lane', 'Regression'), ('execution', 'Automated'),
                 ('run_profile', 'synthetic')} <= labels
+        test_type = 'Non-functional' if row['name'] == 'test_recovery' else 'Functional'
+        assert ('test_type', test_type) in labels
+        assert ('parentSuite', test_type) in labels
+        assert ('subSuite', 'Wi-Fi') in labels
         suite = 'Recovery' if row['name'] == 'test_recovery' else 'Connectivity'
         assert [label['value'] for label in row['labels'] if label['name'] == 'suite'] == [suite]
         assert not any(label['name'] == 'ALLURE_ID' for label in row['labels'])
@@ -318,6 +339,7 @@ class TestQualification(TestStandalone):
 @pytest.mark.parametrize('declaration,error', [
     ("component='Wi-Fi', suite='Connectivity'", 'fone_metadata requires: level'),
     ("component='Wi-Fi', suite='Connectivity', level='Unit'", 'Unknown level: Unit'),
+    ("component='Wi-Fi', suite='Connectivity', level='Integration', test_type='functional'", 'Unknown test_type: functional'),
     ("'Wi-Fi'", 'fone_metadata accepts named fields only'),
     ("component='Wi-Fi', suite='Connectivity', level='Integration', lane='Nightly'", 'Unknown fone_metadata fields: lane'),
     ("component='Wi-Fi', suite='Connectivity', level='Integration', release_lanes='Nightly'", 'release_lanes must be'),
@@ -338,3 +360,16 @@ def test_invalid():
     assert error in result.stderr
     assert 'Fixture must not execute' not in result.stdout + result.stderr
     assert records == []
+
+
+@pytest.mark.parametrize('test_type', ['Functional', 'Non-functional'])
+def test_type_grouping_preserves_native_case_and_history_ids(tmp_path, test_type):
+    source = "def test_stable(): assert True"
+    first, _, before = run_pytest(tmp_path, source, run_id='before')
+    second, _, after = run_pytest(tmp_path,
+        "import pytest\n@pytest.mark.fone_metadata(component='CPU', suite='Hardware', "
+        f"level='Component', test_type={test_type!r})\n" + source, run_id='after')
+    assert first.returncode == second.returncode == 0
+    assert len(before) == len(after) == 1
+    for field in ('fullName', 'testCaseId', 'historyId'):
+        assert before[0][field] == after[0][field]

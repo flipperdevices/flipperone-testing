@@ -16,7 +16,7 @@ on:
         type: string
         default: ''
       linux_update_source_build:
-        description: Older rootfs for the Linux update scenario; defaults to FONE_LINUX_UPDATE_SOURCE_BUILD
+        description: Older rootfs for the Linux update scenario; defaults to FONE_LINUX_UPDATE_SOURCE_BUILD, else the newest older published release
         type: string
         default: ''
       network_links_json:

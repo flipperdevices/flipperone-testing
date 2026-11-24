@@ -2,9 +2,12 @@
 import allure
 import pytest
 from fone_testing.execution.profiles import removable_mount
+from fone_testing.pytest_plugin.resource_skips import MissingRemovableMedia
+from fone_testing.runtime.errors import RemovableStorageUnavailable
 
 
 storage_metadata = pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='Storage',
     suite='Integrity',
     level='Component',
@@ -12,7 +15,7 @@ storage_metadata = pytest.mark.fone_metadata(
     primary_system='CPU Linux',
     systems=('CPU Linux', 'Storage'),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 
@@ -39,8 +42,10 @@ class TestStorageIntegrity:
 @allure.epic('Platform')
 @allure.feature('Removable storage integrity')
 @storage_metadata
-@pytest.mark.skipif(not removable_mount(), reason='Baseline has no selected removable mount')
 class TestRemovableStorageIntegrity:
     @allure.title('Verify file write and CRC32C readback on selected removable storage')
     def test_removable_file_write_and_crc32c_read(self, reporting, dut):
-        dut.storage.removable_integrity(removable_mount())
+        try:
+            dut.storage.removable_integrity(removable_mount())
+        except RemovableStorageUnavailable as error:
+            raise MissingRemovableMedia(str(error)) from error

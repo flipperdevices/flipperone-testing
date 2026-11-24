@@ -8,10 +8,10 @@ pytestmark = pytest.mark.fone_platform('linux')
 @allure.epic('Device Controls')
 @allure.feature('Linux and MCU interconnect')
 @pytest.mark.fone_metadata(
-    component='Device Controls', suite='MCU interconnect', level='Integration',
+    test_type='Functional', component='Device Controls', suite='MCU interconnect', level='Integration',
     intent='Technical', primary_system='MCU Firmware',
     systems=('CPU Linux', 'MCU Firmware'), interfaces=('I2C',),
-    release_lanes=('Smoke', 'Nightly', 'Regression'), criticality='Core',
+    release_lanes=('Smoke', 'RC', 'Nightly', 'Regression'), criticality='Core',
 )
 class TestMcuInterconnect:
     @allure.title('Read the MCU interconnect protocol version from Linux over I2C')

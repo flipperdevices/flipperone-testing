@@ -1,5 +1,5 @@
 """Qualification selections; test bodies and product metadata belong to domains."""
-from fone_testing.execution.profiles import REMOVABLE_STORAGE_PHASE, Selection, removable_mount
+from fone_testing.execution.profiles import REMOVABLE_STORAGE_PHASE, Selection
 
 DEVICES = (
     'tests/product/audio/test_initialization.py::TestAudioInitialization',
@@ -28,7 +28,7 @@ STORAGE = 'tests/product/storage/test_integrity.py::TestStorageIntegrity::'
 REMOVABLE_STORAGE = (
     Selection(REMOVABLE_STORAGE_PHASE, ('tests/product/storage/test_integrity.py::TestRemovableStorageIntegrity',),
               requires=('workload-baseline', 'workloads-safe', 'linux-online')),
-) if removable_mount() else ()
+)
 TOOLS = 'tests/support/test_workloads.py::'
 RUNTIME = 'tests/support/test_runtime_state.py::'
 
@@ -82,6 +82,11 @@ LINUX_RUNTIME = (
     Selection('smoke-and-tools', ('tests/product/firmware/test_identity.py::test_prepared_linux_identity',), 'before',
               requires=('candidate-ready', 'linux-online'), provides=('linux-baseline',)),
     Selection('smoke-and-tools', DEVICES, 'before', requires=('linux-baseline', 'linux-online')),
+    Selection('smoke-and-tools', (
+        'tests/product/compute/test_baseline.py',
+        'tests/product/power/test_baseline.py',
+        'tests/product/system/test_baseline.py',
+    ), 'before', requires=('linux-baseline', 'linux-online')),
     Selection('smoke-and-tools', (TOOLS + 'test_workload_tools_and_baseline',),
               requires=('linux-baseline', 'linux-online', 'workload-bundle'),
               provides=('workload-baseline', 'workloads-safe')),
@@ -126,11 +131,16 @@ LINUX_RUNTIME = (
         'tests/product/applications/test_flipctl.py',
         'tests/product/applications/test_mediabox.py',
         'tests/product/profiles/test_lifecycle.py',
+        'tests/product/profiles/test_catalog.py',
+        'tests/product/profiles/test_boot_lifecycle.py',
+        'tests/product/display/test_mediabox_hdmi.py',
         'tests/product/networking/links/test_functional_links.py',
     ), requires=('linux-online',)),
     Selection('functional-features', (
+        'tests/product/networking/wifi/test_connectivity.py::TestWifiStationTransfer',
         'tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity',
     ), requires=('linux-online', 'wifi-control')),
+    Selection('user-update', ('tests/product/profiles/test_user_update.py',), requires=('linux-online',)),
 )
 
 # The Linux job retains the paired MCU observations needed for reboot recovery.

@@ -7,6 +7,7 @@ from tests.product.firmware.assertions import assert_linux_identity
 @allure.epic('Boot & Profiles')
 @allure.feature('Linux boot continuity')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='Boot',
     suite='Stability',
     level='Integration',
@@ -14,7 +15,7 @@ from tests.product.firmware.assertions import assert_linux_identity
     primary_system='CPU Linux',
     systems=('CPU Linux',),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestLinuxBootContinuity:
@@ -29,6 +30,7 @@ class TestLinuxBootContinuity:
 @allure.epic('Boot & Profiles')
 @allure.feature('Linux reboot recovery')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Boot',
     suite='Recovery',
     level='Integration',
@@ -36,7 +38,7 @@ class TestLinuxBootContinuity:
     primary_system='CPU Linux',
     systems=('CPU Linux', 'MCU Firmware', 'Storage'),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestLinuxRebootRecovery:

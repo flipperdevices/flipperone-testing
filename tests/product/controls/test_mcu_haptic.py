@@ -11,6 +11,7 @@ HAPTIC_EFFECT = 47  # DRV2605L Buzz 1, 100 %
 @allure.epic('Device Controls')
 @allure.feature('MCU haptic feedback')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Haptics',
     suite='Hardware',
     level='Integration',

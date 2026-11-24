@@ -28,5 +28,7 @@
 /ipv6 firewall filter remove [find where comment=$staTag]
 /ip vrf remove [find where name=$vrfName and comment=$staTag]
 :if ([:len $sta]>0) do={/interface wifi remove $sta}
+:local apxTag ("fo-system-testing/ap-exchange/" . $token)
+/ip firewall filter remove [find where comment=$apxTag]
 /tool netwatch set $timer comment="{\"token\":\"\"}"
 :log info "fo-system-testing: expired Wi-Fi lease cleaned"

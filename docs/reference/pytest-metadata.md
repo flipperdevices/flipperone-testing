@@ -18,7 +18,7 @@ defaults on their class:
 @allure.epic('Networking')
 @allure.feature('Wi-Fi connectivity')
 @pytest.mark.fone_metadata(
-    component='Wi-Fi', suite='Connectivity', level='Integration',
+    component='Wi-Fi', suite='Connectivity', level='Integration', test_type='Functional',
     intent='Technical', primary_system='Network', systems=('CPU Linux', 'Network'),
     interfaces=('CLI', 'Network'), release_lanes=('Nightly', 'Regression'),
     criticality='High',
@@ -31,7 +31,7 @@ class TestWifiConnectivity:
         ...
 ```
 
-Every product check requires `component`, `suite`, `level` and a native
+Every product check requires `component`, `suite`, `level`, `test_type` and a native
 `allure.title`. Declare the optional fields when they describe the check.
 The adapter adds `Execution=Automated`.
 
@@ -74,6 +74,7 @@ The adapter validates declarations during collection, before DUT preparation.
 
 | Field | Accepted values |
 | --- | --- |
+| `test_type` | `Functional`, `Non-functional` |
 | `level` | `Component`, `Integration`, `E2E` |
 | `intent` | `Business`, `Technical`, `Hybrid` |
 | `release_lanes` | `Smoke`, `RC`, `Regression`, `Nightly`, `Soak` |
@@ -83,6 +84,22 @@ Component, Suite, system and interface names are readable strings. Use the
 project's TestOps values and the mappings below.
 Matching labels group results; they do not merge cases or bind automation
 to an existing manual case. See [case links and maintenance](testops.md#links-and-maintenance).
+
+## Functional and non-functional checks
+
+`Functional` verifies an observable behavior or readiness contract: initialization,
+profile switching, application lifecycle, updates, sensor readings and selftests.
+`Non-functional` verifies resource headroom, sustained load, data integrity and
+continuity after workloads or reboot. Storage CRC workloads and their persistence
+check share this classification. Test Type is independent of Test Intent; a
+technical check can be functional.
+
+The adapter exports the `test_type` label and groups the Allure Suites tree as
+`Test Type → Suite → Component`. It derives `functional` and `nonfunctional`
+pytest markers before marker selection. Use `-m functional` or `-m nonfunctional`
+for focused checks; preparation requirements still apply. Filtering qualification
+omits mandatory checks and cannot produce a successful qualification result.
+The default execution profiles, test IDs, parameters and history remain unchanged.
 
 ## TestOps field mappings
 

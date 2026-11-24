@@ -34,6 +34,17 @@ Reference media catalog and common quality limits: TBD.
 
 ## TV Media Box
 
+Run the focused `mediabox-hdmi-smoke` scope in `test-features` on a place
+with the `hdmi-rx` UART in its lease. The test selects the analyzer's 1080p EDID
+and boots an isolated clone of the same build's stock MediaBox. If the stock
+is missing, it verifies and receives the official increment against the
+installed Minimal base.
+
+The smoke opens the bundled synthetic H.264 clip in Kodi and checks 1080p60
+lock and receiver CRC through play, pause and resume. It allows time for the
+pause overlay to settle. It returns to the original root and removes its
+clone and any stock it imported. The analyzer stays on 1080p.
+
 Following [Watching a movie on TV](https://docs.flipper.net/one/testing/user-stories/watching-movie),
 check Kodi launch, TV connection before and after boot,
 displayed output and mode, settings changes,

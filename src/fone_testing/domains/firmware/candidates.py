@@ -27,7 +27,7 @@ ARTIFACTS = "https://dl-linux-images.flipp.dev/"
 MAX_ARTIFACT_BYTES = 8 * 1024**3
 # Every profile the lab installs. Desktop is the one it boots; the others are
 # booted by the cases that need them, so each must be in the bundle.
-INSTALLED_PROFILES = ("Desktop", "Router", "TV-Media-Box")
+INSTALLED_PROFILES = ("Desktop", "Minimal", "Router", "TV-Media-Box")
 MAX_METADATA_BYTES = 16 * 1024**2
 MAX_AGE_HOURS = 48
 NIGHTLY = "nightly"
@@ -242,7 +242,7 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     rootfs_number = rootfs["build"]["number"]
     successful_build(client, 11, rootfs_number)
     rootfs_files = file_map(rootfs["files"])
-    for profile, suffix in (("Minimal", "stock_pack"), *((name, "stock_inc_pack") for name in INSTALLED_PROFILES)):
+    for profile, suffix in (("Minimal", "stock_pack"), *((name, "stock_inc_pack") for name in INSTALLED_PROFILES if name != "Minimal")):
         name = f"{profile}_{rootfs_number}_{suffix}.zst"
         actual = files.get("profile-packs/" + name)
         expected = rootfs_files.get(name)

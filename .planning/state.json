@@ -1,0 +1,23 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": null,
+  "phases": [
+    {
+      "number": "1",
+      "name": "PR47 Copilot fixes",
+      "status": "complete"
+    },
+    {
+      "number": "2",
+      "name": "PR47 recovery hardening",
+      "status": "executing"
+    }
+  ],
+  "next": {
+    "command": "$gsd-code-review 2 --fix",
+    "label": "Finish recovery verification",
+    "reason": "Runtime fixes are committed; final hardware, framework and external review pending"
+  },
+  "updated_at": "2026-11-19T00:31:00.831848+00:00"
+}

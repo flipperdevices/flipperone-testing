@@ -46,9 +46,11 @@ def inventory():
                         'health':'Good','voltage_now':'8587000','temp':'275','capacity':'96'},
                        {'name':'bq257xx-charger','type':'USB','driver':'bq257xx-charger'},
                        {'name':'tcpm-source-psy-2-0022','type':'USB','driver':'typec_fusb302'}],
+       'system_state':{'returncode':0,'stdout':'running'},
+       'usb_gadgets':[{'vendor':'0x37c1','product':'0xf12f','udc':'synthetic-controller','serials':['synthetic-dut']}],
        'cpu_online':'0-7', 'cpu':[{'name':f'cpu{index}','online':True} for index in range(8)],
        'cpufreq':[{'name':'policy0','cpus':'0 1 2 3','driver':'cpufreq-dt','max_khz':2016000},
                   {'name':'policy4','cpus':'4 5 6 7','driver':'cpufreq-dt','max_khz':2208000}],
-       'meminfo':{'MemTotal':'8129060 kB'},
+       'meminfo':{'MemTotal':'8129060 kB', 'MemAvailable':'4000000 kB'},
        'thermal':[{'type':zone,'temp':40000} for zone in ('package-thermal','bigcore-thermal','littlecore-thermal',
                   'gpu-thermal','npu-thermal','ddr-thermal','bq28z620-0')]}

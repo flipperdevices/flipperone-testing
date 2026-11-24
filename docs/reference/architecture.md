@@ -73,9 +73,11 @@ over that context. `PreparedDut` prepares smoke state;
 the qualification controller manages candidate installation and ordered phases.
 Both use the shared DUT API.
 
-`LocalDut` connects to an explicitly addressed device for the read-only baseline.
-It records the current Linux identity and uses the same domain API without a
-fo-lab lease. Other profiles retain their managed preparation and restoration.
+`LocalDut` connects to an explicitly addressed device for the read-only baseline
+or the explicitly selected `user_update` cases. It records the current Linux
+identity and uses the same domain API without a fo-lab lease. Live user-update
+cases own their test profiles and restore the original root. Other profiles
+retain their managed preparation and restoration.
 
 Domain operations use the context's transport and reporting facade. They do not
 import a qualification entry point. Transports do not select firmware or define

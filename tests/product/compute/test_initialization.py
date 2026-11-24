@@ -11,6 +11,7 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
 @allure.epic('Graphics & Video')
 @allure.feature('GPU initialization')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='GPU',
     suite='Hardware',
     level='Integration',
@@ -33,6 +34,7 @@ class TestComputeInitialization:
 @allure.epic('Platform')
 @allure.feature('Processor initialization')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='CPU',
     suite='Hardware',
     level='Integration',

@@ -81,6 +81,8 @@ def pytest_addoption(parser):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
+    config.addinivalue_line('markers', 'functional: observable product behavior or readiness contract')
+    config.addinivalue_line('markers', 'nonfunctional: resource usage, reliability, integrity or sustained load')
     config.addinivalue_line('markers', 'fone_checkpoint(name): stable reporting checkpoint identity')
     config.addinivalue_line('markers', 'fone_metadata(**fields): product classification for Engineering View')
     config.addinivalue_line('markers', 'fone_support: preparation/evidence check excluded from product coverage')
@@ -158,6 +160,7 @@ def pytest_configure(config):
         config.add_cleanup(lambda: allure_commons.plugin_manager.unregister(boundary))
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items):
     for item in items:
         try:
@@ -167,8 +170,12 @@ def pytest_collection_modifyitems(items):
             if Path(item.path).is_relative_to(PROJECT_ROOT / 'tests/product'):
                 if metadata is None and not item.get_closest_marker('fone_support'):
                     raise ValueError('Product checks require fone_metadata')
+                if metadata is not None and 'test_type' not in metadata:
+                    raise ValueError('Product checks require test_type')
                 if not getattr(item.obj, '__allure_display_name__', None):
                     raise ValueError('Product checks require allure.title')
+            if metadata is not None and 'test_type' in metadata:
+                item.add_marker('functional' if metadata['test_type'] == 'Functional' else 'nonfunctional')
         except ValueError as error:
             raise pytest.UsageError(f'{item.nodeid}: {error}') from None
 
@@ -219,16 +226,27 @@ def pytest_runtest_setup(item):
             suite = 'Preparation' if scope == 'support' else report_suite()
             allure.dynamic.label('suite', facade.sanitizer.clean_text(suite))
         else:
+            if 'test_type' in metadata:
+                allure.dynamic.parent_suite(metadata['test_type'])
+                allure.dynamic.sub_suite(facade.sanitizer.clean_text(metadata['component']))
             for name, value in case_labels(metadata):
                 allure.dynamic.label(name, facade.sanitizer.clean_text(value))
         allure.dynamic.label('run_profile', facade.sanitizer.clean_text(report_suite()))
     yield
 
 
-@pytest.hookimpl(hookwrapper=True)
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
     result = outcome.get_result()
+    # Pytest includes function arguments in tracebacks even with showlocals off.
+    # Scrub before terminal/JUnit consume the report, not only at Allure serialization.
+    facade = item.config._fone_reporting
+    if result.longrepr:
+        text = str(result.longrepr)
+        cleaned = facade.sanitizer.clean_text(text)
+        if cleaned != text:
+            result.longrepr = cleaned
     counts = item.config._fone_counts
     if result.when == 'call':
         counts[result.outcome if result.outcome in counts else 'errors'] += 1

@@ -310,6 +310,55 @@ def is_ufs_driver(block_name):
     return False
 
 
+@contextmanager
+def removable_storage_root(selected, output):
+    """Use the explicit mount or one unambiguous SD filesystem, without formatting."""
+    if selected is not None:
+        yield selected
+        return
+    with tempfile.TemporaryDirectory(prefix='fone-sd-discovery-') as temporary:
+        data = command_json(['lsblk', '--json', '--paths', '--output', 'NAME,TYPE,FSTYPE,MOUNTPOINTS'],
+                            Path(temporary) / 'discovery.log')
+    filesystems = []
+    cards = 0
+    def visit(node):
+        if node.get('fstype') in {'vfat', 'exfat', 'ext4', 'xfs', 'btrfs'}:
+            filesystems.append(node)
+        for child in node.get('children', []):
+            visit(child)
+    for disk in data.get('blockdevices', []):
+        card = SYS / 'class/block' / Path(disk.get('name', '')).name / 'device/type'
+        if disk.get('type') == 'disk' and card.is_file() and read_text(card) == 'SD':
+            cards += 1
+            visit(disk)
+    if not cards:
+        raise StageFailure('No SD card is visible to the DUT; removable storage verification is unavailable',
+                           'missing_removable')
+    if len(filesystems) != 1:
+        raise StageFailure('Expected one SD-card filesystem; found ' + str(len(filesystems))
+                           + '. Connect a prepared SD card or set FONE_NIGHTLY_REMOVABLE_MOUNT')
+    selected = filesystems[0]
+    mounts = [name for name in selected.get('mountpoints', []) if name]
+    if len(mounts) == 1:
+        if Path(mounts[0]) == Path('/'):
+            raise StageFailure('The running root filesystem cannot be selected as removable test storage')
+        yield Path(mounts[0])
+        return
+    if mounts:
+        raise StageFailure('SD filesystem has ambiguous mounts; select FONE_NIGHTLY_REMOVABLE_MOUNT')
+    # The caller uses a private mount namespace. This mount is never published to the DUT desktop.
+    if os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt'):
+        raise StageFailure('Automatic SD mounting requires a private mount namespace')
+    with tempfile.TemporaryDirectory(prefix='fone-nightly-sd-') as temporary:
+        target = Path(temporary)
+        run_command(['mount', '-o', 'rw,nosuid,nodev,noexec', '--', selected['name'], str(target)],
+                    15, Path(output) / 'storage-removable-mount.log')
+        try:
+            yield target
+        finally:
+            run_command(['umount', '--', str(target)], 15, Path(output) / 'storage-removable-unmount.log')
+
+
 def verify_ufs_storage(storage_root, output):
     return verify_storage(storage_root, output)
 
@@ -567,12 +616,13 @@ def workload(args, monitor, *, reference_path=None):
         return result
     if args.stage in {"storage", "storage-removable"}:
         removable = args.stage == "storage-removable"
-        if removable:
-            verified = verify_storage(args.storage_root, output, removable=True)
-        else:
-            verified = verify_ufs_storage(args.storage_root or output, output)
         reference = None
         with ExitStack() as resources:
+            if removable:
+                selected = resources.enter_context(removable_storage_root(args.storage_root, output))
+                verified = verify_storage(selected, output, removable=True)
+            else:
+                verified = verify_ufs_storage(args.storage_root or output, output)
             root = resources.enter_context(pin_removable_mount(verified)) if removable else verified["root"]
             size = args.size_mib * 1024 * 1024
             free = shutil.disk_usage(root).free
@@ -732,7 +782,7 @@ def parse_args(argv=None):
     command.add_argument("--size-mib", type=positive_int, default=128)
     command.add_argument("--timeout", type=positive_int, default=60)
     command = commands.add_parser("storage-removable")
-    command.add_argument("--storage-root", type=Path, required=True)
+    command.add_argument("--storage-root", type=Path)
     command.set_defaults(size_mib=1, timeout=60)
     command = commands.add_parser("storage-after-reboot")
     command.add_argument("--expected-boot-id", required=True)

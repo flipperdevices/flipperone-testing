@@ -17,6 +17,7 @@ class RunContext:
         self.deadline = self.started + args.timeout_seconds
         self.secrets = []
         self.network = None
+        self.quarantined = None
         self.remote_created = False
         self.remote = '/var/tmp/fone-nightly-' + uuid.uuid4().hex[:12]
         self.run_id = self.remote.rsplit('-', 1)[1]

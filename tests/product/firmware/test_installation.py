@@ -6,6 +6,7 @@ import pytest
 @allure.epic('Boot & Profiles')
 @allure.feature('Firmware candidate installation')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Firmware',
     suite='Installation',
     level='Integration',
@@ -13,7 +14,7 @@ import pytest
     primary_system='CPU Linux',
     systems=('CPU Linux', 'MCU Firmware', 'Storage'),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestCandidateInstallation:
@@ -25,6 +26,7 @@ class TestCandidateInstallation:
 @allure.epic('Boot & Profiles')
 @allure.feature('MCU image write verification')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='Firmware',
     suite='Installation',
     level='Component',
@@ -32,7 +34,7 @@ class TestCandidateInstallation:
     primary_system='MCU Firmware',
     systems=('MCU Firmware',),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestMcuImageWrite:

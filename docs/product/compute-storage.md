@@ -24,11 +24,25 @@ and inode before the planned reboot. After the selected Linux image returns
 with a new boot ID, qualification verifies the file identity and recalculates
 its checksum.
 
-For a baseline that includes removable storage, set the repository variable
-`FONE_NIGHTLY_REMOVABLE_MOUNT` to its existing mount point on the DUT. For a
-local qualification run, set the same environment variable. This adds a
-separate qualification case that checks the mount's backing device, writes
-and verifies a temporary 1 MiB file, then removes it.
+Every nightly and RC run includes removable-storage verification. The default
+discovers one SD card with one supported filesystem (FAT, exFAT, ext4, XFS or
+Btrfs), connected to the DUT. A USB-SD-mux must stay on the DUT side during the
+lease. With several filesystems or an explicit USB test volume, set
+`FONE_NIGHTLY_REMOVABLE_MOUNT` to the existing mount on the DUT.
+
+The mux's `dut` mode does not establish physical card detection. Switching the
+mux does not toggle the slot's mechanical card-detect signal. If Linux sees no
+card, check the adapter seating and ribbon connection before changing filesystem
+setup. See the [manufacturer's operation guide](https://linux-automation.com/usbsdmux-M01/product-operation.html).
+
+The agent checks the backing device, uses an existing SD mount or creates a
+private temporary mount, writes and verifies a separate 1 MiB file with fio
+CRC32C, then removes the file and its own mount. It never formats media,
+repartitions it, or falls back to UFS when SD is absent. If the DUT sees no SD
+card, the case is explicitly skipped with the reason in Allure, native checks
+and the phase summary. This resource absence is accepted by the completion
+gate. A present card without a supported filesystem, ambiguous storage,
+an invalid explicit mount, mount failures and CRC errors still fail qualification.
 
 ## Extended coverage
 

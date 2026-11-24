@@ -86,7 +86,7 @@ def test_resolves_exact_candidate_without_download(fixture, number):
     assert candidate == {"schema": 1, "hardware": "flipper-one", "linux": {
         "format": "bundle-tar-zst", "data_policy": "reset", "sha256": "b" * 64,
         "expect": {"BUILD_ID": "1228", "profile": "Desktop", "kernel": fixture["release"]},
-        "profiles": ["Desktop", "Router", "TV-Media-Box"],
+        "profiles": ["Desktop", "Minimal", "Router", "TV-Media-Box"],
     }}
     assert provenance["archive"]["size_bytes"] == 123
     assert provenance["archive"]["verified_local"] is False

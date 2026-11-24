@@ -64,19 +64,28 @@ and interruption fail the completion gate. Candidate installation or write/readb
 verification failure also stops further hardware cases; unprepared hardware is
 never exercised merely to produce more testcase failures. Diagnostics still run.
 
-Linux tests require 227 executions, including all 12 feature cases in the
-final `functional-features` phase. MCU tests require 26 executions. Each job
-records its own phase counts and must satisfy its own completion gate. The
-combined local profile retains 249 executions. Across the split profiles,
-some installation and continuity checks repeat because the jobs use separate
-leases. The five baseline-only read-only variants are selected separately. Every new
-feature case re-reads live Linux build/kernel/profile and MCU identity before
-its action; only the selected candidate is applicable to that qualification
-result. A mismatched image fails that case's setup even when SSH is available.
-No earlier install verdict substitutes for the current identity observation.
+Linux tests require 240 executions, including 18 `functional-features` cases,
+two real `user-update` cases and one `removable-file-integrity` case.
+MCU tests require 26 executions. Each job records its own phase counts and must
+satisfy its own completion gate. The combined local profile retains 262 executions.
+Across the split profiles, installation and continuity observations repeat because
+the jobs use separate leases. Together they cover all 122 product variants.
 
-A selected removable mount adds the `removable-file-integrity` phase with
-one case to each Linux qualification profile.
+Every functional or user-update case re-reads live Linux build/kernel/profile
+and MCU identity before its action. A mismatched image fails that case's setup
+even when SSH is available. No earlier install verdict substitutes for the
+current identity observation. Profile scenarios restore the original candidate
+before the next case; user-update targets are pinned to that candidate's rootfs.
+
+SD verification is always selected. An explicit `FONE_NIGHTLY_REMOVABLE_MOUNT`
+selects an existing removable mount; otherwise the agent discovers one
+unambiguous SD filesystem, reuses its mount or temporarily mounts it in a private
+namespace. No SD card visible to the DUT is an accepted resource skip, recorded
+as `skipped` with `unavailable_resource` and `skip_reason` in native checks and
+`skipped_checks` in its phase summary. This is the only accepted ordinary skip;
+it does not count as a passed storage check. Present but unusable/ambiguous media,
+an invalid explicit mount, CRC, transport and cleanup failures still fail the gate.
+The agent never formats or repartitions storage.
 
 Profile selections declare `requires` and `provides`; the adapter attaches
 `nightly_requires(*names)` and `nightly_provides(*names)` to the selected items.
@@ -115,9 +124,9 @@ from the workflow-attempt API. Each attempt has a fresh budget; queueing and
 preparation within that attempt consume its overall window.
 [Workflow timing policy](../../src/fone_testing/execution/workflow_start.py)
 calculates the budget. `run-origin.json` retains the attempt, origin, and cutoff.
-The default window is 120 minutes, the admission minimum is 110 minutes, and
-the dispatch cutoff is 150 minutes. The job's 180-minute timeout leaves report
-finalization headroom. CPU admission reserves 5,940 seconds, including 80 minutes
+The default window is 210 minutes, the admission minimum is 200 minutes, and
+the dispatch cutoff is 250 minutes. The job's 280-minute timeout leaves report
+finalization headroom. CPU admission reserves 11,340 seconds, including 170 minutes
 for the functional tail. These bounds do not promise simultaneous completion of
 every per-operation maximum timeout.
 

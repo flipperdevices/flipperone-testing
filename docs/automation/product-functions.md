@@ -6,17 +6,24 @@ its own observations and temporary state; it neither consumes the result of a
 previous case nor skips after another case fails. Missing software, equipment,
 artifact selection or execution budget fails that case's prerequisite.
 
-All 12 feature cases are mandatory in nightly qualification's final
+These 13 core feature cases are mandatory in nightly qualification's
 `functional-features` phase. They run after workload and reboot observations,
 against the same selected candidate and lease. Before each new case, the guard
 reads Linux build/kernel/profile and MCU identity again; an earlier successful
 install is not used as proof of the current image. A mismatch fails the current
 case rather than attributing a baseline observation to the candidate.
 
+Full Nightly and Release Candidate also run the profile catalog, Desktop/Minimal
+boot and rollback, physical MediaBox HDMI playback and the two live user-update
+cases. See [profile scenarios](linux-profile-tests.md),
+[coverage boundaries](../reference/functional-coverage.md) and
+[the complete execution plan](runs.md).
+
 For a standalone feature attempt in Actions, select `suite=features` in
 `test-linux.yml`. It calls the reusable `test-features.yml`, which also supports
-manual dispatch, and selects applications, profiles, network links and hidden
-Wi-Fi together. `linux_update_build` supplies the newer rootfs build;
+manual dispatch, and selects applications, profiles, network links, the Wi-Fi
+station transfer across an access point interruption and hidden Wi-Fi together.
+`linux_update_build` supplies the newer rootfs build;
 `linux_update_source_build` optionally supplies a real older source for that
 target. The standalone feature run has a 4,800-second execution budget and a
 120-minute job timeout for preparation and report finalization.

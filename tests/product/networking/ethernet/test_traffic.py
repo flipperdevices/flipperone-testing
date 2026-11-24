@@ -6,6 +6,7 @@ import pytest
 @allure.epic('Networking')
 @allure.feature('Ethernet traffic')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='Ethernet',
     suite='Connectivity',
     level='Integration',
@@ -13,7 +14,7 @@ import pytest
     primary_system='CPU Linux',
     systems=('CPU Linux', 'Network', 'Ethernet'),
     interfaces=('CLI', 'Ethernet'),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestEthernetTraffic:

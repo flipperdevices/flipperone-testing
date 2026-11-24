@@ -8,6 +8,7 @@ pytestmark = pytest.mark.fone_platform('linux')
 @allure.epic('Boot & Profiles')
 @allure.feature('USB availability after reboot')
 @pytest.mark.fone_metadata(
+    test_type='Functional',
     component='USB',
     suite='Recovery',
     level='Integration',
@@ -15,7 +16,7 @@ pytestmark = pytest.mark.fone_platform('linux')
     primary_system='Flipper One Device',
     systems=('Flipper One Device', 'CPU Linux', 'MCU Firmware'),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestUsbRecovery:

@@ -6,6 +6,7 @@ import pytest
 @allure.epic('Platform')
 @allure.feature('Kernel health after workloads')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='Kernel',
     suite='Recovery',
     level='Integration',
@@ -13,7 +14,7 @@ import pytest
     primary_system='CPU Linux',
     systems=('CPU Linux',),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestKernelHealthAfterLoad:
@@ -25,6 +26,7 @@ class TestKernelHealthAfterLoad:
 @allure.epic('Platform')
 @allure.feature('Kernel health after reboot')
 @pytest.mark.fone_metadata(
+    test_type='Non-functional',
     component='Kernel',
     suite='Recovery',
     level='Integration',
@@ -32,7 +34,7 @@ class TestKernelHealthAfterLoad:
     primary_system='CPU Linux',
     systems=('CPU Linux',),
     interfaces=('CLI',),
-    release_lanes=('Nightly', 'Regression'),
+    release_lanes=('RC', 'Nightly', 'Regression'),
     criticality='Core',
 )
 class TestKernelHealthAfterReboot:

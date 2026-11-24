@@ -34,13 +34,15 @@ failure, and report its own result. A previous testcase verdict must not decide
 whether this testcase executes. An absent peer or service fails the selected
 case's setup or action; it does not create a success or a cascade of skips.
 
-Nightly qualifies one candidate with separate Linux and MCU leases. The Linux
-profile includes all 12 feature cases in its final phase. Each feature case
-checks live Linux and MCU identity before its operation. Together the two
-profiles cover 105 unique product variants. The separate baseline complement
-adds five read-only variants. Another four
-[opt-in profile checks](../automation/linux-profile-tests.md) cover the boot catalog,
-clone isolation and rollback.
+Nightly qualifies one candidate with separate Linux and MCU leases. Together they
+select all 120 product parameter variants: 240 Linux executions and 23 MCU
+executions including preparation and repeated checkpoints. Runtime baselines,
+profile catalog checks, Desktop/Minimal boot and rollback, physical MediaBox HDMI
+playback and both real user-update cases are mandatory. SD file verification is
+selected too; an absent card is reported as an explicit resource skip.
+Every feature and user-update case checks live Linux/MCU identity before acting.
+There is no separate opt-in product subset outside this full plan; focused
+workflows remain available for reruns.
 
 Peers, graphical sessions and real older update artifacts still require their
 documented resource contracts. Missing requirements fail visibly. Collection
@@ -51,11 +53,11 @@ not establish successful behavior on the device.
 
 | Area | Existing assertion | Further product behavior to assess |
 | --- | --- | --- |
-| Candidate installation | Lab-managed write/readback and runtime identities | User update path, migration, interruption and booting the updated profile |
+| Candidate installation and user update | Lab-managed write/readback; shipped updater, real updated-profile boots, user configuration/home/network persistence and corrupted-package rejection | Power loss during each update phase, resumability and the interactive FlipCTL update flow |
 | MCU | Runtime CLI, embedded tests, resources, power and identity | Linux/installer-driven update when a writer is implemented |
 | Linux initialization | Board-specific software-visible devices, bindings and values | Actual input, audio/video output and useful application actions |
 | Compute and storage | Verified computation, memory/file integrity, health and continuity | Product performance budgets and prolonged operation |
-| Wi-Fi STA | Band/security combinations, addressing, bound-interface traffic, roaming and credential changes | Additional peers, loss/recovery and concurrent STA/AP |
+| Wi-Fi STA | Band/security combinations, addressing, bound-interface traffic, roaming and credential changes; 256 KiB each way with SHA-256 against a reference before and after an access-point-side outage, with the link observed down and the same SSID/BSSID rejoined without an activation command | Additional peers, Wi-Fi loss/recovery beyond one band and security mode (2.4 GHz WPA2), outages longer than seconds, recovery of profiles the product owns rather than a test-owned NetworkManager profile, recovery without scan requests, a router-side digest, and concurrent STA/AP |
 | Ethernet | Bidirectional workload and runtime health | Routed/bridged client traffic, DHCP/DNS, isolation and transparency |
 | USB | Composite enumeration, link descriptions, own reboot recovery and finite NCM traffic with a configured peer | The declared adapter uplink/forwarding path and reconnect addressing |
 

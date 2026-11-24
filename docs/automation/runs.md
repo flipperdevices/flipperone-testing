@@ -9,7 +9,7 @@ Profiles select tests and define device preparation.
 | Linux smoke | Check Linux runtime readiness | State-only `linux` | `test-linux.yml`, `suite=smoke` |
 | Wi-Fi | Check connectivity using controlled access points | State-only `linux` and temporary AP controller | `test-linux.yml`, `suite=wifi` |
 | MCU smoke | Check MCU runtime in the selected mode | State-only `mcu` or `mcu-standalone` | `test-mcu.yml` |
-| Device baseline | Observe the current device runtime | Existing Linux runtime, associated Wi-Fi, USB to the test host | Local execution |
+| Device baseline | Observe the current device runtime | Existing Linux runtime, USB to the test host | Local execution |
 | Nightly | Run Linux tests and MCU tests for one bundle | Separate managed leases | `nightly.yml` |
 | Linux tests | Qualify Linux, workloads, reboot and functional features | Install the selected Linux image and paired MCU | `nightly-linux.yml` |
 | MCU tests | Qualify the selected MCU with Linux stopped and running | Install the selected Linux/MCU pair | `nightly-mcu.yml` |
@@ -39,17 +39,26 @@ Repeated checkpoints count as executions of the same case.
 Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
-Linux qualification includes all 12 feature cases as a mandatory final phase
-in the same lease as Linux workloads and reboot checks. Together the Linux and
-MCU profiles cover the same 105 unique product variants as the combined local
-profile. Repeated checkpoints are separate executions of the same case. The product
-collection has 115 variants, including four [opt-in profile checks](linux-profile-tests.md).
-To run the five additional read-only baseline variants, use
-`suite=baseline` in `test-linux.yml`. That separate selection uses
-`device_baseline and not linux_smoke`: the baseline-only RAM, Wi-Fi, battery,
-service-manager and host/DUT USB identity checks. It uses a managed Linux lease
-and reports separately as `baseline-complement`. An existing Wi-Fi association
-is an explicit prerequisite of the read-only Wi-Fi baseline check.
+Nightly and Release Candidate run the complete product catalog: 120 parameter
+variants. The Linux job requires 240 executions; the MCU job requires 23.
+Repeated workload/reboot checkpoints and preparation checks account for the
+263 total executions. The combined local profile has 259 executions because
+it shares installation and continuity observations in one lease.
+
+Linux qualification includes the read-only runtime checks, complete profile
+catalog and Desktop/Minimal boot/rollback scenarios, MediaBox HDMI playback,
+real user updates and corrupt-package recovery. The HDMI receiver must be
+leased as `hdmi-rx`. SD write/read verification runs when media is available; see
+[storage preparation](../product/compute-storage.md).
+
+`suite=baseline` in `test-linux.yml` remains a focused rerun of the four
+`device_baseline and not linux_smoke` checks: RAM accounting, battery capacity,
+service-manager state and host/DUT USB identity. Wi-Fi association and IPv4
+readiness are already covered by the controlled Wi-Fi connection tests, so
+the weaker pre-associated-network-only case was removed.
+
+New product cases outside the full nightly plan fail collection. Parameter
+coverage is also compared against the full product collection by framework tests.
 
 ## Framework tests
 
@@ -89,7 +98,7 @@ running stress workloads, or changing network profiles.
 Selected test assertions define the verified scope; use collection and run results
 to determine which observations were made.
 
-Keep Wi-Fi associated and USB connected to the computer running pytest.
+Keep USB connected to the computer running pytest.
 See [device access requirements](setup.md#device-access) for host and DUT dependencies.
 
 Replace `DUT_HOST` with the device address.
@@ -153,11 +162,13 @@ python3 -m fone_testing.reporting.allure.run --suite mcu-smoke-mcu-standalone \
 
 python3 -m fone_testing.reporting.allure.run --suite wifi-connectivity \
   --results test-results/wifi -- tests/product/networking/wifi/test_connectivity.py \
-  --system-output test-results/wifi -v
+  --system-timeout-seconds 900 --system-output test-results/wifi -v
 ~~~
 
 These commands render HTML; install the [report runtime](reports.md#local-execution).
 Wi-Fi also needs the [restricted router identity](wifi.md#ci-identity).
+The Wi-Fi file includes the station transfer case, so `suite=wifi` runs it with a
+900-second execution budget inside a 30-minute job timeout.
 
 ## Candidate qualification
 
@@ -166,7 +177,8 @@ and resource relationships; [completion rules](../reference/result-contract.md#q
 define success. The controller coordinates installation, state transitions,
 and execution within each suite's lease.
 
-The Linux profile performs workloads and two Linux reboots.
+The workload and recovery phases perform two Linux reboots; profile boot and
+update scenarios perform their own additional reboots.
 Candidate reboot recovery checks the selected candidate. USB recovery then reads
 the current runtime identity and initiates its own reboot, verifies a fresh boot
 ID, and waits for the DUT USB device. It cannot pass solely because USB remained
@@ -174,13 +186,13 @@ present after a preceding testcase failed before restarting Linux. Each reboot
 uses a 240-second recovery polling window; request and SSH probe time also consume
 the shared qualification deadline, so this is not a strict total operation bound.
 Running the complete profile must budget for both operations.
-The CPU admission guard requires 5,940 seconds remaining: the existing
-1,140-second workload/recovery allowance plus 4,800 seconds reserved for the
-functional tail. The default qualification window is 7,200 seconds (120 minutes).
-The workflow admits a run only when at least 110 minutes remain before its
-150-minute dispatch cutoff; queueing and preparation consume that allowance.
+The CPU admission guard requires 11,340 seconds remaining: the existing
+1,140-second workload/recovery allowance plus 10,200 seconds reserved for the
+functional tail. The default qualification window is 12,600 seconds (210 minutes).
+The workflow admits a run only when at least 200 minutes remain before its
+250-minute dispatch cutoff; queueing and preparation consume that allowance.
 The window is assigned before the final firmware download, which also consumes
-it. The job timeout is 180 minutes, leaving room for bounded report finalization.
+it. The job timeout is 280 minutes, leaving room for bounded report finalization.
 These are admission limits, not a guarantee that every operation's maximum
 timeout can fit simultaneously. Missing remaining time fails that case visibly.
 The `after-reboot` inventory observes hardware after candidate recovery's attempt.
@@ -193,8 +205,10 @@ runtime attempts bounded state-only readiness itself. Workloads verify boot cont
 readable thermal sensors before starting their own load; qualification does not
 currently set the agent's optional upper-temperature limit.
 
-[Nightly](../../.github/workflows/nightly.yml) runs daily at 03:00 UTC and also
-accepts manual dispatch. It pins one successful dev bundle, runs
+[Nightly](../../.github/workflows/nightly.yml) runs daily at 04:00 UTC and also
+accepts manual dispatch. The hour follows the nightly update-bundle build
+(03:15 UTC) and its PR Linux smoke on the same DUT, so Nightly tests that
+day's bundle and the smoke does not wait behind it. It pins one successful dev bundle, runs
 [Linux tests](../../.github/workflows/nightly-linux.yml) first, then runs
 [MCU tests](../../.github/workflows/nightly-mcu.yml) even if Linux tests fail.
 The jobs use separate leases on the single real DUT.
@@ -206,7 +220,8 @@ in its Allure results. Linux tests run with the paired MCU and retain its
 identity and continuity checks around Linux reboot.
 
 The final `functional-features` phase runs applications, MediaBox, profiles,
-Linux profile update, USB/AP peer traffic and hidden Wi-Fi without using earlier
+Linux profile update, USB/AP peer traffic, Wi-Fi station transfer across an
+access point interruption and hidden Wi-Fi without using earlier
 testcase verdicts as gates. Each new case checks live Linux and MCU identity
 against the selected candidate before its own action. A failure in this phase
 fails qualification; unavailable implementations or peers are not skipped.
@@ -226,10 +241,10 @@ Configure these explicit resource inputs:
   `FONE_NETWORK_LINKS_JSON`. Peer key and known-host files must already be
   available inside the job at the declared paths.
 
-Nightly forwards these inputs to Linux tests. Missing inputs fail the affected
-cases independently. The five baseline-only read-only cases are deliberately
-outside qualification, since an existing Wi-Fi association is a separate
-prerequisite of that selection.
+Nightly forwards these inputs to Linux tests. Missing network inputs fail the affected
+cases independently. Real user-update cases target the selected rootfs build.
+An explicit older source overrides automatic selection of an older published
+release rootfs; both user-update cases reuse the pinned source within the lease.
 See [product functional checks](product-functions.md) and
 [network functional checks](network-functions.md) for runtime and cleanup limits.
 

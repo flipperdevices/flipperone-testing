@@ -20,3 +20,4 @@ def pytest_configure(config):
         'qualification-mcu-units': MCU_UNITS,
     }
     config._fone_profile = profiles.get(config.getoption('--fone-profile'))
+    config._fone_product_selectors = tuple(selector for selection in QUALIFICATION for selector in selection.tests)
