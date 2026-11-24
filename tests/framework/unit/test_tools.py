@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import json
 import shlex
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -137,3 +137,27 @@ def test_a_plan_run_keeps_the_monitoring_and_failure_mapping(tmp_path, outcome):
         ctx.dut.compute.cpu()
     assert isinstance(caught.value, LoadMonitoringFailed) == (outcome == 'monitoring')
     assert reply['error'] in str(caught.value)
+
+
+@pytest.mark.parametrize('lease', [{'state': 'armed', 'stdout': 'fifo'}, None], ids=['armed', 'no-lease'])
+def test_lease_state_becomes_a_parameter_of_the_command_step(tmp_path, lease):
+    reporting = RecordingReporting(Sanitizer())
+    reply = {'stage': 'cpu', 'status': 'pass', 'steps': [passed(STRESS_NG_CPU)]}
+    if lease is not None:
+        reply['lease'] = lease
+    ctx = tool_context(tmp_path, reply, reporting=reporting)
+    # The real SSH transport records the Command step; only the ssh process is replaced.
+    del ctx.shell.run
+    ctx.network = {'address': '192.0.2.10', 'username': 'user'}
+    completed = SimpleNamespace(returncode=0, stdout=b'Welcome to Flipper One\n' + json.dumps(reply).encode() + b'\n')
+    with patch('fone_testing.infrastructure.transports.commands.subprocess.run', return_value=completed):
+        assert ctx.dut.compute.cpu() == reply
+    step = recorded(reporting, 'Command dut-cpu')
+    attached = recorded(reporting, 'DUT workload result')
+    facts = [json.loads(text) for text in reporting.recorded[step + 2:attached] if text.startswith('{"')]
+    assert facts[0] == {'exit_code': 0}
+    if lease is None:
+        assert not any('lease' in fact for fact in facts)
+    else:
+        assert {'lease': 'armed (fifo)'} in facts
+        assert json.loads(reporting.recorded[attached + 1])['lease'] == lease

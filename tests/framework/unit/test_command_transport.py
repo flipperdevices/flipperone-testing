@@ -138,3 +138,27 @@ def test_ssh_command_is_shown_as_the_remote_command_and_its_hop(tmp_path):
                                'timeout_seconds': '60'})]
     log = (tmp_path / 'inventory.log').read_text()
     assert log.startswith('COMMAND sshpass -e ssh ') and 'print(1)' in log and 'private-login' not in log
+
+
+def _raise_value_error(stdout):
+    raise ValueError('not a reply')
+
+
+@pytest.mark.parametrize('facts,added', [
+    (lambda stdout: {'lease': stdout.decode().strip(), 'second': 2}, [('lease', 'armed (fifo)'), ('second', 2)]),
+    (_raise_value_error, []),
+    (lambda stdout: ['lease', 'armed'], []),
+], ids=['dict', 'raises', 'not-a-dict'])
+def test_run_adds_late_facts_from_the_output(tmp_path, facts, added):
+    ctx = context(tmp_path)
+    late = []
+
+    @contextmanager
+    def command_step(title, parameters):
+        yield lambda name, value: late.append((name, value))
+    ctx.reporting.command_step = command_step
+    completed = SimpleNamespace(returncode=3, stdout=b'armed (fifo)\n')
+    with patch(RUN, return_value=completed):
+        assert ctx.commands.run(['probe'], 'probe', check=False, facts=facts) is completed
+    # A reporting fact never changes the command's result, and a failing one adds nothing.
+    assert late == [('exit_code', 3), *added]

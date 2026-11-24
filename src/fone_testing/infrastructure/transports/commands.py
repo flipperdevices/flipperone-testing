@@ -129,7 +129,8 @@ class Commands:
         # The process writes to the same descriptor, past Python's buffer.
         log.flush()
 
-    def run(self, argv, label, timeout=60, input=None, check=True, *, cwd=None, shown=None, via=()):
+    def run(self, argv, label, timeout=60, input=None, check=True, *, cwd=None, shown=None, via=(), facts=None):
+        """``facts(stdout)`` may return ``{name: value}`` to show on the step; it never changes the result."""
         ctx = self.context
         with self.record(argv, label, timeout, shown=shown, via=via) as add:
             with (ctx.output / f'{label}.log').open('ab') as log:
@@ -144,6 +145,14 @@ class Commands:
                     raise CommandTimeout(f'{label}: no result within {expired.timeout:g} seconds') from None
                 log.write(safe_output(proc.stdout, ctx.secrets))
             add('exit_code', proc.returncode)
+            if facts is not None:
+                try:
+                    found = facts(proc.stdout)
+                except (ValueError, TypeError, KeyError):
+                    found = None
+                if isinstance(found, dict):
+                    for name, value in found.items():
+                        add(name, value)
             check_connection(argv, proc.returncode)
             if check and proc.returncode:
                 tail = ('See sanitized controller evidence' if label in {'initial-state', 'prepare', 'mcu-identity'}
@@ -247,10 +256,10 @@ class Ssh:
         program, wrappers = unwrap(argv, script)
         return {'shown': program if shown is None else shown, 'via': [self._via(), *wrappers, *via]}
 
-    def run(self, argv, label, timeout=60, input=None, check=True, *, script=None, shown=None, via=()):
-        """Run an argv on the DUT; ``script``, ``shown`` and ``via`` only change what the report shows."""
+    def run(self, argv, label, timeout=60, input=None, check=True, *, script=None, shown=None, via=(), facts=None):
+        """Run an argv on the DUT; ``script``, ``shown``, ``via`` and ``facts`` only change what the report shows."""
         return self.context.commands.run(self._argv(shlex.join(argv)), label, timeout=timeout, input=input,
-                                         check=check, **self._shown(argv, script, shown, via))
+                                         check=check, facts=facts, **self._shown(argv, script, shown, via))
 
     def script(self, source, label, timeout=60, input=None, check=True):
         return self.context.commands.run(self._argv(source), label, timeout=timeout, input=input,

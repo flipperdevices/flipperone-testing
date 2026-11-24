@@ -1063,15 +1063,19 @@ def main(argv=None):
     STOP_SIGNALS.clear()
     previous = {sig: signal.signal(sig, stop_requested) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     lease_armed = True
+    # Reported in the reply: an "off" lease leaves the load bounded only by its wall clock.
+    kind = stdout_kind()
+    lease = {"state": "armed" if kind in ("fifo", "socket") else "off", "stdout": kind}
     try:
-        return run_stage(args)
+        return run_stage(args, lease)
     finally:
         lease_armed = False
         for sig, handler in previous.items():
             signal.signal(sig, handler)
 
 
-def run_stage(args):
+def run_stage(args, lease):
+    """Run the stage and print its reply; ``lease`` joins the reply, never a stage document."""
     args.output = args.output.resolve()
     plan = launched = None
     if args.stage == "launch":
@@ -1080,7 +1084,7 @@ def run_stage(args):
         try:
             plan = read_plan(args.stage)
         except PlanRefused as exc:
-            print_reply({"stage": args.stage, "status": exc.status, "error": str(exc)})
+            print_reply({"stage": args.stage, "status": exc.status, "error": str(exc), "lease": lease})
             return 2
     # A plain run has no baseline gate and no monitor, and writes nothing under the output.
     plain = plan is not None and not plan["monitored"]
@@ -1180,7 +1184,7 @@ def run_stage(args):
                 reply["output"] = returned
             if truncated:
                 reply["truncated"] = True
-        print_reply(reply)
+        print_reply({**reply, "lease": lease})
     return 0 if result["status"] == "pass" else 1
 
 

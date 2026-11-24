@@ -20,6 +20,21 @@ def command_plan(commands, *, budget=None, monitored=True, max_temp_mc=None, hos
             'host_verdict': host_verdict, 'commands': [dict(command) for command in commands]}
 
 
+def lease_fact(stdout):
+    """The launcher's stdout lease as a Command step parameter; {} when the reply has none.
+
+    A lease that is "off" leaves the load bounded only by its wall clock, so the report shows it.
+    """
+    try:
+        reply = json.loads(stdout.decode().strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {}
+    lease = reply.get('lease') if isinstance(reply, dict) else None
+    if not isinstance(lease, dict):
+        return {}
+    return {'lease': f"{lease.get('state')} ({lease.get('stdout')})"}
+
+
 class Workloads(Component):
     @step('Verify the workload bundle and kernel revision')
     def validate_bundle(self, revision):
@@ -68,7 +83,8 @@ class Workloads(Component):
             if name == 'storage-removable':
                 argv[2:2] = ['unshare', '--mount', '--propagation', 'private']
             # The report shows the runner's stage; its results directory is in the log.
-            response = ctx.shell.run(argv, label, timeout, check=False, shown=['dut_runner.py', name, *extra])
+            response = ctx.shell.run(argv, label, timeout, check=False, shown=['dut_runner.py', name, *extra],
+                                     facts=lease_fact)
             value = json_reply(response.stdout, label)
             self._judge(name, response.returncode, value)
             return value
@@ -78,7 +94,7 @@ class Workloads(Component):
         shown = (commands[0]['argv'] if len(commands) == 1
                  else '\n'.join(shlex.join(command['argv']) for command in commands))
         response = ctx.shell.run([*argv, 'launch', name], label, timeout, input=json.dumps(plan).encode(),
-                                 check=False, shown=shown, via=['dut_runner.py launch ' + name])
+                                 check=False, shown=shown, via=['dut_runner.py launch ' + name], facts=lease_fact)
         value = json_reply(response.stdout, label)
         # Each attempted command is its own step with its outcome, also when the stage fails.
         self.replay(value.get('steps'))
