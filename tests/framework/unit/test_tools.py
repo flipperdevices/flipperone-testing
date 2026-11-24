@@ -11,11 +11,15 @@ from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.errors import Failure, LoadMonitoringFailed
 from tests.framework.fakes.local_dut import RecordingReporting
+from tests.framework.fakes.workload_agent import MEMTESTER_OUTPUT
 from tests.framework.fakes.workload_bundle import fake_bundle
 from tests.framework.unit.test_result_contract import GOLDEN_TOOL_ARGV
 
 
 STRESS_NG_CPU = next(['stress-ng', *args] for tool, args in GOLDEN_TOOL_ARGV if tool == 'stress-ng' and '--cpu' in args)
+STRESS_NG_VM = next(['stress-ng', *args] for tool, args in GOLDEN_TOOL_ARGV if tool == 'stress-ng' and '--vm' in args)
+MEMTESTER = next(['memtester', *args] for tool, args in GOLDEN_TOOL_ARGV if tool == 'memtester')
+HOST_VERDICT_STEP = 'Verify the complete memtester pass on the host'
 
 
 class OutcomeReporting(RecordingReporting):
@@ -161,3 +165,70 @@ def test_lease_state_becomes_a_parameter_of_the_command_step(tmp_path, lease):
     else:
         assert {'lease': 'armed (fifo)'} in facts
         assert json.loads(reporting.recorded[attached + 1])['lease'] == lease
+
+
+def memory_reply(**changes):
+    return {'stage': 'memory', 'status': 'pass', 'budget_seconds': 60, 'host_verdict': 'memtester',
+            'steps': [passed(STRESS_NG_VM), passed(MEMTESTER)], 'output': {'memory.log': MEMTESTER_OUTPUT},
+            **changes}
+
+
+@pytest.mark.parametrize('kwargs', [{'memory': '8G'}, {'iterations': 2}, {'seconds': 61}, {'seconds': 0}],
+                         ids=['memory-8G', 'iterations-2', 'seconds-61', 'seconds-0'])
+def test_memory_limits_raise_before_any_ssh_call(tmp_path, kwargs):
+    ctx = tool_context(tmp_path, memory_reply())
+    with pytest.raises(ValueError):
+        ctx.dut.compute.memory(**kwargs)
+    ctx.shell.run.assert_not_called()
+
+
+def test_memory_runs_one_stage_with_two_commands_and_a_shared_budget(tmp_path):
+    reporting = OutcomeReporting()
+    ctx = tool_context(tmp_path, memory_reply(), reporting=reporting)
+    ctx.dut.compute.memory()
+    ctx.shell.run.assert_called_once()
+    (argv, label, timeout), kwargs = ctx.shell.run.call_args
+    plan = json.loads(kwargs['input'])
+    assert argv[-2:] == ['launch', 'memory']
+    assert label == 'dut-memory'
+    assert timeout == 90
+    assert plan['budget_seconds'] == 60
+    assert plan['host_verdict'] == 'memtester'
+    assert plan['monitored'] is True
+    assert plan['commands'] == [
+        {'argv': STRESS_NG_VM, 'log': 'memory-stress.log', 'result': 'memory-stress.json', 'timeout_seconds': 50},
+        {'argv': ['memtester', '16M', '1'], 'timeout_seconds': None, 'unset_env': ['MEMTESTER_TEST_MASK'],
+         'return_output': True},
+    ]
+    assert kwargs['shown'] == shlex.join(STRESS_NG_VM) + '\n' + shlex.join(MEMTESTER)
+    assert kwargs['via'] == ['dut_runner.py launch memory']
+    # Both tool lines are replayed in order with their outcome, then the host verdict passes.
+    titles = [title for title, _ in reporting.steps]
+    assert titles == ['Run RAM stress and a complete memory integrity pass', shlex.join(STRESS_NG_VM),
+                      shlex.join(MEMTESTER), HOST_VERDICT_STEP]
+    assert all(error is None for _, error in reporting.steps)
+
+
+def test_memory_fails_on_the_host_when_the_memtester_output_is_incomplete(tmp_path):
+    reporting = OutcomeReporting()
+    # The DUT passed the stage: memtester exits 0 on a short run, only the host parser sees it.
+    reply = memory_reply(output={'memory.log': MEMTESTER_OUTPUT.replace('Done.', '')})
+    ctx = tool_context(tmp_path, reply, reporting=reporting)
+    with pytest.raises(Failure, match='full pass'):
+        ctx.dut.compute.memory()
+    assert reporting.steps[-1] == [HOST_VERDICT_STEP, 'memtester did not complete its full pass']
+
+
+def test_memory_fails_when_the_returned_output_was_truncated(tmp_path):
+    ctx = tool_context(tmp_path, memory_reply(truncated=True))
+    with pytest.raises(Failure, match='truncated'):
+        ctx.dut.compute.memory()
+
+
+def test_memory_returns_the_host_integrity_result(tmp_path):
+    ctx = tool_context(tmp_path, memory_reply())
+    result = ctx.dut.compute.memory()
+    assert result['integrity']['allocated_bytes'] == 16 * 1024 * 1024
+    assert result['integrity']['iterations'] == 1
+    assert len(result['integrity']['checks']) == 18
+    assert result['host_verdict'] == 'memtester'
