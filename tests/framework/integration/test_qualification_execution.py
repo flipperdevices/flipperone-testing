@@ -255,7 +255,8 @@ class FakeSuite(run.Suite):
             raise LoadMonitoringFailed('Current thermal sample remains unsafe')
         self.event(name)
         with (self.output / 'fake-commands.jsonl').open('a') as stream:
-            stream.write(json.dumps({'stage': name, 'args': args, 'timeout': kwargs.get('timeout')})+'\n')
+            stream.write(json.dumps({'stage': name, 'args': args, 'timeout': kwargs.get('timeout'),
+                                     'commands': [command['argv'] for command in kwargs.get('commands') or ()]})+'\n')
         with self.commands.record(['fake-dut', name, *args], 'Synthetic '+name, kwargs.get('timeout',60)):
             if mode == 'interrupted' and name == 'cpu': raise KeyboardInterrupt()
             if mode == 'baseline-failed' and name == 'baseline': raise run.Failure('Synthetic baseline failure')
@@ -488,10 +489,14 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('mcu-unit_tests', calls[stop:start])
                     self.assertEqual(calls[stop:start].count('mcu-uptime'), 2)
                     commands = [json.loads(row) for row in (output / 'fake-commands.jsonl').read_text().splitlines()]
-                    self.assertIn({'stage': 'cpu', 'args': ['--seconds', '120'], 'timeout': 160}, commands)
-                    self.assertIn({'stage': 'memory', 'args': ['--memory', '16M', '--iterations', '1', '--timeout', '60'], 'timeout': 90}, commands)
+                    self.assertIn({'stage': 'cpu', 'args': [], 'timeout': 160,
+                                   'commands': [['stress-ng', '--cpu', '0', '--cpu-method', 'all', '--verify',
+                                                 '--timeout', '120s', '--metrics-brief']]}, commands)
+                    self.assertIn({'stage': 'memory', 'args': ['--memory', '16M', '--iterations', '1', '--timeout', '60'], 'timeout': 90,
+                                   'commands': []}, commands)
                     self.assertIn({'stage': 'storage', 'args': ['--size-mib', '128', '--timeout', '60',
-                                                               '--retain-reference'], 'timeout': 90}, commands)
+                                                               '--retain-reference'], 'timeout': 90,
+                                   'commands': []}, commands)
                     self.assertLess(calls.index('storage'), calls.index('reboot'))
                     self.assertLess(calls.index('reboot'), calls.index('storage-after-reboot'))
                     self.assertIn('storage-removable', calls)

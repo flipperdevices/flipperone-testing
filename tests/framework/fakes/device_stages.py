@@ -184,7 +184,8 @@ class _Subprocess:
     def run(self, argv, *args, **kwargs):
         runner_args = self._runner_args(argv)
         if runner_args is not None:
-            returncode, stdout = self._golden.run_runner(runner_args)
+            # A launch stage reads its command plan from stdin.
+            returncode, stdout = self._golden.run_runner(runner_args, stdin=kwargs.get('input'))
             return subprocess.CompletedProcess(argv, returncode, stdout, None)
         if list(argv[:2]) == ['iperf3', '-c']:
             returncode, stdout = host_iperf(argv)
@@ -292,8 +293,11 @@ class GoldenRun:
         document.setdefault('boot_id', (self.dut_root / 'proc/sys/kernel/random/boot_id').read_text().strip())
         path.write_text(json.dumps(document))
 
-    def run_runner(self, args):
-        """Run the device runner in-process against the fake root; returns (exit code, stdout)."""
+    def run_runner(self, args, stdin=None):
+        """Run the device runner in-process against the fake root; returns (exit code, stdout).
+
+        ``stdin`` is what the host sent (a launch stage's plan); stages without a plan send none.
+        """
         saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
         original_stat = os.stat
 
@@ -318,6 +322,7 @@ class GoldenRun:
                 stack.enter_context(mock.patch.object(runner, 'pin_removable_mount', pinned))
                 stack.enter_context(mock.patch.object(runner, 'shutil', _AmpleDisk()))
                 stack.enter_context(redirect_stdout(captured))
+                stack.enter_context(mock.patch.object(sys, 'stdin', io.StringIO((stdin or b'').decode())))
                 stack.enter_context(_device_imports_only())
                 returncode = runner.main(list(args))
         finally:

@@ -1,4 +1,5 @@
 """Shared Linux workload installation, dispatch and diagnostic protocol."""
+import json
 import os
 from pathlib import Path
 import shlex
@@ -11,6 +12,12 @@ from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, RemovableStorageUnavailable
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
+
+
+def command_plan(commands, *, budget=None, monitored=True, max_temp_mc=None, host_verdict=None):
+    """The JSON plan ``dut_runner.py launch`` reads on stdin; the one place its shape is built."""
+    return {'monitored': monitored, 'budget_seconds': budget, 'max_temp_mc': max_temp_mc,
+            'host_verdict': host_verdict, 'commands': [dict(command) for command in commands]}
 
 
 class Workloads(Component):
@@ -49,28 +56,51 @@ class Workloads(Component):
         finally:
             archive.unlink(missing_ok=True)
 
-    def _stage(self, name, *extra, timeout=650):
+    def _stage(self, name, *extra, timeout=650, commands=None, budget=None, monitored=True, max_temp_mc=None,
+               host_verdict=None):
+        """One SSH call: a runner subcommand, or with ``commands`` the plan ``launch`` runs as stage ``name``."""
         ctx = self.context
         argv = ['sudo', '-n', 'env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-                'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results', name, *extra]
-        if name == 'storage-removable':
-            argv[2:2] = ['unshare', '--mount', '--propagation', 'private']
+                'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results']
         label = 'dut-' + name
-        # The report shows the runner's stage; its results directory is in the log.
-        response = ctx.shell.run(argv, label, timeout, check=False, shown=['dut_runner.py', name, *extra])
+        if commands is None:
+            argv += [name, *extra]
+            if name == 'storage-removable':
+                argv[2:2] = ['unshare', '--mount', '--propagation', 'private']
+            # The report shows the runner's stage; its results directory is in the log.
+            response = ctx.shell.run(argv, label, timeout, check=False, shown=['dut_runner.py', name, *extra])
+            value = json_reply(response.stdout, label)
+            self._judge(name, response.returncode, value)
+            return value
+        plan = command_plan(commands, budget=budget, monitored=monitored, max_temp_mc=max_temp_mc,
+                            host_verdict=host_verdict)
+        # The report shows the tools that run; the launcher is the last wrapper.
+        shown = (commands[0]['argv'] if len(commands) == 1
+                 else '\n'.join(shlex.join(command['argv']) for command in commands))
+        response = ctx.shell.run([*argv, 'launch', name], label, timeout, input=json.dumps(plan).encode(),
+                                 check=False, shown=shown, via=['dut_runner.py launch ' + name])
         value = json_reply(response.stdout, label)
+        # Each attempted command is its own step with its outcome, also when the stage fails.
+        self.replay(value.get('steps'))
+        self._judge(name, response.returncode, value)
+        return value
+
+    def _judge(self, name, returncode, value):
+        """Raise what a stage reply means for the host; a passing stage raises nothing."""
+        ctx = self.context
         if ctx.reporting is not None:
             # Only this locally authored runner's structured result is attached.
-            # fo prepare/state and UART responses are deliberately excluded.
-            ctx.reporting.attach_json('DUT workload result', value)
+            # fo prepare/state and UART responses are deliberately excluded, and so is
+            # the bulky tool output a plan returns for host parsers.
+            ctx.reporting.attach_json('DUT workload result',
+                                      {key: item for key, item in value.items() if key != 'output'})
         if value.get('telemetry', {}).get('error'):
             raise LoadMonitoringFailed('Workload monitoring failed: ' + value['telemetry']['error'])
-        if (name == 'storage-removable' and response.returncode == 1
+        if (name == 'storage-removable' and returncode == 1
                 and value.get('status') == 'missing_removable'):
             raise RemovableStorageUnavailable(value['error'])
-        if response.returncode or value.get('status') != 'pass':
+        if returncode or value.get('status') != 'pass':
             raise Failure('Workload ' + name + ' failed: ' + value.get('error', 'DUT runner failed'))
-        return value
 
     @step('Record the workload baseline')
     def baseline(self):

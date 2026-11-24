@@ -7,7 +7,9 @@ from . import parsers
 class Compute(Component):
     @step('Run the CPU computation workload')
     def cpu(self, *, seconds=120):
-        return self.context.dut.workloads._stage('cpu', '--seconds', str(seconds), timeout=seconds + 40)
+        # Built first: an out-of-bounds run fails before any SSH call.
+        command = self.context.dut.tools.stress_ng.cpu(seconds)
+        return self.context.dut.workloads._stage('cpu', commands=[command], timeout=seconds + 40)
 
     @step('Run RAM stress and a complete memory integrity pass')
     def memory(self, *, memory='16M', iterations=1, seconds=60):
