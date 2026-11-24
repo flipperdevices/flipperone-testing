@@ -291,7 +291,7 @@ def test_only_user_update_removes_delivered_scenario_files():
                      if any(isinstance(node, ast.Attribute) and node.attr == 'remove'
                             and isinstance(node.value, ast.Attribute) and node.value.attr == 'scenarios'
                             for node in ast.walk(ast.parse(path.read_text(encoding='utf-8')))))
-    assert set(callers) <= {'domains/profiles/user_update.py'}
+    assert callers == ['domains/profiles/user_update.py']
 
 
 def test_only_the_scenario_runner_reads_the_scenarios_root():

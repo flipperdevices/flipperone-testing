@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -16,11 +17,30 @@ import pytest
 import sys
 
 from fone_testing.domains.profiles.user_update import UserUpdateScenario
+from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD, Scenarios
+from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from tests.framework.fakes.scenario_loader import fresh, load
+from tests.framework.fakes.scenario_shell import ScenarioShell, split_guarded
 
 profiles = load('profiles')
 profile_features = load('profile_features')
+
+BOOT = '00000000-0000-0000-0000-000000000001'
+SCENARIOS_DIR = '/var/tmp/test/scenarios'
+STOPPED = b'{"status":"passed","value":{"stopped":true}}'
+PASSED = b'{"status":"passed","value":{"seen":true}}\n'
+# What user-update delivers: its scenario file and its two declared siblings.
+DELIVERED = ('user_update.py', 'profiles.py', 'profile_features.py')
+
+
+def runner_context(tmp_path, shell, **fields):
+    """A user-update context whose probes reach the scenario runner over ``shell``."""
+    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
+                              network={'username': 'user'}, remote='/var/tmp/test', reporting=None, secrets=[],
+                              remaining=lambda n: n, shell=shell, **fields)
+    context.dut = SimpleNamespace(scenarios=Scenarios(context))
+    return context
 
 
 @pytest.fixture
@@ -125,30 +145,32 @@ def test_nonzero_update_still_records_changed_clone_for_cleanup(tmp_path):
 
 
 def test_new_profile_gets_helper_files_before_its_first_observation(tmp_path):
-    calls = []
-    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
-        network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None,
-        shell=SimpleNamespace(upload=lambda *args: calls.append('upload'),
-                              run=lambda *args, **kwargs: calls.append('run') or SimpleNamespace(
-                                  returncode=0, stdout=b'{"status":"passed","value":{}}')))
-    scenario = UserUpdateScenario(context, '1199', '1200')
+    # A root without the files (a new profile after its handover) refuses the first run;
+    # the three files are delivered and the observation runs. Later probes upload nothing.
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, PASSED))
+    scenario = UserUpdateScenario(runner_context(tmp_path, shell), '1199', '1200')
+    assert scenario._probe('observe') == {'seen': True}
+    assert [call.kind for call in shell.calls] == ['run', 'upload', 'upload', 'upload', 'run']
+    assert [call.options['path'] for call in shell.uploads()] == [
+        SCENARIOS_DIR + '/' + name for name in DELIVERED]
     scenario._probe('observe')
-    assert calls == ['upload', 'upload', 'upload', 'run']
+    assert [call.kind for call in shell.calls[5:]] == ['run']
 
 
 def test_finalizer_runs_on_product_assertion_failure(monkeypatch, tmp_path):
     from fone_testing.domains.profiles import user_update
     context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts',
-                              shell=SimpleNamespace(run=Mock()))
+                              shell=SimpleNamespace(run=Mock()), dut=SimpleNamespace(scenarios=Mock()))
     scenario = SimpleNamespace(begin=Mock(), restore=Mock(), old_hosts=context.known_hosts,
-                               remote='/var/tmp/owned-update', step=lambda _: nullcontext())
+                               units=['fone-user-update-owned.service'], step=lambda _: nullcontext())
     monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: scenario)
     with pytest.raises(AssertionError, match='product failed'):
         with user_update.user_update_scenario(context, '1199', '1200'):
             raise AssertionError('product failed')
     scenario.restore.assert_called_once()
-    context.shell.run.assert_called_once_with(['sudo', '-n', 'rm', '-rf', scenario.remote],
-                                             'user-update-remove-probes', timeout=15)
+    context.dut.scenarios.remove.assert_called_once_with('user_update', label='user-update-remove-probes',
+                                                         requests=scenario.units)
+    context.shell.run.assert_not_called()
     assert context.deadline == 100
 
 
@@ -286,27 +308,30 @@ def test_windows_password_transport_is_rejected_before_mutation(tmp_path):
 def test_shortened_host_budget_never_launches_a_remote_updater(tmp_path):
     shell = SimpleNamespace(upload=Mock(), run=Mock(return_value=SimpleNamespace(
         returncode=0, stdout=b'{"status":"passed","value":{}}')))
-    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
-        network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None,
-        shell=shell, remaining=lambda limit: min(limit, 500))
+    context = runner_context(tmp_path, shell)
+    context.remaining = lambda limit: min(limit, 500)
+    s = UserUpdateScenario(context, '1190', '1200')
     with pytest.raises(Exception, match='full user-update probe'):
-        UserUpdateScenario(context, '1190', '1200')._probe('update')
-    shell.run.assert_not_called()
+        s._probe('update')
+    shell.run.assert_not_called();shell.upload.assert_not_called()
+    assert not s.pending and not s.units
 
 
 def test_expired_case_keeps_cleanup_allowance_until_probe_removal(monkeypatch, tmp_path):
     from fone_testing.domains.profiles import user_update
     context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts')
+    removed = []
     def remove(*_, **__):
         assert context.deadline > time.time() + 15
-    context.shell = SimpleNamespace(run=remove)
+        removed.append(True)
+    context.dut = SimpleNamespace(scenarios=SimpleNamespace(remove=remove))
     scenario = SimpleNamespace(begin=Mock(), restore=Mock(), old_hosts=context.known_hosts,
-                               remote='/var/tmp/owned-update', step=lambda _: nullcontext())
+                               units=[], step=lambda _: nullcontext())
     monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: scenario)
     with pytest.raises(AssertionError, match='original failure'):
         with user_update.user_update_scenario(context, '1190', '1200'):
             raise AssertionError('original failure')
-    assert context.deadline == 100
+    assert context.deadline == 100 and removed == [True]
 
 
 @pytest.mark.parametrize('fault', ['missing-setting', 'missing-connection'])
@@ -567,9 +592,7 @@ def test_disconnected_writer_is_drained_before_restore_can_boot(tmp_path, monkey
             calls.append('drained')
             return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{"stopped":true}}')
         raise AssertionError(label)
-    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
-        network={'username': 'user'}, remote='/var/tmp/test', reporting=None, remaining=lambda n: n,
-        shell=SimpleNamespace(upload=Mock(), run=run))
+    context = runner_context(tmp_path, SimpleNamespace(upload=Mock(), run=run))
     s = UserUpdateScenario(context, '1190', '1200')
     s.last = {'boot_id': '00000000-0000-0000-0000-000000000001'}
     s.original = {'name': '@Original', 'name_new': '@Owned', 'subvolume': {'UUID': 'original'},
@@ -673,9 +696,7 @@ def test_host_cleanup_timeout_includes_planned_work_and_drain(tmp_path, monkeypa
             assert '--property=RuntimeMaxSec=660' in argv
             return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{}}')
         return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{"stopped":true}}')
-    context = SimpleNamespace(deadline=time.time() + 1, known_hosts=tmp_path / 'hosts',
-        args=SimpleNamespace(dut_host=None), network={'username': 'user'}, remote='/var/tmp/owned',
-        reporting=None, shell=SimpleNamespace(upload=Mock(), run=run))
+    context = runner_context(tmp_path, SimpleNamespace(upload=Mock(), run=run), deadline=time.time() + 1)
     s = UserUpdateScenario(context, '1190', '1200')
     s.last = {'boot_id': '00000000-0000-0000-0000-000000000001'}
     s._probe('cleanup')
@@ -688,14 +709,14 @@ def test_cleanup_disconnect_drains_writer_before_finalizer_removes_helpers(monke
     from fone_testing.runtime.errors import ConnectionLost
     calls = []
     context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts',
-        shell=SimpleNamespace(run=lambda *_, **__: calls.append('remove-probes')))
+        dut=SimpleNamespace(scenarios=SimpleNamespace(remove=lambda *_, **__: calls.append('remove-probes'))))
     pending = {'cleanup': 'boot'}
     def drain():
         assert context.deadline > time.time() + 170
         calls.append('drain-cleanup')
         pending.clear()
     s = SimpleNamespace(begin=Mock(), restore=Mock(side_effect=ConnectionLost('cleanup disconnected')),
-        old_hosts=context.known_hosts, remote='/var/tmp/owned-update', step=lambda _: nullcontext(),
+        old_hosts=context.known_hosts, units=['cleanup'], step=lambda _: nullcontext(),
         pending=pending, _drain_pending=drain)
     monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: s)
     with pytest.raises(ConnectionLost, match='cleanup disconnected'):
@@ -721,20 +742,19 @@ def test_cleanup_catalog_mismatch_retains_recovery_receipts(agent, monkeypatch, 
     assert (agent.state_path(scenario) / 'state.json').exists()
 
 
-@pytest.mark.parametrize('fault', ['upload', 'budget'])
-def test_prelaunch_create_failure_preserves_original_error_without_restoring(tmp_path, fault):
-    from fone_testing.runtime.errors import ConnectionLost
-    uploads = Mock(side_effect=ConnectionLost('upload failed') if fault == 'upload' else None)
-    context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
-        network={'username': 'user'}, remote='/var/tmp/test', reporting=None,
-        remaining=lambda n: 1, shell=SimpleNamespace(upload=uploads, run=Mock()))
+def test_prelaunch_create_failure_preserves_original_error_without_restoring(tmp_path):
+    # A delivery is no longer before the launch: the guard's refusal and the upload happen
+    # inside the writer's runner call, after ownership is recorded (see
+    # test_lost_transport_leaves_the_writer_for_the_case_drain). The budget check stays before it.
+    context = runner_context(tmp_path, SimpleNamespace(upload=Mock(), run=Mock()))
+    context.remaining = lambda n: 1
     s = UserUpdateScenario(context, '1190', '1200')
-    with pytest.raises(Exception, match='upload failed|full user-update probe'):
+    with pytest.raises(Exception, match='full user-update probe'):
         s.create()
     assert s.mutated is False
     assert not s.pending
     assert s.restore() is None
-    context.shell.run.assert_not_called()
+    context.shell.run.assert_not_called();context.shell.upload.assert_not_called()
 
 
 def test_rejection_observation_includes_boot_entries_for_missing_roots(agent, monkeypatch, scenario, tmp_path):
@@ -1059,11 +1079,12 @@ def test_unconfirmed_shutdown_quarantines_shared_controller_before_next_case(mon
     from fone_testing.runtime.errors import Failure
     context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
         network={'username': 'user'}, remote='/var/tmp/test', reporting=None, commands=SimpleNamespace(run=Mock()),
-        shell=SimpleNamespace(run=Mock()), _smoke_preparation=('linux', 'linux'), prepare=Mock())
+        shell=SimpleNamespace(run=Mock()), _smoke_preparation=('linux', 'linux'), prepare=Mock(),
+        dut=SimpleNamespace(scenarios=Mock()))
     pending = {'writer': 'boot'}
     owner = SimpleNamespace(begin=Mock(), restore=Mock(side_effect=Failure('writer still active')),
         _drain_pending=Mock(side_effect=Failure('cannot confirm shutdown')), pending=pending,
-        old_hosts=context.known_hosts, remote='/var/tmp/owned', step=lambda _: nullcontext())
+        old_hosts=context.known_hosts, units=['writer'], step=lambda _: nullcontext())
     actual = user_update.UserUpdateScenario
     monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: owner)
     with pytest.raises(Failure, match='cannot confirm shutdown'):
@@ -1071,7 +1092,7 @@ def test_unconfirmed_shutdown_quarantines_shared_controller_before_next_case(mon
             pass
     assert context.quarantined
     assert context.user_update_recovery is owner and owner.pending
-    context.shell.run.assert_not_called()
+    context.shell.run.assert_not_called();context.dut.scenarios.remove.assert_not_called()
     with pytest.raises(Failure, match='quarantined'):
         actual(context, '1190', '1200')
     with pytest.raises(Failure, match='quarantined'):
@@ -1108,9 +1129,9 @@ def event(text):
 def prior(*_):event('prior-handler')
 signal.signal(signal.SIGTERM,prior)
 ctx=SimpleNamespace(deadline=time.time()+3600,known_hosts=root/'hosts',
- shell=SimpleNamespace(run=lambda *_,**__:event('remove')))
+ dut=SimpleNamespace(scenarios=SimpleNamespace(remove=lambda *_,**__:event('remove'))))
 class Scenario:
- old_hosts=ctx.known_hosts;remote='/var/tmp/owned';pending={'writer':'boot'};mutated=True
+ old_hosts=ctx.known_hosts;units=['writer'];pending={'writer':'boot'};mutated=True
  def step(self,*_):return nullcontext()
  def begin(self):event('begin')
  def restore(self):
@@ -1220,13 +1241,17 @@ def test_final_probe_removal_uses_original_pins_until_outer_finally(monkeypatch,
         context.known_hosts=old  # Even a caller changing this is repaired before the final SSH.
         context.ssh_strict_host_keys=True
     s.restore=restore
-    def remove(*_,**__):
+    removed=[]
+    def remove(argv,label,**__):
         assert context.known_hosts==pinned
         assert context.ssh_strict_host_keys is True
         assert pinned.read_text().startswith('* ')
+        removed.append((argv[:5],label))
     context.shell.run=remove
+    context.dut=SimpleNamespace(scenarios=Scenarios(context))
     monkeypatch.setattr(user_update,'UserUpdateScenario',lambda *_:s)
     with user_update.user_update_scenario(context,'1190','1200'):pass
+    assert removed==[(['sudo','-n','rm','-f','--'],'user-update-remove-probes')]
     assert context.known_hosts==old and context.ssh_strict_host_keys is False
 
 
@@ -1321,3 +1346,153 @@ def test_preflight_records_the_current_leased_network_interface(agent,monkeypatc
         with pytest.raises(RuntimeError,match='identify the leased SSH'):
             agent.preflight(scenario)
     assert not scenario.sentinel.exists() and not agent.state_path(scenario).exists()
+
+
+def drain_reply(argv, label, input):
+    # The control program travels as source and names the unit and its recorded boot.
+    assert label == 'user-update-drain-writer'
+    assert argv[:5] == ['sudo', '-n', 'python3', '-B', '-c']
+    assert argv[5] == (AGENTS_ROOT / 'user_update_control.py').read_text() and argv[7] == BOOT
+    return 0, STOPPED
+
+
+def writer_launch(unit, action, runtime):
+    return ['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit=' + unit,
+            '--property=Type=exec', '--property=Slice=system.slice', '--property=KillMode=control-group',
+            '--property=SendSIGKILL=yes', '--property=TimeoutStopSec=10s', f'--property=RuntimeMaxSec={runtime}',
+            '--property=ExecCondition=/usr/bin/test ! -e /run/' + unit + '.cancelled',
+            'unshare', '--mount', '--propagation', 'private',
+            'python3', '-B', SCENARIOS_DIR + '/user_update.py', action, SCENARIOS_DIR + '/' + unit + '.json']
+
+
+def test_user_update_probes_launch_under_sudo_and_a_private_mount(tmp_path):
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, PASSED), handler=drain_reply)
+    s = UserUpdateScenario(runner_context(tmp_path, shell), '1190', '1200')
+    s.last = {'boot_id': BOOT}
+    for action in ('observe', 'seed', 'create'):
+        assert s._probe(action) == {'seen': True}
+    guarded = [(call, split_guarded(call.argv)) for call in shell.runs() if split_guarded(call.argv)]
+    assert [call.label for call, _ in guarded] == [
+        'user-update-observe', 'user-update-observe', 'user-update-seed', 'user-update-create']
+    for call, parts in guarded:
+        assert call.argv[:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]
+        # The request is the scenario's stdin (written to the unit's file by the guard), never argv.
+        assert call.input == json.dumps(s.request).encode()
+        assert json.dumps(s.request) not in json.dumps(call.argv)
+    reader = guarded[0][1]
+    assert reader.launch == ['unshare', '--mount', '--propagation', 'private', 'python3', '-B',
+                             SCENARIOS_DIR + '/user_update.py', 'observe']
+    assert reader.request_path is None and guarded[0][0].timeout == 90
+    seed_unit, create_unit = s.units
+    for (call, parts), unit, action, runtime, timeout in [(guarded[2], seed_unit, 'seed', 80, 90),
+                                                           (guarded[3], create_unit, 'create', 1620, 1650)]:
+        assert re.fullmatch('fone-user-update-' + s.request['token'] + '-[0-9a-f]{32}\\.service', unit)
+        assert parts.launch == writer_launch(unit, action, runtime)
+        assert parts.request_path == SCENARIOS_DIR + '/' + unit + '.json' and call.timeout == timeout
+    # Every writer is followed by its drain; readers are not.
+    assert [call.label for call in shell.runs()][2:] == [
+        'user-update-seed', 'user-update-drain-writer', 'user-update-create', 'user-update-drain-writer']
+    assert [call.argv[6] for call in shell.runs() if call.label == 'user-update-drain-writer'] == s.units
+    assert not s.pending and s.mutated is True
+
+
+class WriterShell:
+    """Answers the writer's guarded calls from ``answers``, keeping the pending units at each launch."""
+
+    def __init__(self, answers, upload_error=None, drain=STOPPED):
+        self.answers, self.upload_error, self.drain = list(answers), upload_error, drain
+        self.owner, self.events = None, []
+
+    def upload(self, path, contents, label):
+        self.events.append('upload')
+        if self.upload_error is not None:
+            raise self.upload_error
+
+    def run(self, argv, label, timeout=60, input=None, check=True, **options):
+        guarded = split_guarded(argv)
+        if guarded is None:
+            assert label == 'user-update-drain-writer'
+            self.events.append('drain')
+            return SimpleNamespace(returncode=0 if self.drain == STOPPED else 1, stdout=self.drain, stderr=b'')
+        unit = guarded.request_path.rsplit('/', 1)[1].removesuffix('.json')
+        self.events.append(('launch', unit in self.owner.pending))
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        returncode, stdout = answer
+        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=b'')
+
+
+@pytest.mark.parametrize(('answers', 'upload_error', 'error', 'events'), [
+    ([(0, PASSED)], None, None, [('launch', True), 'drain']),
+    ([(1, b'{"status":"failed","error":"boom"}\n')], None, 'User update seed: boom', [('launch', True), 'drain']),
+    ([(0, b'Traceback: not a reply\n')], None, 'not a JSON object', [('launch', True), 'drain']),
+    ([(96, b'')], None, 'request file already exists', [('launch', True), 'drain']),
+    ([(97, b''), (97, b'')], None, 'still not verified',
+     [('launch', True), 'upload', 'upload', 'upload', ('launch', True), 'drain']),
+    ([(97, b'')], Failure('user-update-seed: exit 1: upload refused'), 'upload refused',
+     [('launch', True), 'upload', 'drain']),
+], ids=['returned', 'failed', 'not-json', '96', 'second-97', 'failed-delivery'])
+def test_writer_records_ownership_before_its_launch_and_drains_after(tmp_path, answers, upload_error, error, events):
+    shell = WriterShell(answers, upload_error)
+    s = shell.owner = UserUpdateScenario(runner_context(tmp_path, shell), '1190', '1200')
+    s.last = {'boot_id': BOOT}
+    if error is None:
+        assert s._probe('seed') == {'seen': True}
+    else:
+        with pytest.raises(Failure, match=error):
+            s._probe('seed')
+    assert shell.events == events
+    assert not s.pending and len(s.units) == 1
+
+
+def test_a_failed_drain_is_chained_to_the_writer_error(tmp_path):
+    shell = WriterShell([(0, b'not a reply\n')], drain=b'{"status":"failed","error":"cgroup still populated"}')
+    s = shell.owner = UserUpdateScenario(runner_context(tmp_path, shell), '1190', '1200')
+    s.last = {'boot_id': BOOT}
+    with pytest.raises(Failure, match='not a JSON object') as raised:
+        s._probe('seed')
+    assert 'Cannot confirm the user-update writer has stopped' in str(raised.value.__cause__)
+    # Unconfirmed: the unit stays pending for the case drain.
+    assert list(s.pending) == s.units and shell.events == [('launch', True), 'drain']
+
+
+@pytest.mark.parametrize(('answers', 'upload_error', 'events'), [
+    ([ConnectionLost('lost SSH while the unit runs')], None, [('launch', True)]),
+    ([CommandTimeout('user-update-create: no result within 1650 seconds')], None, [('launch', True)]),
+    ([(97, b'')], ConnectionLost('lost SSH during the delivery'), [('launch', True), 'upload']),
+], ids=['launch', 'timeout', 'delivery'])
+def test_lost_transport_leaves_the_writer_for_the_case_drain(tmp_path, answers, upload_error, events):
+    shell = WriterShell(answers, upload_error)
+    s = shell.owner = UserUpdateScenario(runner_context(tmp_path, shell), '1190', '1200')
+    s.last = {'boot_id': BOOT}
+    with pytest.raises((ConnectionLost, CommandTimeout)):
+        s.create()
+    # No SSH drain: the case drain (over the CPU console when managed) owns the unit now.
+    assert shell.events == events
+    assert s.pending == {s.units[0]: BOOT} and s.mutated is True
+
+
+def test_cleanup_removes_the_delivered_files_and_every_request_file(tmp_path, monkeypatch):
+    def handler(argv, label, input):
+        if label == 'user-update-drain-writer':
+            return drain_reply(argv, label, input)
+        assert label == 'user-update-remove-probes'
+        return 0, b''
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, PASSED), handler=handler)
+    context = runner_context(tmp_path, shell, deadline=time.time() + 4000)
+    monkeypatch.setattr(UserUpdateScenario, 'begin', lambda self: setattr(self, 'last', {'boot_id': BOOT}))
+    monkeypatch.setattr(UserUpdateScenario, 'restore', lambda self: None)
+    from fone_testing.domains.profiles import user_update
+    with user_update.user_update_scenario(context, '1190', '1200') as s:
+        s._probe('seed')
+        s._probe('observe')
+        s._probe('prepare_boot')
+    written = [split_guarded(call.argv).request_path for call in shell.runs()
+               if split_guarded(call.argv) and split_guarded(call.argv).request_path]
+    assert len(s.units) == 2 and sorted(set(written)) == sorted(SCENARIOS_DIR + '/' + u + '.json' for u in s.units)
+    removal = shell.runs()[-1]
+    assert (removal.argv, removal.label, removal.timeout) == (
+        ['sudo', '-n', 'rm', '-f', '--', *(SCENARIOS_DIR + '/' + name for name in DELIVERED),
+         *(SCENARIOS_DIR + '/' + unit + '.json' for unit in s.units)], 'user-update-remove-probes', 15)
+    assert [call for call in shell.runs() if call.label == 'user-update-remove-probes'] == [removal]

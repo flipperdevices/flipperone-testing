@@ -1,6 +1,5 @@
 """Shipped user updater, real profile boots and persistence observations."""
 from contextlib import contextmanager
-import json
 import re
 import signal
 import socket
@@ -8,7 +7,6 @@ import time
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
-from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, require_available
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
@@ -25,8 +23,9 @@ class UserUpdateScenario(ProfileScenario):
             raise ValueError('Release source build must be older than the target build')
         self.request.update(source_build=source_build, target_build=target_build,
                             username=context.network['username'])
-        self.remote = context.remote + '/user-update-' + self.request['token']
         self.pending = {}
+        # Every writer unit of the case: cleanup removes their request files.
+        self.units = []
         self.old_strict = getattr(context, 'ssh_strict_host_keys', False)
         self.last_network = dict(context.network)
         self.console_network = False
@@ -47,20 +46,14 @@ class UserUpdateScenario(ProfileScenario):
             self.request['cleanup_plan'] = plan
             timeout = plan['budget'] + 40
             self.context.deadline = max(self.context.deadline, time.time() + timeout + 90)
-        # /var/tmp belongs to each profile root. Upload again after a handover,
-        # including the original root when returning for cleanup.
-        with self.step('Install the probe in the currently running profile'):
-            for name in ('user_update', 'profiles', 'profile_features'):
-                self.context.shell.upload(self.remote + '/' + name + '.py', scenario_file(name).read_bytes(),
-                                          'user-update-upload-' + name)
-        command = ['unshare', '--mount', '--propagation', 'private',
-                   'python3', '-B', self.remote + '/user_update.py', action]
-        payload = json.dumps(self.request).encode()
-        unit = None
-        if action in ('create', 'seed', 'update', 'reject', 'prepare_boot', 'restore_home', 'cleanup'):
+        # /var/tmp belongs to each profile root: the runner delivers the files again
+        # after a handover, including to the original root when returning for cleanup.
+        scenarios = self.context.dut.scenarios
+        if action not in ('create', 'seed', 'update', 'reject', 'prepare_boot', 'restore_home', 'cleanup'):
+            code, result = scenarios.run('user_update', action, self.request, label=label, timeout=timeout,
+                                         private_mount=True)
+        else:
             unit = 'fone-user-update-' + self.request['token'] + '-' + uuid.uuid4().hex + '.service'
-            request_file = self.remote + '/' + unit + '.json'
-            self.context.shell.upload(request_file, payload, label + '-request')
             # Commands.run clamps its timeout to the overall deadline. Do not
             # start an independently budgeted remote writer if that would shorten
             # the 1600 s agent budget plus process shutdown and mount release.
@@ -70,22 +63,27 @@ class UserUpdateScenario(ProfileScenario):
             if action == 'create':
                 self.mutated = True
             self.pending[unit] = self.last['boot_id']
+            self.units.append(unit)
             budget = 1620 if action in ('create', 'update', 'reject') else timeout - 10
-            command = ['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit=' + unit,
-                       '--property=Type=exec', '--property=Slice=system.slice',
-                       '--property=KillMode=control-group', '--property=SendSIGKILL=yes',
-                       '--property=TimeoutStopSec=10s', '--property=RuntimeMaxSec=' + str(budget),
-                       '--property=ExecCondition=/usr/bin/test ! -e /run/' + unit + '.cancelled',
-                       *command, request_file]
-            payload = None
-        response = self.context.shell.run(['sudo', '-n', *command], label,
-            timeout=timeout, input=payload, check=False)
-        if unit is not None:
+            try:
+                code, result = scenarios.run('user_update', action, self.request, label=label, timeout=timeout,
+                                             unit=unit, runtime=budget, private_mount=True)
+            except (ConnectionLost, CommandTimeout):
+                # No usable SSH: the unit stays pending for the case drain, over the
+                # CPU console when managed.
+                raise
+            except BaseException as error:
+                # A reply that is not JSON, a 96 or a failed delivery: the writer may
+                # have been enqueued all the same.
+                try:
+                    self._stop_pending()
+                except Exception as drain_error:
+                    raise error from drain_error
+                raise
             self._stop_pending()
-        result = json_reply(response.stdout, label)
         self.attach('User update ' + action, result)
-        if response.returncode or result.get('status') != 'passed':
-            raise Failure('User update ' + action + ': ' + str(result.get('error', response.returncode)))
+        if code or result.get('status') != 'passed':
+            raise Failure('User update ' + action + ': ' + str(result.get('error', code)))
         return result['value']
 
     def _stop_pending(self):
@@ -374,8 +372,8 @@ def user_update_scenario(context, source_build, target_build):
                 if not getattr(scenario, 'pending', {}):
                     if getattr(scenario, 'restored', None) is not None:
                         scenario._select_hosts(scenario.original['subvolume'])
-                    with scenario.step('Remove uploaded user update probe files'):
-                        context.shell.run(['sudo', '-n', 'rm', '-rf', scenario.remote], 'user-update-remove-probes', timeout=15)
+                    context.dut.scenarios.remove('user_update', label='user-update-remove-probes',
+                                                 requests=scenario.units)
             cleanup_failed = False
         finally:
             context.known_hosts = scenario.old_hosts
