@@ -38,8 +38,8 @@ Prepare the topology before running a case:
 
 On `fone-test-runner`, the reserved SSH account runs the host-installed helper
 at `/usr/local/libexec/fo-lab-network-link.py`. A change to the USB peer
-observation in `src/fone_testing/agents/linux/network_link.py` also needs to be
-applied to that helper before running against this host.
+observation in [`src/fone_testing/scenarios/network_link.py`](../../src/fone_testing/scenarios/network_link.py)
+also needs to be applied to that helper before running against this host.
 
 The MikroTik broker can supply the AP peer. Use an upgraded broker and
 select `"peer":{"type":"mikrotik","security":"open"}` in the `ap` entry. Keep
@@ -60,10 +60,13 @@ The payload check requires `fetch=yes` in RouterOS Device Mode. On a router
 with Fetch disabled, the station association and DHCP check still work, and
 `station_ping()` checks reachability through the isolated interface.
 
-The helpers create only a bounded TCP listener and temporary files under the
-run's DUT workspace. The listener expires after at most 35 seconds even if the
-controller is lost; the local SSH child is terminated on context exit. No daemon,
-credentials or persistent network settings are installed on the peer.
+On the DUT, `network_link.py` is a scenario file started through
+`dut.scenarios`: it is delivered once per root into the run workspace's
+`scenarios/` directory and checked by hash on every call. The DUT listener is
+bounded: it expires after at most 35 seconds even if the controller is lost, and
+the local SSH child is terminated after 45 seconds or on context exit. Its reply
+goes to a result file that the final read removes. No daemon, credentials or
+persistent network settings are installed on the peer.
 
 ## Topology and commands
 

@@ -27,11 +27,16 @@ src/fone_testing/
     storage/
   platforms/        Linux inventory/workload access and MCU command access
     linux/tools.py  workload tool commands, bundle guard and delivery (dut.tools)
+    linux/scenarios.py  scenario delivery and launch (dut.scenarios)
   infrastructure/   transports, fo-lab, external equipment and tool building
   execution/        qualification phases, prerequisites and workload profiles
   reporting/        Allure, TestOps export and sanitized evidence
   pytest_plugin/    pytest hooks, fixtures and metadata validation
-  agents/linux/     standalone programs delivered to the DUT
+  scenarios/        scenario files, delivered and started by platforms/linux/scenarios.py,
+                    never imported by the host
+  agents/linux/     programs sent to the DUT another way: inventory.py and
+                    user_update_control.py as python3 -c source, workloads.py as
+                    dut_runner.py in the tool bundle
 tests/
   framework/
     unit/           isolated parser, adapter and policy tests
@@ -87,8 +92,15 @@ case decorators belong in `tests/product`. Domain, platform and infrastructure
 modules do not import pytest or the test tree. Payload structure, units and
 internal consistency are validated by the parsers that read the protocol.
 
-Agents run on the DUT without the host package installed. Keep them self-contained
-and limited to the Python standard library.
+Scenario files and agents run on the DUT without the host package installed.
+Each is one file limited to the Python standard library; a scenario file may also
+import the siblings declared for it in `SIBLINGS`, which are delivered with it.
+`wifi.py`, `network_link.py`, `inventory.py` and `user_update_control.py` import
+no sibling: each also runs alone, as the Wi-Fi rollback copy, on the network peer
+or as source in argv. No file stem may be a standard-library module name, since
+it would shadow that module for every file in its directory. Domains start
+scenario files only through `dut.scenarios`; see
+[scenario files](dut-api.md#scenario-files).
 
 The host builds tool argv and checks limits; the DUT launcher runs a plan and
 knows no tool. `platforms/linux/tools.py` builds every workload tool command,
@@ -111,7 +123,8 @@ it hides ownership and makes unrelated code depend on one module.
 | MCU continuity across checkpoints | `tests/product/boot/assertions.py` |
 | MCU property framing | `platforms/mcu/parsers.py` |
 | Candidate installation contract | `domains/firmware/contracts.py` |
-| NetworkManager profile generation | `agents/linux/wifi.py` |
+| NetworkManager profile generation | `scenarios/wifi.py` |
+| Scenario delivery and launch: the delivery check, launch options, listeners and removal (`dut.scenarios`) | `platforms/linux/scenarios.py` |
 | Workload tool argv and limits, the by-hash bundle guard and bundle delivery (`dut.tools`) | `platforms/linux/tools.py` |
 | Command plan shape, tool launches, background readiness and stage judgement | `platforms/linux/workloads.py` |
 | Launcher of command plans for the stages in `LAUNCH_STAGES` (it names no tool), plus the baseline, storage, selftest, final-check and collect stages that stay until Phase 6 | `agents/linux/workloads.py` |
@@ -183,8 +196,8 @@ Use native Allure decorators for case names and requirement associations, and
 `fone_metadata` for Engineering View fields. The generic step facade in
 `runtime/steps.py` reports operations inside a case. Its reporting adapter handles
 sanitization without capturing operation arguments automatically; a step title
-shows only the parameters it names. Helpers delivered to the DUT return the
-actions they performed, and `Component.replay` reports them as steps.
+shows only the parameters it names. Scenario files that perform several actions
+return the actions they performed, and `Component.replay` reports them as steps.
 
 The HTML report includes product, framework and preparation outcomes. TestOps
 receives product results and their referenced evidence. See

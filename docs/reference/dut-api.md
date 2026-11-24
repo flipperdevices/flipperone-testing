@@ -18,6 +18,7 @@ observations. Code ownership is defined in [project architecture](architecture.m
 | `dut.storage.integrity` | UFS file write and CRC32C readback |
 | `dut.workloads` | Linux workload protocol, installation, baseline and health |
 | `dut.tools` | Argv builders for the bundled workload tools (`stress_ng.cpu`/`vm`, `memtester.check`, `iperf3.server`) and `ensure()`, the by-hash bundle check and delivery |
+| `dut.scenarios` | Starts [scenario files](#scenario-files) on the DUT: `run(name, action, request, …) -> (code, reply)`, `start(…)` for listeners, `remove(…)` for files a case must not leave |
 | `dut.ethernet.transfer` | Ethernet transfer in the requested direction |
 | `dut.wifi.connect`, `dut.wifi.switch` | Wi-Fi connectivity observations |
 | `dut.wifi.transfer_across_interruption` | Checksummed station transfers with the access point router before and after an AP-side outage, with link-down and rejoin observations |
@@ -91,15 +92,17 @@ their own:
   process left running) with the parameters `command`, `via`,
   `timeout_seconds` and `exit_code` (a background process has none when its
   step closes); its output stays in `<label>.log`, not in a report attachment. `command` is what runs by meaning, for example
-  `stress-ng --cpu 0 --cpu-method all --verify --timeout 120s --metrics-brief`
-  or `inventory.py` for an agent sent as `python3 -c` source. `via` lists the
-  wrappers outermost first, for example `ssh user@192.0.2.10, sudo, env PATH,
-  python3`, and is absent for a command run as it is. The `Ssh` transport
-  names its hop and the fixed launch prefixes the package builds (`sudo -n`,
-  `env`, `unshare --mount`, `timeout`, `systemd-run`, `python3`); code that
-  wraps a command another way passes `shown=` and `via=` to `Ssh` or
-  `Commands`, and `script=` names a `python3 -c` source. The full command
-  line, options and paths included, is the first `COMMAND` line of the log.
+  `stress-ng --cpu 0 --cpu-method all --verify --timeout 120s --metrics-brief`,
+  `wifi.py join` for a scenario file, or `inventory.py` for a program sent as
+  `python3 -c` source. `via` lists the wrappers outermost first, for example
+  `ssh user@192.0.2.10, sudo, env PATH, python3`, and is absent for a command
+  run as it is. The `Ssh` transport names its hop and the fixed launch
+  prefixes the package builds (`sudo -n`, `env`, `unshare --mount`, `timeout`,
+  `systemd-run`, `python3`); code that wraps a command another way passes
+  `shown=` and `via=` to `Ssh` or `Commands`, and `script=` names a
+  `python3 -c` source. `dut.scenarios` names its own wrappers this way,
+  `delivery check` among them. The full command line, options and paths
+  included, is the first `COMMAND` line of the log.
 
 `tests/framework/unit/test_architecture.py` checks these three rules.
 
@@ -119,9 +122,10 @@ credentials before execution and attach only the observations needed to diagnose
 the check. `attach_json`, `attach_text` and `attach(name, content, mime)` use the
 shared sanitizer.
 
-Application and profile-tool scenarios run as one helper on the DUT. The helper
-records each action with its own `step('...')` and returns that journal as
-`steps` in its reply. The operation shows the journal under its step with
+A scenario file that performs several actions in one call, such as
+`product_features.py` and `profile_features.py`, records each action with its
+own `step('...')` and returns that journal as `steps` in its reply. The
+operation shows the journal under its step with
 `self.replay(result.get('steps'))`: every action appears with its outcome, and
 the measured time of each action stays in the attached reply.
 
@@ -130,6 +134,165 @@ qualification verdict are recorded as evidence and completion state. Keep cleanu
 errors visible. Recorded provider outcomes describe what happened; resource
 readiness must be established by operations, not inferred from another case's
 pass/fail result.
+
+## Scenario files
+
+A scenario file is one session on the DUT with its own state and cleanup; its
+actions are verbs of that session, for example `wifi.py join`, `wait-down`,
+`wait-up` and `release`. The files live in `src/fone_testing/scenarios/`
+(`wifi.py`, `network_link.py`, `profiles.py`, `user_update.py`,
+`profile_features.py`, `product_features.py`, `media_playback.py`). The host
+never imports them: `platforms/linux/scenarios.py` is the only module that reads
+that directory, and domains start the files only through `dut.scenarios`.
+
+A scenario file runs under the DUT's Python and under the host's interpreter in
+tests, so it is one file that imports only the standard library and the
+siblings declared for it in `SIBLINGS` of `platforms/linux/scenarios.py`; the
+siblings are delivered with it. Only `user_update.py` declares siblings
+(`profiles.py`, `profile_features.py`). `wifi.py` and `network_link.py` belong to
+the self-contained set with `inventory.py` and `user_update_control.py` and
+import no sibling: the Wi-Fi rollback timer runs a copy of `wifi.py` alone, and
+`network_link.py` is also sent as source to the network peer. No file stem may
+be a standard-library module name, because the scenario directory comes first on
+`sys.path` and such a file would replace the module for every scenario there;
+imports are static. Unit tests load a scenario file only through
+`tests/framework/fakes/scenario_loader.py` (`load`, `fresh`), which follows the
+DUT's import path. `tests/framework/unit/test_architecture.py` checks these
+rules.
+
+The action and any extra words come in argv, each matching
+`[a-z][a-z0-9_-]*`; the request is one JSON value on stdin; the reply is the
+last stdout line, a JSON object. `product_features.py` and
+`profile_features.py`, which also read the action from the request, get it in
+argv too, so the report step names it.
+
+### Adding a scenario file
+
+1. Write `src/fone_testing/scenarios/<name>.py`: `main()` takes the action from
+   `sys.argv[1]`, reads the request from stdin, prints the reply as its last
+   line and exits non-zero on failure. Name a sibling it imports in `SIBLINGS`.
+2. Add one domain method that names the step and calls `dut.scenarios.run`:
+
+   ```python
+   @step('Control Kodi: {action}')
+   def kodi(self, action):
+       _, result = self.context.dut.scenarios.run('media_playback', action, label='mediabox-kodi-' + action,
+                                                  timeout=35, sudo=False, check=True)
+       self.attach('Kodi ' + action, result)
+       return result
+   ```
+
+3. Test the file through `scenario_loader` and the call site with
+   `ScenarioShell` from `tests/framework/fakes/scenario_shell.py`, which answers
+   the delivery check from the files it was given.
+
+### Launch options
+
+`run(name, action, request=None, *, label, timeout, …)` returns
+`(returncode, reply)`. `timeout` bounds the SSH call on the host. The first
+five options add wrappers in the table's order, outermost first, each named in
+`via`:
+
+| Option | Effect |
+| --- | --- |
+| `sudo` | `sudo -n` before the delivery check (default). `sudo=False` runs as the SSH user, as MediaBox Kodi control does |
+| `unit`, `runtime` | The lease opt-out, for work that must outlive SSH: a transient unit `systemd-run --wait --pipe --collect --unit=<unit>` with `Type=exec`, `KillMode=control-group`, `SendSIGKILL=yes`, `TimeoutStopSec=10s`, `RuntimeMaxSec=<runtime>` and the cancel fence `ExecCondition=/usr/bin/test ! -e /run/<unit>.cancelled`. The delivery check writes the request to `<remote>/scenarios/<unit>.json` (root's, 0600, never over an existing path) and the scenario gets that path as its last argument. The caller drains the unit after the call. Refused with `budget`, without a request or a runtime, and for a secret request: `secret=True`, or any string of the request that contains a registered secret other than the SSH user or address |
+| `private_mount` | `unshare --mount --propagation private`: a mount the scenario leaves behind dies with it |
+| `budget`, `kill_after` | `timeout --kill-after=<kill_after> <budget>` on the DUT, which bounds the scenario whatever happens to SSH. Both positive whole seconds, given together |
+| `tools_path` | `env PATH=<remote>/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin` directly before `/usr/bin/python3`, named by path so `env` never finds a `python3` in the bundle. No caller yet |
+| `args` | Extra argv words after the action |
+| `check` | A non-zero exit raises `<label>: exit N: <tail>`, the tail scrubbed of the run's secrets |
+
+Without `tools_path` the interpreter is `python3 -B`, resolved through sudo's
+`secure_path` (or the SSH user's `PATH` with `sudo=False`); `-B` keeps bytecode
+out of the scenario directory. A value outside these rules raises `ValueError`
+before any SSH call.
+
+`start(name, action, request=None, *, label, timeout, ready, ready_seconds)` is
+a context manager for a listener. The scenario's stdout goes to the result file
+`<remote>/scenarios/<label>.<attempt>.out`; the background log carries the SSH
+banner and stderr, so no reply is read from it. The host reads the result
+file's last line every 0.2 s under `<label>-listener` until `ready(reply)`
+accepts it within `ready_seconds`, then yields an object with `ready`, the
+accepted reply, and `result(wait)`, which waits for the scenario to end and
+reads and removes the result file in one call (`<label>-result`). A scenario
+that ends before it is ready fails naming its exit code and the reply's
+`error`; an existing result path (exit 96) fails as well. `timeout` bounds the
+local `ssh` for the whole context and should exceed the scenario's own bound:
+the link listeners use 45 s against the 35 s alarm of `network_link.py`. As for
+every background command, `<label>.log` is rewritten through the run's secrets
+after the process ended.
+
+`remove(name, *, label, requests=())` deletes the scenario's delivered files and
+the request files of the named units under `sudo -n` in the step
+`Remove the delivered scenario files from the DUT`. User-update, which owns its
+profile roots, is its only caller.
+
+The runner never logs, attaches or stores a request. A component that sends a
+credential in a request registers it in `ctx.secrets` before its first DUT
+call, as the Wi-Fi client does with every passphrase, so output that echoes it
+is masked in the command log.
+
+### Delivery check
+
+A scenario call is one SSH call:
+
+```text
+sudo -n sh -c '<guard>' fone-scenario-check <remote>/scenarios '<sha256>  <name>.py …' '<request file or empty>' \
+  [<wrappers>] python3 -B <remote>/scenarios/<name>.py <action> [<words>]
+```
+
+Before the launch and without reading stdin, the guard checks that
+`<remote>/scenarios` is a directory and not a link and that every file of the
+scenario and its siblings matches the host's sha256 and is not a symbolic link.
+Otherwise it exits 97 and runs nothing. The host then uploads every one of
+those files and runs the same call once more under the same label; a second 97
+fails with `<label>: the scenario files are still not verified on the DUT`.
+Nothing about deliveries is remembered on the host: each root of the DUT has its
+own `/var/tmp`, so the first call in a root, or the first after a file changed,
+delivers again. An upload writes a temporary file under `umask 077`, checks its
+sha256 and renames it over the target; it refuses a linked directory or a
+directory at the target. A scenario file must not exit 96 or 97, the guard's
+codes.
+
+### Step shape
+
+The first call in a root records the run (exit 97), one upload per file and the
+run again, under the call's label; later calls are a single step:
+
+```text
+Run the scenario on the DUT
+  Command applications-3f2a9c1d7b4e
+    command: product_features.py apps-lifecycle
+    via: ssh user@192.0.2.10, sudo, delivery check, timeout 180s, python3
+    timeout_seconds: 220
+    exit_code: 97
+  Command applications-3f2a9c1d7b4e
+    command: upload /var/tmp/fone-nightly-<id>/scenarios/product_features.py
+    via: ssh user@192.0.2.10, verified rename
+    timeout_seconds: 60
+    exit_code: 0
+  Command applications-3f2a9c1d7b4e
+    command: product_features.py apps-lifecycle
+    via: ssh user@192.0.2.10, sudo, delivery check, timeout 180s, python3
+    timeout_seconds: 220
+    exit_code: 0
+```
+
+A unit call shows its request file in `command` and `systemd-run` in `via`, for
+example `user_update.py create fone-user-update-<token>-<id>.service.json` via
+`ssh …, sudo, delivery check, systemd-run, unshare --mount, python3`. A listener
+is `Start background command <label>` with `via: ssh …, output > <label>.1.out,
+sudo, delivery check, python3`; its delivery appears under `<label>-listener`.
+
+### Files on the DUT
+
+`<remote>/scenarios/` belongs to the SSH user (0700, files 0600) in each root.
+Delivered scenario files stay there between calls and cases and are checked on
+every call; only user-update removes its own at the end of a case. Unit request
+files belong to root. A result file is removed by its final read; one left by a
+case that failed before that read stays until the root is gone. The directory is
+excluded from the collected `dut-evidence.tar.gz`.
 
 ## Workload tools
 

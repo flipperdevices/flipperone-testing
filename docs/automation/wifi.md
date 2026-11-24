@@ -33,7 +33,7 @@ WPA2 2.4 GHz AP and keeps the connection held, then:
 
 1. Exchanges 256 KiB in each direction with the router hosting the AP. The DUT
    runs the `http-server` mode of the
-   [link helper](../../src/fone_testing/agents/linux/network_link.py), bound with
+   [link helper](../../src/fone_testing/scenarios/network_link.py), bound with
    `SO_BINDTODEVICE` to the Wi-Fi interface and its DHCP address; the broker's
    `ap-exchange` operation posts 16 KiB chunks with RouterOS `/tool fetch` and
    compares every returned chunk with the expected bytes.
@@ -61,11 +61,11 @@ stage that would start with less than 10 seconds left fails and names itself,
 and so does an exchange that completes after the budget has run out.
 The held session is released in every outcome, outside that budget: the DUT
 deletes its temporary profile and restores the previous connection, radio and
-device autoconnect flag, as after any other scenario. The payload helper and
-its result files are then removed from the DUT. A failed release or removal is
-reported together with the scenario's own failure, and fails a scenario that
-otherwise passed. A DUT SSH connection lost during the scenario or its cleanup is
-reported as a lost connection, so the next case acquires readiness again.
+device autoconnect flag, as after any other scenario. Each exchange's result
+file is removed by its final read. A failed release is reported together with
+the scenario's own failure, and fails a scenario that otherwise passed. A DUT
+SSH connection lost during the scenario or its cleanup is reported as a lost
+connection, so the next case acquires readiness again.
 
 The case covers one band and security mode, an outage of seconds and a
 test-owned NetworkManager profile with a pinned BSSID. It needs the broker
@@ -109,8 +109,9 @@ The controller accepts:
 - Hidden/enabled flags and the `2ghz`/`5ghz` bands.
 
 Passwords are registered with the sanitizer, omitted from AP representations and
-sent to the DUT over stdin. `status()` lists owned APs; `renew()` refreshes the
-lease. The default TTL is 300 seconds, with an allowed range of 30–900 seconds.
+sent to the DUT over stdin. The DUT client also adds each one to the run's
+command-log secrets before its first DUT call. `status()` lists owned APs;
+`renew()` refreshes the lease. The default TTL is 300 seconds, with an allowed range of 30–900 seconds.
 Long scenarios must renew before expiry.
 
 The server accepts only allowlisted AP operations and fixed RouterOS property
@@ -265,20 +266,22 @@ cleanup remains unverified until access returns. Cleanup failure is a test error
 
 On the DUT, temporary NetworkManager profiles use UUID ownership, root-only files
 under `/run`, autoconnect off and no default-route or DNS changes. An independent
-300-second cleanup timer is armed before mutation. Teardown restores the original
-connection, radio and device autoconnect flag.
+300-second cleanup timer is armed before mutation; it runs a copy of
+[`wifi.py`](../../src/fone_testing/scenarios/wifi.py) saved in that `/run`
+directory, so it needs neither the controller nor the delivered file. Teardown
+restores the original connection, radio and device autoconnect flag.
 
-The station transfer holds its connection across several SSH calls. The begin
-call receives a controller-generated 32-hex session token, which names the
-`/run` directory and the cleanup unit; the passphrase travels only in that call's
-stdin. After the usual connection checks pass, the agent switches its own
+The station transfer holds its connection across several SSH calls, each a
+`wifi.py` action started through `dut.scenarios`. The `join` call receives a
+controller-generated 32-hex session token, which names the `/run` directory
+and the cleanup unit; the passphrase travels only in that call's stdin. After the usual connection checks pass, the agent switches its own
 temporary profile to autoconnect in memory (`nmcli connection modify --temporary`)
 so NetworkManager can rejoin after the outage, saves the session's network facts
-without the passphrase and returns without restoring. Later `--wait-down`,
-`--wait-up` and `--release` calls read only that token and a timeout. `--release`
+without the passphrase and returns without restoring. Later `wait-down`,
+`wait-up` and `release` calls read only that token and a timeout. `release`
 runs the same restoration, stops the timer and removes the directory; a second
 release reports the session as absent. The 300-second timer stays armed for the
-whole held session and still restores the DUT if `--release` never arrives or
+whole held session and still restores the DUT if `release` never arrives or
 fails.
 
 Permanent infrastructure removal is administrator-only.
