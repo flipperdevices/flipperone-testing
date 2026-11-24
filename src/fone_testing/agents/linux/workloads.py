@@ -57,6 +57,7 @@ LAUNCH_STAGES = ("cpu", "memory", "network-server")
 # What follows "<stage>-" in a plan's log or result name: no separator, no dot, so no "..".
 FILE_SUFFIX = r"[a-z0-9][a-z0-9_-]{0,31}"
 HOST_VERDICT = re.compile(r"[a-z0-9-]{1,32}")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PLAN_KEYS = {"monitored", "budget_seconds", "max_temp_mc", "host_verdict", "commands"}
 # Set by the signal handlers, turned into an interrupted stage by run_command's loop. A
 # handler that raised could abort a group kill when a second signal arrived meanwhile.
@@ -859,11 +860,13 @@ def plan_command(stage, command, budget):
     if timeout is not None and not is_positive(timeout):
         raise PlanRefused("Plan command timeout_seconds must be a positive number")
     env = command["env"]
-    if not (isinstance(env, dict) and all(isinstance(key, str) and isinstance(value, str)
-                                          for key, value in env.items())):
-        raise PlanRefused("Plan command env must map strings to strings")
-    if not (isinstance(command["unset_env"], list) and all(isinstance(name, str) for name in command["unset_env"])):
-        raise PlanRefused("Plan command unset_env must be a list of strings")
+    # Names and values execve can take; anything else would fail only when the command starts.
+    if not (isinstance(env, dict) and all(isinstance(key, str) and ENV_NAME.fullmatch(key) and isinstance(value, str)
+                                          and "\x00" not in value for key, value in env.items())):
+        raise PlanRefused(f"Plan command env must map names matching {ENV_NAME.pattern} to strings without NUL")
+    if not (isinstance(command["unset_env"], list) and all(isinstance(name, str) and ENV_NAME.fullmatch(name)
+                                                           for name in command["unset_env"])):
+        raise PlanRefused(f"Plan command unset_env must be a list of names matching {ENV_NAME.pattern}")
     cwd = command["cwd"]
     if cwd is not None and not (isinstance(cwd, str) and cwd.startswith("/") and "\x00" not in cwd):
         raise PlanRefused("Plan command cwd must be an absolute path or null")
@@ -1032,6 +1035,9 @@ def parse_args(argv=None):
         parser.error("Expected SHA-256 must contain 64 lowercase hexadecimal digits")
     if args.stage == "selftests" and args.timeout > 300:
         parser.error("Selftest timeout cannot exceed 300 seconds per binary")
+    if args.stage == "launch" and args.max_temp_mc is not None:
+        # The plan's max_temp_mc is launch's only thermal limit; a flag it ignored would look applied.
+        parser.error("launch takes its thermal limit from the plan's max_temp_mc, not --max-temp-mc")
     return args
 
 

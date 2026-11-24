@@ -122,6 +122,11 @@ INVALID_PLANS = {
     'two-commands-with-the-default-log': (
         lambda: json.dumps(command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 2)), 'twice'),
     'log-equals-result': (lambda: _with_command(log='cpu-a.json', result='cpu-a.json'), 'twice'),
+    # What execve cannot take is refused here, not left to fail as an error at start.
+    'env-name-with-equals': (lambda: _with_command(env={'A=B': 'x'}), 'env'),
+    'env-empty-name': (lambda: _with_command(env={'': 'x'}), 'env'),
+    'env-value-with-nul': (lambda: _with_command(env={'A': 'x\x00y'}), 'env'),
+    'unset-env-name-with-equals': (lambda: _with_command(unset_env=['A=B']), 'unset_env'),
     'relative-cwd': (lambda: _with_command(cwd='relative'), 'cwd'),
     'cwd-not-text': (lambda: _with_command(cwd=5), 'cwd'),
     'cwd-with-nul': (lambda: _with_command(cwd='/tmp\x00x'), 'cwd'),
@@ -409,6 +414,18 @@ def test_max_temp_mc_is_a_plan_field_that_stops_the_load(dut):
     assert code == 0, reply
     assert reply['telemetry']['error'] is None
     assert marker.exists()
+
+
+def test_max_temp_mc_flag_is_a_usage_error_for_launch(dut, capsys):
+    passed_baseline(dut.results)
+    marker = dut.tmp / 'started'
+    stdin = io.StringIO(json.dumps(command_plan([{'argv': marker_program(marker), 'timeout_seconds': 5}])))
+    with mock.patch.object(sys, 'stdin', stdin), pytest.raises(SystemExit) as caught:
+        runner.main(['--output', str(dut.results), '--max-temp-mc', '1000', 'launch', 'cpu'])
+    assert caught.value.code == 2
+    assert "plan's max_temp_mc" in capsys.readouterr().err
+    assert not marker.exists()
+    assert files(dut.results) == ['baseline.json']
 
 
 def test_host_verdict_is_recorded_in_the_stage_document(dut):

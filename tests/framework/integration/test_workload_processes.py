@@ -356,6 +356,8 @@ def exit_code_cases():
         'top-level-array-plan': (launch, '[]', 2),
         # The old cpu subcommand is gone: its argv is now a usage error.
         'usage-error': (['cpu', '--seconds', '120'], None, 2),
+        # launch has its thermal limit in the plan only.
+        'max-temp-mc-flag-with-launch': (['--max-temp-mc', '90000', *launch], plan('pass'), 2),
     }
 
 
@@ -378,6 +380,6 @@ def test_runner_exit_codes_are_only_0_1_or_2(tmp_path, case):
     text = (work / 'stdout.txt').read_text()
     if text.strip():
         assert isinstance(last_line(text), dict), text
-    if expected == 2 and stdin is not None:
-        # A refused plan always gets its reply.
+    if expected == 2 and args[0] == 'launch':
+        # A refused plan always gets its reply; a usage error prints none.
         assert last_line(text)['status'] == 'refused', text

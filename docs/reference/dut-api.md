@@ -187,7 +187,7 @@ built. The host sends it as one JSON object on the stdin of
 | --- | --- |
 | `monitored` | `true` (all tools of this milestone): baseline gate, telemetry, history rotation and the stage file. `false` is a plain run that writes nothing under `results/` |
 | `budget_seconds` | One budget shared by all commands; a command whose `timeout_seconds` is null gets the remainder. Written to the stage file |
-| `max_temp_mc` | Thermal limit for the monitor in millidegrees C, or null. No profile sets it |
+| `max_temp_mc` | Thermal limit for the monitor in millidegrees C, or null. No profile sets it. It is the only thermal limit of `launch`: the runner's `--max-temp-mc` flag with `launch` is a usage error (exit 2) |
 | `host_verdict` | Name of the host-side verdict (`memtester`, `iperf3-server`), copied into the stage file |
 | `commands` | 1-8 commands, run in order; the first failure ends the stage |
 
@@ -197,7 +197,7 @@ built. The host sends it as one JSON object on the stdin of
 | `timeout_seconds` | The command's bound; null only inside a `budget_seconds` |
 | `log` | Output file, default `<stage>.log`; exactly `<stage>.log` or `<stage>-<suffix>.log`/`.json`, where the suffix matches `[a-z0-9][a-z0-9_-]{0,31}` (no separator, no dot) |
 | `result` | Optional file for the command's own result document, same naming rule. No two `log`/`result` names of one plan may be equal, so two commands that both write the default log are refused |
-| `env`, `unset_env`, `cwd` | Environment additions, variables to remove, an absolute working directory |
+| `env`, `unset_env`, `cwd` | Environment additions, variables to remove (names matching `[A-Za-z_][A-Za-z0-9_]*`, values without NUL), an absolute working directory |
 | `return_output` | Return the log in the reply's `output`. All returned logs together are capped at 262144 bytes; a cut reply carries `truncated: true`, and the host fails the case |
 | `ready_tcp_port` | Once a listening socket on this local port appears while the command runs, print `{"event": "ready", "port": N}` on stdout before the reply. A port that already listens before the command starts fails the stage with `error` (`TCP port N already listens before <argv[0]> starts`) and nothing starts; a port seen only after the command ended announces nothing |
 
