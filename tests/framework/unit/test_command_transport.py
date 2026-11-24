@@ -1,5 +1,7 @@
 """Command timeouts, reply framing and SSH destinations, without a device."""
 from contextlib import contextmanager
+import json
+import signal
 import subprocess
 import sys
 import time
@@ -186,6 +188,101 @@ def test_background_input_to_a_process_that_already_exited_is_not_an_error(tmp_p
             assert process.stdin.closed
     # The input itself is never written to the log.
     assert (tmp_path / 'listener.log').read_text().count('\n') == 1
+
+
+@pytest.fixture
+def started():
+    """Every real process a background call starts; none outlives its test, whatever the code under test did."""
+    real, processes = subprocess.Popen, []
+
+    def popen(*args, **kwargs):
+        processes.append(real(*args, **kwargs))
+        return processes[-1]
+    try:
+        with patch(POPEN, side_effect=popen):
+            yield processes
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+
+
+SLEEPER = [sys.executable, '-c', 'import time; time.sleep(30)']
+
+
+def test_background_log_is_scrubbed_after_exit(tmp_path, started):
+    ctx = context(tmp_path)
+    ctx.secrets.append('private-login')
+    # The process writes to the log itself, past anything the host could mask on the way.
+    # The text comes on stdin, which is not logged, so only the process puts it into the log.
+    text = b'banner private-login\npassword=private-login\nDefault credentials: root/root\nserved\n'
+    echo = [sys.executable, '-c', 'import sys; sys.stdout.write(sys.stdin.read())', 'private-login']
+    with ctx.commands.background(echo, 'listener', 30, input=text) as process:
+        assert process.wait(timeout=10) == 0
+    command, _, rest = (tmp_path / 'listener.log').read_text().partition('\n')
+    assert command.startswith('COMMAND ') and command.endswith(' [redacted]')
+    assert rest == 'banner [redacted]\npassword=[redacted]\n[redacted]\nserved\n'
+
+
+def test_background_log_keeps_a_one_line_reply_as_its_last_line(tmp_path, started):
+    ctx = context(tmp_path)
+    # Locally there is no ssh banner: the reply is all the process prints.
+    reply = {'stage': 'network-server', 'status': 'error', 'error': 'iperf3 exited 1',
+             'steps': [{'title': 'iperf3 --server', 'status': 'failed'}]}
+    printer = [sys.executable, '-c', 'import sys; print(sys.argv[1])', json.dumps(reply)]
+    with ctx.commands.background(printer, 'network-server', 30) as process:
+        assert process.wait(timeout=10) == 0
+    # Workloads._background reads the reply from the log after the context.
+    log = (tmp_path / 'network-server.log').read_bytes()
+    assert json_reply(log, 'network-server') == reply
+    assert log.splitlines()[1:] == [json.dumps(reply).encode()]
+
+
+def test_background_timeout_is_enforced(tmp_path, started):
+    ctx = context(tmp_path)
+    began = time.monotonic()
+    with pytest.raises(CommandTimeout, match='^listener: no result within 1 seconds$') as caught:
+        with ctx.commands.background(SLEEPER, 'listener', 1) as process:
+            # Without the bound this wait expires and raises TimeoutExpired instead.
+            process.wait(timeout=6)
+    assert time.monotonic() - began < 1 + 5
+    assert process.returncode == -signal.SIGTERM
+    assert caught.value.__cause__ is None
+
+
+def test_background_process_ignoring_the_timeout_is_killed_after_the_grace(tmp_path, started):
+    ctx = context(tmp_path)
+    stubborn = [sys.executable, '-c',
+                'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)']
+    began = time.monotonic()
+    with pytest.raises(CommandTimeout, match='^listener: no result within 1 seconds$'):
+        with ctx.commands.background(stubborn, 'listener', 1) as process:
+            process.wait(timeout=10)
+    assert time.monotonic() - began < 1 + 5 + 2
+    assert process.returncode == -signal.SIGKILL
+
+
+def test_background_timeout_is_clamped_by_the_run_deadline(tmp_path, started):
+    ctx = context(tmp_path)
+    ctx.deadline = time.time() + 1
+    began = time.monotonic()
+    with pytest.raises(CommandTimeout, match=r'^listener: no result within 0?\.\d+ seconds$'):
+        with ctx.commands.background(SLEEPER, 'listener', 30) as process:
+            process.wait(timeout=6)
+    assert time.monotonic() - began < 1 + 5
+    assert process.returncode == -signal.SIGTERM
+
+
+def test_background_timeout_never_masks_the_body_error(tmp_path, started):
+    ctx = context(tmp_path)
+    with pytest.raises(Failure, match='^listener: payload mismatch$') as caught:
+        with ctx.commands.background(SLEEPER, 'listener', 1) as process:
+            process.wait(timeout=6)
+            raise Failure('listener: payload mismatch')
+    assert not isinstance(caught.value, CommandTimeout)
+    # The bound did fire: the process ended by its signal, not by itself.
+    assert process.returncode == -signal.SIGTERM
 
 
 def test_transfer_timeout_is_a_command_timeout_naming_only_the_label(tmp_path):

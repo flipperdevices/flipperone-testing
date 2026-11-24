@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import subprocess
+import threading
 
 from fone_testing.reporting.evidence.redaction import scrub_json, scrub_text
 from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure
@@ -189,36 +190,74 @@ class Commands:
 
     @contextmanager
     def background(self, argv, label, timeout, *, input=None, shown=None, via=()):
-        """``input`` is written to the process's stdin, which is then closed; it is not logged."""
+        """``input`` is written to the process's stdin, which is then closed; it is not logged.
+
+        The process is terminated once ``timeout`` (clamped by the run's deadline) elapses; a body
+        that then completes normally raises CommandTimeout, a body's own exception is kept.
+        The log is scrubbed only after the process ended: the process writes to the file itself,
+        and while it runs only the host's own readiness checks read it. It is scrubbed without
+        reformatting, because the reply's last line is read from it after the context.
+        """
         ctx = self.context
         # A step spanning the process would adopt every step the test takes meanwhile.
         with self.record(argv, label, timeout, title='Start background command ', shown=shown, via=via):
             pass
-        with (ctx.output / f'{label}.log').open('wb') as log:
-            self._log_command(log, argv)
-            if input is None:
-                process = subprocess.Popen(argv, env=ctx.env, stdout=log, stderr=log)
-            else:
-                process = subprocess.Popen(argv, env=ctx.env, stdin=subprocess.PIPE, stdout=log, stderr=log)
-            try:
-                if input is not None:
-                    # A process that already died has closed the pipe; the caller reads its status.
-                    with suppress(BrokenPipeError):
-                        process.stdin.write(input)
-                    with suppress(BrokenPipeError):
-                        process.stdin.close()
-                yield process
-            finally:
-                status = process.poll()
-                if status is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=5)
+        path = ctx.output / f'{label}.log'
+        expired = threading.Event()
+        try:
+            with path.open('wb') as log:
+                self._log_command(log, argv)
+                seconds = ctx.remaining(timeout)
+                if input is None:
+                    process = subprocess.Popen(argv, env=ctx.env, stdout=log, stderr=log)
                 else:
-                    check_connection(argv, status)
+                    process = subprocess.Popen(argv, env=ctx.env, stdin=subprocess.PIPE, stdout=log, stderr=log)
+                timer = threading.Timer(seconds, _expire, (process, expired))
+                timer.daemon = True
+                timer.start()
+                try:
+                    if input is not None:
+                        # A process that already died has closed the pipe; the caller reads its status.
+                        with suppress(BrokenPipeError):
+                            process.stdin.write(input)
+                        with suppress(BrokenPipeError):
+                            process.stdin.close()
+                    yield process
+                finally:
+                    timer.cancel()
+                    # A timer already firing finishes first, so ``expired`` is final below.
+                    timer.join()
+                    status = process.poll()
+                    if status is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=5)
+                    else:
+                        check_connection(argv, status)
+        finally:
+            self._scrub_log(path)
+        if expired.is_set():
+            raise CommandTimeout(f'{label}: no result within {seconds:g} seconds')
+
+    def _scrub_log(self, path):
+        """Mask secrets in a log after its process ended; the COMMAND line was masked when written."""
+        command, newline, rest = path.read_bytes().partition(b'\n')
+        path.write_bytes(command + newline + scrub_text(rest.decode(errors='replace'), self.context.secrets).encode())
+
+
+def _expire(process, expired):
+    """Terminate a background process still running at its timeout, by its own pid; kill it after a grace."""
+    if process.poll() is not None:
+        return
+    expired.set()
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
 
 
 def check_ssh_target(address, username):
