@@ -92,9 +92,9 @@ and limited to the Python standard library.
 
 The host builds tool argv and checks limits; the DUT launcher runs a plan and
 knows no tool. `platforms/linux/tools.py` builds every workload tool command,
-`agents/linux/workloads.py` (delivered as `dut_runner.py`) runs any command plan
-as a named stage, and domains reach the device runner only through
-`dut.workloads`.
+`agents/linux/workloads.py` (delivered as `dut_runner.py`) runs a command plan
+as one of the stages of its allow-list `LAUNCH_STAGES`, and domains reach the
+device runner only through `dut.workloads`.
 
 ## Helper ownership
 
@@ -114,7 +114,7 @@ it hides ownership and makes unrelated code depend on one module.
 | NetworkManager profile generation | `agents/linux/wifi.py` |
 | Workload tool argv and limits, the by-hash bundle guard and bundle delivery (`dut.tools`) | `platforms/linux/tools.py` |
 | Command plan shape, tool launches, background readiness and stage judgement | `platforms/linux/workloads.py` |
-| Stage-agnostic launcher of command plans, plus the baseline, storage, selftest, final-check and collect stages that stay until Phase 6 | `agents/linux/workloads.py` |
+| Launcher of command plans for the stages in `LAUNCH_STAGES` (it names no tool), plus the baseline, storage, selftest, final-check and collect stages that stay until Phase 6 | `agents/linux/workloads.py` |
 | Temporary AP lifecycle and router scripts | `infrastructure/equipment/mikrotik/` |
 | SSH execution, helper replies and command timeouts | `infrastructure/transports/commands.py` |
 | Lease file access and SSH connection validation | `infrastructure/lab/lease.py` |
