@@ -6,10 +6,12 @@ below, so this file is the whole contract with the runner.
 """
 from pathlib import Path
 import base64
+import hashlib
 import json
 import ipaddress
 import re
 import shlex
+import time
 import uuid
 import zlib
 
@@ -145,11 +147,8 @@ class Lab(Component):
                    + 'except Exception as error:\n reply={"status":"failed","error":str(error)}\n'
                    + 'print(' + repr(begin) + '+json.dumps(reply)+' + repr(end) + ',flush=True)\n')
         encoded = base64.b64encode(zlib.compress(wrapped.encode())).decode()
-        decoder = 'import base64,zlib;exec(zlib.decompress(base64.b64decode(' + repr(encoded) + ')))'
-        command = ' HISTFILE=/dev/null; ' + shlex.join(['sudo', '-n', 'python3', '-c', decoder])
-        # A Linux canonical TTY truncates lines at 4096 bytes; never submit a partial probe.
-        if len(command.encode()) > 3000:
-            raise Failure('Console recovery probe exceeds the bounded TTY line size')
+        if len(encoded) > 3000:
+            raise Failure('Console recovery probe exceeds the bounded payload size')
         shell_prompt = r'(?:[\w.-]+@[\w.-]+:[^\r\n]*|(?:-?bash|sh)(?:-\d+(?:\.\d+)*)?)[#$] '
         def uart(line, expect, seconds, shown=None, via=()):
             argv = ['fo', 'uart', '--timeout', str(seconds), '--expect', expect,
@@ -171,7 +170,29 @@ class Lab(Component):
         if not re.search(shell_prompt, observed):
             raise Failure('Could not authenticate the leased CPU console')
         try:
-            # The typed line is a compressed probe; the log keeps it.
+            # A single 2 KiB UART write lost bytes on the real bench. Wait for
+            # an acknowledgement after each short line, then verify the whole
+            # payload before executing anything from it.
+            transfer_deadline = time.monotonic() + 15
+            def transfer(line, expect):
+                remaining = min(5, transfer_deadline - time.monotonic())
+                if remaining <= 0:
+                    raise Failure('CPU console recovery payload transfer timed out')
+                return uart(' HISTFILE=/dev/null; ' + line, expect, remaining,
+                            shown=['recovery-probe transfer'])
+            for offset in range(0, len(encoded), 128):
+                ack = marker + '_PART_' + str(offset)
+                assignment = '_fone_probe=' if offset == 0 else '_fone_probe="$_fone_probe"'
+                transfer(assignment + shlex.quote(encoded[offset:offset + 128])
+                         + "; printf '\\n" + ack + "\\n'", r'\r?\n' + ack + r'\r?\n')
+            hash_marker = marker + '_HASH_'
+            digest = 'import hashlib,sys;print("\\n' + hash_marker + '"+hashlib.sha256(sys.argv[1].encode()).hexdigest(),flush=True)'
+            observed = transfer(shlex.join(['python3', '-c', digest]) + ' "$_fone_probe"',
+                                r'\r?\n' + hash_marker + r'[0-9a-f]{64}\r?\n')
+            if hash_marker + hashlib.sha256(encoded.encode()).hexdigest() not in observed:
+                raise Failure('CPU console recovery payload checksum mismatch; probe was not executed')
+            decoder = 'import base64,sys,zlib;exec(zlib.decompress(base64.b64decode(sys.argv[1],validate=True)))'
+            command = ' HISTFILE=/dev/null; ' + shlex.join(['sudo', '-n', 'python3', '-c', decoder]) + ' "$_fone_probe"'
             observed = uart(command, end, timeout, shown=['recovery-probe'], via=['sudo', 'python3 -c'])
             match = re.search(re.escape(begin) + r'(.*?)' + re.escape(end), observed, re.S)
             if match is None:
