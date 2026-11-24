@@ -3,7 +3,9 @@ import concurrent.futures
 from contextlib import nullcontext
 import hashlib
 from http.client import HTTPConnection
+import io
 import json
+import re
 import socket
 import threading
 from types import SimpleNamespace
@@ -13,8 +15,10 @@ import pytest
 
 from fone_testing.domains.networking.links.client import NetworkLinks, load_topology
 from fone_testing.infrastructure.transports.commands import Commands
+from fone_testing.platforms.linux.scenarios import RESULT_READ, Scenarios, scenario_file
 from fone_testing.runtime.errors import ConnectionLost, Failure
 from tests.framework.fakes.scenario_loader import load
+from tests.framework.fakes.scenario_shell import BANNER, ScenarioShell, split_guarded, split_output
 
 agent = load('network_link')
 
@@ -117,23 +121,127 @@ def test_malformed_remote_output_is_not_success(tmp_path):
         peer_links(tmp_path, run).peer('observe', {}, 'peer-observe')
 
 
+NONCE = 'a' * 32
+# The DUT's own bound on a link scenario; a listener's host timeout stays above it plus SSH and guard time.
+ALARM = int(re.search(r'signal\.alarm\((\d+)\)', scenario_file('network_link').read_text()).group(1))
+BSSID = '02:11:22:33:44:55'
+OUTCOME = {'status': 'passed', 'nonce': NONCE, 'upload_bytes': agent.SIZE, 'download_bytes': agent.SIZE,
+           'upload_sha256': 'up', 'download_sha256': 'down'}
+
+
+def link_shell():
+    """A DUT whose link scenario observes, names its access point and serves one listener on port 58073."""
+    def reply(launch, input, label):
+        request = json.loads(input)
+        assert request['nonce'] == NONCE
+        action = launch[3]
+        value = {'observe': {'role': 'dut', 'bssid': BSSID}, 'ap-identity': {'bssid': BSSID, 'frequency': 2437}}
+        return 0, BANNER + json.dumps(value[action]).encode() + b'\n'
+
+    def start(launch, input, label, path, process):
+        assert json.loads(input)['nonce'] == NONCE
+        shell.files[path] = b'{"status":"listening","port":58073}\n'
+    shell = ScenarioShell(reply=reply, start=start)
+    return shell
+
+
+def serve_client(shell):
+    """The client exchange: the DUT listener prints its result and ends."""
+    path = split_output(shell.backgrounds()[-1].argv)[0]
+    shell.files[path] += json.dumps(OUTCOME).encode() + b'\n'
+    shell.processes[-1].returncode = 0
+    return OUTCOME
+
+
+def link_context(shell):
+    ctx = SimpleNamespace(network=None, remote='/tmp/dut', shell=shell, reporting=None)
+    ctx.dut = SimpleNamespace(scenarios=Scenarios(ctx))
+    return ctx
+
+
+def fixed_nonce():
+    return mock.patch('fone_testing.domains.networking.links.client.uuid.uuid4',
+                      return_value=SimpleNamespace(hex=NONCE))
+
+
 def test_ssh_banner_does_not_hide_the_listener_status(tmp_path):
-    banner = b'Welcome to Flipper One\n'
-    shell = mock.MagicMock()
-    shell.background.return_value.__enter__.return_value.poll.return_value = 0
-    outcome = {'status': 'passed', 'nonce': 'a' * 32, 'upload_bytes': agent.SIZE,
-               'download_bytes': agent.SIZE, 'upload_sha256': 'up', 'download_sha256': 'down'}
-    shell.run.side_effect = [SimpleNamespace(stdout=b'{}'),
-                             SimpleNamespace(stdout=banner + b'{"status":"listening","port":58073}\n'),
-                             SimpleNamespace(stdout=banner + json.dumps(outcome).encode()),
-                             SimpleNamespace(stdout=b'')]
-    links = NetworkLinks(SimpleNamespace(network=None, remote='/tmp/dut', shell=shell, reporting=None),
-                         topology(tmp_path))
-    with mock.patch.object(links, 'peer', side_effect=[{}, outcome]) as peer, \
-            mock.patch('fone_testing.domains.networking.links.client.uuid.uuid4',
-                       return_value=SimpleNamespace(hex=outcome['nonce'])):
-        assert links.verify('usb')['server'] == outcome
+    shell = link_shell()
+    links = NetworkLinks(link_context(shell), topology(tmp_path))
+    with mock.patch.object(links, 'peer', side_effect=lambda mode, request, label:
+                           serve_client(shell) if mode == 'client' else {}) as peer, fixed_nonce():
+        assert links.verify('usb')['server'] == OUTCOME
     assert peer.call_args.args[1]['port'] == 58073
+    # One delivery of the scenario file; no token-named helper, no removal step.
+    assert [call.options['path'] for call in shell.uploads()] == ['/tmp/dut/scenarios/network_link.py']
+    assert not [call for call in shell.runs() if 'rm' in call.argv]
+    [listener] = shell.backgrounds()
+    path = '/tmp/dut/scenarios/network-link-' + NONCE + '.1.out'
+    assert (listener.label, listener.timeout, split_output(listener.argv)[0]) == ('network-link-' + NONCE, 45, path)
+    assert listener.timeout >= ALARM + 10
+    # The final read removed the result file; nothing of the case stays but the scenario file.
+    assert shell.runs()[-1].argv == ['sh', '-c', RESULT_READ, 'fone-scenario-result', path]
+    assert sorted(shell.files) == ['/tmp/dut/scenarios/network_link.py']
+
+
+def station_router():
+    station = {'address': '192.168.88.20/24', 'bssid': BSSID, 'dhcp_server': '192.168.88.1'}
+
+    def station_exchange(port, nonce):
+        assert (port, nonce) == (58073, NONCE)
+        return {**serve_client(router.shell), 'bssid': BSSID, 'dhcp_server': '192.168.88.1',
+                'address': '192.168.88.20/24'}
+    router = SimpleNamespace(require_station_fetch=lambda: None, station_exchange=station_exchange,
+                             connect_station=lambda ssid, **options: dict(station))
+    return router
+
+
+def ap_topology():
+    return {'interface': 'br-lan', 'wifi_interface': 'wlan0', 'address': '192.168.88.1', 'subnet': '192.168.88.0/24',
+            'band': '2ghz', 'ssid': 'DUT', 'peer': {'type': 'mikrotik', 'security': 'wpa2'}}
+
+
+@pytest.mark.parametrize('kind', ['usb', 'ap'])
+def test_link_scenarios_launch_under_sudo(tmp_path, kind):
+    shell = link_shell()
+    if kind == 'usb':
+        links = NetworkLinks(link_context(shell), topology(tmp_path))
+        peer = mock.patch.object(links, 'peer', side_effect=lambda mode, request, label:
+                                 serve_client(shell) if mode == 'client' else {})
+    else:
+        router = station_router()
+        router.shell = shell
+        links = NetworkLinks(link_context(shell), ap_topology(), router=router)
+        peer = nullcontext()
+    with peer, fixed_nonce():
+        assert links.verify(kind)['server'] == OUTCOME
+    runs = [split_guarded(call.argv) for call in shell.runs() if split_guarded(call.argv)]
+    starts = [split_output(call.argv)[1] for call in shell.backgrounds()]
+    launched = [guarded.launch[3] for guarded in runs + starts]
+    # Each scenario call is refused once (the first in this root) or started; all under sudo.
+    expected = ['observe', 'observe', 'server'] if kind == 'usb' else ['ap-identity', 'ap-identity', 'observe',
+                                                                     'http-server']
+    assert launched == expected
+    assert all(guarded.sudo for guarded in runs + starts)
+    assert all(call.argv[5:7] == ['sudo', '-n'] for call in shell.backgrounds())
+
+
+def test_link_scenario_reads_its_request_from_stdin_and_the_peer_from_argv(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(agent, 'signal', SimpleNamespace(alarm=seen.append))
+    monkeypatch.setattr(agent, 'observe', lambda request: {'status': 'passed', 'request': request})
+    request = {'nonce': NONCE, 'interface': 'flipusb0'}
+    # The DUT through the runner: only the action in argv, the request on stdin.
+    monkeypatch.setattr(agent.sys, 'argv', ['network_link.py', 'observe'])
+    monkeypatch.setattr(agent.sys, 'stdin', io.StringIO(json.dumps(request)))
+    assert agent.main() == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {'status': 'passed', 'request': request}
+    # The peer, sent the file as source: the request in argv, stdin not read.
+    other = {**request, 'interface': 'enx123'}
+    monkeypatch.setattr(agent.sys, 'argv', ['network_link.py', 'observe', json.dumps(other)])
+    monkeypatch.setattr(agent.sys, 'stdin', io.StringIO('not a request'))
+    assert agent.main() == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {'status': 'passed', 'request': other}
+    assert seen == [35, 35]
 
 
 def test_station_topology_reuses_broker_credentials(tmp_path):

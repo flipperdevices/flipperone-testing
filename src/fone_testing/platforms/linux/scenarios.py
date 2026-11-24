@@ -4,9 +4,13 @@ This module is the only reader of SCENARIOS_ROOT: every host path to a scenario 
 the set of files delivered with it come from here, so a scenario that imports a sibling
 cannot be started without it.
 """
+from contextlib import contextmanager
 import hashlib
 import json
+from pathlib import PurePosixPath
 import re
+import subprocess
+import time
 
 from fone_testing.infrastructure.transports.commands import json_reply, safe_output
 from fone_testing.runtime.component import Component
@@ -40,6 +44,22 @@ SCENARIO_GUARD = ('{ [ -d "$1" ] && ! [ -L "$1" ]; } || exit 97;'
                   ' (umask 077; set -C; cat > "$3") || exit 96; fi;'
                   ' shift 3; exec "$@"')
 
+# A background start: the rest (the guarded launch) runs with its stdout in the result file
+# $1, which the host reads while the scenario runs. Exit 97 when the directory of $1 is
+# absent or a link (the first use in a root; the delivery creates it, the guard would
+# refuse it anyway). Exit 96 when $1 already exists or is a symbolic link: noclobber alone
+# would write through a link to a FIFO. Not exec'd: when the guard refuses with 97, the
+# still-empty file is removed, so no empty attempt is left behind.
+OUTPUT_WRAPPER = ('{ [ -d "${1%/*}" ] && ! [ -L "${1%/*}" ]; } || exit 97;'
+                  ' if [ -e "$1" ] || [ -L "$1" ]; then exit 96; fi;'
+                  ' out=$1; shift; set -C; "$@" > "$out"; status=$?;'
+                  ' if [ "$status" -eq 97 ] && ! [ -s "$out" ]; then rm -f -- "$out"; fi;'
+                  ' exit "$status"')
+# The final read of a result file removes it in the same call.
+RESULT_READ = 'cat -- "$1"; status=$?; rm -f -- "$1"; exit "$status"'
+# Seconds between two reads of a result file while waiting for the ready reply.
+READY_POLL = 0.2
+
 
 def scenario_file(name):
     """The host path of scenario ``name``; a ValueError for a malformed or unknown name."""
@@ -54,6 +74,31 @@ def scenario_file(name):
 def closure(name):
     """The files delivered to run scenario ``name``: its own file first, then its declared siblings."""
     return (scenario_file(name), *(scenario_file(sibling) for sibling in SIBLINGS.get(name, ())))
+
+
+def _guarded(files, directory, request_file, launch, sudo):
+    """The argv that checks ``files`` in ``directory`` and then executes ``launch``."""
+    checks = ''.join(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name + '\n' for path in files)
+    return [*(['sudo', '-n'] if sudo else []), 'sh', '-c', SCENARIO_GUARD, 'fone-scenario-check', directory,
+            checks, request_file, *launch]
+
+
+class Started:
+    """A background scenario that is ready: ``ready`` is the reply it accepted, ``result`` its final one."""
+
+    def __init__(self, scenarios, label, path, process, ready):
+        self.scenarios, self.label, self.path, self.process, self.ready = scenarios, label, path, process, ready
+
+    def result(self, wait):
+        """The scenario's last line once it ended within ``wait`` seconds; the read removes its result file."""
+        try:
+            self.process.wait(wait)
+        except subprocess.TimeoutExpired:
+            raise Failure(f'{self.label}: the scenario did not end within {wait:g} s') from None
+        label = self.label + '-result'
+        response = self.scenarios.context.shell.run(['sh', '-c', RESULT_READ, 'fone-scenario-result', self.path],
+                                                    label, shown=['cat', self.path], via=['removed after the read'])
+        return json_reply(response.stdout, label)
 
 
 def _check_unit(unit):
@@ -122,7 +167,6 @@ class Scenarios(Component):
                              f'not {budget!r} and {kill_after!r}')
         files = closure(name)
         directory = ctx.remote + '/scenarios'
-        checks = ''.join(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name + '\n' for path in files)
         wrappers, via, request_file, shown = [], ['delivery check'], '', [name + '.py', action, *args]
         if unit is not None:
             request_file = f'{directory}/{unit}.json'
@@ -142,8 +186,7 @@ class Scenarios(Component):
         # -B keeps bytecode out of the delivered directory.
         launch = [*wrappers, 'python3', '-B', f'{directory}/{name}.py', action, *args,
                   *([request_file] if request_file else [])]
-        argv = [*(['sudo', '-n'] if sudo else []), 'sh', '-c', SCENARIO_GUARD, 'fone-scenario-check', directory,
-                checks, request_file, *launch]
+        argv = _guarded(files, directory, request_file, launch, sudo)
 
         def start():
             return ctx.shell.run(argv, label, timeout=timeout, input=payload, check=False,
@@ -151,8 +194,7 @@ class Scenarios(Component):
         response = start()
         if response.returncode == 97:
             # Absent or stale in this root: deliver, then the same call once more.
-            for path in files:
-                ctx.shell.upload(f'{directory}/{path.name}', path.read_bytes(), label)
+            self._deliver(files, directory, label)
             response = start()
             if response.returncode == 97:
                 raise Failure(label + ': the scenario files are still not verified on the DUT')
@@ -162,6 +204,74 @@ class Scenarios(Component):
             tail = safe_output(response.stdout, ctx.secrets).decode(errors='replace')[-1200:]
             raise Failure(f'{label}: exit {response.returncode}: {tail}')
         return response.returncode, json_reply(response.stdout, label)
+
+    @contextmanager
+    def start(self, name, action, request=None, *, label, timeout, ready, ready_seconds, sudo=True):
+        """Start scenario ``name`` in the background; yields a Started once ``ready`` accepts its last line.
+
+        The scenario's stdout goes to the result file <label>.<attempt>.out in the scenario
+        directory, read while it runs: the background log carries the SSH banner and stderr,
+        so no reply is ever read from it. Delivery and the request on stdin are as in ``run``;
+        ``timeout`` bounds the local ssh for the whole context. Leaving the context ends the
+        local ssh; the scenario's own bound ends the device side.
+        """
+        ctx = self.context
+        for word in (name, action, label):
+            # The label also names the result file on the DUT.
+            if not isinstance(word, str) or not _WORD.fullmatch(word):
+                raise ValueError(f'invalid scenario word {word!r}')
+        payload = None if request is None else json.dumps(request).encode()
+        files = closure(name)
+        directory = ctx.remote + '/scenarios'
+        guarded = _guarded(files, directory, '', ['python3', '-B', f'{directory}/{name}.py', action], sudo)
+        for attempt in (1, 2):
+            path = f'{directory}/{label}.{attempt}.out'
+            argv = ['sh', '-c', OUTPUT_WRAPPER, 'fone-scenario-output', path, *guarded]
+            via = ['output > ' + PurePosixPath(path).name, *(['sudo'] if sudo else []), 'delivery check', 'python3']
+            with ctx.shell.background(argv, label, timeout, input=payload, shown=[name + '.py', action],
+                                      via=via) as process:
+                reply, status = self._wait_ready(process, path, label, ready, ready_seconds)
+                if status is None:
+                    yield Started(self, label, path, process, reply)
+                    return
+            if status == 96:
+                raise Failure(f'{label}: the result file {path} already exists on the DUT')
+            if status != 97:
+                error = (reply or {}).get('error')
+                raise Failure(f'{label}: the scenario ended before it was ready (exit {status})'
+                              + (f': {error}' if error else ''))
+            if attempt == 2:
+                raise Failure(label + ': the scenario files are still not verified on the DUT')
+            # Absent or stale in this root: deliver, then start once more under a new result file.
+            # A run label: the second background start rewrites <label>.log, the upload lines stay.
+            self._deliver(files, directory, label + '-listener')
+
+    def _wait_ready(self, process, path, label, ready, seconds):
+        """``(reply, None)`` once ``ready(reply)`` holds for the last line of ``path``; ``(reply, status)`` if it ended first.
+
+        The status is taken before the read: a scenario that printed its ready line and
+        then ended counts as ready, and its result follows in the same file.
+        """
+        deadline = time.monotonic() + seconds
+        while True:
+            status = process.poll()
+            output = self.context.shell.run(['cat', path], label + '-listener', check=False).stdout
+            try:
+                reply = json_reply(output, label + '-listener')
+            except Failure:
+                # Nothing printed yet, or a line still being written.
+                reply = None
+            if reply is not None and ready(reply):
+                return reply, None
+            if status is not None:
+                return reply, status
+            if time.monotonic() >= deadline:
+                raise Failure(f'{label}: the scenario was not ready within {seconds:g} s')
+            time.sleep(READY_POLL)
+
+    def _deliver(self, files, directory, label):
+        for path in files:
+            self.context.shell.upload(f'{directory}/{path.name}', path.read_bytes(), label)
 
     @step('Remove the delivered scenario files from the DUT')
     def remove(self, name, *, label, requests=()):

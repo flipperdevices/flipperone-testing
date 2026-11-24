@@ -20,7 +20,8 @@ from fone_testing.domains.profiles.operations import Profiles
 from fone_testing.infrastructure.equipment.mikrotik import MikroTik
 from fone_testing.infrastructure.transports.commands import unwrap
 from fone_testing.platforms.linux import scenarios
-from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD, Scenarios, closure, scenario_file
+from fone_testing.platforms.linux.scenarios import (OUTPUT_WRAPPER, RESULT_READ, SCENARIO_GUARD, Scenarios, closure,
+                                                    scenario_file)
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.redaction import REDACTED
 from fone_testing.reporting.evidence.sanitize import Sanitizer
@@ -29,7 +30,7 @@ from fone_testing.runtime.errors import Failure
 from tests.framework.fakes.device_root import FakeRoot, write_interpreter
 from tests.framework.fakes.frozen.sudo_shim import write_shims
 from tests.framework.fakes.local_dut import RecordingReporting, local_context, reported_text
-from tests.framework.fakes.scenario_shell import ScenarioShell, split_guarded
+from tests.framework.fakes.scenario_shell import BANNER, ScenarioShell, split_guarded, split_output
 from tests.framework.fakes.wifi import FakeBroker, FakeStationDut
 
 REMOTE = '/var/tmp/fone-unit'
@@ -593,3 +594,198 @@ def test_wifi_file_removed_between_two_joins_is_delivered_again(tmp_path):
     assert [call.kind for call in shell.calls[6:]] == ['run']
     assert [call.options['path'] for call in shell.uploads()] == [path, path]
     assert shell.files[path] == scenario_file('wifi').read_bytes()
+
+
+# Scenarios.start: a background scenario whose stdout goes to a result file on the DUT.
+LISTENING = {'status': 'listening', 'port': 40123}
+FINAL = {'status': 'passed', 'nonce': 'a' * 32}
+LISTENER_REQUEST = {'interface': 'flipusb0', 'address': '10.0.0.1', 'nonce': 'a' * 32, 'note': CANARY}
+
+
+def listening(reply):
+    return reply.get('status') == 'listening'
+
+
+def delivered_shell(**options):
+    """A ScenarioShell whose scenario directory already holds network_link.py."""
+    shell = ScenarioShell(**options)
+    path = scenario_file('network_link')
+    shell.files[f'{SCENARIOS_DIR}/{path.name}'] = path.read_bytes()
+    return shell
+
+
+def writer(shell, *lines, returncode=None):
+    """A start hook that writes ``lines`` into the result file and ends with ``returncode``."""
+    def start(launch, input, label, path, process):
+        shell.files[path] = b''.join((json.dumps(line) + '\n').encode() if isinstance(line, dict) else line
+                                     for line in lines)
+        process.returncode = returncode
+    return start
+
+
+@pytest.mark.parametrize('sudo', [True, False])
+def test_start_sends_the_request_on_stdin_and_names_scenario_and_action(tmp_path, sudo):
+    shell = delivered_shell()
+    shell.start = writer(shell, LISTENING)
+    with Scenarios(unit_context(tmp_path, shell)).start('network_link', 'server', LISTENER_REQUEST,
+                                                        label='net-listener', timeout=45, ready=listening,
+                                                        ready_seconds=8, sudo=sudo) as started:
+        assert started.ready == LISTENING
+    [call] = shell.backgrounds()
+    path = SCENARIOS_DIR + '/net-listener.1.out'
+    assert call.argv[:5] == ['sh', '-c', OUTPUT_WRAPPER, 'fone-scenario-output', path]
+    result_path, guarded = split_output(call.argv)
+    assert result_path == path and guarded.sudo is sudo and guarded.request_path is None
+    assert call.argv[5:7] == (['sudo', '-n'] if sudo else ['sh', '-c'])
+    assert set(guarded.checks) == {'network_link.py'} and guarded.directory == SCENARIOS_DIR
+    assert guarded.launch == ['python3', '-B', SCENARIOS_DIR + '/network_link.py', 'server']
+    # The request on stdin and only there; argv and the report step name scenario and action.
+    assert call.input == json.dumps(LISTENER_REQUEST).encode()
+    assert CANARY not in json.dumps([call.argv, call.options])
+    assert (call.label, call.timeout) == ('net-listener', 45)
+    assert call.options == {'shown': ['network_link.py', 'server'],
+                            'via': ['output > net-listener.1.out', *(['sudo'] if sudo else []), 'delivery check',
+                                    'python3']}
+    # The transport adds nothing of its own before them: the argv starts with the wrapper's sh.
+    assert unwrap(call.argv)[1] == []
+
+
+def test_start_delivers_on_97_and_starts_once_more(tmp_path):
+    shell = ScenarioShell()
+    shell.start = writer(shell, LISTENING)
+    with Scenarios(unit_context(tmp_path, shell)).start('network_link', 'http-server', LISTENER_REQUEST,
+                                                        label='net-listener', timeout=45, ready=listening,
+                                                        ready_seconds=8) as started:
+        assert started.ready == LISTENING
+    # Attempt 1 refused (the wrapper removed its empty file), one read of it, the delivery,
+    # then attempt 2 under a new result file.
+    assert [call.kind for call in shell.calls] == ['background', 'run', 'upload', 'background', 'run']
+    first, second = shell.backgrounds()
+    assert split_output(first.argv)[0] == SCENARIOS_DIR + '/net-listener.1.out'
+    assert split_output(second.argv)[0] == SCENARIOS_DIR + '/net-listener.2.out'
+    assert second.options['via'][0] == 'output > net-listener.2.out'
+    assert [call.input for call in (first, second)] == [json.dumps(LISTENER_REQUEST).encode()] * 2
+    # A run label for the upload: the second background start rewrites <label>.log.
+    [upload] = shell.uploads()
+    assert (upload.label, upload.options['path']) == ('net-listener-listener', SCENARIOS_DIR + '/network_link.py')
+    assert {call.label for call in shell.runs()} == {'net-listener-listener'}
+    assert SCENARIOS_DIR + '/net-listener.1.out' not in shell.files
+
+
+def test_start_on_a_local_dut_delivers_reads_and_removes_its_result_file(tmp_path):
+    # A real sh, the real Commands and the real wrapper and guard. The hop prints a banner and a
+    # decoy reply before every command, so a reply read from the background log would be the decoy.
+    ctx = local_runner(tmp_path)
+    hop = ctx.shell._argv
+    ctx.shell._argv = lambda command: hop('echo "Welcome to Flipper One"; echo \'{"status": "decoy"}\' >&2; '
+                                          + command)
+    directory = tmp_path / 'var tmp' / 'fone run' / 'scenarios'
+    # The nonce is refused: the scenario prints its failed reply and ends, which this start accepts.
+    request = {'nonce': 'not-a-nonce', 'note': CANARY}
+    with ctx.dut.scenarios.start('network_link', 'observe', request, label='net-local', timeout=45,
+                                 ready=lambda reply: reply.get('status') == 'failed', ready_seconds=20) as started:
+        assert started.ready['error'] == 'ValueError: Invalid scenario nonce'
+        assert sorted(path.name for path in directory.iterdir()) == ['net-local.2.out', 'network_link.py']
+        reply = started.result(20)
+    assert reply == started.ready
+    # The read removed the result file; attempt 1 left no empty file behind.
+    assert sorted(path.name for path in directory.iterdir()) == ['network_link.py']
+    logs = {path.name: path.read_text() for path in ctx.output.iterdir()}
+    assert sorted(logs) == ['net-local-listener.log', 'net-local-result.log', 'net-local.log']
+    # The upload lines survive the second start's log; the background log holds the decoy.
+    assert 'fone-upload' in logs['net-local-listener.log'] and 'fone-upload' not in logs['net-local.log']
+    assert '"status": "decoy"' in logs['net-local.log']
+    assert not [name for name, text in logs.items() if CANARY in text]
+    assert not [text for text in reported_text(ctx) if CANARY in text]
+
+
+def test_start_waits_for_the_ready_reply_and_its_result_removes_the_file(tmp_path):
+    path = SCENARIOS_DIR + '/net-listener.1.out'
+    states = [b'', b'{"status": "listen', b'{"status": "starting"}\n', (json.dumps(LISTENING) + '\n').encode()]
+
+    def progress(read, process):
+        # Each read finds the file one state further, as the listener comes up.
+        shell.files[read] = states.pop(0) if states else shell.files[read]
+    shell = delivered_shell(progress=progress)
+    shell.start = lambda launch, input, label, result, process: None
+    with Scenarios(unit_context(tmp_path, shell)).start('network_link', 'server', LISTENER_REQUEST,
+                                                        label='net-listener', timeout=45, ready=listening,
+                                                        ready_seconds=8) as started:
+        assert started.ready == LISTENING
+        reads = shell.runs()
+        assert [(call.argv, call.label) for call in reads] == [(['cat', path], 'net-listener-listener')] * 4
+        # The listener serves its client, prints its result and ends.
+        shell.files[path] += (json.dumps(FINAL) + '\n').encode()
+        shell.processes[-1].returncode = 0
+        assert started.result(8) == FINAL
+    [read] = shell.runs()[4:]
+    assert read.argv == ['sh', '-c', RESULT_READ, 'fone-scenario-result', path]
+    assert read.label == 'net-listener-result' and read.options['shown'] == ['cat', path]
+    assert path not in shell.files
+
+
+def test_start_fails_when_the_scenario_ends_before_ready_or_never_gets_ready(tmp_path):
+    def start(shell, **options):
+        return Scenarios(unit_context(tmp_path, shell)).start('network_link', 'server', LISTENER_REQUEST,
+                                                              label='net-listener', timeout=45, ready=listening,
+                                                              **{'ready_seconds': 8, **options})
+    # Ended with its failed reply: the reply's error is named, and the file stays unread.
+    shell = delivered_shell()
+    shell.start = writer(shell, {'status': 'failed', 'error': 'OSError: cannot bind'}, returncode=1)
+    with pytest.raises(Failure) as failure, start(shell):
+        pass
+    assert str(failure.value) == ('net-listener: the scenario ended before it was ready (exit 1): '
+                                  'OSError: cannot bind')
+    assert SCENARIOS_DIR + '/net-listener.1.out' in shell.files
+    # Ended with nothing in its file.
+    shell = delivered_shell()
+    shell.start = writer(shell, returncode=255)
+    with pytest.raises(Failure, match=r'^net-listener: the scenario ended before it was ready \(exit 255\)$'), \
+            start(shell):
+        pass
+    # Still running, never ready.
+    shell = delivered_shell()
+    shell.start = writer(shell, b'{"status": "starting"}\n')
+    with pytest.raises(Failure, match=r'^net-listener: the scenario was not ready within 0.3 s$'), \
+            start(shell, ready_seconds=0.3):
+        pass
+    assert shell.processes[-1].returncode == -15  # the local ssh ended with the context
+    # A result file already there: 96, and nothing is delivered or started again.
+    shell = delivered_shell()
+    shell.files[SCENARIOS_DIR + '/net-listener.1.out'] = b'planted\n'
+    with pytest.raises(Failure) as failure, start(shell):
+        pass
+    assert str(failure.value) == f'net-listener: the result file {SCENARIOS_DIR}/net-listener.1.out already exists on the DUT'
+    assert [call.kind for call in shell.calls] == ['background', 'run']
+    # Refused twice by the guard.
+    shell = ScenarioShell()
+    shell.upload = lambda path, contents, label: shell.calls.append(SimpleNamespace(kind='upload', label=label))
+    with pytest.raises(Failure) as failure, start(shell):
+        pass
+    assert str(failure.value) == 'net-listener: the scenario files are still not verified on the DUT'
+    assert [call.kind for call in shell.calls] == ['background', 'run', 'upload', 'background', 'run']
+
+
+def test_a_listener_result_that_does_not_end_in_time_fails_naming_the_label(tmp_path):
+    shell = delivered_shell()
+    shell.start = writer(shell, LISTENING)
+    with Scenarios(unit_context(tmp_path, shell)).start('network_link', 'server', LISTENER_REQUEST,
+                                                        label='net-listener', timeout=45, ready=listening,
+                                                        ready_seconds=8) as started:
+        with pytest.raises(Failure, match='^net-listener: the scenario did not end within 8 s$'):
+            started.result(8)
+    # Not read, so not removed.
+    assert SCENARIOS_DIR + '/net-listener.1.out' in shell.files
+
+
+@pytest.mark.parametrize('options', [{'label': 'Net listener'}, {'label': '../x'}, {'label': 'x/../../y'},
+                                     {'action': 'server; reboot'}, {'name': 'network_link.py'}])
+def test_start_refuses_malformed_words_before_any_shell_call(tmp_path, options):
+    options = {'name': 'network_link', 'action': 'server', 'label': 'net-listener', **options}
+    shell = ScenarioShell()
+    with pytest.raises(ValueError):
+        with Scenarios(unit_context(tmp_path, shell)).start(options['name'], options['action'], {},
+                                                            label=options['label'], timeout=45, ready=listening,
+                                                            ready_seconds=8):
+            pass
+    assert shell.calls == []

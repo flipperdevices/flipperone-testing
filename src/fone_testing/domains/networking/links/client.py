@@ -5,7 +5,7 @@ from contextlib import ExitStack
 import ipaddress
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import shlex
 import tempfile
@@ -243,6 +243,11 @@ class AccessPoint(Component):
         return state
 
 
+def _listening(reply):
+    """The line scenarios/network_link.py's server modes print once they accept connections."""
+    return reply.get('status') == 'listening'
+
+
 class NetworkLinks(Component):
     def __init__(self, context, topology, *, router=None):
         super().__init__(context)
@@ -272,11 +277,10 @@ class NetworkLinks(Component):
         return result
 
     @step('Read the DUT access point identity and associate the MikroTik station with it')
-    def associate_station(self, script, request):
+    def associate_station(self, request):
         row = self.topology
-        ap = json_reply(self.context.shell.run(['sudo', '-n', 'python3', script, 'ap-identity',
-                                                json.dumps(request)], 'network-link-ap-identity').stdout,
-                        'network-link-ap-identity')
+        ap = self.context.dut.scenarios.run('network_link', 'ap-identity', request, label='network-link-ap-identity',
+                                            timeout=60, check=True)[1]
         if frequency_band(ap['frequency']) != row['band']:
             raise Failure('DUT AP is operating in another frequency band')
         settings = row['peer']
@@ -313,77 +317,50 @@ class NetworkLinks(Component):
                 request['ssid'] = row['ssid']
             return request
         dut_request = endpoint('dut', row)
-        script = ctx.remote + '/network-link-' + token + '.py'
-        result_path = ctx.remote + '/network-link-' + token + '.jsonl'
-        try:
-            with self.step('Upload the link helper to the DUT'):
-                ctx.shell.upload(script, scenario_file('network_link').read_bytes(), 'network-link-upload-' + token)
+        if self.router:
+            self.router.require_station_fetch()
+            peer, dut_request['remote_address'] = self.associate_station(dut_request)
+        else:
+            dut_request['remote_address'] = row['peer']['address']
+            peer_request = endpoint('peer', row['peer'])
+            peer_request['remote_address'] = row['address']
+        with self.step('Read the current link identity on the DUT'):
+            dut = ctx.dut.scenarios.run('network_link', 'observe', dut_request, label='network-link-dut-' + token,
+                                        timeout=60, check=True)[1]
+        if not self.router:
+            peer = self.peer('observe', peer_request, 'network-link-peer-' + token)
+        observations = [dut, peer]
+        self.attach('Current physical product link', {'kind': kind, 'dut': dut, 'peer': peer})
+        if kind == 'ap':
+            with self.step('Verify the peer uses the DUT access point on the expected band'):
+                if dut['bssid'] != peer['bssid']:
+                    raise Failure('Peer is associated with another AP')
+                if not self.router and frequency_band(peer['frequency']) != row['band']:
+                    raise Failure('AP is operating on another frequency band')
+        server_mode = 'http-server' if self.router else 'server'
+        with ExitStack() as stack:
+            with self.step('Start a finite TCP listener on the DUT and wait until it accepts connections'):
+                # The host bound stays above the scenario's own signal.alarm(35) plus SSH and guard
+                # time, so the DUT ends a listener before the host would cut it.
+                listener = stack.enter_context(ctx.dut.scenarios.start('network_link', server_mode, dut_request,
+                                                                       label='network-link-' + token, timeout=45,
+                                                                       ready=_listening, ready_seconds=8))
+            expected = ('upload_bytes', 'download_bytes', 'nonce')
             if self.router:
-                self.router.require_station_fetch()
-                peer, dut_request['remote_address'] = self.associate_station(script, dut_request)
+                client = self.router.station_exchange(port=listener.ready['port'], nonce=token)
+                if any(client.get(key) != peer.get(key) for key in ('bssid', 'dhcp_server', 'address')):
+                    raise Failure('MikroTik station changed association or lease during transfer')
             else:
-                dut_request['remote_address'] = row['peer']['address']
-                peer_request = endpoint('peer', row['peer'])
-                peer_request['remote_address'] = row['address']
-            with self.step('Read the current link identity on the DUT'):
-                label = 'network-link-dut-' + token
-                dut = json_reply(ctx.shell.run(['sudo', '-n', 'python3', script, 'observe',
-                                                json.dumps(dut_request)], label).stdout, label)
-            if not self.router:
-                peer = self.peer('observe', peer_request, 'network-link-peer-' + token)
-            observations = [dut, peer]
-            self.attach('Current physical product link', {'kind': kind, 'dut': dut, 'peer': peer})
-            if kind == 'ap':
-                with self.step('Verify the peer uses the DUT access point on the expected band'):
-                    if dut['bssid'] != peer['bssid']:
-                        raise Failure('Peer is associated with another AP')
-                    if not self.router and frequency_band(peer['frequency']) != row['band']:
-                        raise Failure('AP is operating on another frequency band')
-            server_mode = 'http-server' if self.router else 'server'
-            command = shlex.join(['sudo', '-n', 'python3', script, server_mode, json.dumps(dut_request)])
-            command += ' > ' + shlex.quote(result_path)
-            with ExitStack() as stack:
-                with self.step('Start a finite TCP listener on the DUT and wait until it accepts connections'):
-                    process = stack.enter_context(ctx.shell.background(
-                        ['sh', '-c', command], 'network-link-server-' + token, timeout=35,
-                        shown=[PurePosixPath(script).name, server_mode, json.dumps(dut_request)],
-                        via=['sh -c', 'sudo', 'python3', 'output > ' + PurePosixPath(result_path).name]))
-                    deadline = time.monotonic() + 8
-                    label = 'network-link-listener-' + token
-                    while True:
-                        output = ctx.shell.run(['cat', result_path], label, check=False).stdout
-                        try:
-                            status = json_reply(output, label)
-                        except Failure:
-                            status = {}
-                        if status.get('status') == 'listening':
-                            break
-                        if process.poll() is not None or time.monotonic() >= deadline:
-                            raise Failure('DUT finite TCP listener did not become ready')
-                        time.sleep(0.2)
-                expected = ('upload_bytes', 'download_bytes', 'nonce')
-                if self.router:
-                    client = self.router.station_exchange(port=status['port'], nonce=token)
-                    if any(client.get(key) != peer.get(key) for key in ('bssid', 'dhcp_server', 'address')):
-                        raise Failure('MikroTik station changed association or lease during transfer')
-                else:
-                    client = self.peer('client', {**peer_request, 'port': status['port']},
-                                       'network-link-transfer-' + token)
-                    expected += ('upload_sha256', 'download_sha256')
-                with self.step('Read the listener result on the DUT'):
-                    process.wait(timeout=8)
-                    label = 'network-link-result-' + token
-                    server = json_reply(ctx.shell.run(['cat', result_path], label).stdout, label)
-                with self.step('Verify both endpoints confirm the same complete 256 KiB exchange in each direction'):
-                    if (client.get('status') != 'passed' or server.get('status') != 'passed'
-                            or any(client.get(key) != server.get(key) for key in expected)
-                            or client.get('nonce') != token or client.get('upload_bytes') != 256 * 1024
-                            or client.get('download_bytes') != 256 * 1024):
-                        raise Failure('Both endpoints did not confirm the same complete fresh TCP exchange')
-                    self.attach('Finite TCP payload verification', {'client': client, 'server': server})
-            return {'observations': observations, 'client': client, 'server': server}
-        finally:
-            # Delete only this case's nonce-owned files; no peer files are made.
-            with self.step('Remove the link helper and its result from the DUT'):
-                ctx.shell.run(['rm', '-f', script, result_path], 'network-link-cleanup-' + token,
-                              timeout=10)
+                client = self.peer('client', {**peer_request, 'port': listener.ready['port']},
+                                   'network-link-transfer-' + token)
+                expected += ('upload_sha256', 'download_sha256')
+            with self.step('Read the listener result on the DUT'):
+                server = listener.result(8)
+            with self.step('Verify both endpoints confirm the same complete 256 KiB exchange in each direction'):
+                if (client.get('status') != 'passed' or server.get('status') != 'passed'
+                        or any(client.get(key) != server.get(key) for key in expected)
+                        or client.get('nonce') != token or client.get('upload_bytes') != 256 * 1024
+                        or client.get('download_bytes') != 256 * 1024):
+                    raise Failure('Both endpoints did not confirm the same complete fresh TCP exchange')
+                self.attach('Finite TCP payload verification', {'client': client, 'server': server})
+        return {'observations': observations, 'client': client, 'server': server}

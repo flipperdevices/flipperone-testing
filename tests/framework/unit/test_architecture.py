@@ -188,8 +188,8 @@ def test_tool_builders_are_not_components():
 
 def test_public_component_operations_report_steps():
     # A factory whose returned scenario reports each of its own operations. The scenario runner's
-    # step is the transport's ``Command <label>`` step; its caller names the operation.
-    factories = {('Profiles', 'scenario'), ('Scenarios', 'run')}
+    # steps are the transport's ``Command <label>`` steps (``start``'s too); its caller names the operation.
+    factories = {('Profiles', 'scenario'), ('Scenarios', 'run'), ('Scenarios', 'start')}
     silent = []
     for path in PACKAGE_ROOT.rglob('*.py'):
         for cls in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):

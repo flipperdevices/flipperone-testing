@@ -254,7 +254,9 @@ def main():
     # A lost SSH controller cannot leave an indefinitely live server.
     signal.alarm(35)
     try:
-        request = json.loads(sys.argv[2])
+        # The peer is sent this file as source with its request in argv; the DUT's runner
+        # sends the request on stdin.
+        request = json.loads(sys.argv[2]) if len(sys.argv) > 2 else json.load(sys.stdin)
         if not re.fullmatch(r'[a-f0-9]{32}', request.get('nonce', '')):
             raise ValueError('Invalid scenario nonce')
         result = {'observe': observe, 'server': serve, 'client': exchange,

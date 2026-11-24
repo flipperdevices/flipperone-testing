@@ -7,17 +7,19 @@ file beside the target, checks it and renames it over the target. Paths contain 
 that a missing quote of a positional parameter shows. The DUT's ``sh`` is dash (Debian);
 where dash is installed both scripts also run under it.
 """
+import contextlib
 import hashlib
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 
 import pytest
 
 from fone_testing.infrastructure.transports.commands import UPLOAD
-from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD, closure, scenario_file
+from fone_testing.platforms.linux.scenarios import OUTPUT_WRAPPER, RESULT_READ, SCENARIO_GUARD, closure, scenario_file
 from fone_testing.runtime.errors import Failure
 from tests.framework.fakes.local_dut import local_context
 
@@ -207,6 +209,93 @@ def test_guard_writes_no_request_file_when_a_check_fails(tmp_path, shell):
     request_path = directory / UNIT_REQUEST
     assert_refused(run_guard(shell, directory, command, marker, request_path=request_path), marker)
     assert not request_path.exists() and not request_path.is_symlink()
+
+
+# Stands in for a background scenario: its stdout is the request it read, then a line of its own.
+PRINTER = '#!/bin/sh\ncat\necho "{\\"status\\": \\"passed\\"}"\nexit 3\n'
+
+
+def run_output(shell, result_path, directory, command, marker=None, timeout=60):
+    """The wrapper around the guarded launch, as Scenarios.start builds it; ``marker`` is the launch's argument."""
+    argv = [shell, '-c', OUTPUT_WRAPPER, 'fone-scenario-output', str(result_path),
+            shell, '-c', SCENARIO_GUARD, 'fone-scenario-check', str(directory), check_list(closure(SCENARIO)), '',
+            str(command), *([str(marker)] if marker else [])]
+    # Its own process group: a shell blocked opening a FIFO forks first, so killing only the
+    # wrapper would leave that child behind.
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env={'PATH': os.environ.get('PATH', os.defpath)}, start_new_session=True)
+    try:
+        stdout, stderr = proc.communicate(REQUEST, timeout=timeout)
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
+def printer(tmp_path):
+    command = tmp_path / 'tool dir' / 'print scenario'
+    command.parent.mkdir(exist_ok=True)
+    command.write_text(PRINTER)
+    command.chmod(0o755)
+    return command
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_output_wrapper_puts_the_launch_stdout_into_the_result_file(tmp_path, shell):
+    directory = dut_directory(tmp_path)
+    result_path = directory / 'net-listener.1.out'
+    proc = run_output(shell, result_path, directory, printer(tmp_path))
+    # The launch's status is passed through, its stdout is in the file and nowhere else.
+    assert (proc.returncode, proc.stdout) == (3, b''), proc.stderr
+    assert result_path.read_bytes() == REQUEST + b'{"status": "passed"}\n'
+    # The final read prints it and removes it in the same call.
+    read = subprocess.run([shell, '-c', RESULT_READ, 'fone-scenario-result', str(result_path)],
+                          capture_output=True, timeout=60)
+    assert (read.returncode, read.stdout) == (0, REQUEST + b'{"status": "passed"}\n')
+    assert not result_path.exists()
+
+
+@pytest.mark.parametrize('kind', ['file', 'symlink to a file', 'dangling symlink', 'symlink to a FIFO'])
+@pytest.mark.parametrize('shell', SHELLS)
+def test_output_wrapper_refuses_an_existing_result_path(tmp_path, shell, kind):
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    result_path = directory / 'net-listener.1.out'
+    unchanged = plant(kind, result_path, tmp_path)
+    # Writing into the FIFO would block without a reader: the timeout shows it was opened.
+    proc = run_output(shell, result_path, directory, command, marker, timeout=10)
+    assert proc.returncode == 96, proc.stderr
+    assert proc.stdout == b''
+    assert not marker.exists()
+    assert unchanged()
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_output_wrapper_leaves_no_result_file_when_the_guard_refuses(tmp_path, shell):
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    path = directory / 'profiles.py'
+    path.write_bytes(path.read_bytes() + b'\n# changed on the DUT\n')
+    result_path = directory / 'net-listener.1.out'
+    assert_refused(run_output(shell, result_path, directory, command, marker), marker)
+    assert not result_path.exists() and not result_path.is_symlink()
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+@pytest.mark.parametrize('linked', [False, True])
+def test_output_wrapper_answers_97_for_an_absent_or_linked_directory(tmp_path, shell, linked):
+    # The first start in a root: nothing is created, the delivery makes the directory.
+    command, marker = launch(tmp_path)
+    directory = tmp_path / 'var tmp' / 'fone run' / 'scenarios'
+    if linked:
+        real = dut_directory(tmp_path / 'real')
+        directory.parent.mkdir(parents=True)
+        directory.symlink_to(real, target_is_directory=True)
+    assert_refused(run_output(shell, directory / 'net-listener.1.out', directory, command, marker), marker)
+    assert not (directory / 'net-listener.1.out').exists()
+    if linked:
+        assert sorted(path.name for path in real.iterdir()) == sorted(path.name for path in closure(SCENARIO))
 
 
 def upload_context(tmp_path, shell):
