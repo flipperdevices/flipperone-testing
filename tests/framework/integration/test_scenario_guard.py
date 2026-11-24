@@ -1,0 +1,239 @@
+"""The scenario guard and the atomic upload run by a real ``sh`` against a DUT-like directory.
+
+The guard starts a scenario only when every file of its closure in the DUT's scenario
+directory matches the host's digest and is a regular file in a directory that is not a
+link; anything else ends with exit 97 and runs nothing. ``Ssh.upload`` writes a temporary
+file beside the target, checks it and renames it over the target. Paths contain spaces so
+that a missing quote of a positional parameter shows. The DUT's ``sh`` is dash (Debian);
+where dash is installed both scripts also run under it.
+"""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+
+import pytest
+
+from fone_testing.infrastructure.transports.commands import UPLOAD
+from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD, closure, scenario_file
+from fone_testing.runtime.errors import Failure
+from tests.framework.fakes.local_dut import local_context
+
+# user_update brings two declared siblings, so a missing or stale sibling can be arranged.
+SCENARIO = 'user_update'
+REQUEST = b'{"token": "the request the scenario reads on stdin"}\n'
+# Stands in for `python3 -B <dir>/<name>.py <action>`: copies its stdin to the marker file
+# given as its argument, which also shows that it ran, and exits with a code of its own.
+COMMAND = '#!/bin/sh\ncat > "$1"\nexit 7\n'
+
+# The guard's own argv names `sh`; the same text also runs under dash where it exists.
+SHELLS = ['sh', *(['dash'] if shutil.which('dash') else [])]
+
+
+def check_list(files):
+    """The check list the runner sends: sha256sum lines naming each file by its bare name."""
+    return ''.join(hashlib.sha256(Path(path).read_bytes()).hexdigest() + '  ' + Path(path).name + '\n'
+                   for path in files)
+
+
+def dut_directory(tmp_path):
+    """The DUT's scenario directory after a delivery of the closure; its path contains spaces."""
+    directory = tmp_path / 'var tmp' / 'fone run' / 'scenarios'
+    directory.mkdir(parents=True)
+    for path in closure(SCENARIO):
+        shutil.copyfile(path, directory / path.name)
+    return directory
+
+
+def launch(tmp_path):
+    """The stand-in launch and the marker it writes."""
+    command = tmp_path / 'tool dir' / 'launch scenario'
+    command.parent.mkdir()
+    command.write_text(COMMAND)
+    command.chmod(0o755)
+    return command, tmp_path / 'tool dir' / 'it ran'
+
+
+def run_guard(shell, directory, command, marker, request=REQUEST):
+    argv = [shell, '-c', SCENARIO_GUARD, 'fone-scenario-check', str(directory), check_list(closure(SCENARIO)), '',
+            str(command), str(marker)]
+    return subprocess.run(argv, input=request, capture_output=True, timeout=60,
+                          env={'PATH': os.environ.get('PATH', os.defpath)})
+
+
+def assert_refused(proc, marker):
+    assert proc.returncode == 97, proc.stderr
+    assert proc.stdout == b''
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_runs_the_launch_when_every_file_matches(tmp_path, shell):
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    proc = run_guard(shell, directory, command, marker)
+    # The launch's own exit code is the guard's; the request reached it unchanged.
+    assert (proc.returncode, proc.stdout) == (7, b''), proc.stderr
+    assert marker.read_bytes() == REQUEST
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_refuses_a_tampered_file_with_97(tmp_path, shell):
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    path = directory / 'profiles.py'
+    path.write_bytes(path.read_bytes() + b'\n# changed on the DUT\n')
+    assert_refused(run_guard(shell, directory, command, marker), marker)
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_refuses_a_missing_sibling_with_97(tmp_path, shell):
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    (directory / 'profile_features.py').unlink()
+    assert_refused(run_guard(shell, directory, command, marker), marker)
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_refuses_a_symlinked_file_with_97(tmp_path, shell):
+    # The link resolves to a file with the right digest: only the link itself is wrong.
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    elsewhere = tmp_path / 'other dir' / 'profiles.py'
+    elsewhere.parent.mkdir()
+    (directory / 'profiles.py').rename(elsewhere)
+    (directory / 'profiles.py').symlink_to(elsewhere)
+    assert_refused(run_guard(shell, directory, command, marker), marker)
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_refuses_a_symlinked_scenarios_directory_with_97(tmp_path, shell):
+    # Every file behind the link matches: only the directory being a link is wrong.
+    real = dut_directory(tmp_path)
+    directory = real.with_name('linked scenarios')
+    directory.symlink_to(real, target_is_directory=True)
+    command, marker = launch(tmp_path)
+    assert_refused(run_guard(shell, directory, command, marker), marker)
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_refuses_a_missing_directory_with_97(tmp_path, shell):
+    directory = tmp_path / 'var tmp' / 'fone run' / 'scenarios'
+    command, marker = launch(tmp_path)
+    assert_refused(run_guard(shell, directory, command, marker), marker)
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_handles_paths_with_spaces(tmp_path, shell):
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    assert ' ' in str(directory) and ' ' in str(command) and ' ' in str(marker)
+    assert run_guard(shell, directory, command, marker).returncode == 7
+    marker.unlink()
+    path = directory / 'user_update.py'
+    path.write_bytes(b'# a stale delivery\n')
+    assert_refused(run_guard(shell, directory, command, marker), marker)
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_leaves_stdin_to_the_scenario(tmp_path, shell):
+    # With no request file the checks read nothing of stdin: a request larger than a pipe
+    # buffer reaches the scenario whole.
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    request = b'{"blob": "' + b'x' * 300_000 + b'"}\n'
+    assert run_guard(shell, directory, command, marker, request).returncode == 7
+    assert marker.read_bytes() == request
+
+
+def upload_context(tmp_path, shell):
+    """A local DUT whose ``sh`` is ``shell``: the hop and the upload script both resolve it on PATH."""
+    shims = tmp_path / 'shell shim'
+    shims.mkdir()
+    (shims / 'sh').symlink_to(shutil.which(shell))
+    ctx = local_context(tmp_path / 'output', tmp_path / 'var tmp' / 'fone run', shims)
+    ctx.output.mkdir(parents=True, exist_ok=True)
+    return ctx
+
+
+def listing(directory):
+    return sorted(path.name for path in directory.iterdir())
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_upload_is_atomic_and_verified(tmp_path, shell):
+    ctx = upload_context(tmp_path, shell)
+    directory = tmp_path / 'var tmp' / 'fone run' / 'scenarios'
+    target = directory / 'profiles.py'
+    contents = scenario_file('profiles').read_bytes()
+    ctx.shell.upload(str(target), b'the earlier delivery\n', 'upload-check')
+    # Created private: a 0700 directory and a 0600 file.
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    earlier = tmp_path / 'earlier link'
+    os.link(target, earlier)
+
+    ctx.shell.upload(str(target), contents, 'upload-check')
+    assert target.read_bytes() == contents
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    # A rename over the target, not a write into it: the earlier file is untouched, and
+    # no temporary file is left beside the target.
+    assert earlier.read_bytes() == b'the earlier delivery\n'
+    assert listing(directory) == ['profiles.py']
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_upload_refuses_a_symlinked_directory(tmp_path, shell):
+    ctx = upload_context(tmp_path, shell)
+    real = tmp_path / 'real dir'
+    real.mkdir()
+    directory = tmp_path / 'var tmp' / 'fone run' / 'scenarios'
+    directory.parent.mkdir(parents=True)
+    directory.symlink_to(real, target_is_directory=True)
+    with pytest.raises(Failure, match='upload-check: exit 1: .*is not a plain directory'):
+        ctx.shell.upload(str(directory / 'profiles.py'), b'payload\n', 'upload-check')
+    assert listing(real) == []
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_upload_refuses_a_directory_at_the_target(tmp_path, shell):
+    # mv would move the file into the directory instead of replacing it.
+    ctx = upload_context(tmp_path, shell)
+    target = tmp_path / 'var tmp' / 'fone run' / 'scenarios' / 'profiles.py'
+    target.mkdir(parents=True)
+    with pytest.raises(Failure, match='upload-check: exit 1: .*profiles.py is a directory'):
+        ctx.shell.upload(str(target), b'payload\n', 'upload-check')
+    assert listing(target) == []
+    assert listing(target.parent) == ['profiles.py']
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_upload_replaces_a_symlinked_file_instead_of_writing_through_it(tmp_path, shell):
+    ctx = upload_context(tmp_path, shell)
+    outside = tmp_path / 'outside file'
+    outside.write_bytes(b'not to be written\n')
+    target = tmp_path / 'var tmp' / 'fone run' / 'scenarios' / 'profiles.py'
+    target.parent.mkdir(parents=True)
+    target.symlink_to(outside)
+    ctx.shell.upload(str(target), b'payload\n', 'upload-check')
+    assert not target.is_symlink()
+    assert target.read_bytes() == b'payload\n'
+    assert outside.read_bytes() == b'not to be written\n'
+    assert listing(target.parent) == ['profiles.py']
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_upload_leaves_no_temporary_file_after_a_digest_mismatch(tmp_path, shell):
+    # The digest is not that of what stdin carries (a transfer cut short, say).
+    directory = tmp_path / 'var tmp' / 'fone run' / 'scenarios'
+    directory.mkdir(parents=True)
+    (directory / 'profiles.py').write_bytes(b'the earlier delivery\n')
+    argv = [shell, '-c', UPLOAD, 'fone-upload', str(directory), 'profiles.py', hashlib.sha256(b'other').hexdigest()]
+    proc = subprocess.run(argv, input=b'payload\n', capture_output=True, timeout=60,
+                          env={'PATH': os.environ.get('PATH', os.defpath)})
+    assert proc.returncode == 1
+    assert b'was not written intact' in proc.stderr
+    assert listing(directory) == ['profiles.py']
+    assert (directory / 'profiles.py').read_bytes() == b'the earlier delivery\n'

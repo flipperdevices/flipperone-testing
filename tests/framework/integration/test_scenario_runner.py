@@ -24,12 +24,18 @@ def command_steps(ctx, label):
     return [json.loads(recorded[index + 1]) for index, text in enumerate(recorded[:-1]) if text == title]
 
 
-def test_runner_delivers_and_starts_a_moved_scenario_file_on_a_real_shell(tmp_path):
+def runner_context(tmp_path):
+    """A local DUT with the sudo shim and the interpreter fake first on PATH."""
     fake_root = FakeRoot(tmp_path / 'root')
     shims = write_shims(tmp_path / 'shims')
     interpreter = write_interpreter(tmp_path / 'interpreter', fake_root)
     ctx = local_context(tmp_path / 'output', tmp_path / 'var tmp' / 'fone run', shims, interpreter)
     ctx.output.mkdir(parents=True, exist_ok=True)
+    return ctx
+
+
+def test_runner_delivers_and_starts_a_moved_scenario_file_on_a_real_shell(tmp_path):
+    ctx = runner_context(tmp_path)
 
     def run():
         return ctx.dut.scenarios.run('profiles', 'live', {'token': TOKEN, 'kind': 'Desktop'}, args=('create',),
@@ -55,3 +61,48 @@ def test_runner_delivers_and_starts_a_moved_scenario_file_on_a_real_shell(tmp_pa
     # The request is never logged, attached or stored on the host.
     assert not [path for path in ctx.output.rglob('*') if path.is_file() and TOKEN in path.read_text(errors='replace')]
     assert not [text for text in reported_text(ctx) if TOKEN in text]
+
+
+def test_a_file_removed_between_two_calls_is_delivered_again(tmp_path):
+    # The host keeps no record of a delivery: what the DUT lost is delivered by the next call.
+    ctx = runner_context(tmp_path)
+    delivered = tmp_path / 'var tmp' / 'fone run' / 'scenarios' / 'profiles.py'
+
+    def run():
+        before = len(command_steps(ctx, 'scenario-heal'))
+        reply = ctx.dut.scenarios.run('profiles', 'live', {'token': TOKEN, 'kind': 'Desktop'}, args=('create',),
+                                      label='scenario-heal', timeout=60)
+        return reply, [step['command'] for step in command_steps(ctx, 'scenario-heal')[before:]]
+
+    delivery = ['profiles.py live create', shlex.join(['upload', str(delivered)]), 'profiles.py live create']
+    first, steps = run()
+    assert steps == delivery
+    assert run() == (first, ['profiles.py live create'])
+    delivered.unlink()
+    assert run() == (first, delivery)
+    assert delivered.read_bytes() == scenario_file('profiles').read_bytes()
+
+
+def test_a_stale_sibling_is_delivered_again_with_its_scenario(tmp_path):
+    ctx = runner_context(tmp_path)
+    directory = tmp_path / 'var tmp' / 'fone run' / 'scenarios'
+
+    def run():
+        before = len(command_steps(ctx, 'scenario-heal'))
+        reply = ctx.dut.scenarios.run('user_update', 'preflight', {'token': TOKEN, 'kind': 'Desktop'},
+                                      label='scenario-heal', timeout=60)
+        return reply, [step['command'] for step in command_steps(ctx, 'scenario-heal')[before:]]
+
+    # The whole closure, the scenario first, every time any of it fails the check.
+    delivery = ['user_update.py preflight',
+                *(shlex.join(['upload', str(directory / name)])
+                  for name in ('user_update.py', 'profiles.py', 'profile_features.py')),
+                'user_update.py preflight']
+    first, steps = run()
+    # The sibling ran: its identity check refused the request.
+    assert first == (1, {'status': 'failed', 'error': 'ValueError: Invalid profile scenario identity'})
+    assert steps == delivery
+    (directory / 'profiles.py').write_text('# the sibling of an earlier delivery\n')
+    assert run() == (first, delivery)
+    assert (directory / 'profiles.py').read_bytes() == scenario_file('profiles').read_bytes()
+    assert run() == (first, ['user_update.py preflight'])
