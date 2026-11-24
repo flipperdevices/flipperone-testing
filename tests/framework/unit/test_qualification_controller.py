@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import fone_testing.execution.qualification as run
 from fone_testing.domains.firmware.contracts import check_prepare
@@ -15,6 +15,7 @@ from fone_testing.reporting.evidence.sanitize import sanitize_artifact
 from fone_testing.infrastructure.transports import commands as transport
 import tarfile
 from fone_testing.reporting.allure.workload_metrics import collect_measurements
+from tests.framework.fakes.workload_bundle import fake_bundle
 
 
 class RunContracts(unittest.TestCase):
@@ -270,14 +271,24 @@ class RunContracts(unittest.TestCase):
 
     def test_network_requests_one_minute_in_each_direction_with_bounded_servers(self):
         with tempfile.TemporaryDirectory() as directory:
-            suite = run.Suite(SimpleNamespace(output=directory, started_at=None, timeout_seconds=2700))
+            tools = Path(directory) / 'tools'
+            fake_bundle(tools)
+            suite = run.Suite(SimpleNamespace(output=directory, started_at=None, timeout_seconds=2700,
+                                              tools_dir=str(tools)))
             suite.network = {'address': '192.0.2.10', 'username': 'user'}
             result = {'end': {side: {'bytes': 100, 'bits_per_second': 1000, 'seconds': 60}
                               for side in ('sum_sent', 'sum_received')}}
-            server = SimpleNamespace(poll=lambda: None, wait=lambda **kwargs: 0,
-                                     terminate=lambda: None)
-            with patch.object(transport.subprocess, 'Popen', return_value=server) as popen, \
-                    patch.object(run.time, 'sleep'), \
+            reply = {'stage': 'network-server', 'status': 'pass', 'output': {'network-server.log': json.dumps(result)}}
+            servers = []
+
+            def start(argv, **kwargs):
+                # The launcher's ready line, then its reply, as the background ssh writes them.
+                kwargs['stdout'].write(b'{"event": "ready", "port": 5207}\n' + json.dumps(reply).encode() + b'\n')
+                kwargs['stdout'].flush()
+                servers.append(SimpleNamespace(poll=lambda: None, wait=lambda **kwargs: 0,
+                                               terminate=lambda: None, stdin=Mock()))
+                return servers[-1]
+            with patch.object(transport.subprocess, 'Popen', side_effect=start), \
                     patch.object(suite.commands, 'run', return_value=SimpleNamespace(stdout=json.dumps(result))) as command:
                 suite.dut.ethernet.transfer()
             self.assertEqual(command.call_count, 2)
@@ -287,7 +298,11 @@ class RunContracts(unittest.TestCase):
                 self.assertEqual(call.kwargs['timeout'], 85)
             self.assertNotIn('-R', command.call_args_list[0].args[0])
             self.assertIn('-R', command.call_args_list[1].args[0])
-            self.assertTrue(all('--timeout 100' in call.args[0][-1] for call in popen.call_args_list))
+            # Each direction starts its own server, bounded to 100 s by its plan on stdin.
+            self.assertEqual(len(servers), 2)
+            for server in servers:
+                planned, = json.loads(server.stdin.write.call_args.args[0])['commands']
+                self.assertEqual(planned['timeout_seconds'], 100)
 
     def test_diagnostics_redact_nested_credentials_without_mutating_runtime(self):
         response = {'lease': {'duts': [{'network': {'password': 'sensitive', 'address': '10.1.1.1'}}]},

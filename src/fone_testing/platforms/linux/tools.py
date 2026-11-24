@@ -5,6 +5,7 @@ argument fails here with a ValueError instead of on the device, and the report s
 the real tool command. The DUT launcher only runs the resulting command plan.
 """
 import hashlib
+import ipaddress
 import os
 from pathlib import Path
 import shlex
@@ -77,11 +78,33 @@ class Memtester:
                 'unset_env': ['MEMTESTER_TEST_MASK'], 'return_output': True}
 
 
+class Iperf3:
+    """The DUT's iperf3 server; its JSON is judged on the host (ethernet contracts.check_server)."""
+
+    def server(self, bind, *, port=5207, seconds=100):
+        try:
+            address = ipaddress.ip_address(bind) if isinstance(bind, str) else None
+        except ValueError:
+            address = None
+        # The value reaches a root command line: one literal unicast address, nothing else.
+        if address is None or address.is_unspecified or address.is_multicast:
+            raise ValueError('iperf3 must bind one concrete DUT address')
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError('iperf3 needs a TCP port 1-65535')
+        # 180 s leaves a 120 s client its connect and end-of-test margin.
+        if type(seconds) is not int or not 1 <= seconds <= 180:
+            raise ValueError('iperf3 server run is bounded to 1-180 seconds')
+        # iperf3 has no server duration limit of its own: the launcher's bound stops it.
+        return {'argv': ['iperf3', '--server', '--one-off', '--bind', bind, '--port', str(port), '--json'],
+                'timeout_seconds': seconds, 'return_output': True, 'ready_tcp_port': port}
+
+
 class Tools(Component):
     def __init__(self, context):
         super().__init__(context)
         self.stress_ng = StressNg()
         self.memtester = Memtester()
+        self.iperf3 = Iperf3()
 
     def _check(self):
         """0 when the DUT holds this host's bundle, 97 when it is absent or stale."""

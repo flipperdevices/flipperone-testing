@@ -37,7 +37,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 from fone_testing.domains.compute.selftests import SELFTESTS
-from fone_testing.domains.networking.ethernet import operations as ethernet_operations
 from fone_testing.execution.profiles import REQUIRED_PHASES
 from fone_testing.execution.qualification import Suite
 from fone_testing.infrastructure.transports import commands as commands_module
@@ -108,6 +107,11 @@ def _write_root(root):
         'proc/mounts': '/dev/sda4 / ext4 rw,relatime 0 0',
         'proc/cmdline': 'console=ttyS0,1500000 root=/dev/sda4 rw',
         'proc/uptime': '100.00 700.00',
+        # The iperf3 server's port 5207 (0x1457) listens, so the launcher prints its ready line.
+        'proc/net/tcp': ('  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid'
+                         '  timeout inode\n'
+                         '   0: 0A00020A:1457 00000000:0000 0A 00000000:00000000 00:00000000 00000000'
+                         '     0        0 12345 1 0000000000000000 100 0 0 10 0'),
         'sys/class/thermal/thermal_zone0/type': THERMAL_ZONE[0],
         'sys/class/thermal/thermal_zone0/temp': str(THERMAL_ZONE[1]),
         'sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq': str(CPU_FREQUENCY_KHZ),
@@ -137,14 +141,14 @@ def _write_root(root):
 
 
 class _Finished:
-    """A background runner that already ran: alive at the first poll, then its exit code.
+    """A background runner that already ran (or runs when its plan stdin closes): alive at the first poll, then its exit code.
 
     It is no process, so it has no pid: ``None`` makes ``os.kill``/``os.killpg`` raise
     TypeError, where ``-1`` would signal every process of this user (and ``-pid`` init).
     """
 
     def __init__(self, argv, returncode):
-        self.args, self.returncode, self.pid = argv, returncode, None
+        self.args, self.returncode, self.pid, self.stdin = argv, returncode, None, None
         self._polled = False
 
     def send_signal(self, sig):
@@ -202,14 +206,39 @@ class _Subprocess:
         runner_args = self._runner_args(argv)
         if runner_args is None:
             return subprocess.Popen(argv, *args, **kwargs)
-        returncode, stdout = self._golden.run_runner(runner_args)
         stream = kwargs.get('stdout')
-        if stream is not None:
-            stream.write(stdout)
-            stream.flush()
-        process = _Finished(argv, returncode)
+        process = _Finished(argv, None)
+        if kwargs.get('stdin') == subprocess.PIPE:
+            # A background launch: the runner runs when the host closes the plan's stdin.
+            process.stdin = _PlanPipe(self._golden, runner_args, process, stream)
+        else:
+            process.returncode = _run_into(self._golden, runner_args, None, stream)
         self._golden.background.append(process)
         return process
+
+
+def _run_into(golden, runner_args, stdin, stream):
+    """Run the in-process runner with ``stdin`` and write its stdout where the host's log is; its exit code."""
+    returncode, stdout = golden.run_runner(runner_args, stdin=stdin)
+    if stream is not None:
+        stream.write(stdout)
+        stream.flush()
+    return returncode
+
+
+class _PlanPipe:
+    """The stdin of a golden background runner: what the host writes is the runner's stdin on close."""
+
+    def __init__(self, golden, runner_args, process, stream):
+        self._golden, self._runner_args, self._process, self._stream = golden, runner_args, process, stream
+        self._data = b''
+
+    def write(self, data):
+        self._data += data
+        return len(data)
+
+    def close(self):
+        self._process.returncode = _run_into(self._golden, self._runner_args, self._data, self._stream)
 
 
 # adapter: may change in Phases 4-7
@@ -250,18 +279,6 @@ class _AmpleDisk:
     def disk_usage(path):
         usage = shutil.disk_usage(path)
         return type(usage)(usage.total, usage.used, max(usage.free, 64 * 1024 ** 3))
-
-
-class _NoSleep:
-    """The ``time`` module as the Ethernet domain sees it, without its server start-up wait."""
-
-    def __getattr__(self, name):
-        import time
-        return getattr(time, name)
-
-    @staticmethod
-    def sleep(seconds):
-        pass
 
 
 class GoldenRun:
@@ -394,8 +411,7 @@ def run_golden_nightly(root, sequence):
     # Suite.collect archives results/ because a launch passed the guard (remote_created).
     suite.args.tools_dir = str(remote / 'tools')
     golden = GoldenRun(suite, root, dut_root, remote)
-    with mock.patch.object(commands_module, 'subprocess', _Subprocess(golden)), \
-            mock.patch.object(ethernet_operations, 'time', _NoSleep()):
+    with mock.patch.object(commands_module, 'subprocess', _Subprocess(golden)):
         for _title, action in sequence:
             action(golden)
         suite.results = [{'name': name, 'status': 'passed', 'seconds': 0} for name in REQUIRED_PHASES]
