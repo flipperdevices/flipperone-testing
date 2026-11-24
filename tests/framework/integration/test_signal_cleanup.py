@@ -119,7 +119,6 @@ def test_runner_single_signal_stops_the_load_group(request, tmp_path, sig):
     assert json.loads(running.document.read_text())['status'] != 'pass'
 
 
-@pytest.mark.xfail(strict=True, raises=DoubleSignalDefect, reason=RUNNER_DEFECT)
 @pytest.mark.parametrize('first, second', [(signal.SIGTERM, signal.SIGTERM), (signal.SIGHUP, signal.SIGTERM)],
                          ids=['sigterm-sigterm', 'sighup-sigterm'])
 def test_runner_two_signals_still_stop_the_load_group(request, tmp_path, first, second):

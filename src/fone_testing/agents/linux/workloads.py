@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -62,6 +63,13 @@ STAGE_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 HOST_VERDICT = re.compile(r"[a-z0-9-]{1,32}")
 PLAN_KEYS = {"monitored", "budget_seconds", "max_temp_mc", "host_verdict", "commands"}
+# Set by the signal handlers, turned into an interrupted stage by run_command's loop. A
+# handler that raised could abort a group kill when a second signal arrived meanwhile.
+STOP = threading.Event()
+STOP_SIGNALS = []
+# The SSH channel: the controller is gone when the reader of this descriptor is.
+LEASE_FD = 1
+lease_armed = False
 COMMAND_KEYS = {"argv", "log", "timeout_seconds", "result", "env", "unset_env", "cwd", "return_output"}
 # Explicit kernel fault signatures; ordinary words such as error/failed/warning
 # are deliberately not a blanket failure rule.
@@ -200,6 +208,48 @@ def terminate_group(process, grace=2.0):
         raise StageFailure("Child process did not terminate after SIGKILL") from exc
 
 
+def stop_requested(signum, _frame):
+    """Signal handler: only records the request, so it cannot interrupt a cleanup."""
+    if not STOP.is_set():
+        STOP_SIGNALS.append(signum)
+        STOP.set()
+
+
+def stdout_kind():
+    try:
+        mode = os.fstat(LEASE_FD).st_mode
+    except OSError:
+        return "other"
+    if stat.S_ISFIFO(mode):
+        return "fifo"
+    if stat.S_ISSOCK(mode):
+        return "socket"
+    if stat.S_ISREG(mode):
+        return "file"
+    return "tty" if os.isatty(LEASE_FD) else "other"
+
+
+def reader_gone():
+    """True once nobody reads the armed lease descriptor any more (the SSH client died).
+
+    sshd sends the remote command no signal when the client goes; the pipe or socket on
+    fd 1 is the only sign. Linux reports POLLERR, macOS POLLHUP, both only with POLLOUT
+    registered. A regular file or a terminal never trips it.
+    """
+    if not lease_armed or stdout_kind() not in ("fifo", "socket"):
+        return False
+    poller = select.poll()
+    poller.register(LEASE_FD, select.POLLOUT)
+    return any(events & (select.POLLERR | select.POLLHUP | select.POLLNVAL) for _, events in poller.poll(0))
+
+
+def check_stop(*, lease=True):
+    if STOP.is_set():
+        raise StageFailure(f"Runner interrupted by signal {next(iter(STOP_SIGNALS), '?')}", "interrupted")
+    if lease and reader_gone():
+        raise StageFailure("Controller connection lost: the stdout reader is gone", "interrupted")
+
+
 class Monitor:
     def __init__(self, output, stage, expected_boot_id, max_temp_mc=None):
         self.output = Path(output)
@@ -280,6 +330,7 @@ def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, uns
         env = dict(env or os.environ)
         for name in unset_env:
             env.pop(name, None)
+    check_stop()
     started = time.monotonic()
     process = None
     result = {"argv": list(argv), "started_at": timestamp(), "timeout_seconds": timeout}
@@ -288,6 +339,7 @@ def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, uns
             process = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
                                        start_new_session=True, env=env, cwd=cwd)
             while process.poll() is None:
+                check_stop()
                 if monitor is not None and monitor.error:
                     raise StageFailure(monitor.error)
                 if time.monotonic() - started >= timeout:
@@ -605,9 +657,6 @@ def load_baseline(output):
 def workload(args, monitor, *, reference_path=None):
     output = args.output
     log = output / (args.stage + ".log")
-    if args.stage == "cpu":
-        return run_command(["stress-ng", "--cpu", "0", "--cpu-method", "all", "--verify",
-                            "--timeout", f"{args.seconds}s", "--metrics-brief"], args.seconds + 30, log, monitor)
     if args.stage == "memory":
         deadline = time.monotonic() + args.timeout
         # --vm-bytes is shared across workers: two workers use 256 MiB each.
@@ -941,8 +990,6 @@ def parse_args(argv=None):
     commands = parser.add_subparsers(dest="stage", required=True)
     command = commands.add_parser("baseline")
     command.add_argument("--replace", action="store_true")
-    command = commands.add_parser("cpu")
-    command.add_argument("--seconds", type=positive_int, default=120)
     command = commands.add_parser("memory")
     command.add_argument("--memory", default="16M")
     command.add_argument("--iterations", type=positive_int, default=1)
@@ -979,8 +1026,6 @@ def parse_args(argv=None):
     command = commands.add_parser("launch", help="run the command plan read from stdin as this stage")
     command.add_argument("launch_stage", metavar="stage")
     args = parser.parse_args(argv)
-    if args.stage == "cpu" and args.seconds > 120:
-        parser.error("CPU stage cannot exceed 120 seconds")
     if args.stage == "memory" and (args.memory != "16M" or args.iterations != 1):
         parser.error("Memory integrity workload is bounded to 16M and one complete iteration")
     if args.stage in {"storage", "storage-after-reboot", "memory"} and args.timeout > 60:
@@ -998,8 +1043,35 @@ def parse_args(argv=None):
     return args
 
 
+def print_reply(value):
+    """Print the reply line; a reader gone meanwhile must not change the stage's exit code."""
+    try:
+        print(json.dumps(value, sort_keys=True), flush=True)
+    except BrokenPipeError:
+        # Interpreter shutdown flushes stdout once more: give it a descriptor that cannot fail.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, LEASE_FD)
+        os.close(devnull)
+
+
 def main(argv=None):
+    """Run one stage with the stop handlers installed and the stdout lease armed."""
+    global lease_armed
     args = parse_args(argv)
+    # In-process callers (tests, the golden run) call main() repeatedly.
+    STOP.clear()
+    STOP_SIGNALS.clear()
+    previous = {sig: signal.signal(sig, stop_requested) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    lease_armed = True
+    try:
+        return run_stage(args)
+    finally:
+        lease_armed = False
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def run_stage(args):
     args.output = args.output.resolve()
     plan = launched = None
     if args.stage == "launch":
@@ -1008,8 +1080,7 @@ def main(argv=None):
         try:
             plan = read_plan(args.stage)
         except PlanRefused as exc:
-            print(json.dumps({"stage": args.stage, "status": exc.status, "error": str(exc)}, sort_keys=True),
-                  flush=True)
+            print_reply({"stage": args.stage, "status": exc.status, "error": str(exc)})
             return 2
     # A plain run has no baseline gate and no monitor, and writes nothing under the output.
     plain = plan is not None and not plan["monitored"]
@@ -1029,13 +1100,6 @@ def main(argv=None):
         result.update({key: plan[key] for key in ("budget_seconds", "host_verdict") if plan[key] is not None})
     started = time.monotonic()
     monitor = None
-    # Raising from SIGTERM makes the active command's finally block clean its
-    # process group when the controller cancels the run.
-    previous = {}
-    def interrupted(signum, _frame):
-        raise StageFailure(f"Runner interrupted by signal {signum}", "interrupted")
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        previous[sig] = signal.signal(sig, interrupted)
     try:
         if args.stage == "baseline":
             result.update(baseline(args))
@@ -1074,6 +1138,9 @@ def main(argv=None):
                     retained = args.output / STORAGE_REFERENCE
                     reference_path.replace(retained)
                     result["reference"]["path"] = str(retained)
+        # A stop request that arrived outside a command (while sampling, between steps)
+        # still makes the stage interrupted, never a pass.
+        check_stop(lease=False)
         result["status"] = "pass"
     except StageFailure as exc:
         launched = getattr(exc, "launched", launched)
@@ -1084,8 +1151,6 @@ def main(argv=None):
     finally:
         if result["status"] != "pass":
             result.pop("reference", None)
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
         result.update(finished_at=timestamp(), duration_seconds=round(time.monotonic() - started, 3))
         if monitor is not None:
             result["telemetry"] = {"samples": monitor.samples, "maximum_temperature_mc": monitor.maximum_mc,
@@ -1115,9 +1180,11 @@ def main(argv=None):
                 reply["output"] = returned
             if truncated:
                 reply["truncated"] = True
-        print(json.dumps(reply, sort_keys=True), flush=True)
+        print_reply(reply)
     return 0 if result["status"] == "pass" else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # The host reads exit 255 as a lost SSH connection: only 0, 1 and 2 leave the runner.
+    code = main()
+    sys.exit(code if code in (0, 1, 2) else 1)

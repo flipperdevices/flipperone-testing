@@ -17,6 +17,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from fone_testing.platforms.linux.tools import StressNg
+from fone_testing.platforms.linux.workloads import command_plan
 from tests.framework.fakes.device_root import FakeRoot, device_closure, write_interpreter
 from tests.framework.fakes.frozen.signal_tools import START_TIMEOUT, kill_recorded, wait_for_line, write_signal_tools
 
@@ -107,7 +109,7 @@ def _start(work, root, interpreter, tools, name, argv, *, stdin=None, document=N
 
 # adapter: may change in Phases 4-7
 def start_runner_load(work):
-    """Today's runner as a file, running the cpu stage with a TERM-ignoring load and grandchild."""
+    """The runner as a file, launching the host-built cpu plan with a TERM-ignoring load and grandchild."""
     work = Path(work).resolve()
     root = FakeRoot(work / 'root')
     root.path('/proc/sys/kernel/random').mkdir(parents=True)
@@ -122,7 +124,8 @@ def start_runner_load(work):
     interpreter = write_interpreter(work / 'interpreter', root)
     tools = write_signal_tools(work, ['stress-ng'])
     return _start(work, root, interpreter, tools, 'workloads.py',
-                  ['dut_runner.py', '--output', str(results), 'cpu', '--seconds', '120'],
+                  ['dut_runner.py', '--output', str(results), 'launch', 'cpu'],
+                  stdin=json.dumps(command_plan([StressNg().cpu(120)])).encode(),
                   document=results / 'cpu.json', ready=('started',))
 
 
