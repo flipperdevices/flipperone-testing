@@ -1004,6 +1004,37 @@ def test_retired_catalog_manifest_does_not_hide_a_valid_pinned_build(agent, monk
             agent.invalid_candidate(scenario)
 
 
+def test_manifest_timeout_retries_without_reusing_a_partial_response(agent, monkeypatch):
+    fetch = Mock(side_effect=[
+        {'returncode': 28, 'stdout': '{"partial":', 'stderr': 'Operation timed out'},
+        {'returncode': 0, 'stdout': '{"build":{"number":1200}}', 'stderr': ''},
+    ])
+    monkeypatch.setattr(agent.profile, 'run_command', fetch)
+    pause = Mock()
+    monkeypatch.setattr(agent.time, 'sleep', pause)
+    assert agent.metadata('https://example.invalid/manifest.json') == {'build': {'number': 1200}}
+    assert fetch.call_count == 2
+    assert all(call.kwargs == {'timeout': 12, 'check': False} for call in fetch.call_args_list)
+    pause.assert_called_once_with(1)
+
+
+@pytest.mark.parametrize('code,stderr,attempts', [
+    (28, 'Operation timed out', 3),
+    (22, 'The requested URL returned error: 404', 1),
+    (22, 'The requested URL returned error: 403', 1),
+    (60, 'Certificate verification failed', 1),
+])
+def test_manifest_failures_remain_failures_after_bounded_retries(agent, monkeypatch, code, stderr, attempts):
+    fetch = Mock(return_value={'returncode': code, 'stdout': '', 'stderr': stderr})
+    monkeypatch.setattr(agent.profile, 'run_command', fetch)
+    pause = Mock()
+    monkeypatch.setattr(agent.time, 'sleep', pause)
+    with pytest.raises(RuntimeError, match=f'curl exited {code}'):
+        agent.metadata('https://example.invalid/manifest.json')
+    assert fetch.call_count == attempts
+    assert pause.call_count == attempts - 1
+
+
 @pytest.mark.parametrize('kind', ['update', 'boot'])
 def test_stale_boot_receipt_does_not_skip_a_current_writer(agent, monkeypatch, tmp_path, kind):
     spec = importlib.util.spec_from_file_location('update_control_stale', AGENTS_ROOT / 'user_update_control.py')
