@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from fone_testing.domains.applications.operations import SCENARIOS as APPLICATIONS, Applications
+from fone_testing.domains.profiles.operations import Profiles
 from fone_testing.infrastructure.transports.commands import unwrap
 from fone_testing.platforms.linux import scenarios
 from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD, Scenarios, closure, scenario_file
@@ -242,3 +243,24 @@ def test_applications_send_the_same_action_in_argv_and_on_stdin(tmp_path):
     for call in shell.runs():
         assert json.loads(call.input) == {'action': 'apps-unknown', 'port': 8123}
         assert split_guarded(call.argv).launch[-1] == 'apps-unknown'
+
+
+@pytest.mark.parametrize(('action', 'budget', 'ssh_timeout'), [('profile-lifecycle', 900, 1000),
+                                                               ('linux-update', 1700, 1800)])
+def test_profile_tools_launch_under_sudo_a_private_mount_and_an_outer_timeout(tmp_path, monkeypatch, action, budget,
+                                                                               ssh_timeout):
+    monkeypatch.setenv('FO_TEST_LINUX_UPDATE_BUILD', '1300')
+    shell = ScenarioShell(reply=observed)
+    assert Profiles(scenario_context(tmp_path, shell)).observe(action) == {'seen': True}
+    assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/profile_features.py']
+    assert len(shell.runs()) == 2
+    for call in shell.runs():
+        assert call.argv[:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]
+        # Today's order: the namespace outermost, then the bound, then the interpreter.
+        assert split_guarded(call.argv).launch == ['unshare', '--mount', '--propagation', 'private',
+                                                   'timeout', '--kill-after=75', str(budget), 'python3', '-B',
+                                                   REMOTE + '/scenarios/profile_features.py', action]
+        assert call.timeout == ssh_timeout and re.fullmatch('profiles-[0-9a-f]{12}', call.label)
+        assert call.options == {'shown': ['profile_features.py', action],
+                                'via': ['delivery check', 'unshare --mount', f'timeout {budget}s', 'python3']}
+        assert json.loads(call.input)['action'] == action

@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import uuid
@@ -85,25 +84,17 @@ class Profiles(Component):
         if ctx.remaining(admission) < admission:
             raise Failure(f'{action} needs {admission} seconds remaining; increase the test execution budget')
         token = uuid.uuid4().hex[:12]
-        remote = ctx.remote + '/profile-features-' + token + '.py'
-        with self.step('Upload the scenario helper to the DUT'):
-            ctx.shell.upload(remote, scenario_file('profile_features').read_bytes(), 'profiles-upload-' + token)
-        try:
-            with self.step('Run the scenario on the DUT in a private mount namespace'):
-                response = ctx.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
-                                          'timeout', '--kill-after=75', str(remote_budget), 'python3', remote],
-                                         'profiles-' + token, input=json.dumps(request).encode(),
-                                         timeout=ssh_budget, check=False)
-                # Without a reply the helper's own cleanup on the DUT is unconfirmed.
-                result = json_reply(response.stdout, 'profiles-' + token)
-                self.attach('Profile scenario: ' + action, result)
-                self.replay(result.get('steps'))
-                if response.returncode or result.get('ok') is not True:
-                    raise Failure('Profile scenario failed: ' + str(result.get('error', 'unknown error')))
-            return result['observation']
-        finally:
-            with self.step('Remove the scenario helper from the DUT'):
-                ctx.shell.run(['rm', '-f', remote], 'profiles-remove-helper-' + token, timeout=10)
+        with self.step('Run the scenario on the DUT in a private mount namespace'):
+            # The file reads the scenario from the request; argv carries it too, so the report names it.
+            # Without a reply the helper's own cleanup on the DUT is unconfirmed.
+            code, result = ctx.dut.scenarios.run('profile_features', action, request, label='profiles-' + token,
+                                                 timeout=ssh_budget, private_mount=True, budget=remote_budget,
+                                                 kill_after=75)
+            self.attach('Profile scenario: ' + action, result)
+            self.replay(result.get('steps'))
+            if code or result.get('ok') is not True:
+                raise Failure('Profile scenario failed: ' + str(result.get('error', 'unknown error')))
+        return result['observation']
 
     @step('Read the booted product profile, catalog and boot entries')
     def snapshot(self):

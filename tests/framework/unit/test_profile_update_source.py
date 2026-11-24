@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from fone_testing.domains.profiles.operations import Profiles
+from fone_testing.platforms.linux.scenarios import Scenarios
 from fone_testing.runtime.errors import Failure
 from tests.framework.fakes.scenario_loader import load
 
@@ -228,6 +229,7 @@ def test_profile_adapter_selects_candidate_only_for_real_linux_candidate(monkeyp
     context = SimpleNamespace(candidate=candidate, expected={'BUILD_ID': '1200'}, reporting=None,
                               remote='/var/tmp/qa', remaining=lambda cap: admissions.append(cap) or cap,
                               shell=SimpleNamespace(upload=lambda *args: None, run=run))
+    context.dut = SimpleNamespace(scenarios=Scenarios(context))
     assert Profiles(context).observe('linux-update') == {'updated': True}
     argv, arguments = calls[0]
     assert json.loads(arguments['input']) == {'action': 'linux-update', 'build': target, 'source_build': '1199'}
@@ -243,6 +245,7 @@ def test_profile_lifecycle_keeps_its_original_execution_budget(monkeypatch):
     context = SimpleNamespace(reporting=None, remote='/var/tmp/qa',
                               remaining=lambda cap: admissions.append(cap) or cap,
                               shell=SimpleNamespace(upload=lambda *args: None, run=run))
+    context.dut = SimpleNamespace(scenarios=Scenarios(context))
     Profiles(context).observe('profile-lifecycle')
     assert json.loads(calls[0][1]['input']) == {'action': 'profile-lifecycle'}
     assert calls[0][0][calls[0][0].index('--kill-after=75') + 1] == '900'
