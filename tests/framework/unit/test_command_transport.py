@@ -1,8 +1,10 @@
 """Command timeouts, reply framing and SSH destinations, without a device."""
 from contextlib import contextmanager
 import subprocess
+import sys
+import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -138,6 +140,64 @@ def test_ssh_command_is_shown_as_the_remote_command_and_its_hop(tmp_path):
                                'timeout_seconds': '60'})]
     log = (tmp_path / 'inventory.log').read_text()
     assert log.startswith('COMMAND sshpass -e ssh ') and 'print(1)' in log and 'private-login' not in log
+
+
+POPEN = 'fone_testing.infrastructure.transports.commands.subprocess.Popen'
+
+
+def test_background_sends_its_input_on_stdin_and_closes_it(tmp_path):
+    ctx = context(tmp_path)
+    # Ends only at EOF: an input left open would hang it until the wait below expires.
+    echo = [sys.executable, '-c', 'import sys; sys.stdout.write(sys.stdin.read())']
+    with ctx.commands.background(echo, 'listener', 30, input=b'{"plan": 1}') as process:
+        assert process.wait(timeout=5) == 0
+    log = (tmp_path / 'listener.log').read_text()
+    command, _, rest = log.partition('\n')
+    assert command.startswith('COMMAND ') and rest == '{"plan": 1}'
+
+
+def test_background_without_input_does_not_open_a_stdin_pipe(tmp_path):
+    ctx = context(tmp_path)
+    process = Mock()
+    process.poll.return_value = 0
+    with patch(POPEN, return_value=process) as popen:
+        with ctx.commands.background(['true'], 'listener', 30):
+            pass
+    assert 'stdin' not in popen.call_args.kwargs
+    process.stdin.write.assert_not_called()
+
+
+# A short input fails when stdin is closed (its buffer is flushed), a long one already when written.
+@pytest.mark.parametrize('size', [1, 8192], ids=['fails-on-close', 'fails-on-write'])
+def test_background_input_to_a_process_that_already_exited_is_not_an_error(tmp_path, size):
+    ctx = context(tmp_path)
+    real = subprocess.Popen
+
+    def exited(*args, **kwargs):
+        # The reader of the pipe is gone before anything is written to it.
+        process = real(*args, **kwargs)
+        process.wait(timeout=5)
+        return process
+
+    with patch(POPEN, side_effect=exited):
+        with ctx.commands.background([sys.executable, '-c', 'pass'], 'listener', 30,
+                                     input=b'{"plan": 1}' * size) as process:
+            assert process.poll() == 0
+            assert process.stdin.closed
+    # The input itself is never written to the log.
+    assert (tmp_path / 'listener.log').read_text().count('\n') == 1
+
+
+def test_transfer_timeout_is_a_command_timeout_naming_only_the_label(tmp_path):
+    ctx = context(tmp_path)
+    argv = [sys.executable, '-c', 'import time; time.sleep(30)', 'argument-marker']
+    started = time.monotonic()
+    # The bound is what is left of the run's deadline, at most 0.2 s.
+    with pytest.raises(CommandTimeout, match=r'^workspace-download: no result within 0?\.\d+ seconds$') as caught:
+        ctx.commands.transfer(argv, 'workspace-download', timeout=0.2)
+    assert time.monotonic() - started < 5
+    assert 'argument-marker' not in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
 
 
 def _raise_value_error(stdout):

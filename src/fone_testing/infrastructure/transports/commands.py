@@ -1,5 +1,5 @@
 """Bounded command execution and SSH framing, below semantic components."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import ipaddress
 import itertools
@@ -165,23 +165,36 @@ class Commands:
         with self.record(argv, label, timeout, shown=shown, via=via) as add, \
                 (ctx.output / f'{label}.log').open('wb') as log:
             self._log_command(log, argv)
-            proc = subprocess.run(argv, stdin=stdin, stdout=stdout or log, stderr=log,
-                                  env=ctx.env, timeout=ctx.remaining(timeout))
+            try:
+                proc = subprocess.run(argv, stdin=stdin, stdout=stdout or log, stderr=log,
+                                      env=ctx.env, timeout=ctx.remaining(timeout))
+            except subprocess.TimeoutExpired as expired:
+                raise CommandTimeout(f'{label}: no result within {expired.timeout:g} seconds') from None
             add('exit_code', proc.returncode)
             check_connection(argv, proc.returncode)
             if proc.returncode:
                 raise Failure(label + ': transfer failed')
 
     @contextmanager
-    def background(self, argv, label, timeout, *, shown=None, via=()):
+    def background(self, argv, label, timeout, *, input=None, shown=None, via=()):
+        """``input`` is written to the process's stdin, which is then closed; it is not logged."""
         ctx = self.context
         # A step spanning the process would adopt every step the test takes meanwhile.
         with self.record(argv, label, timeout, title='Start background command ', shown=shown, via=via):
             pass
         with (ctx.output / f'{label}.log').open('wb') as log:
             self._log_command(log, argv)
-            process = subprocess.Popen(argv, env=ctx.env, stdout=log, stderr=log)
+            if input is None:
+                process = subprocess.Popen(argv, env=ctx.env, stdout=log, stderr=log)
+            else:
+                process = subprocess.Popen(argv, env=ctx.env, stdin=subprocess.PIPE, stdout=log, stderr=log)
             try:
+                if input is not None:
+                    # A process that already died has closed the pipe; the caller reads its status.
+                    with suppress(BrokenPipeError):
+                        process.stdin.write(input)
+                    with suppress(BrokenPipeError):
+                        process.stdin.close()
                 yield process
             finally:
                 status = process.poll()
@@ -282,6 +295,6 @@ class Ssh:
             self.context.commands.transfer(self._argv(shlex.join(argv)), label, stdout=stream, timeout=timeout,
                                            **self._shown(argv))
 
-    def background(self, argv, label, timeout, *, shown=None, via=()):
-        return self.context.commands.background(self._argv(shlex.join(argv)), label, timeout,
+    def background(self, argv, label, timeout, *, input=None, shown=None, via=()):
+        return self.context.commands.background(self._argv(shlex.join(argv)), label, timeout, input=input,
                                                 **self._shown(argv, shown=shown, via=via))
