@@ -26,6 +26,7 @@ src/fone_testing/
     power/
     storage/
   platforms/        Linux inventory/workload access and MCU command access
+    linux/tools.py  workload tool commands, bundle guard and delivery (dut.tools)
   infrastructure/   transports, fo-lab, external equipment and tool building
   execution/        qualification phases, prerequisites and workload profiles
   reporting/        Allure, TestOps export and sanitized evidence
@@ -89,6 +90,12 @@ internal consistency are validated by the parsers that read the protocol.
 Agents run on the DUT without the host package installed. Keep them self-contained
 and limited to the Python standard library.
 
+The host builds tool argv and checks limits; the DUT launcher runs a plan and
+knows no tool. `platforms/linux/tools.py` builds every workload tool command,
+`agents/linux/workloads.py` (delivered as `dut_runner.py`) runs any command plan
+as a named stage, and domains reach the device runner only through
+`dut.workloads`.
+
 ## Helper ownership
 
 Keep a helper beside the domain or adapter whose concepts it uses. Extract shared
@@ -105,6 +112,9 @@ it hides ownership and makes unrelated code depend on one module.
 | MCU property framing | `platforms/mcu/parsers.py` |
 | Candidate installation contract | `domains/firmware/contracts.py` |
 | NetworkManager profile generation | `agents/linux/wifi.py` |
+| Workload tool argv and limits, the by-hash bundle guard and bundle delivery (`dut.tools`) | `platforms/linux/tools.py` |
+| Command plan shape, tool launches, background readiness and stage judgement | `platforms/linux/workloads.py` |
+| Stage-agnostic launcher of command plans, plus the baseline, storage, selftest, final-check and collect stages that stay until Phase 6 | `agents/linux/workloads.py` |
 | Temporary AP lifecycle and router scripts | `infrastructure/equipment/mikrotik/` |
 | SSH execution, helper replies and command timeouts | `infrastructure/transports/commands.py` |
 | Lease file access and SSH connection validation | `infrastructure/lab/lease.py` |

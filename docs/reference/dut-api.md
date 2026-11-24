@@ -17,6 +17,7 @@ observations. Code ownership is defined in [project architecture](architecture.m
 | `dut.compute` | CPU/RAM workloads, kernel selftests and MCU heap observations |
 | `dut.storage.integrity` | UFS file write and CRC32C readback |
 | `dut.workloads` | Linux workload protocol, installation, baseline and health |
+| `dut.tools` | Argv builders for the bundled workload tools (`stress_ng.cpu`/`vm`, `memtester.check`, `iperf3.server`) and `ensure()`, the by-hash bundle check and delivery |
 | `dut.ethernet.transfer` | Ethernet transfer in the requested direction |
 | `dut.wifi.connect`, `dut.wifi.switch` | Wi-Fi connectivity observations |
 | `dut.wifi.transfer_across_interruption` | Checksummed station transfers with the access point router before and after an AP-side outage, with link-down and rejoin observations |
@@ -90,7 +91,7 @@ their own:
   process left running) with the parameters `command`, `via`,
   `timeout_seconds` and `exit_code` (a background process has none when its
   step closes); its output stays in `<label>.log`, not in a report attachment. `command` is what runs by meaning, for example
-  `dut_runner.py network-server --bind 192.0.2.10 --port 5207 --timeout 100`
+  `stress-ng --cpu 0 --cpu-method all --verify --timeout 120s --metrics-brief`
   or `inventory.py` for an agent sent as `python3 -c` source. `via` lists the
   wrappers outermost first, for example `ssh user@192.0.2.10, sudo, env PATH,
   python3`, and is absent for a command run as it is. The `Ssh` transport
@@ -129,3 +130,177 @@ qualification verdict are recorded as evidence and completion state. Keep cleanu
 errors visible. Recorded provider outcomes describe what happened; resource
 readiness must be established by operations, not inferred from another case's
 pass/fail result.
+
+## Workload tools
+
+The host builds every workload tool command and checks its limits; the DUT
+launcher runs a plan of commands and knows no tool. The builders of `dut.tools`
+live in `src/fone_testing/platforms/linux/tools.py`:
+
+| Builder | Command | Bound |
+| --- | --- | --- |
+| `stress_ng.cpu(seconds=120)` | `stress-ng --cpu 0 --cpu-method all --verify --timeout <seconds>s --metrics-brief` | `seconds` + 30 s; `seconds` is an int 1-120 |
+| `stress_ng.vm()` | `stress-ng --vm 2 --vm-bytes 512M --vm-keep --vm-method all --verify --abort --timeout 45s --metrics-brief`, log `memory-stress.log`, result `memory-stress.json` | 50 s |
+| `memtester.check('16M', 1)` | `memtester 16M 1` without `MEMTESTER_TEST_MASK` in its environment; its log is returned to the host | the rest of the stage budget |
+| `iperf3.server(bind, port=5207, seconds=100)` | `iperf3 --server --one-off --bind <address> --port <port> --json`; its log is returned, and the launcher announces the listening port | `seconds`, an int 1-180 |
+
+A value outside these limits raises `ValueError` before any SSH call. The
+builders return command dictionaries; they are not components and report no
+step. `tests/framework/unit/test_architecture.py` checks that no other module
+names `stress-ng`, `memtester` or `--one-off` (the bundle builder lists the
+tools it copies) and that no domain starts `dut_runner.py` itself.
+
+### Adding a tool
+
+1. Copy the tool into the bundle in
+   [the builder](../../src/fone_testing/infrastructure/builds/workloads.py) and
+   add its version check to `Tools.ensure()`.
+2. Add a builder class to `platforms/linux/tools.py` that checks every argument
+   and returns `{'argv': [...], 'timeout_seconds': ...}` plus the command fields
+   below it needs, and attach it in `Tools.__init__`.
+3. In the domain operation, build the command first, then run it with
+   `dut.workloads._stage('<stage>', commands=[...])` (foreground) or
+   `dut.workloads._background('<stage>', [...], label=..., timeout=...)` (a
+   server that must be ready before the host continues). When the tool's
+   output is the verdict, set `return_output`, pass `host_verdict='<name>'` and
+   judge the returned `output` in a host step.
+
+The launcher needs no change: the stage name of a plan names its stage file
+`results/<stage>.json`, its history rotation and its telemetry rows. It refuses
+the reserved names `baseline`, `final-check`, `storage`, `storage-removable`,
+`storage-after-reboot`, `selftests` and `collect`.
+
+### Command plan
+
+`command_plan()` in `platforms/linux/workloads.py` is the one place the plan is
+built. The host sends it as one JSON object on the stdin of
+`dut_runner.py --output <remote>/results launch <stage>`:
+
+| Plan field | Meaning |
+| --- | --- |
+| `monitored` | `true` (all tools of this milestone): baseline gate, telemetry, history rotation and the stage file. `false` is a plain run that writes nothing under `results/` |
+| `budget_seconds` | One budget shared by all commands; a command whose `timeout_seconds` is null gets the remainder. Written to the stage file |
+| `max_temp_mc` | Thermal limit for the monitor in millidegrees C, or null. No profile sets it |
+| `host_verdict` | Name of the host-side verdict (`memtester`, `iperf3-server`), copied into the stage file |
+| `commands` | 1-8 commands, run in order; the first failure ends the stage |
+
+| Command field | Meaning |
+| --- | --- |
+| `argv` | Non-empty list of strings, each at most 4096 characters without NUL; resolved through the bundle's `PATH` |
+| `timeout_seconds` | The command's bound; null only inside a `budget_seconds` |
+| `log` | Output file, default `<stage>.log`; a plain file name starting with the stage name, never `<stage>.json` |
+| `result` | Optional file for the command's own result document, same naming rule |
+| `env`, `unset_env`, `cwd` | Environment additions, variables to remove, an absolute working directory |
+| `return_output` | Return the log in the reply's `output`. All returned logs together are capped at 262144 bytes; a cut reply carries `truncated: true`, and the host fails the case |
+| `ready_tcp_port` | Once a listening socket on this local port appears, print `{"event": "ready", "port": N}` on stdout before the reply |
+
+The launcher refuses the whole plan when any key or value breaks these rules,
+when the plan exceeds 65536 bytes or when its total bound exceeds 600 s: the
+reply has `status: refused`, the exit code is 2, no file is written and nothing
+starts. Each command runs in its own process group. The reply is the last
+stdout line: the stage-file fields plus `steps` (one per attempted command,
+titled by its command line, with its outcome), `output`, `truncated` and
+`lease`.
+
+The runner exits 0 when the stage passed, 1 for any other stage status and 2
+for a refusal or a usage error, including the removed `cpu`, `memory` and
+`network-server` subcommands. It never exits 255, which the host reads as a
+lost SSH connection, or 97, which is the bundle guard's code; a tool that exits
+255 or 97 fails the stage with exit 1.
+
+### Stop flag and lease
+
+For every stage the runner runs, the tool launches and also `baseline`,
+`storage`, `storage-removable`, `storage-after-reboot`, `selftests`,
+`final-check` and `collect`, SIGTERM, SIGINT and SIGHUP only set a stop flag.
+The running command's process group is then stopped (TERM, 2 s grace, KILL)
+within 0.1 s and the stage ends `interrupted` with
+`Runner interrupted by signal <n>`. When stdout is a pipe or socket, as under
+SSH, the lease is armed: once its reader is gone, the group is stopped the same
+way and the stage ends `interrupted` with
+`Controller connection lost: the stdout reader is gone`. The stage file is still
+written. Every reply, a refusal included, carries
+`lease: {state: armed|off, stdout: fifo|socket|file|tty|other}`; it never
+appears in a file under `results/`. A lease that is `off` leaves the load
+bounded only by its wall clock.
+
+### Bundle guard and delivery
+
+A tool launch is one SSH call:
+
+```text
+sudo -n sh -c '<guard>' fone-bundle-check <remote> <sha256 of host tools/SHA256SUMS> <sha256 of host dut_runner.py> \
+  env PATH=<remote>/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin python3 <remote>/dut_runner.py --output <remote>/results launch <stage>
+```
+
+Before the bundle's `bin/` is on `PATH`, the guard compares `tools/SHA256SUMS`
+and `dut_runner.py` with the host digests and checks every file the list names.
+When the bundle is absent or differs it exits 97 and runs nothing. The host then
+calls `dut.tools.ensure()` and repeats the launch once under the same label; a
+second 97 fails with `<label>: the workload bundle is still not verified on the
+DUT`. The whole bundle is hashed on every launch.
+
+`ensure()` checks by hash on every call and uploads nothing when the bundle
+verifies. Otherwise it packs the host bundle and runner, extracts them on the
+DUT, checks `sudo -n`, the checksums and the tool versions, including the
+`memtester version` line, and checks the hash again. `dut.workloads.install()`
+is the explicit preparation step and calls it. A run without a workload bundle
+(`--nightly-tools-dir`) fails before any SSH call.
+
+Known gap: the guard checks only the files `SHA256SUMS` lists. An extra file in
+the bundle's `bin/` directory, such as `tools/bin/python3` written into the
+user-writable remote directory, is not rejected, is found first through
+`PATH` and runs as root. The exposure predates the guard; the Phase 5 delivery design closes it.
+
+### Step shape
+
+The report shows the tool command, not the runner; `via` names
+`dut_runner.py launch <stage>` until the runner is replaced in Phase 6:
+
+```text
+Command dut-cpu
+  command: stress-ng --cpu 0 --cpu-method all --verify --timeout 120s --metrics-brief
+  via: ssh user@192.0.2.10, sudo, bundle check, env PATH, python3, dut_runner.py launch cpu
+  timeout_seconds: 160
+  exit_code: 0
+  lease: armed (fifo)
+stress-ng --cpu 0 --cpu-method all --verify --timeout 120s --metrics-brief    passed
+
+Command dut-memory
+  command: stress-ng --vm 2 --vm-bytes 512M --vm-keep --vm-method all --verify --abort --timeout 45s --metrics-brief
+           memtester 16M 1
+  via: ssh user@192.0.2.10, sudo, bundle check, env PATH, python3, dut_runner.py launch memory
+  timeout_seconds: 90
+  exit_code: 0
+  lease: armed (fifo)
+stress-ng --vm 2 --vm-bytes 512M --vm-keep --vm-method all --verify --abort --timeout 45s --metrics-brief    passed
+memtester 16M 1    passed
+Verify the complete memtester pass on the host
+
+Start the iperf3 server on the DUT
+  Start background command network-server-forward
+    command: iperf3 --server --one-off --bind 192.0.2.10 --port 5207 --json
+    via: ssh user@192.0.2.10, sudo, bundle check, env PATH, python3, dut_runner.py launch network-server
+    timeout_seconds: 100
+...
+Wait for the iperf3 server on the DUT to finish successfully
+  iperf3 --server --one-off --bind 192.0.2.10 --port 5207 --json    passed
+  Launcher lease: armed (fifo)
+```
+
+Each replayed command step follows its `Command` step and carries the outcome
+the launcher recorded, also when the stage fails. The `lease` parameter
+(`armed (<stdout>)` or `off (<stdout>)`) is on every `Command dut-<stage>` step,
+the runner stages included. A background stage's start step closes before the
+reply exists, so its lease is the separate step `Launcher lease: …`. The
+`DUT workload result` attachment is the reply without `output`. A bundle check
+outside a launch is the step `Command dut-tools-preflight` with
+`command: sha256sum --check SHA256SUMS` and `via: ssh …, bundle check`.
+
+A background server is ready when its launcher prints the ready line. The host
+polls `<label>.log` every 0.1 s for at most 10 s (`READY_SECONDS`), the bundle
+check included. A launcher that ends before the line fails with
+`<label>: the server exited before it was ready`; an exit 97 delivers the
+bundle and starts the server once more. Leaving the operation ends the local
+`ssh`, and the lease stops the server on the DUT; the plan's 100 s bound covers
+a silent link.

@@ -101,9 +101,20 @@ firmware or resets workload baselines.
 Each workload requires its own successful on-device baseline, matching boot ID,
 and readable thermal sensors. A previous monitoring failure does not itself veto
 another stage; unavailable monitoring fails that stage before load starts.
-The workload agent enforces an upper temperature only when an explicit
-`--max-temp-mc` limit is supplied; the qualification profile does not currently
-supply one. Temperature measurements alone are not a thermal safety verdict.
+The workload agent enforces an upper temperature only when an explicit limit is
+supplied: for a tool launch it is the `max_temp_mc` field of the command plan,
+for the runner's other stages the `--max-temp-mc` option. The qualification
+profile leaves both unset (`WORKLOAD_PARAMETERS` has no such key). Temperature
+measurements alone are not a thermal safety verdict.
+The runner stops the load when its controller is gone: for every stage it runs
+(the tool launches and also `baseline`, `storage`, `storage-removable`,
+`storage-after-reboot`, `selftests`, `final-check` and `collect`), SIGTERM,
+SIGINT and SIGHUP set a stop flag, and a stdout reader that vanished (the
+SSH client died) trips its lease. Either ends the running process group and
+leaves the stage `interrupted`. This is intended for the stages that otherwise
+stay as they are until the runner is replaced. `lease` is a field of the reply
+only and never appears in a file under `results/`; see
+[DUT API](dut-api.md#stop-flag-and-lease).
 Cancellation and the overall deadline prohibit further
 operations; deadline exhaustion is a setup failure, not a skip. Evidence collection has its own grace
 period. Planned reboot records the current boot ID immediately before restart
@@ -191,6 +202,24 @@ JSON/logs, fio/iperf JSON and sampled temperature/frequency CSV. Integrity
 mismatches, incomplete required work, unexpected reboot and critical kernel
 signatures fail checks. The selftest parser rejects TAP failures and all-skipped
 output; full general KTAP nesting/plan validation is outside its implementation.
+
+The report contract of the DUT `results/` tree is its file names plus the fields
+the report reads. `memory.json` no longer has `vm_stress` and `integrity`, and
+`network-server.json` no longer has `iperf3`; the raw data stays in
+`memory-stress.json`, `memory-stress.log`, `memory.log` and
+`network-server.log`. The file names and their history copies are unchanged.
+
+Host verdicts: `memory.json` and `network-server.json` carry `host_verdict`
+(`memtester`, `iperf3-server`). Their `status: pass` means only that the tools
+ran to completion on the DUT. The case verdict is the host's: the memtester
+log and the server's iperf3 JSON return in the launcher reply, and the host
+parsers judge them in the steps `Verify the complete memtester pass on the
+host` and `Wait for the iperf3 server on the DUT to finish successfully`. Anyone
+reading these stage files directly must not take `pass` as the case result: an
+incomplete memtester pass or an iperf3 error report leaves `status: pass` in the
+file while the host fails the case. A failed vm load, a non-zero exit code, a
+timeout or a monitoring failure still fail on the DUT as before.
+
 The [probe reader](../../src/fone_testing/reporting/evidence/probe.py) checks
 lease-matched console sessions and sanitized critical fault events, including
 installation faults. Workload budgets are defined in

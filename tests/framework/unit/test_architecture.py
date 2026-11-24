@@ -138,6 +138,47 @@ def test_product_test_assertions_are_inside_report_steps():
     assert not outside, 'Assertions outside a report step: ' + ', '.join(outside)
 
 
+def _string_constants(path):
+    """String constants of a module, without the values of ``host_verdict=`` (a verdict name, not a command)."""
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    verdicts = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.keyword) and node.arg == 'host_verdict'}
+    return [node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in verdicts]
+
+
+def test_only_the_tools_layer_names_the_moved_workload_tools():
+    # The host builds every tool argv in one place; the DUT launcher knows no tool.
+    # The bundle builder lists the tools it copies. iperf3 is also the host's own client.
+    allowed = {'stress-ng': {'platforms/linux/tools.py', 'infrastructure/builds/workloads.py'},
+               'memtester': {'platforms/linux/tools.py', 'infrastructure/builds/workloads.py'},
+               '--one-off': {'platforms/linux/tools.py'}}
+    found = []
+    for path in sorted(PACKAGE_ROOT.rglob('*.py')):
+        module = path.relative_to(PACKAGE_ROOT).as_posix()
+        found += [f'{module}: {value}' for value in _string_constants(path)
+                  if value in allowed and module not in allowed[value]]
+    assert not found, 'Workload tools named outside platforms/linux/tools.py: ' + ', '.join(found)
+
+
+def test_domains_do_not_start_the_device_runner():
+    # A domain runs a tool through dut.tools and dut.workloads, never the runner's command line.
+    found = [f'{path.relative_to(PROJECT_ROOT)}: {value!r}' for path in sorted((PACKAGE_ROOT / 'domains').rglob('*.py'))
+             for value in _string_constants(path) if 'dut_runner.py' in value]
+    assert not found, 'Domains naming the device runner: ' + ', '.join(found)
+
+
+def test_tool_builders_are_not_components():
+    # A builder only returns a command; the operation that runs it reports the steps.
+    tree = ast.parse((PACKAGE_ROOT / 'platforms/linux/tools.py').read_text(encoding='utf-8'))
+    classes = {node.name: [ast.unparse(base) for base in node.bases]
+               for node in tree.body if isinstance(node, ast.ClassDef)}
+    assert {'Tools', 'StressNg', 'Memtester', 'Iperf3'} <= set(classes)
+    assert classes['Tools'] == ['Component']
+    components = [name for name, bases in classes.items()
+                  if name != 'Tools' and any(base.split('.')[-1] == 'Component' for base in bases)]
+    assert not components, 'Tool builders that are components: ' + ', '.join(components)
+
+
 def test_public_component_operations_report_steps():
     # A factory whose returned scenario reports each of its own operations.
     factories = {('Profiles', 'scenario')}
