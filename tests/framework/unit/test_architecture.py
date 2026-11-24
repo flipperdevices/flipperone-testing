@@ -284,6 +284,16 @@ def _reads_scenarios_root(tree):
     return False
 
 
+def test_only_user_update_removes_delivered_scenario_files():
+    # Removal stays per user-update case, of what it delivered (D-07); a run-wide removal of
+    # scenarios/ is deferred (FUT-04).
+    callers = sorted(path.relative_to(PACKAGE_ROOT).as_posix() for path in PACKAGE_ROOT.rglob('*.py')
+                     if any(isinstance(node, ast.Attribute) and node.attr == 'remove'
+                            and isinstance(node.value, ast.Attribute) and node.value.attr == 'scenarios'
+                            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8')))))
+    assert set(callers) <= {'domains/profiles/user_update.py'}
+
+
 def test_only_the_scenario_runner_reads_the_scenarios_root():
     # Every host path to a scenario file comes from platforms/linux/scenarios.py, so a
     # scenario cannot be started or delivered without its declared siblings.

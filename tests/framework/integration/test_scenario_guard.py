@@ -56,10 +56,10 @@ def launch(tmp_path):
     return command, tmp_path / 'tool dir' / 'it ran'
 
 
-def run_guard(shell, directory, command, marker, request=REQUEST):
-    argv = [shell, '-c', SCENARIO_GUARD, 'fone-scenario-check', str(directory), check_list(closure(SCENARIO)), '',
-            str(command), str(marker)]
-    return subprocess.run(argv, input=request, capture_output=True, timeout=60,
+def run_guard(shell, directory, command, marker, request=REQUEST, request_path='', timeout=60):
+    argv = [shell, '-c', SCENARIO_GUARD, 'fone-scenario-check', str(directory), check_list(closure(SCENARIO)),
+            str(request_path), str(command), str(marker)]
+    return subprocess.run(argv, input=request, capture_output=True, timeout=timeout,
                           env={'PATH': os.environ.get('PATH', os.defpath)})
 
 
@@ -146,6 +146,67 @@ def test_guard_leaves_stdin_to_the_scenario(tmp_path, shell):
     request = b'{"blob": "' + b'x' * 300_000 + b'"}\n'
     assert run_guard(shell, directory, command, marker, request).returncode == 7
     assert marker.read_bytes() == request
+
+
+UNIT_REQUEST = 'fone-user-update-' + 'a' * 32 + '-' + 'b' * 32 + '.service.json'
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_writes_the_request_file_owner_only_and_hands_no_stdin_to_the_launch(tmp_path, shell):
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    request_path = directory / UNIT_REQUEST
+    proc = run_guard(shell, directory, command, marker, request_path=request_path)
+    assert proc.returncode == 7, proc.stderr
+    assert request_path.read_bytes() == REQUEST
+    assert stat.S_IMODE(request_path.stat().st_mode) == 0o600
+    # The request went into the file; the launch ran and found its stdin at the end.
+    assert marker.read_bytes() == b''
+
+
+def plant(kind, path, tmp_path):
+    """Something already at the request path; returns a check that it was left as it was."""
+    outside = tmp_path / 'outside file'
+    if kind == 'file':
+        path.write_bytes(b'planted\n')
+        return lambda: path.read_bytes() == b'planted\n'
+    if kind == 'symlink to a file':
+        outside.write_bytes(b'not to be written\n')
+        path.symlink_to(outside)
+        return lambda: outside.read_bytes() == b'not to be written\n'
+    if kind == 'dangling symlink':
+        path.symlink_to(outside)
+        return lambda: not outside.exists() and path.is_symlink()
+    fifo = tmp_path / 'a fifo'
+    os.mkfifo(fifo)
+    path.symlink_to(fifo)
+    return lambda: stat.S_ISFIFO(fifo.stat().st_mode)
+
+
+@pytest.mark.parametrize('kind', ['file', 'symlink to a file', 'dangling symlink', 'symlink to a FIFO'])
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_refuses_an_existing_request_path_with_96(tmp_path, shell, kind):
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    request_path = directory / UNIT_REQUEST
+    unchanged = plant(kind, request_path, tmp_path)
+    # Opening the FIFO for writing would block without a reader: the timeout shows it was opened.
+    proc = run_guard(shell, directory, command, marker, request_path=request_path, timeout=10)
+    assert proc.returncode == 96, proc.stderr
+    assert proc.stdout == b''
+    assert not marker.exists()
+    assert unchanged()
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_guard_writes_no_request_file_when_a_check_fails(tmp_path, shell):
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    path = directory / 'profiles.py'
+    path.write_bytes(path.read_bytes() + b'\n# changed on the DUT\n')
+    request_path = directory / UNIT_REQUEST
+    assert_refused(run_guard(shell, directory, command, marker, request_path=request_path), marker)
+    assert not request_path.exists() and not request_path.is_symlink()
 
 
 def upload_context(tmp_path, shell):

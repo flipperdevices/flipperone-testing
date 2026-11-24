@@ -209,6 +209,161 @@ def test_an_outer_timeout_needs_both_positive_whole_seconds(tmp_path, budget, ki
     assert shell.calls == []
 
 
+UNIT = 'fone-user-update-' + 'a' * 32 + '-' + 'b' * 32 + '.service'
+SCENARIOS_DIR = REMOTE + '/scenarios'
+NETWORK = {'username': 'fone', 'address': '192.0.2.10'}
+# What a user-update writer sends: the SSH identity the transport shows anyway, and more.
+WRITER_REQUEST = {'token': 'c' * 32, 'username': 'fone', 'ssh_address': '192.0.2.10',
+                  'original': {'name': '@Original', 'entries': ['a.conf', {'b.conf': 'digest'}]}}
+PASSED = b'{"status": "passed", "value": {"seen": true}}\n'
+
+
+def unit_mode_context(tmp_path, shell, secrets=()):
+    ctx = unit_context(tmp_path, shell, secrets)
+    ctx.network = dict(NETWORK)
+    return ctx
+
+
+# The writer launch domains/profiles/user_update.py built at e7aad3f, after `sudo -n`, for a
+# unit and RuntimeMaxSec of 1620: the systemd-run options, then the reader command, then the
+# request file (then <remote>/user-update-<token>/, now the scenario directory).
+TODAY_WRITER = ['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit=' + UNIT,
+                '--property=Type=exec', '--property=Slice=system.slice', '--property=KillMode=control-group',
+                '--property=SendSIGKILL=yes', '--property=TimeoutStopSec=10s', '--property=RuntimeMaxSec=1620',
+                '--property=ExecCondition=/usr/bin/test ! -e /run/' + UNIT + '.cancelled',
+                'unshare', '--mount', '--propagation', 'private',
+                'python3', '-B', SCENARIOS_DIR + '/user_update.py', 'create', SCENARIOS_DIR + '/' + UNIT + '.json']
+
+
+def test_writer_unit_carries_the_fence_kill_mode_and_runtime_bound(tmp_path):
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, PASSED))
+    assert Scenarios(unit_mode_context(tmp_path, shell)).run(
+        'user_update', 'create', WRITER_REQUEST, label='user-update-create', timeout=1650, unit=UNIT, runtime=1620,
+        private_mount=True) == (0, {'status': 'passed', 'value': {'seen': True}})
+    assert len(shell.runs()) == 2
+    for call in shell.runs():
+        assert call.argv[:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]
+        guarded = split_guarded(call.argv)
+        assert guarded.launch == TODAY_WRITER
+        # systemd-run takes its options before the command: all of them precede unshare.
+        options = guarded.launch[1:guarded.launch.index('unshare')]
+        assert all(option.startswith('--') for option in options) and len(options) == 12
+        # The guard writes the request file the scenario is given as its last argument.
+        assert guarded.request_path == SCENARIOS_DIR + '/' + UNIT + '.json' == guarded.launch[-1]
+        assert call.input == json.dumps(WRITER_REQUEST).encode()
+        assert (call.label, call.timeout) == ('user-update-create', 1650)
+        assert call.options == {'shown': ['user_update.py', 'create', UNIT + '.json'],
+                                'via': ['delivery check', 'systemd-run', 'unshare --mount', 'python3']}
+        # Outermost first: sudo (from the argv), then the runner's wrappers.
+        assert [*unwrap(call.argv)[1], *call.options['via']] == [
+            'sudo', 'delivery check', 'systemd-run', 'unshare --mount', 'python3']
+
+
+@pytest.mark.parametrize(('secrets', 'request_value', 'secret', 'escaped'), [
+    ([], WRITER_REQUEST, True, False),
+    (['hunter-secret-42'], {**WRITER_REQUEST, 'original': {'entries': ['a', {'deep': 'x-hunter-secret-42-y'}]}},
+     False, False),
+    # JSON escapes these: the text holds `quo\"te\\slash` and `pässwörd`, only the
+    # decoded value holds the secret.
+    (['quo"te\\slash'], {**WRITER_REQUEST, 'note': 'is quo"te\\slash here'}, False, True),
+    (['pässwörd'], {**WRITER_REQUEST, 'note': 'pässwörd'}, False, True),
+    # A key is a string of the request too.
+    (['hunter-secret-42'], {**WRITER_REQUEST, 'hunter-secret-42': 1}, False, False),
+])
+def test_request_file_mode_is_refused_for_a_secret_request(tmp_path, secrets, request_value, secret, escaped):
+    for value in secrets:
+        assert (value.encode() in json.dumps(request_value).encode()) is not escaped
+    shell = ScenarioShell()
+    with pytest.raises(ValueError, match='never written to a request file') as refused:
+        Scenarios(unit_mode_context(tmp_path, shell, secrets)).run(
+            'user_update', 'create', request_value, label='user-update-create', timeout=1650, unit=UNIT,
+            runtime=1620, private_mount=True, secret=secret)
+    assert shell.calls == []
+    assert not [value for value in secrets if value in str(refused.value)]
+
+
+def test_request_file_mode_allows_the_published_ssh_identity(tmp_path):
+    # The password equals the user name: every step already shows `ssh fone@192.0.2.10`, so the
+    # request may carry that user and address; any other value containing the secret is refused.
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, PASSED))
+    ctx = unit_mode_context(tmp_path, shell, secrets=['fone'])
+    assert Scenarios(ctx).run('user_update', 'create', WRITER_REQUEST, label='user-update-create', timeout=1650,
+                              unit=UNIT, runtime=1620, private_mount=True)[0] == 0
+    assert split_guarded(shell.runs()[-1].argv).request_path == SCENARIOS_DIR + '/' + UNIT + '.json'
+    shell = ScenarioShell()
+    with pytest.raises(ValueError, match='never written to a request file'):
+        Scenarios(unit_mode_context(tmp_path, shell, secrets=['fone'])).run(
+            'user_update', 'create', {**WRITER_REQUEST, 'home': '/home/fone'}, label='user-update-create',
+            timeout=1650, unit=UNIT, runtime=1620)
+    assert shell.calls == []
+
+
+def test_unit_mode_maps_96_to_a_named_failure(tmp_path):
+    shell = FixedShell((96, b''))
+    with pytest.raises(Failure) as failure:
+        Scenarios(unit_mode_context(tmp_path, shell)).run('user_update', 'create', WRITER_REQUEST,
+                                                          label='user-update-create', timeout=1650, unit=UNIT,
+                                                          runtime=1620, private_mount=True)
+    assert str(failure.value) == 'user-update-create: the request file already exists on the DUT'
+    assert [call.kind for call in shell.calls] == ['run']
+
+
+@pytest.mark.parametrize('options', [
+    {'unit': UNIT, 'runtime': 1620, 'budget': 1620, 'kill_after': 30},
+    {'unit': UNIT, 'runtime': 1620, 'budget': 1620},
+    {'unit': UNIT, 'runtime': 1620, 'kill_after': 30},
+    {'unit': UNIT},
+    {'unit': UNIT, 'runtime': 0},
+    {'unit': UNIT, 'runtime': 1620.0},
+    {'unit': UNIT, 'runtime': '1620'},
+    {'unit': UNIT, 'runtime': True},
+    {'unit': UNIT, 'runtime': 1620, 'request': None},
+    {'runtime': 1620},
+    {'unit': 'fone-user-update', 'runtime': 1620},
+    {'unit': 'Fone-user-update.service', 'runtime': 1620},
+    {'unit': '-fone.service', 'runtime': 1620},
+    {'unit': '../fone.service', 'runtime': 1620},
+    {'unit': 'fone update.service', 'runtime': 1620},
+    {'unit': 'fone.service;reboot', 'runtime': 1620},
+    {'unit': ['fone.service'], 'runtime': 1620},
+])
+def test_unit_mode_refuses_an_outer_budget_and_needs_a_runtime_and_a_request(tmp_path, options):
+    options = {'request': WRITER_REQUEST, **options}
+    request = options.pop('request')
+    shell = ScenarioShell()
+    with pytest.raises(ValueError):
+        Scenarios(unit_mode_context(tmp_path, shell)).run('user_update', 'create', request,
+                                                          label='user-update-create', timeout=1650, **options)
+    assert shell.calls == []
+
+
+def test_remove_deletes_the_closure_and_the_named_request_files_under_sudo(tmp_path):
+    second = UNIT.replace('a' * 32, 'd' * 32)
+    ctx = unit_mode_context(tmp_path, None)
+    seen = []
+
+    def removal(argv, label, input):
+        # The command runs inside the step: its title is the last thing reported so far.
+        seen.append(json.loads(reported_text(ctx)[-1]))
+        return 0, b''
+    ctx.shell = shell = ScenarioShell(handler=removal)
+    Scenarios(ctx).remove('user_update', label='user-update-remove-probes', requests=[UNIT, second])
+    assert [(call.argv, call.label, call.timeout) for call in shell.calls] == [(
+        ['sudo', '-n', 'rm', '-f', '--', SCENARIOS_DIR + '/user_update.py', SCENARIOS_DIR + '/profiles.py',
+         SCENARIOS_DIR + '/profile_features.py', SCENARIOS_DIR + '/' + UNIT + '.json',
+         SCENARIOS_DIR + '/' + second + '.json'],
+        'user-update-remove-probes', 15)]
+    assert seen == ['Remove the delivered scenario files from the DUT']
+    # Without requests only the closure; a malformed unit name or a bare string removes nothing.
+    Scenarios(ctx).remove('user_update', label='user-update-remove-probes')
+    assert shell.calls[-1].argv[5:] == [SCENARIOS_DIR + '/user_update.py', SCENARIOS_DIR + '/profiles.py',
+                                        SCENARIOS_DIR + '/profile_features.py']
+    for requests in (['../x.service'], ['x.service; rm -rf /'], UNIT):
+        with pytest.raises(ValueError):
+            Scenarios(ctx).remove('user_update', label='user-update-remove-probes', requests=requests)
+    assert len(shell.calls) == 2
+
+
 def scenario_context(tmp_path, shell):
     """A context whose call sites reach the runner over ``shell``, with all the time they ask for."""
     ctx = unit_context(tmp_path, shell)
