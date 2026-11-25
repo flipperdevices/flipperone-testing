@@ -16,7 +16,7 @@ from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD
 from fone_testing.platforms.linux.tools import BUNDLE_CHECK, LAUNCH_GUARD
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext
-from fone_testing.runtime.errors import ConnectionLost, Failure, LoadMonitoringFailed
+from fone_testing.runtime.errors import ConnectionLost, Failure, LoadMonitoringFailed, NotLaunched
 from fone_testing.runtime.paths import AGENTS_ROOT
 from tests.framework.fakes.local_dut import RecordingReporting
 from tests.framework.fakes.scenario_shell import split_guarded
@@ -388,6 +388,60 @@ def test_tool_stage_delivers_and_repeats_once_when_the_bundle_check_fails(tmp_pa
     # The same launch under the same label: no new command label, no new log file.
     assert shell.calls == [*delivery('dut-cpu'), ('launch', 'dut-cpu'), ('ensure', None), ('launch', 'dut-cpu')]
     assert shell.argvs[0] == shell.argvs[1] == shell.argvs[2]
+
+
+def test_tool_stages_start_the_launcher_without_an_outer_timeout(tmp_path):
+    # An outer timeout would kill the launcher, which owns its commands' groups and their cleanup:
+    # the plan's budget bounds the stage on the DUT, never a timeout wrapper around it.
+    reply = {'stage': 'cpu', 'status': 'pass', 'steps': [passed(command['argv']) for command in TWO_COMMANDS]}
+    ctx = tool_context(tmp_path, reply)
+    with patch.object(ctx.dut.scenarios, 'run', wraps=ctx.dut.scenarios.run) as run:
+        assert ctx.dut.workloads._stage('cpu', commands=TWO_COMMANDS, budget=60, timeout=90) == reply
+    run.assert_called_once()
+    (name, action, request), kwargs = run.call_args
+    assert (name, action, kwargs['args'], kwargs['label']) == ('launcher', 'launch', ('cpu',), 'dut-cpu')
+    assert kwargs['tools_path'] is True
+    assert not {'budget', 'kill_after', 'unit', 'runtime'} & set(kwargs)
+    assert request['output'] == REMOTE + '/results' and request['budget_seconds'] == 60
+    (argv, _), _ = ctx.shell.run.call_args
+    assert 'timeout' not in argv and not [word for word in argv if word.startswith('--kill-after')]
+
+
+class GuardShell:
+    """Answers each guarded launch with the next exit code of ``codes`` (0: a passing cpu reply); records every call."""
+
+    def __init__(self, codes):
+        self.codes, self.calls = list(codes), []
+
+    def upload(self, path, contents, label):
+        self.calls.append(('upload', PurePosixPath(path).name, label))
+
+    def run(self, argv, label, timeout=60, input=None, check=True, **options):
+        assert split_guarded(argv) is not None, argv
+        code = self.codes.pop(0)
+        self.calls.append((code, label))
+        return SimpleNamespace(returncode=code, stdout=CPU_PASS[1] if code == 0 else b'')
+
+
+@pytest.mark.parametrize('codes', [(97, 95, 0), (97, 97), (95, 95)], ids=['97-95-0', '97-97', '95-95'])
+def test_tool_stage_recovers_each_guard_code_once_under_one_label(tmp_path, monkeypatch, codes):
+    # 97: the delivery check found no launcher closure; 95: the bundle check found no bundle.
+    # Each is recovered once per launch, under the stage's own label; a repeat is not launched.
+    shell = GuardShell(codes)
+    ctx = bundle_context(tmp_path, monkeypatch, shell)
+    with patch.object(ctx.dut.tools, 'ensure', side_effect=lambda: shell.calls.append(('ensure',))):
+        if codes[-1] == 0:
+            assert ctx.dut.compute.cpu()['status'] == 'pass'
+        else:
+            missing = 'scenario files are' if codes[-1] == 97 else 'workload bundle is'
+            with pytest.raises(NotLaunched, match=f'^dut-cpu: the {missing} still not verified on the DUT$'):
+                ctx.dut.compute.cpu()
+    uploads = [('upload', 'launcher.py', 'dut-cpu'), ('upload', '_watchdog.py', 'dut-cpu')]
+    assert shell.calls == {(97, 95, 0): [(97, 'dut-cpu'), *uploads, (95, 'dut-cpu'), ('ensure',), (0, 'dut-cpu')],
+                           (97, 97): [(97, 'dut-cpu'), *uploads, (97, 'dut-cpu')],
+                           (95, 95): [(95, 'dut-cpu'), ('ensure',), (95, 'dut-cpu')]}[codes]
+    assert shell.codes == []
+    assert ctx.remote_created is (codes[-1] == 0)
 
 
 def test_tool_stage_guard_precedes_the_tools_path(tmp_path, monkeypatch):

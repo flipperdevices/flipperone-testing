@@ -14,7 +14,7 @@ from fone_testing.platforms.linux import workloads as linux_workloads
 from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD
 from fone_testing.platforms.linux.tools import LAUNCH_GUARD
 from fone_testing.runtime.context import RunContext
-from fone_testing.runtime.errors import Failure, LoadMonitoringFailed
+from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, NotLaunched
 from tests.framework.fakes.frozen.stage_tools import host_iperf
 from tests.framework.fakes.scenario_shell import split_guarded
 from tests.framework.fakes.workload_bundle import fake_bundle
@@ -289,17 +289,24 @@ def test_server_without_a_result_in_time_fails(tmp_path):
 
 
 @pytest.mark.parametrize('second', ['ready', 'still-stale'])
-def test_server_start_delivers_and_starts_once_more_after_the_bundle_check_fails(tmp_path, second):
-    # The bundle check refused before the launcher started: nothing printed.
-    stale = (b'', Server(status=95, returncode=95))
+@pytest.mark.parametrize('code', [97, 95])
+def test_server_start_delivers_and_starts_once_more_after_the_bundle_check_fails(tmp_path, code, second):
+    # A guard refused before the launcher started, so nothing was printed: 97 is the delivery
+    # check (the launcher closure is uploaded), 95 the bundle check (dut.tools.ensure).
+    stale = (b'', Server(status=code, returncode=code))
     ctx = server_context(tmp_path, [stale, started(server_reply()) if second == 'ready' else stale])
     with patch.object(ctx.dut.tools, 'ensure') as ensure:
         if second == 'ready':
             ctx.dut.ethernet.transfer('forward')
         else:
-            with pytest.raises(Failure, match='network-server-forward: the workload bundle is still not verified'):
+            missing = 'scenario files are' if code == 97 else 'workload bundle is'
+            with pytest.raises(NotLaunched, match=f'^network-server-forward: the {missing} still not verified'):
                 ctx.dut.ethernet.transfer('forward')
-    ensure.assert_called_once_with()
+    assert ensure.call_count == (1 if code == 95 else 0)
+    # Delivered under the stage's own label: no new command label.
+    assert ctx.shell.uploads == ([] if code == 95 else [
+        ('/var/tmp/fone-run/scenarios/launcher.py', 'network-server-forward'),
+        ('/var/tmp/fone-run/scenarios/_watchdog.py', 'network-server-forward')])
     # The same start under the same label: no new command label, no new log file.
     first, again = ctx.shell.started
     assert first == again

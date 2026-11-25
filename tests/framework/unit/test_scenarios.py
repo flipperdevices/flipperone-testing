@@ -256,6 +256,30 @@ def test_an_outer_timeout_needs_both_positive_whole_seconds(tmp_path, budget, ki
 
 
 UNIT = 'fone-user-update-' + 'a' * 32 + '-' + 'b' * 32 + '.service'
+
+
+@pytest.mark.parametrize('options', [{'unit': UNIT, 'runtime': 60}, {'budget': 900, 'kill_after': 75},
+                                     {'budget': 900}], ids=['unit', 'outer-timeout', 'budget-only'])
+def test_tools_path_is_refused_with_a_unit_or_an_outer_timeout(tmp_path, options):
+    # A unit's request file would be written before the bundle check, so its 95 retry would end in
+    # 96; a timeout wrapper forks, so python3 would no longer be sudo's direct child.
+    shell = ScenarioShell()
+    ctx = unit_context(tmp_path, shell)
+    fake_bundle(tmp_path / 'tools')
+    ctx.args = SimpleNamespace(tools_dir=str(tmp_path / 'tools'))
+    with pytest.raises(ValueError, match='^tools_path refuses'):
+        Scenarios(ctx).run('launcher', 'launch', {'output': REMOTE + '/results'}, args=('cpu',), label='dut-cpu',
+                           timeout=60, tools_path=True, **options)
+    assert shell.calls == []
+
+
+def test_95_without_tools_path_is_the_scenarios_own_exit_code(tmp_path):
+    # Only a tools_path launch has the bundle check; elsewhere 95 is what the scenario returned.
+    shell = ScenarioShell(reply=lambda launch, input, label: (95, b'{"status": "failed"}\n'))
+    assert Scenarios(unit_context(tmp_path, shell)).run('profiles', 'live', {}, args=('create',), label='scenario-95',
+                                                        timeout=60) == (95, {'status': 'failed'})
+    # The delivery of the first call, then one launch: nothing else is recovered.
+    assert [call.kind for call in shell.calls] == ['run', 'upload', 'run']
 SCENARIOS_DIR = REMOTE + '/scenarios'
 NETWORK = {'username': 'fone', 'address': '192.0.2.10'}
 # What a user-update writer sends: the SSH identity the transport shows anyway, and more.
