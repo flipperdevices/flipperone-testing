@@ -14,13 +14,14 @@ from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, Removable
 from fone_testing.runtime.steps import step
 
 
-# The stages a scenario file runs: stage name -> (scenario, action, Scenarios.run options). The
-# rest still start the runner; a domain names the stage, never the scenario.
+# The stages a scenario file runs: stage name -> (scenario, action, Scenarios.run options). Every
+# other stage is a launch of its tool commands; a domain names the stage, never the scenario.
 STAGES = {'baseline': ('health', 'baseline', {}), 'final-check': ('health', 'final-check', {}),
           'storage': ('storage', 'ufs', {'tools_path': True}),
           # A card the stage mounts itself dies with the stage's own mount namespace.
           'storage-removable': ('storage', 'removable', {'tools_path': True, 'private_mount': True}),
-          'storage-after-reboot': ('storage', 'after-reboot', {'tools_path': True})}
+          'storage-after-reboot': ('storage', 'after-reboot', {'tools_path': True}),
+          'selftests': ('kselftest', 'run', {'tools_path': True})}
 
 
 def command_plan(commands, *, budget=None, monitored=True, max_temp_mc=None, host_verdict=None):
@@ -127,15 +128,9 @@ class Workloads(Component):
         self.validate_bundle(revision)
         self.context.dut.tools.ensure()
 
-    def _runner(self):
-        """The DUT runner as ``sudo`` starts it, with the bundle's tools first on PATH."""
-        ctx = self.context
-        return ['env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-                'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results']
-
-    def _stage(self, name, *extra, request=None, timeout=650, commands=None, budget=None, monitored=True,
+    def _stage(self, name, *, request=None, timeout=650, commands=None, budget=None, monitored=True,
                max_temp_mc=None, host_verdict=None):
-        """One SSH call for stage ``name``: its STAGES scenario, the runner, or the launcher running ``commands``."""
+        """One SSH call for stage ``name``: its STAGES scenario, or the launcher running ``commands``."""
         ctx = self.context
         label = 'dut-' + name
         if name in STAGES:
@@ -149,13 +144,7 @@ class Workloads(Component):
             self._judge(name, code, value)
             return value
         if commands is None:
-            argv = ['sudo', '-n', *self._runner(), name, *extra]
-            # The report shows the runner's stage; its results directory is in the log.
-            response = ctx.shell.run(argv, label, timeout, check=False, shown=['dut_runner.py', name, *extra],
-                                     facts=lease_fact)
-            value = json_reply(response.stdout, label)
-            self._judge(name, response.returncode, value)
-            return value
+            raise ValueError(f'unknown stage {name!r}: neither a stage scenario nor a launch of commands')
         request = {**command_plan(commands, budget=budget, monitored=monitored, max_temp_mc=max_temp_mc,
                                   host_verdict=host_verdict), 'output': ctx.remote + '/results'}
         # Never an outer timeout: it would kill the launcher, which owns its commands' groups and their cleanup.

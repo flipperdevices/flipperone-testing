@@ -3,8 +3,7 @@
 The domain calls of a Nightly run through the real ``Workloads._stage``, the real
 ``Commands.run``/``background``/``transfer`` and ``LocalShell`` (tests/framework/fakes/
 local_dut.py). Only the ``subprocess`` name that ``commands.py`` uses is proxied: a
-``python3 <remote>/dut_runner.py`` command runs the device runner, and a
-``python3 -B <remote>/scenarios/<name>.py`` launch the scenario, in-process against a
+``python3 -B <remote>/scenarios/<name>.py`` launch runs the scenario in-process against a
 fake ``/proc`` and ``/sys`` (the guards before it are not run), and the host
 ``iperf3 -c`` is the frozen ``host_iperf``. The
 real ``Suite.collect`` then archives ``results/`` with the real ``tar`` behind a sudo
@@ -12,7 +11,7 @@ shim, and the report reads that archive.
 
 Everything here is adapter code: how today's device code is located, started and
 reached — the fake root layout, argv interpretation, the subprocess proxy, patches of the
-runner module, and how a device condition is encoded as the runner's exit code and reply
+scenario modules, and how a device condition is encoded as the stage's exit code and reply
 (``stage_outcome``). Each block starts with ``# adapter: may change in Phases 4-7``;
 Phases 4 and 6 adapt only these blocks when the runner is replaced.
 
@@ -79,10 +78,8 @@ def stage_outcome(stage, condition, document=None):
         returncode, reply = 0, document
     else:
         returncode, reply = STAGE_CONDITIONS[condition]
-    response = SimpleNamespace(returncode=returncode, stdout=json.dumps(reply).encode())
-    # A scenario stage replies through dut.scenarios.run, a runner stage through shell.run.
+    # Every stage replies through dut.scenarios.run.
     context = SimpleNamespace(remote='/var/tmp/fone-nightly-outcome', reporting=None,
-                              shell=SimpleNamespace(run=lambda *args, **kwargs: response),
                               dut=SimpleNamespace(scenarios=SimpleNamespace(
                                   run=lambda *args, **kwargs: (returncode, reply))))
     if stage in LAUNCH_STAGES:
@@ -91,8 +88,8 @@ def stage_outcome(stage, condition, document=None):
 
 
 # adapter: may change in Phases 4-7
+# No stage starts the runner any more; the remote still holds its copy, as the tool tar does.
 RUNNER_FILE = Path(workload_agent.spec.origin)
-runner = workload_agent.runner
 
 # adapter: may change in Phases 4-7
 # The launcher announces a server once its port listens while the command runs, and refuses a
@@ -226,20 +223,16 @@ class _Subprocess:
         return getattr(subprocess, name)
 
     def _runner_args(self, argv):
-        """``start(stdin) -> (exit code, stdout)`` of a device runner stage or scenario launch; None otherwise."""
+        """``start(stdin) -> (exit code, stdout)`` of a device scenario launch; None otherwise."""
         argv = list(argv)
         if argv[:2] != ['sh', '-c'] or len(argv) != 3:
             return None
         parts = shlex.split(argv[2])
-        runner_path = str(self._golden.remote / 'dut_runner.py')
         scenarios = str(self._golden.remote / 'scenarios') + '/'
         for index in range(len(parts) - 1):
-            # Runner stages start `python3`, tool launches the system interpreter by path.
+            # health starts `python3`, a stage on the tool bundle the system interpreter by path.
             if parts[index] not in ('python3', '/usr/bin/python3'):
                 continue
-            if parts[index + 1] == runner_path:
-                words = parts[index + 2:]
-                return lambda stdin: self._golden.run_runner(words, stdin=stdin)
             script = parts[index + 2] if parts[index + 1] == '-B' and index + 2 < len(parts) else ''
             if script.startswith(scenarios) and script.endswith('.py'):
                 name, words = script[len(scenarios):-len('.py')], parts[index + 3:]
@@ -376,15 +369,6 @@ class GoldenRun:
         document = json.loads(path.read_text())
         document.setdefault('boot_id', (self.dut_root / 'proc/sys/kernel/random/boot_id').read_text().strip())
         path.write_text(json.dumps(document))
-
-    def run_runner(self, args, stdin=None):
-        """Run the device runner in-process against the fake root; returns (exit code, stdout).
-
-        ``stdin`` is what the host sent (a launch stage's plan); stages without a plan send none.
-        """
-        return self._in_process(runner.main, args, stdin, [
-            (runner, 'PROC', self.dut_root / 'proc'), (runner, 'SYS', self.dut_root / 'sys'),
-            (runner, 'subprocess', _ListeningServers(self.dut_root / 'proc/net/tcp'))])
 
     def run_scenario(self, name, args, stdin=None):
         """Run scenario ``name`` in-process, as ``python3 <name>.py <args>`` starts it; returns (exit code, stdout).

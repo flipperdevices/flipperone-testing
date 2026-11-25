@@ -32,7 +32,8 @@ class Compute(Component):
     @step('Execute kernel selftest {binary}')
     def selftest(self, binary):
         self.attach('Selected kernel selftest', {'binary': binary})
-        return self.context.dut.workloads._stage('selftests', '--selftest-dir', self.context.remote + '/tools/selftests', '--test', binary, timeout=160)
+        request = {'selftest_dir': self.context.remote + '/tools/selftests', 'test': binary}
+        return self.context.dut.workloads._stage('selftests', request=request, timeout=160)
 
     @step("Read MCU thread stacks")
     def threads(self, checkpoint="before"):
