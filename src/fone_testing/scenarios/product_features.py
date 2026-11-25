@@ -659,26 +659,41 @@ def mediabox():
 
 def main():
     JOURNAL.clear()
-    request = json.load(sys.stdin)
-    panel = Panel(request.get('port', 8899))
-    actions = {'ipc': ipc_ping, 'frame': lambda: remote_frame(panel), 'apps-remove': lambda: app_remove(panel),
-               'apps-lifecycle': app_lifecycle,
-               'apps-unknown': lambda: app_unknown(panel), 'mediabox': mediabox}
+    stopping = []
+
+    def terminate(signum, frame):
+        # Only the first SIGTERM interrupts: a second one must not abort the cleanup the first started.
+        if not stopping:
+            stopping.append(signum)
+            raise RuntimeError('Application scenario interrupted; cleaning its owned resources')
+
+    # Caught, never ignored: an ignored SIGTERM would survive exec into the cleanup's children.
+    previous = signal.signal(signal.SIGTERM, terminate)
     try:
-        result = {'ok': True, 'observation': actions[request['action']]()}
-    except Exception as error:
-        result = {'ok': False, 'error': str(error)}
-        if isinstance(error, HelloAppCloseTimeout):
-            result['error_code'] = 'hello_app_close_timeout'
-        if getattr(error, 'fone_diagnostics', None):
-            result['diagnostics'] = error.fone_diagnostics
-    result['steps'] = JOURNAL
-    print(json.dumps(result))
-    return 0 if result['ok'] else 1
+        request = json.load(sys.stdin)
+        panel = Panel(request.get('port', 8899))
+        actions = {'ipc': ipc_ping, 'frame': lambda: remote_frame(panel), 'apps-remove': lambda: app_remove(panel),
+                   'apps-lifecycle': app_lifecycle,
+                   'apps-unknown': lambda: app_unknown(panel), 'mediabox': mediabox}
+        try:
+            try:
+                result = {'ok': True, 'observation': actions[request['action']]()}
+            finally:
+                # The scenario is over: no later signal may replace its reply.
+                stopping.append('done')
+        except Exception as error:
+            result = {'ok': False, 'error': str(error)}
+            if isinstance(error, HelloAppCloseTimeout):
+                result['error_code'] = 'hello_app_close_timeout'
+            if getattr(error, 'fone_diagnostics', None):
+                result['diagnostics'] = error.fone_diagnostics
+        result['steps'] = JOURNAL
+        print(json.dumps(result))
+        return 0 if result['ok'] else 1
+    finally:
+        # In-process callers keep their own handler.
+        signal.signal(signal.SIGTERM, previous)
 
 
 if __name__ == '__main__':
-    def terminate(signum, frame):
-        raise RuntimeError('Application scenario interrupted; cleaning its owned resources')
-    signal.signal(signal.SIGTERM, terminate)
     raise SystemExit(main())

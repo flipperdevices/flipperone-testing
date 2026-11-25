@@ -412,24 +412,39 @@ def linux_update(build, source_build=None):
 
 def main():
     JOURNAL.clear()
+    stopping = []
+
+    def terminate(signum, frame):
+        # Only the first SIGTERM interrupts: a second one must not abort the cleanup the first started.
+        if not stopping:
+            stopping.append(signum)
+            raise RuntimeError('Profile scenario interrupted; restoring owned mounts and loop device')
+
+    # Caught, never ignored: an ignored SIGTERM would survive exec into the cleanup's children.
+    previous = signal.signal(signal.SIGTERM, terminate)
     try:
-        request = json.load(sys.stdin)
-        if request['action'] == 'profile-lifecycle':
-            observation = profile_lifecycle()
-        elif request['action'] == 'linux-update':
-            observation = linux_update(request.get('build'), request.get('source_build'))
-        else:
-            raise ValueError('Unknown profile scenario')
-        result = {'ok': True, 'observation': observation}
-    except Exception as error:
-        result = {'ok': False, 'error': str(error)}
-    result['steps'] = JOURNAL
-    print(json.dumps(result))
-    return 0 if result['ok'] else 1
+        try:
+            try:
+                request = json.load(sys.stdin)
+                if request['action'] == 'profile-lifecycle':
+                    observation = profile_lifecycle()
+                elif request['action'] == 'linux-update':
+                    observation = linux_update(request.get('build'), request.get('source_build'))
+                else:
+                    raise ValueError('Unknown profile scenario')
+            finally:
+                # The scenario is over: no later signal may replace its reply.
+                stopping.append('done')
+            result = {'ok': True, 'observation': observation}
+        except Exception as error:
+            result = {'ok': False, 'error': str(error)}
+        result['steps'] = JOURNAL
+        print(json.dumps(result))
+        return 0 if result['ok'] else 1
+    finally:
+        # In-process callers keep their own handler.
+        signal.signal(signal.SIGTERM, previous)
 
 
 if __name__ == '__main__':
-    def terminate(signum, frame):
-        raise RuntimeError('Profile scenario interrupted; restoring owned mounts and loop device')
-    signal.signal(signal.SIGTERM, terminate)
     raise SystemExit(main())

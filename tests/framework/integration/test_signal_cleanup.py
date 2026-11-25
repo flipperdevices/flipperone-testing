@@ -160,7 +160,6 @@ def test_family_file_single_sigterm_reaches_cleanup(request, tmp_path, family):
     assert survivors(running) == []
 
 
-@pytest.mark.xfail(strict=True, raises=DoubleSignalDefect, reason=FAMILY_DEFECT)
 @pytest.mark.parametrize('family', ['product', 'profile'])
 def test_family_file_two_sigterms_still_complete_cleanup(request, tmp_path, family):
     running = guarded(request, start_family_scenario(tmp_path, family))
