@@ -17,6 +17,7 @@ import pytest
 
 from fone_testing.domains.applications.mediabox import MediaBoxSmoke
 from fone_testing.domains.applications.operations import SCENARIOS as APPLICATIONS, Applications
+from fone_testing.domains.networking.links.client import _listening as links_listening
 from fone_testing.domains.networking.wifi.client import WifiClient
 from fone_testing.domains.profiles.lifecycle import ProfileScenario
 from fone_testing.domains.profiles.operations import Profiles
@@ -989,6 +990,48 @@ def test_a_listener_result_that_does_not_end_in_time_fails_naming_the_label(tmp_
             started.result(8)
     # Not read, so not removed.
     assert SCENARIOS_DIR + '/net-listener.1.out' in shell.files
+
+
+# The ready line of network_link.py before the envelope; never a ready line now, never a reply.
+OLD_LISTENING = {'status': 'listening', 'port': 40123}
+
+
+def test_the_ready_event_alone_is_ready_and_the_old_listening_shape_is_not(tmp_path):
+    def start(*lines):
+        shell = delivered_shell()
+        shell.start = writer(shell, *lines)
+        return shell, Scenarios(unit_context(tmp_path, shell)).start(
+            'network_link', 'server', LISTENER_REQUEST, label='net-listener', timeout=45, ready=links_listening,
+            ready_seconds=0.3)
+    # The link client's readiness: the event and nothing else on the line.
+    shell, started = start(LISTENING)
+    with started as listener:
+        assert listener.ready == LISTENING
+    shell, started = start(OLD_LISTENING)
+    with pytest.raises(Failure, match=r'^net-listener: the scenario was not ready within 0.3 s$'), started:
+        pass
+    assert shell.processes[-1].returncode == -15
+
+
+@pytest.mark.parametrize('final', [LISTENING, OLD_LISTENING], ids=['ready-event', 'old-listening'])
+@pytest.mark.parametrize('check', [True, False], ids=['check', 'collect'])
+def test_a_final_line_that_is_a_ready_line_is_no_reply(tmp_path, final, check):
+    path = SCENARIOS_DIR + '/net-listener.1.out'
+    shell = delivered_shell()
+    shell.start = writer(shell, LISTENING)
+    with Scenarios(unit_context(tmp_path, shell)).start('network_link', 'server', LISTENER_REQUEST,
+                                                        label='net-listener', timeout=45, ready=listening,
+                                                        ready_seconds=8) as started:
+        # The listener ends without printing its envelope: the last line is a ready line.
+        if final is not LISTENING:
+            shell.files[path] += (json.dumps(final) + '\n').encode()
+        shell.processes[-1].returncode = 0
+        with pytest.raises(Failure) as raised:
+            started.result(8, check=check)
+    # A protocol error, also for a caller that collects failed envelopes; the read removed the file.
+    assert type(raised.value) is Failure
+    assert str(raised.value) == 'net-listener-result: the reply is not a scenario envelope'
+    assert path not in shell.files
 
 
 @pytest.mark.parametrize('options', [{'label': 'Net listener'}, {'label': '../x'}, {'label': 'x/../../y'},

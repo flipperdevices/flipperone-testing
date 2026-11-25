@@ -25,7 +25,7 @@ from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext as Suite
 from fone_testing.runtime.errors import ConnectionLost, Failure
 from tests.framework.fakes.scenario_loader import load
-from tests.framework.fakes.scenario_shell import split_guarded, split_output
+from tests.framework.fakes.scenario_shell import BANNER, ScenarioShell, split_guarded, split_output
 from tests.framework.fakes.wifi import FakeBroker, FakeStationDut
 
 network_link = load('network_link')
@@ -449,6 +449,148 @@ def test_a_failing_final_result_read_fails_the_exchange(tmp_path):
     [listener] = [call for call in bench.dut.calls if call['kind'] == 'background'][-1:]
     assert [path for path in bench.dut.files if path.endswith('.out')] == [split_output(listener['argv'])[0]]
     assert split_output(listener['argv'])[0].endswith('-first-exchange.2.out')
+
+
+# The three recording sites collect a failed envelope (check=False): its file and attachment come
+# before the verdict. A reply that is no envelope is a protocol error and raises all the same.
+JOIN_FAILED = {'status': 'failed', 'value': None,
+               'error': 'WifiFailure: connection 1: activation and DHCP: nmcli failed with exit 4 (ip-configuration)',
+               'diagnostics': {'stage': 'connection 1: activation and DHCP'}, 'steps': []}
+
+
+def recording(monkeypatch, suite):
+    """Every reply file and attachment of the Wi-Fi client, in order: ``(kind, name, content)``."""
+    events = []
+    write = wifi_client.write_json
+
+    def write_json(path, value):
+        events.append(('file', path.name, value))
+        write(path, value)
+    monkeypatch.setattr(wifi_client, 'write_json', write_json)
+    attach = suite.reporting.attach_json
+
+    def attach_json(title, value):
+        events.append(('attach', title, value))
+        attach(title, value)
+    suite.reporting.attach_json = attach_json
+    return events
+
+
+def joined(tmp_path, monkeypatch, returncode, reply):
+    """``connect`` against a DUT whose join prints ``reply`` after the banner and exits ``returncode``."""
+    suite = controller(tmp_path)
+    suite.shell = ScenarioShell(reply=lambda launch, input, label: (
+        returncode, BANNER + json.dumps(reply).encode() + b'\n'))
+    events = recording(monkeypatch, suite)
+    with MikroTik(FakeBroker(), register_secret=suite.reporting.register_secret) as router:
+        ap = router.create('FONE-join', passphrase=PASSPHRASE)
+        with pytest.raises(Failure) as raised:
+            suite.dut.wifi.connect(ap)
+    [label] = {call.label for call in suite.shell.runs()}
+    return raised.value, events, label
+
+
+def test_a_failed_join_writes_its_reply_file_and_attachment_before_the_verdict(tmp_path, monkeypatch):
+    error, events, label = joined(tmp_path, monkeypatch, 1, JOIN_FAILED)
+    assert type(error) is Failure and str(error) == 'Wi-Fi scenario failed: ' + JOIN_FAILED['error']
+    assert re.fullmatch(r'wifi-[0-9a-f]{8}-1', label)
+    # The last two records before the raise: the reply file, then its attachment.
+    assert events[-2:] == [('file', label + '.json', JOIN_FAILED),
+                           ('attach', 'Wi-Fi connections and restoration', JOIN_FAILED)]
+    stored = json.loads((tmp_path / (label + '.json')).read_text())
+    assert stored['status'] == 'failed' and stored['diagnostics']['stage'] == 'connection 1: activation and DHCP'
+
+
+NOT_ENVELOPE = 'the reply is not a scenario envelope'
+
+
+@pytest.mark.parametrize('returncode,reply,match', [
+    # The flat replies of the scenario before the envelope, and a ready event.
+    (0, {'status': 'passed', 'connections': [], 'scans': [], 'restoration': {}}, NOT_ENVELOPE),
+    (0, {'status': 'held', 'session': 'a' * 32, 'connections': [], 'scans': []}, NOT_ENVELOPE),
+    (0, {'event': 'ready', 'port': 40000}, NOT_ENVELOPE),
+    (0, JOIN_FAILED, 'exit 0 contradicts the reply status failed'),
+    (1, {**JOIN_FAILED, 'status': 'passed', 'value': {}, 'error': None}, 'exit 1 contradicts the reply status passed'),
+], ids=['flat-passed', 'flat-held', 'ready-event', 'failed-exit-0', 'passed-exit-1'])
+def test_a_join_reply_that_is_no_envelope_raises_although_failures_are_collected(tmp_path, monkeypatch,
+                                                                                 returncode, reply, match):
+    error, events, label = joined(tmp_path, monkeypatch, returncode, reply)
+    assert type(error) is Failure and str(error) == f'{label}: {match}'
+    # Nothing collected: no reply file, no reply attachment, no restoration.
+    assert [event[:2] for event in events] == [('attach', 'Requested Wi-Fi connections')]
+    assert list(tmp_path.glob('wifi-*.json')) == []
+
+
+def flat_held(reply):
+    """The held begin as the scenario printed it before the envelope."""
+    return {'status': 'held', **{key: item for key, item in reply['value'].items() if key != 'held'}}
+
+
+UNCONFIRMED_HOLD = '^Wi-Fi scenario failed: DUT helper failed$'
+
+
+@pytest.mark.parametrize('change,match', [
+    (lambda reply: {**reply, 'value': {key: item for key, item in reply['value'].items() if key != 'held'}},
+     UNCONFIRMED_HOLD),
+    (lambda reply: {**reply, 'value': {**reply['value'], 'held': 'true'}}, UNCONFIRMED_HOLD),
+    (lambda reply: {**reply, 'value': {**reply['value'], 'session': 'b' * 32}}, UNCONFIRMED_HOLD),
+    (flat_held, r'^wifi-transfer-[0-9a-f]{8}-1-begin: the reply is not a scenario envelope$'),
+], ids=['no-held', 'held-not-true', 'other-session', 'flat-held'])
+def test_a_begin_holds_only_with_value_held_and_the_requested_session(tmp_path, change, match):
+    with pytest.raises(Failure, match=match) as raised:
+        with station_transfer(tmp_path) as bench:
+            reply = bench.dut._reply
+
+            def begin(result):
+                if result['status'] != 'held':
+                    return reply(result)
+                envelope = json.loads(reply(result).stdout.splitlines()[-1])
+                return SimpleNamespace(returncode=0, stdout=json.dumps(change(envelope)).encode() + b'\n')
+            bench.dut._reply = begin
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+    assert type(raised.value) is Failure and raised.value.__cause__ is None
+    # Nothing ran on an unconfirmed hold but the release, which restored the DUT.
+    assert semantic(bench.log) == ['prerequisite', 'begin hold', 'release']
+    [release] = agent_calls(bench.dut, 'release')
+    assert json.loads((tmp_path / (release['label'] + '.json')).read_text())['value']['session'] == 'released'
+    assert bench.broker.owner is None
+
+
+def test_a_failed_listener_envelope_keeps_its_exchange_file_and_attachment(tmp_path, monkeypatch):
+    failed = {'status': 'failed', 'value': None, 'error': 'RuntimeError: invalid station HTTP chunk',
+              'diagnostics': {}, 'steps': []}
+    with pytest.raises(Failure, match='^Wi-Fi payload checksum mismatch or incomplete exchange in the first '
+                                      'exchange$') as raised:
+        with station_transfer(tmp_path) as bench:
+            events = recording(monkeypatch, bench.suite)
+            serve = bench.dut.serve_fetch
+
+            def serve_failing(address, port, nonce):
+                # The router's fetch completes; the listener then prints a failed envelope and exits 1.
+                stage = serve(address, port, nonce)
+                listener = bench.dut.listeners[port]
+                ready = bench.dut.files[listener['path']].splitlines()[0]
+                bench.dut.files[listener['path']] = ready + b'\n' + json.dumps(failed).encode() + b'\n'
+                listener['process'].returncode = 1
+                return stage
+            bench.dut.serve_fetch = serve_failing
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+    assert type(raised.value) is Failure
+    assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'release']
+    [listener] = [call for call in bench.dut.calls if call['kind'] == 'background'][-1:]
+    label = listener['label']
+    assert label.endswith('-first-exchange')
+    stored = json.loads((tmp_path / (label + '.json')).read_text())
+    assert stored['dut'] == failed and stored['router']['status'] == 'passed'
+    # The exchange file and its attachment, in that order, before the release that follows the verdict.
+    names = [event[:2] for event in events]
+    exchange_file = names.index(('file', label + '.json'))
+    exchange_attach = names.index(('attach', 'Wi-Fi payload exchange'))
+    release_file = names.index(('file', label.removesuffix('-first-exchange') + '-release.json'))
+    assert exchange_file < exchange_attach < release_file
+    assert events[exchange_attach][2]['dut'] == failed
+    # The read removed the listener's result file.
+    assert not [path for path in bench.dut.files if path.endswith('.out')]
 
 
 def lost_connection(tmp_path, match, *points):
