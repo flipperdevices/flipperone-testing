@@ -128,6 +128,22 @@ def test_unknown_or_malformed_names_fail_before_any_shell_call(tmp_path, monkeyp
     assert shell.calls == []
 
 
+def test_a_helper_module_is_never_started(tmp_path):
+    # _panel.py is a real file of the directory and delivered with every product scenario.
+    assert scenario_file('_panel').is_file()
+    shell = ScenarioShell()
+    runner = Scenarios(unit_context(tmp_path, shell))
+    with pytest.raises(ValueError, match='invalid scenario word'):
+        runner.run('_panel', 'run', {}, label='scenario-helper', timeout=60)
+    with pytest.raises(ValueError, match='invalid scenario word'):
+        runner.command('_panel', 'run')
+    with pytest.raises(ValueError, match='invalid scenario word'):
+        with runner.start('_panel', 'run', {}, label='scenario-helper', timeout=45, ready=listening,
+                          ready_seconds=8):
+            pass
+    assert shell.calls == []
+
+
 def test_the_runner_never_logs_attaches_or_stores_the_request(tmp_path):
     ctx = local_runner(tmp_path)
     calls = []

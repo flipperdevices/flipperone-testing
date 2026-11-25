@@ -390,29 +390,33 @@ def test_the_guard_code_rule_finds_each_form(tmp_path, source):
     assert len(found) == 1 and found[0].startswith('wifi.py:')
 
 
-def watchdog_name_imports(directory):
-    """``file:line`` of every ``from _watchdog import ...`` in ``directory``.
+def helper_name_imports(directory):
+    """``file:line`` of every ``from _<helper> import ...`` in ``directory`` (``__future__`` is no helper).
 
-    A stage file reaches _watchdog only as ``_watchdog.<name>``: a bound copy of
-    ``lease_armed`` or ``SAMPLE_SECONDS`` would miss the watchdog's own updates and patches,
-    and a disarmed lease would leave the load running after the SSH session is lost.
+    A scenario file reaches a helper (``_watchdog``, ``_panel``) only as ``_<helper>.<name>``:
+    a bound copy of ``lease_armed`` or ``JOURNAL`` would miss the helper's own updates and
+    patches, so a disarmed lease would leave the load running after the SSH session is lost,
+    and a test patch of ``_panel`` would not reach the scenario that copied the name.
     """
     return [f'{path.name}:{node.lineno}' for path in sorted(Path(directory).glob('*.py'))
             for node in ast.walk(ast.parse(path.read_text(encoding='utf-8')))
-            if isinstance(node, ast.ImportFrom) and node.module == '_watchdog']
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith('_')
+            and not node.module.startswith('__')]
 
 
-def test_stage_files_reach_the_watchdog_by_attribute():
-    assert watchdog_name_imports(SCENARIOS_ROOT) == []
+def test_scenario_files_reach_their_helpers_by_attribute():
+    assert helper_name_imports(SCENARIOS_ROOT) == []
 
 
-def test_the_watchdog_rule_finds_a_name_import(tmp_path):
+@pytest.mark.parametrize('name, line', [('launcher.py', 'from _watchdog import STOP'),
+                                        ('flipctl_frame.py', 'from _panel import Panel')])
+def test_the_helper_rule_finds_a_name_import(tmp_path, name, line):
     for path in SCENARIOS_ROOT.glob('*.py'):
         shutil.copyfile(path, tmp_path / path.name)
-    with (tmp_path / 'launcher.py').open('a') as stream:
-        stream.write('\n\nfrom _watchdog import STOP\n')
-    found = watchdog_name_imports(tmp_path)
-    assert len(found) == 1 and found[0].startswith('launcher.py:')
+    with (tmp_path / name).open('a') as stream:
+        stream.write('\n\n' + line + '\n')
+    found = helper_name_imports(tmp_path)
+    assert len(found) == 1 and found[0].startswith(name + ':')
 
 
 def _reads_root(tree, root, directory):

@@ -1,5 +1,7 @@
 """Failure-oriented protocol and cleanup checks for shipped product scenarios."""
+import ast
 import io
+import json
 import os
 from pathlib import Path
 import struct
@@ -11,6 +13,8 @@ import pytest
 from tests.framework.fakes.scenario_loader import load
 
 _panel = load('_panel')
+flipctl_ipc = load('flipctl_ipc')
+flipctl_frame = load('flipctl_frame')
 apps_remove = load('apps_remove')
 apps_unknown = load('apps_unknown')
 apps_lifecycle = load('apps_lifecycle')
@@ -510,3 +514,60 @@ def test_panel_failure_evidence_preserves_only_bounded_input_and_render_mileston
     observed = apps_lifecycle.panel_lifecycle_evidence(log)
     assert len(observed) == 4
     assert not any('unrelated' in line for line in observed)
+
+
+PRODUCT_FILES = [flipctl_ipc, flipctl_frame, apps_remove, apps_unknown, apps_lifecycle, mediabox_service]
+
+
+def run_as_file(module, argv, stdin):
+    """The file's own ``__main__`` block, run in its loaded module: its serve call and request keys; the exit code."""
+    tree = ast.parse(Path(module.__file__).read_text(encoding='utf-8'))
+    block, = [node for node in tree.body
+              if isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'"]
+    code = compile(ast.Module(block.body, type_ignores=[]), module.__file__, 'exec')
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module.sys, 'argv', [module.__file__, *argv])
+        patch.setattr(_panel.sys, 'stdin', io.StringIO(stdin))
+        with pytest.raises(SystemExit) as exit:
+            exec(code, vars(module))
+    return exit.value.code
+
+
+@pytest.mark.parametrize('argv, stdin', [
+    ([], '{}'), (['ipc'], '{}'), (['run', 'x'], '{}'),
+    (['run'], json.dumps({'action': 'ipc'})), (['run'], '[]'), (['run'], ''),
+], ids=['no argument', 'an action word', 'an extra word', 'the action key', 'a list', 'empty stdin'])
+@pytest.mark.parametrize('module', PRODUCT_FILES, ids=lambda module: module.__name__)
+def test_a_wrong_start_is_refused_before_the_scenario_runs(monkeypatch, capsys, module, argv, stdin):
+    calls = []
+    monkeypatch.setattr(module, 'scenario', lambda request: calls.append(request) or {'ran': True})
+    assert run_as_file(module, argv, stdin) == 2
+    reply = json.loads(capsys.readouterr().out)
+    assert reply['status'] == 'failed' and reply['error_code'] == 'refused' and reply['error'], reply
+    assert (reply['value'], reply['diagnostics'], reply['steps']) == (None, {}, [])
+    assert calls == []
+    # The same file with its accepted start runs the (spied) scenario once.
+    assert run_as_file(module, ['run'], '{}') == 0
+    assert json.loads(capsys.readouterr().out)['value'] == {'ran': True} and calls == [{}]
+
+
+@pytest.mark.parametrize('cleanup_fails', [False, True], ids=['cleanup passed', 'cleanup failed'])
+def test_a_close_timeout_carries_its_code_only_when_the_cleanup_passed(monkeypatch, capsys, cleanup_fails):
+    def cleanup():
+        if cleanup_fails:
+            raise RuntimeError('cleanup failed')
+
+    def scenario():
+        failure = apps_lifecycle.HelloAppCloseTimeout('Close input did not terminate the hosted Hello World app')
+        _panel.finish_cleanup(failure, cleanup)
+        raise failure
+
+    monkeypatch.setattr(apps_lifecycle, 'app_lifecycle', scenario)
+    monkeypatch.setattr(_panel.sys, 'stdin', io.StringIO('{}'))
+    assert _panel.serve(['run'], apps_lifecycle.scenario, ()) == 1
+    reply = json.loads(capsys.readouterr().out)
+    assert reply['error'] == 'Close input did not terminate the hosted Hello World app'
+    if cleanup_fails:
+        assert 'error_code' not in reply and reply['diagnostics'] == {'cleanup_error': 'RuntimeError: cleanup failed'}
+    else:
+        assert reply['error_code'] == 'hello_app_close_timeout' and reply['diagnostics'] == {}
