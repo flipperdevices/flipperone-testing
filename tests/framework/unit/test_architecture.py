@@ -276,6 +276,43 @@ def test_no_device_file_is_named_like_a_standard_library_module():
     assert stdlib_named(AGENTS_ROOT) == []
 
 
+# The delivery check's exit codes: the guard execs the scenario, so the host cannot tell a
+# scenario's own 97 from the guard's and would deliver and run it a second time.
+GUARD_CODES = frozenset({96, 97})
+EXITS = frozenset({'exit', '_exit', 'quit', 'SystemExit'})
+
+
+def guard_code_exits(directory):
+    """``file:line`` of every 96 or 97 a scenario file in ``directory`` exits with or returns (main's status)."""
+    found = []
+    for path in sorted(Path(directory).glob('*.py')):
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if isinstance(node, ast.Return):
+                values = [node.value]
+            elif isinstance(node, ast.Call) and _called(node) in EXITS:
+                values = node.args[:1]
+            else:
+                continue
+            found += [f'{path.name}:{value.lineno}' for value in values if isinstance(value, ast.Constant)
+                      and type(value.value) is int and value.value in GUARD_CODES]
+    return found
+
+
+def test_no_scenario_file_exits_with_a_delivery_check_code():
+    assert guard_code_exits(SCENARIOS_ROOT) == []
+
+
+@pytest.mark.parametrize('source', ['raise SystemExit(97)', 'import sys\nsys.exit(96)', 'exit(97)',
+                                    'import os\nos._exit(96)', 'def main():\n    return 97'])
+def test_the_guard_code_rule_finds_each_form(tmp_path, source):
+    for path in SCENARIOS_ROOT.glob('*.py'):
+        shutil.copyfile(path, tmp_path / path.name)
+    with (tmp_path / 'wifi.py').open('a') as stream:
+        stream.write('\n\n' + source + '\n')
+    found = guard_code_exits(tmp_path)
+    assert len(found) == 1 and found[0].startswith('wifi.py:')
+
+
 def _reads_root(tree, root, directory):
     """True when a module names the path constant ``root`` or joins a path with ``directory``."""
     for node in ast.walk(tree):

@@ -256,7 +256,9 @@ own `/var/tmp`, so the first call in a root, or the first after a file changed,
 delivers again. An upload writes a temporary file under `umask 077`, checks its
 sha256 and renames it over the target; it refuses a linked directory or a
 directory at the target. A scenario file must not exit 96 or 97, the guard's
-codes.
+codes: the guard execs the scenario, so a scenario's own 97 would be delivered
+and run a second time. `test_architecture.py` rejects a 96 or 97 passed to
+`exit`, `sys.exit`, `os._exit` or `SystemExit`, or returned, in a scenario file.
 
 ### Step shape
 
