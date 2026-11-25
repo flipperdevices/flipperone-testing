@@ -8,7 +8,6 @@ import subprocess
 import time
 
 from fone_testing.infrastructure.transports.commands import json_reply
-from fone_testing.platforms.linux.tools import bundle_guard
 from fone_testing.runtime.artifacts import read_json
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, RemovableStorageUnavailable
@@ -16,7 +15,7 @@ from fone_testing.runtime.steps import step
 
 
 def command_plan(commands, *, budget=None, monitored=True, max_temp_mc=None, host_verdict=None):
-    """The JSON plan ``dut_runner.py launch`` reads on stdin; the one place its shape is built."""
+    """The JSON plan the launcher scenario reads on stdin (with ``output``); the one place its shape is built."""
     return {'monitored': monitored, 'budget_seconds': budget, 'max_temp_mc': max_temp_mc,
             'host_verdict': host_verdict, 'commands': [dict(command) for command in commands]}
 
@@ -39,8 +38,11 @@ def lease_fact(stdout):
     return {'lease': lease} if lease else {}
 
 
-# The DUT's interpreter for a tool launch (Debian's python3, bench record: 3.13).
-SYSTEM_PYTHON = '/usr/bin/python3'
+def _shown(commands):
+    """The report's command of a launch: the tools that run (the launcher is the last wrapper)."""
+    return (commands[0]['argv'] if len(commands) == 1
+            else '\n'.join(shlex.join(command['argv']) for command in commands))
+
 
 # How long a background server may take to listen, seen from the host. Bench B15: 0.69-0.82 s
 # from the host; the bundle check of the guard runs first and is part of this wait.
@@ -116,26 +118,15 @@ class Workloads(Component):
         self.validate_bundle(revision)
         self.context.dut.tools.ensure()
 
-    def _runner(self, python='python3'):
+    def _runner(self):
         """The DUT runner as ``sudo`` starts it, with the bundle's tools first on PATH."""
         ctx = self.context
         return ['env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-                python, ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results']
-
-    def _launch(self, name, commands):
-        """``(argv, shown, via)`` of a guarded ``launch`` of stage ``name`` running ``commands``."""
-        # The report shows the tools that run; the launcher is the last wrapper.
-        shown = (commands[0]['argv'] if len(commands) == 1
-                 else '\n'.join(shlex.join(command['argv']) for command in commands))
-        # The bundle check runs before the bundle's bin/ is on PATH, in the same SSH call. The
-        # interpreter is the system's, by path: env would otherwise look it up in the bundle's bin/.
-        argv = ['sudo', '-n', *bundle_guard(self.context, launch=True), *self._runner(SYSTEM_PYTHON),
-                'launch', name]
-        return argv, shown, ['bundle check', 'env PATH', 'python3', 'dut_runner.py launch ' + name]
+                'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results']
 
     def _stage(self, name, *extra, timeout=650, commands=None, budget=None, monitored=True, max_temp_mc=None,
                host_verdict=None):
-        """One SSH call: a runner subcommand, or with ``commands`` the plan ``launch`` runs as stage ``name``."""
+        """One SSH call: a runner subcommand, or with ``commands`` the launcher scenario running them as ``name``."""
         ctx = self.context
         label = 'dut-' + name
         if commands is None:
@@ -148,61 +139,55 @@ class Workloads(Component):
             value = json_reply(response.stdout, label)
             self._judge(name, response.returncode, value)
             return value
-        plan = command_plan(commands, budget=budget, monitored=monitored, max_temp_mc=max_temp_mc,
-                            host_verdict=host_verdict)
-        argv, shown, via = self._launch(name, commands)
-
-        def launch():
-            return ctx.shell.run(argv, label, timeout, input=json.dumps(plan).encode(), check=False, shown=shown,
-                                 via=via, facts=lease_fact)
-        response = launch()
-        if response.returncode == 97:
-            # Absent or stale in this root: deliver, then the same launch once more.
-            ctx.dut.tools.ensure()
-            response = launch()
-            if response.returncode == 97:
-                raise Failure(label + ': the workload bundle is still not verified on the DUT')
-        value = json_reply(response.stdout, label)
-        # Only the launcher the guard let run prints a reply.
+        request = {**command_plan(commands, budget=budget, monitored=monitored, max_temp_mc=max_temp_mc,
+                                  host_verdict=host_verdict), 'output': ctx.remote + '/results'}
+        # Never an outer timeout: it would kill the launcher, which owns its commands' groups and their cleanup.
+        code, value = ctx.dut.scenarios.run('launcher', 'launch', request, args=(name,), label=label,
+                                            timeout=timeout, tools_path=True, shown=_shown(commands),
+                                            facts=lease_fact)
+        # Only the launcher both guards let run prints a reply.
         ctx.remote_created = True
         # Each attempted command is its own step with its outcome, also when the stage fails.
         self.replay(value.get('steps'))
-        self._judge(name, response.returncode, value)
+        self._judge(name, code, value)
         return value
 
     @contextmanager
     def _background(self, name, commands, *, label, timeout, host_verdict=None):
         """Start stage ``name`` in the background; yields a ServerStage once its launcher says it is ready.
 
-        The plan goes on stdin through the same bundle guard as ``_stage``. Leaving the
-        context ends the local ssh; the launcher's lease then stops the device side.
+        The launcher scenario starts behind the same two guards as ``_stage``, its plan on
+        stdin. Leaving the context ends the local ssh; the launcher's lease then stops the
+        device side.
         """
         ctx = self.context
-        plan = json.dumps(command_plan(commands, host_verdict=host_verdict)).encode()
-        argv, shown, via = self._launch(name, commands)
+        plan = json.dumps({**command_plan(commands, host_verdict=host_verdict),
+                           'output': ctx.remote + '/results'}).encode()
+        argv, shown, via = ctx.dut.scenarios.command('launcher', 'launch', args=(name,), tools_path=True,
+                                                     shown=_shown(commands))
         log = ctx.output / (label + '.log')
-        for attempt in (1, 2):
+        tried = set()
+        while True:
             with ctx.shell.background(argv, label, timeout, input=plan, shown=shown, via=via) as process:
                 status = _wait_ready(process, log, label, READY_SECONDS)
                 if status is None:
-                    # Only the launcher the guard let run prints a ready line.
+                    # Only the launcher both guards let run prints a ready line.
                     ctx.remote_created = True
                     yield ServerStage(self, name, label, process, log)
                     return
-            if status != 97:
-                try:
-                    value = json_reply(log.read_bytes(), label)
-                except Failure:
-                    raise Failure(label + ': the server exited before it was ready') from None
-                # Only the launcher the guard let run prints a reply; judge it like a foreground stage.
-                ctx.remote_created = True
-                self.replay(value.get('steps'))
-                self._judge(name, status, value)
-                raise Failure(label + ': the server exited before it was ready')
-            if attempt == 2:
-                raise Failure(label + ': the workload bundle is still not verified on the DUT')
-            # Absent or stale in this root: deliver, then the same start once more.
-            ctx.dut.tools.ensure()
+            # A guard's refusal before the launcher started: deliver under the stage's label, then
+            # the same start once more (it rewrites <label>.log).
+            if not ctx.dut.scenarios.recover('launcher', status, label, tried, tools_path=True):
+                break
+        try:
+            value = json_reply(log.read_bytes(), label)
+        except Failure:
+            raise Failure(label + ': the server exited before it was ready') from None
+        # Only the launcher both guards let run prints a reply; judge it like a foreground stage.
+        ctx.remote_created = True
+        self.replay(value.get('steps'))
+        self._judge(name, status, value)
+        raise Failure(label + ': the server exited before it was ready')
 
     def _judge(self, name, returncode, value):
         """Raise what a stage reply means for the host; a passing stage raises nothing."""

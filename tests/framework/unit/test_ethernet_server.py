@@ -11,10 +11,12 @@ import pytest
 
 from fone_testing.infrastructure.transports.commands import Ssh
 from fone_testing.platforms.linux import workloads as linux_workloads
+from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD
 from fone_testing.platforms.linux.tools import LAUNCH_GUARD
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.errors import Failure, LoadMonitoringFailed
 from tests.framework.fakes.frozen.stage_tools import host_iperf
+from tests.framework.fakes.scenario_shell import split_guarded
 from tests.framework.fakes.workload_bundle import fake_bundle
 from tests.framework.unit.test_tools import OutcomeReporting
 
@@ -26,6 +28,8 @@ SERVER_DOCUMENT = {'start': {'test_start': {'duration': 60}},
 BANNER = b'Welcome to Flipper One (serial 0123456789abcdef)\n'
 READY = b'{"event": "ready", "port": 5207}\n'
 LEASE_STEP = 'Launcher lease: armed (socket)'
+LAUNCHER = ['/usr/bin/python3', '-B', '/var/tmp/fone-run/scenarios/launcher.py', 'launch', 'network-server']
+VIA = ['delivery check', 'bundle check', 'env PATH', 'python3', 'launcher.py launch network-server']
 WAIT_STEP = 'Wait for the iperf3 server on the DUT to finish successfully'
 
 
@@ -53,11 +57,17 @@ class Server:
 
 
 class ServerShell:
-    """The DUT shell for the server path: each background start takes the next ``(log bytes, Server)``."""
+    """The DUT shell for the server path: each background start takes the next ``(log bytes, Server)``.
+
+    ``uploads`` keeps ``(remote path, label)`` of each delivered scenario file.
+    """
 
     def __init__(self, output, starts):
         self.output, self.starts = output, list(starts)
-        self.started, self.closed = [], []
+        self.started, self.closed, self.uploads = [], [], []
+
+    def upload(self, path, contents, label):
+        self.uploads.append((str(path), label))
 
     @contextmanager
     def background(self, argv, label, timeout, *, input=None, shown=None, via=()):
@@ -134,15 +144,19 @@ def test_transfer_starts_the_server_with_its_plan_on_stdin_and_waits_for_readine
                                  'ready_tcp_port': 5207}]
     assert plan['host_verdict'] == 'iperf3-server'
     assert plan['monitored'] is True and plan['budget_seconds'] is None
+    assert plan['output'] == '/var/tmp/fone-run/results'
     assert start['label'] == 'network-server-forward' and start['timeout'] == 100
-    assert start['argv'][:5] == ['sudo', '-n', 'sh', '-c', LAUNCH_GUARD]
-    assert start['argv'][-2:] == ['launch', 'network-server']
+    # The delivery check execs the bundle check, which execs the launcher scenario.
+    assert start['argv'][:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]
+    launch = split_guarded(start['argv']).launch
+    assert launch[:3] == ['sh', '-c', LAUNCH_GUARD]
+    assert launch[-5:] == LAUNCHER
     assert start['shown'] == SERVER_ARGV
-    assert start['via'] == ['bundle check', 'env PATH', 'python3', 'dut_runner.py launch network-server']
+    assert start['via'] == VIA
     # The report step `Start background command network-server-forward`: the tool, the launcher last in via.
     assert Ssh(ctx)._shown(start['argv'], shown=start['shown'], via=start['via']) == {
-        'shown': SERVER_ARGV, 'via': ['ssh user@192.0.2.10', 'sudo', 'bundle check', 'env PATH', 'python3',
-                                      'dut_runner.py launch network-server']}
+        'shown': SERVER_ARGV, 'via': ['ssh user@192.0.2.10', 'sudo', *VIA]}
+    assert ctx.shell.uploads == []
     assert ctx.shell.closed == ['network-server-forward']
     (client, label), kwargs = ctx.commands.run.call_args
     assert label == 'iperf-forward' and '-R' not in client
@@ -276,7 +290,8 @@ def test_server_without_a_result_in_time_fails(tmp_path):
 
 @pytest.mark.parametrize('second', ['ready', 'still-stale'])
 def test_server_start_delivers_and_starts_once_more_after_the_bundle_check_fails(tmp_path, second):
-    stale = (b'', Server(status=97, returncode=97))
+    # The bundle check refused before the launcher started: nothing printed.
+    stale = (b'', Server(status=95, returncode=95))
     ctx = server_context(tmp_path, [stale, started(server_reply()) if second == 'ready' else stale])
     with patch.object(ctx.dut.tools, 'ensure') as ensure:
         if second == 'ready':

@@ -170,7 +170,7 @@ def test_workload_upload_contains_the_actual_dut_runner_and_removes_local_archiv
             source = archive.extractfile('dut_runner.py').read()
             assert b'def main(' in source
     # The bundle check finds no bundle, then the delivered one.
-    checks = iter([SimpleNamespace(returncode=97), SimpleNamespace(returncode=0)])
+    checks = iter([SimpleNamespace(returncode=95), SimpleNamespace(returncode=0)])
     run = lambda argv, *args, **kwargs: next(checks) if argv[:2] == ['sh', '-c'] else SimpleNamespace(returncode=0)
     with patch.object(suite.dut.workloads, 'validate_bundle', return_value=tools), \
             patch.object(suite.shell, 'extract', side_effect=extract), \

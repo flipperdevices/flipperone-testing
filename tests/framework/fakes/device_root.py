@@ -81,7 +81,7 @@ class _DeliveryShell:
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
         if list(argv[:2]) == ['sh', '-c']:
             # The bundle check of Tools.ensure: nothing delivered yet, so the host delivers.
-            return SimpleNamespace(returncode=97, stdout=b'', stderr=b'')
+            return SimpleNamespace(returncode=95, stdout=b'', stderr=b'')
         raise _Delivered(label)
 
     def script(self, source, label, timeout=60, input=None, check=True):

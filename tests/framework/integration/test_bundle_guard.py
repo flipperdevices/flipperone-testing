@@ -3,7 +3,8 @@
 The guard checks the bundle the DUT holds against this host's files before the
 launcher starts: tools/SHA256SUMS and dut_runner.py against the host digests, then
 every bundle file against that list, and nothing in bin/ that the list does not name.
-Anything else ends with exit 97 and runs nothing.
+Anything else ends with exit 95 and runs nothing. In a launch the check runs after the
+scenario guard's exec, so its code differs from the guard's 97.
 Paths contain spaces so that a missing quote of a positional parameter shows. The DUT's
 ``sh`` is dash (Debian); where dash is installed the guard also runs under it.
 """
@@ -107,21 +108,21 @@ def test_guard_execs_the_command_only_for_the_host_bundle(tmp_path, case, shell)
         assert (proc.returncode, proc.stdout) == (7, PLAN), proc.stderr
         assert marker.exists()
     else:
-        assert proc.returncode == 97, proc.stderr
+        assert proc.returncode == 95, proc.stderr
         assert proc.stdout == b''
         assert not marker.exists()
 
 
 @pytest.mark.parametrize('shell', SHELLS)
 @pytest.mark.parametrize('case', ['fresh', *STALE])
-def test_check_only_guard_returns_0_or_97(tmp_path, case, shell):
+def test_check_only_guard_returns_0_or_95(tmp_path, case, shell):
     context, remote = remote_layout(tmp_path)
     if case != 'fresh':
         STALE[case](remote)
     marker = tmp_path / 'not run'
     # Arguments after the three parameters are never run by the check.
     proc = run_guard([*bundle_guard(context, launch=False), 'touch', str(marker)], shell)
-    assert proc.returncode == (0 if case == 'fresh' else 97), proc.stderr
+    assert proc.returncode == (0 if case == 'fresh' else 95), proc.stderr
     assert proc.stdout == b''
     assert not marker.exists()
 

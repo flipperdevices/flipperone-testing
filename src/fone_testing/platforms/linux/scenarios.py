@@ -13,7 +13,7 @@ import subprocess
 import time
 
 from fone_testing.infrastructure.transports.commands import json_reply, safe_output
-from fone_testing.platforms.linux.workloads import SYSTEM_PYTHON
+from fone_testing.platforms.linux.tools import bundle_guard
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, NotLaunched
 from fone_testing.runtime.paths import SCENARIOS_ROOT
@@ -21,7 +21,9 @@ from fone_testing.runtime.steps import step
 
 # Declared siblings delivered with a scenario; every other scenario imports only the
 # standard library.
-SIBLINGS = {'user_update': ('profiles', 'profile_features')}
+SIBLINGS = {'user_update': ('profiles', 'profile_features'), 'launcher': ('_watchdog',)}
+# The DUT's interpreter for a scenario on the tool bundle's PATH (Debian's python3, bench record: 3.13).
+SYSTEM_PYTHON = '/usr/bin/python3'
 
 _NAME = re.compile(r'_?[a-z][a-z0-9_]*')
 # A started scenario, its action and every extra word of its argv.
@@ -143,7 +145,7 @@ class Scenarios(Component):
 
     def run(self, name, action, request=None, *, label, timeout, args=(), sudo=True, check=False,
             budget=None, kill_after=None, private_mount=False, unit=None, runtime=None, secret=False,
-            tools_path=False):
+            tools_path=False, shown=None, facts=None):
         """Start scenario ``name`` on the DUT; ``(returncode, reply)``, reply the last stdout line as a JSON object.
 
         The files are checked by hash in the same SSH call that starts them and delivered
@@ -159,21 +161,22 @@ class Scenarios(Component):
         <unit>.json (root's, 0600) in the same call, and the scenario reads it from there; a
         request ``refuse_request_file`` refuses is never written to a file.
 
-        ``tools_path`` puts the tool bundle's bin/ before the system directories on PATH and
-        starts the system interpreter by path: env would otherwise find a python3 in that bin/.
+        ``tools_path`` runs the scenario on the tool bundle: the bundle check (exit 95, then
+        ``dut.tools.ensure()`` and the same call once more) runs after the delivery check's
+        exec and before the bundle's bin/ comes first on PATH, and the system interpreter is
+        started by path, since env would otherwise find a python3 in that bin/. It refuses a
+        unit, whose request file would be written before the bundle check, and an outer
+        timeout, which would make python3 no longer sudo's direct child. ``shown`` replaces
+        the command the report shows (the scenario's words then end ``via``); ``facts`` goes
+        to the transport's report step.
         """
         ctx = self.context
-        if isinstance(args, str):
-            # A string would pass each of its characters as a word.
-            raise ValueError(f'scenario args must be a sequence of words, not {args!r}')
-        for word in (name, action, *args):
-            if not isinstance(word, str) or not _WORD.fullmatch(word):
-                raise ValueError(f'invalid scenario word {word!r}')
         # Without a request the scenario still gets an empty stdin, never the controller's.
         payload = b'' if request is None else json.dumps(request).encode()
-        if not sudo and (unit is not None or private_mount):
-            # A system unit and a mount namespace need root; the request file is root's.
-            raise ValueError('unit and private_mount run under sudo; sudo=False refuses them')
+        if tools_path and unit is not None:
+            raise ValueError('tools_path refuses a unit: its request file would be written before the bundle check')
+        if tools_path and (budget is not None or kill_after is not None):
+            raise ValueError("tools_path refuses an outer timeout: python3 would no longer be sudo's direct child")
         if unit is not None:
             _check_unit(unit)
             if budget is not None or kill_after is not None:
@@ -181,20 +184,82 @@ class Scenarios(Component):
                 raise ValueError('a unit outlives SSH; RuntimeMaxSec bounds it')
             if type(runtime) is not int or runtime < 1 or request is None:
                 raise ValueError(f'a unit needs a request and a runtime in whole seconds, not {runtime!r}')
-            # A caller that records the unit asks before it does; this is the backstop.
-            self.refuse_request_file(request, label, secret=secret)
         elif runtime is not None:
             raise ValueError('runtime bounds a unit; give unit= with it')
         elif (budget is None) != (kill_after is None) or budget is not None and not all(
                 type(value) is int and value > 0 for value in (budget, kill_after)):
             raise ValueError(f'budget and kill_after are positive whole seconds given together, '
                              f'not {budget!r} and {kill_after!r}')
+        argv, shown, via = self._launch(name, action, args, sudo=sudo, private_mount=private_mount,
+                                        tools_path=tools_path, shown=shown, unit=unit, runtime=runtime,
+                                        budget=budget, kill_after=kill_after)
+        if unit is not None:
+            # A caller that records the unit asks before it does; this is the backstop.
+            self.refuse_request_file(request, label, secret=secret)
+        tried = set()
+        while True:
+            response = ctx.shell.run(argv, label, timeout=timeout, input=payload, check=False, shown=shown, via=via,
+                                     **({} if facts is None else {'facts': facts}))
+            if not self.recover(name, response.returncode, label, tried, tools_path=tools_path):
+                break
+        if unit is not None and response.returncode == 96:
+            # One code for both: an existing path, or a write that failed (no space, I/O error).
+            raise NotLaunched(label + ': the request file already exists or could not be written on the DUT')
+        if check and response.returncode:
+            tail = safe_output(response.stdout, ctx.secrets).decode(errors='replace')[-1200:]
+            raise Failure(f'{label}: exit {response.returncode}: {tail}')
+        return response.returncode, json_reply(response.stdout, label)
+
+    def command(self, name, action, *, args=(), sudo=True, private_mount=False, tools_path=False, shown=None):
+        """``(argv, shown, via)`` of the guarded start ``run`` builds, for a caller that starts it itself.
+
+        No unit and no outer timeout; the caller hands a guard's exit code to ``recover``.
+        """
+        return self._launch(name, action, args, sudo=sudo, private_mount=private_mount, tools_path=tools_path,
+                            shown=shown)
+
+    def recover(self, name, code, label, tried, *, tools_path=False):
+        """True when ``code`` was a guard's refusal and is recovered, so the caller starts ``name`` again.
+
+        97: the scenario files are delivered under ``label``; 95, with ``tools_path``: the
+        tool bundle (``dut.tools.ensure()``). Each code once per ``tried``, the caller's set
+        for one call: a second refusal raises NotLaunched. Any other code is the scenario's: False.
+        """
+        if code == 97:
+            missing = 'the scenario files are'
+        elif code == 95 and tools_path:
+            missing = 'the workload bundle is'
+        else:
+            return False
+        if code in tried:
+            raise NotLaunched(f'{label}: {missing} still not verified on the DUT')
+        tried.add(code)
+        if code == 97:
+            # Absent or stale in this root: deliver, then the same call once more.
+            self._deliver(closure(name), self.context.remote + '/scenarios', label)
+        else:
+            self.context.dut.tools.ensure()
+        return True
+
+    def _launch(self, name, action, args, *, sudo, private_mount, tools_path, shown, unit=None, runtime=None,
+                budget=None, kill_after=None):
+        """``(argv, shown, via)`` of the guarded start of scenario ``name``; names and wrappers checked first."""
+        ctx = self.context
+        if isinstance(args, str):
+            # A string would pass each of its characters as a word.
+            raise ValueError(f'scenario args must be a sequence of words, not {args!r}')
+        for word in (name, action, *args):
+            if not isinstance(word, str) or not _WORD.fullmatch(word):
+                raise ValueError(f'invalid scenario word {word!r}')
+        if not sudo and (unit is not None or private_mount):
+            # A system unit and a mount namespace need root; the request file is root's.
+            raise ValueError('unit and private_mount run under sudo; sudo=False refuses them')
         files = closure(name)
         directory = ctx.remote + '/scenarios'
-        wrappers, via, request_file, shown = [], ['delivery check'], '', [name + '.py', action, *args]
+        wrappers, via, request_file, words = [], ['delivery check'], '', [name + '.py', action, *args]
         if unit is not None:
             request_file = f'{directory}/{unit}.json'
-            shown.append(unit + '.json')
+            words.append(unit + '.json')
             wrappers += ['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit=' + unit,
                          '--property=Type=exec', '--property=Slice=system.slice',
                          '--property=KillMode=control-group', '--property=SendSIGKILL=yes',
@@ -208,31 +273,19 @@ class Scenarios(Component):
             wrappers += ['timeout', f'--kill-after={kill_after}', str(budget)]
             via.append(f'timeout {budget}s')
         if tools_path:
-            # The first callers are Phase 6's stage scenarios.
-            wrappers += ['env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin']
-            via.append('env PATH')
+            # Every link of the chain is an exec, so python3 stays sudo's direct child.
+            wrappers += [*bundle_guard(ctx, launch=True), 'env',
+                         f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin']
+            via += ['bundle check', 'env PATH']
         # -B keeps bytecode out of the delivered directory.
         launch = [*wrappers, SYSTEM_PYTHON if tools_path else 'python3', '-B', f'{directory}/{name}.py', action,
                   *args, *([request_file] if request_file else [])]
-        argv = _guarded(files, directory, request_file, launch, sudo)
-
-        def start():
-            return ctx.shell.run(argv, label, timeout=timeout, input=payload, check=False,
-                                 shown=shown, via=[*via, 'python3'])
-        response = start()
-        if response.returncode == 97:
-            # Absent or stale in this root: deliver, then the same call once more.
-            self._deliver(files, directory, label)
-            response = start()
-            if response.returncode == 97:
-                raise NotLaunched(label + ': the scenario files are still not verified on the DUT')
-        if unit is not None and response.returncode == 96:
-            # One code for both: an existing path, or a write that failed (no space, I/O error).
-            raise NotLaunched(label + ': the request file already exists or could not be written on the DUT')
-        if check and response.returncode:
-            tail = safe_output(response.stdout, ctx.secrets).decode(errors='replace')[-1200:]
-            raise Failure(f'{label}: exit {response.returncode}: {tail}')
-        return response.returncode, json_reply(response.stdout, label)
+        via.append('python3')
+        if shown is None:
+            shown = words
+        else:
+            via.append(' '.join(words))
+        return _guarded(files, directory, request_file, launch, sudo), shown, via
 
     @contextmanager
     def start(self, name, action, request=None, *, label, timeout, ready, ready_seconds, sudo=True):

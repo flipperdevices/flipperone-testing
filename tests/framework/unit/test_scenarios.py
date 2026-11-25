@@ -25,6 +25,7 @@ from fone_testing.infrastructure.transports.commands import unwrap
 from fone_testing.platforms.linux import scenarios
 from fone_testing.platforms.linux.scenarios import (OUTPUT_WRAPPER, RESULT_READ, SCENARIO_GUARD, Scenarios, closure,
                                                     scenario_file)
+from fone_testing.platforms.linux.tools import LAUNCH_GUARD, bundle_guard
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.redaction import REDACTED
 from fone_testing.reporting.evidence.sanitize import Sanitizer
@@ -35,6 +36,7 @@ from tests.framework.fakes.frozen.sudo_shim import write_shims
 from tests.framework.fakes.local_dut import RecordingReporting, local_context, reported_text
 from tests.framework.fakes.scenario_shell import BANNER, ScenarioShell, split_guarded, split_output
 from tests.framework.fakes.wifi import FakeBroker, FakeStationDut
+from tests.framework.fakes.workload_bundle import fake_bundle
 
 REMOTE = '/var/tmp/fone-unit'
 # A value that must reach the scenario's stdin and nothing else. Not a profile token, so
@@ -205,28 +207,33 @@ def test_the_report_step_names_scenario_action_and_wrappers(tmp_path, sudo):
 @pytest.mark.parametrize('tools_path', [True, False])
 @pytest.mark.parametrize('sudo', [True, False])
 def test_tools_path_runs_the_system_interpreter_after_the_bundle_path(tmp_path, tools_path, sudo):
-    # Under the bundle's PATH, env would find a python3 in tools/bin first; the system one is named by path.
-    # A private mount needs root, so only the sudo runs ask for one.
+    # Under the bundle's PATH, env would find a python3 in tools/bin first; the system one is named by path,
+    # after the bundle check. A private mount needs root, so only the sudo runs ask for one; an outer
+    # timeout is refused with tools_path, so only the runs without it have one.
     shell = ScenarioShell()
-    Scenarios(unit_context(tmp_path, shell)).run('profile_features', 'profile-lifecycle', {}, label='scenario-tools',
-                                                 timeout=1000, sudo=sudo, private_mount=sudo, budget=900,
-                                                 kill_after=75, tools_path=tools_path)
+    ctx = unit_context(tmp_path, shell)
+    fake_bundle(tmp_path / 'tools')
+    ctx.args = SimpleNamespace(tools_dir=str(tmp_path / 'tools'))
+    Scenarios(ctx).run('profile_features', 'profile-lifecycle', {}, label='scenario-tools', timeout=1000, sudo=sudo,
+                       private_mount=sudo, tools_path=tools_path,
+                       **({} if tools_path else {'budget': 900, 'kill_after': 75}))
     assert len(shell.runs()) == 2
     mount = ['unshare', '--mount', '--propagation', 'private'] if sudo else []
-    bounds = [*mount, 'timeout', '--kill-after=75', '900']
     for call in shell.runs():
         guarded = split_guarded(call.argv)
         assert guarded.sudo is sudo
         if tools_path:
-            assert guarded.launch == [*bounds, 'env', f'PATH={REMOTE}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+            bundle = bundle_guard(ctx, launch=True)
+            assert bundle[:3] == ['sh', '-c', LAUNCH_GUARD]
+            assert guarded.launch == [*mount, *bundle, 'env', f'PATH={REMOTE}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                                       '/usr/bin/python3', '-B', SCENARIOS_DIR + '/profile_features.py',
                                       'profile-lifecycle']
         else:
-            assert guarded.launch == [*bounds, 'python3', '-B', SCENARIOS_DIR + '/profile_features.py',
-                                      'profile-lifecycle']
+            assert guarded.launch == [*mount, 'timeout', '--kill-after=75', '900', 'python3', '-B',
+                                      SCENARIOS_DIR + '/profile_features.py', 'profile-lifecycle']
             assert 'env' not in call.argv and not [word for word in call.argv if word.startswith('PATH=')]
-        assert call.options['via'] == ['delivery check', *(['unshare --mount'] if sudo else []), 'timeout 900s',
-                                       *(['env PATH'] if tools_path else []), 'python3']
+        assert call.options['via'] == ['delivery check', *(['unshare --mount'] if sudo else []),
+                                       *(['bundle check', 'env PATH'] if tools_path else ['timeout 900s']), 'python3']
 
 
 def test_args_given_as_a_string_are_refused_before_any_shell_call(tmp_path):

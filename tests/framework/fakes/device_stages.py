@@ -3,8 +3,10 @@
 The domain calls of a Nightly run through the real ``Workloads._stage``, the real
 ``Commands.run``/``background``/``transfer`` and ``LocalShell`` (tests/framework/fakes/
 local_dut.py). Only the ``subprocess`` name that ``commands.py`` uses is proxied: a
-``python3 <remote>/dut_runner.py`` command runs the device runner in-process against a
-fake ``/proc`` and ``/sys``, and the host ``iperf3 -c`` is the frozen ``host_iperf``. The
+``python3 <remote>/dut_runner.py`` command runs the device runner, and a
+``python3 -B <remote>/scenarios/<name>.py`` launch the scenario, in-process against a
+fake ``/proc`` and ``/sys`` (the guards before it are not run), and the host
+``iperf3 -c`` is the frozen ``host_iperf``. The
 real ``Suite.collect`` then archives ``results/`` with the real ``tar`` behind a sudo
 shim, and the report reads that archive.
 
@@ -41,7 +43,7 @@ from fone_testing.execution.profiles import REQUIRED_PHASES
 from fone_testing.execution.qualification import Suite
 from fone_testing.infrastructure.transports import commands as commands_module
 from fone_testing.platforms.linux.workloads import Workloads
-from tests.framework.fakes import workload_agent
+from tests.framework.fakes import scenario_loader, workload_agent
 from tests.framework.fakes.frozen.nightly import (BOOT_BEFORE, CPU_FREQUENCY_KHZ, DMESG_BOOT, NETWORK_COUNTERS,
                                                   THERMAL_ZONE)
 from tests.framework.fakes.frozen.stage_tools import TOOL_NAMES, TOOL_SOURCE, host_iperf
@@ -217,22 +219,31 @@ class _Subprocess:
         return getattr(subprocess, name)
 
     def _runner_args(self, argv):
+        """``start(stdin) -> (exit code, stdout)`` of a device runner stage or scenario launch; None otherwise."""
         argv = list(argv)
         if argv[:2] != ['sh', '-c'] or len(argv) != 3:
             return None
         parts = shlex.split(argv[2])
         runner_path = str(self._golden.remote / 'dut_runner.py')
+        scenarios = str(self._golden.remote / 'scenarios') + '/'
         for index in range(len(parts) - 1):
             # Runner stages start `python3`, tool launches the system interpreter by path.
-            if parts[index] in ('python3', '/usr/bin/python3') and parts[index + 1] == runner_path:
-                return parts[index + 2:]
+            if parts[index] not in ('python3', '/usr/bin/python3'):
+                continue
+            if parts[index + 1] == runner_path:
+                words = parts[index + 2:]
+                return lambda stdin: self._golden.run_runner(words, stdin=stdin)
+            script = parts[index + 2] if parts[index + 1] == '-B' and index + 2 < len(parts) else ''
+            if script.startswith(scenarios) and script.endswith('.py'):
+                name, words = script[len(scenarios):-len('.py')], parts[index + 3:]
+                return lambda stdin: self._golden.run_scenario(name, words, stdin=stdin)
         return None
 
     def run(self, argv, *args, **kwargs):
         runner_args = self._runner_args(argv)
         if runner_args is not None:
             # A launch stage reads its command plan from stdin.
-            returncode, stdout = self._golden.run_runner(runner_args, stdin=kwargs.get('input'))
+            returncode, stdout = runner_args(kwargs.get('input'))
             return subprocess.CompletedProcess(argv, returncode, stdout, None)
         if list(argv[:2]) == ['iperf3', '-c']:
             returncode, stdout = host_iperf(argv)
@@ -256,7 +267,7 @@ class _Subprocess:
 
 def _run_into(golden, runner_args, stdin, stream):
     """Run the in-process runner with ``stdin`` and write its stdout where the host's log is; its exit code."""
-    returncode, stdout = golden.run_runner(runner_args, stdin=stdin)
+    returncode, stdout = runner_args(stdin)
     if stream is not None:
         stream.write(stdout)
         stream.flush()
@@ -358,6 +369,29 @@ class GoldenRun:
 
         ``stdin`` is what the host sent (a launch stage's plan); stages without a plan send none.
         """
+        @contextmanager
+        def pinned(verified):
+            yield Path(verified['root'])
+
+        return self._in_process(runner.main, args, stdin, [
+            (runner, 'PROC', self.dut_root / 'proc'), (runner, 'SYS', self.dut_root / 'sys'),
+            (runner, 'pin_removable_mount', pinned), (runner, 'shutil', _AmpleDisk()),
+            (runner, 'subprocess', _ListeningServers(self.dut_root / 'proc/net/tcp'))])
+
+    def run_scenario(self, name, args, stdin=None):
+        """Run scenario ``name`` in-process, as ``python3 <name>.py <args>`` starts it; returns (exit code, stdout).
+
+        Loaded the DUT way, so ``_watchdog`` is the one module object the scenario reads
+        PROC, SYS and subprocess from.
+        """
+        module = scenario_loader.load(name)
+        watchdog = scenario_loader.load('_watchdog')
+        return self._in_process(module.main, args, stdin, [
+            (watchdog, 'PROC', self.dut_root / 'proc'), (watchdog, 'SYS', self.dut_root / 'sys'),
+            (watchdog, 'subprocess', _ListeningServers(self.dut_root / 'proc/net/tcp'))])
+
+    def _in_process(self, main, args, stdin, patches):
+        """``main(args)`` with ``patches`` ((module, name, value)), stdin and stdout, and no host package importable."""
         saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
         original_stat = os.stat
 
@@ -366,27 +400,19 @@ class GoldenRun:
                 return os.stat_result((stat.S_IFBLK | 0o660, 0, 0, 1, 0, 0, 0, 0, 0, 0))
             return original_stat(path, *more, **options)
 
-        @contextmanager
-        def pinned(verified):
-            yield Path(verified['root'])
-
         captured = io.StringIO()
         environment = {'PATH': str(self.remote / 'tools/bin') + os.pathsep + os.environ.get('PATH', ''),
                        'FONE_FAKE_ROOT': str(self.root)}
         try:
             with ExitStack() as stack:
-                stack.enter_context(mock.patch.object(runner, 'PROC', self.dut_root / 'proc'))
-                stack.enter_context(mock.patch.object(runner, 'SYS', self.dut_root / 'sys'))
+                for module, name, value in patches:
+                    stack.enter_context(mock.patch.object(module, name, value))
                 stack.enter_context(mock.patch.dict(os.environ, environment))
-                stack.enter_context(mock.patch.object(runner.os, 'stat', device_stat))
-                stack.enter_context(mock.patch.object(runner, 'pin_removable_mount', pinned))
-                stack.enter_context(mock.patch.object(runner, 'shutil', _AmpleDisk()))
-                stack.enter_context(mock.patch.object(runner, 'subprocess',
-                                                      _ListeningServers(self.dut_root / 'proc/net/tcp')))
+                stack.enter_context(mock.patch.object(os, 'stat', device_stat))
                 stack.enter_context(redirect_stdout(captured))
                 stack.enter_context(mock.patch.object(sys, 'stdin', io.StringIO((stdin or b'').decode())))
                 stack.enter_context(_device_imports_only())
-                returncode = runner.main(list(args))
+                returncode = main(list(args))
         finally:
             for sig, handler in saved.items():
                 signal.signal(sig, handler)

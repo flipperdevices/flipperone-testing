@@ -16,12 +16,14 @@ from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
-# Exit 97 means the bundle under $1 is absent or is not the host's: tools/SHA256SUMS and
+# Exit 95 means the bundle under $1 is absent or is not the host's: tools/SHA256SUMS and
 # dut_runner.py must have the host digests $2 and $3, every bundle file the digest
 # SHA256SUMS lists, and tools/bin/ must hold nothing SHA256SUMS does not list (its
-# entries come first on the launcher's PATH). Every value is a positional parameter; the
+# entries come first on the scenario's PATH). Every value is a positional parameter; the
 # text never changes. The checks run in a subshell so a launch keeps its working
-# directory, and the bundle check reads no stdin: the launcher reads its plan from it.
+# directory, and the bundle check reads no stdin: the scenario reads its request from it.
+# In a launch the check runs after the delivery check's exec (exit 97), so the two
+# codes tell the host which delivery is missing.
 # A SHA256SUMS line is 64 hex digits, two characters, then the name from column 67.
 BUNDLE_CHECK = ('(cd -- "$1"'
                 ' && printf "%s  %s\\n" "$2" tools/SHA256SUMS "$3" dut_runner.py'
@@ -29,7 +31,7 @@ BUNDLE_CHECK = ('(cd -- "$1"'
                 ' && cd tools && sha256sum --check --status --strict SHA256SUMS </dev/null'
                 ' && for entry in bin/* bin/.[!.]* bin/..?*; do'
                 ' { [ -e "$entry" ] || [ -L "$entry" ]; } || continue;'
-                ' cut -c67- SHA256SUMS | grep -qxF -e "$entry" || exit 97; done) || exit 97')
+                ' cut -c67- SHA256SUMS | grep -qxF -e "$entry" || exit 95; done) || exit 95')
 LAUNCH_GUARD = BUNDLE_CHECK + '; shift 3; exec "$@"'
 
 
@@ -112,11 +114,11 @@ class Tools(Component):
         self.iperf3 = Iperf3()
 
     def _check(self):
-        """0 when the DUT holds this host's bundle, 97 when it is absent or stale."""
+        """0 when the DUT holds this host's bundle, 95 when it is absent or stale."""
         response = self.context.shell.run(bundle_guard(self.context, launch=False), 'dut-tools-preflight', timeout=120,
                                           check=False, shown=['sha256sum', '--check', 'SHA256SUMS'],
                                           via=['bundle check'])
-        if response.returncode not in (0, 97):
+        if response.returncode not in (0, 95):
             raise Failure(f'dut-tools-preflight: the bundle check ended with exit {response.returncode}')
         return response.returncode
 
