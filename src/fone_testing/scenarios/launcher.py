@@ -21,18 +21,16 @@ import _watchdog
 # mistaken ten-hour plan cannot run.
 HARD_CEILING_SECONDS = 600
 MAX_PLAN_BYTES = 65536
+# The launcher's own cap. Every command writes its own log, and every log or result name is
+# one the stage owns in _watchdog.STAGE_FILES, so today's table bounds a plan lower: one
+# command for cpu and network-server, two for memory.
 MAX_COMMANDS = 8
 MAX_ARGUMENT_CHARACTERS = 4096
 # Across all logs returned in one reply (a 60 s two-stream iperf3 server log is 43.2 kB).
 OUTPUT_LIMIT_BYTES = 262144
-# The only stages launch runs. A stage name is the prefix of every file its plan writes and
-# of its history rotation, so no entry may equal another stage or a file a stage writes
-# itself, nor be followed by "-" or "." at the start of one (base/baseline, t/telemetry.csv,
-# history). Extension point: a later stage is added here, and
-# test_launch_stages_own_their_file_names in tests/framework/unit/test_launcher_plan.py checks it.
+# The only stages launch runs. Extension point: a later stage is added here and its files to
+# _watchdog.STAGE_FILES; tests/framework/unit/test_stage_files.py checks the table.
 LAUNCH_STAGES = ("cpu", "memory", "network-server")
-# What follows "<stage>-" in a plan's log or result name: no separator, no dot, so no "..".
-FILE_SUFFIX = r"[a-z0-9][a-z0-9_-]{0,31}"
 HOST_VERDICT = re.compile(r"[a-z0-9-]{1,32}")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PLAN_KEYS = {"monitored", "budget_seconds", "max_temp_mc", "host_verdict", "commands", "output"}
@@ -62,16 +60,16 @@ def plan_command(stage, command, budget):
             for part in argv)):
         raise _watchdog.Refused(f"Plan command argv must be a non-empty list of strings of at most "
                                 f"{MAX_ARGUMENT_CHARACTERS} characters without NUL")
-    # Names stay inside the output directory and in the stage's own namespace, so history
-    # rotation moves them with the stage file they belong to and no other file is touched.
-    names = re.compile(re.escape(stage) + r"(?:\.log|-" + FILE_SUFFIX + r"\.(?:log|json))")
-    for key in ("log", "result"):
+    # Only names the stage owns, so history rotation moves them with the stage file they belong
+    # to and no other file is touched; the stage file itself is the launcher's.
+    for key, suffix in (("log", ".log"), ("result", ".json")):
         name = command[key]
         if key == "result" and name is None:
             continue
-        if not (isinstance(name, str) and names.fullmatch(name)):
-            raise _watchdog.Refused(f"Plan command {key} must be {stage}.log or {stage}-<suffix>.log/.json "
-                                    f"with a suffix matching {FILE_SUFFIX}: {name!r}")
+        if not (isinstance(name, str) and name.endswith(suffix) and name != stage + ".json"
+                and _watchdog.owned(stage, name)):
+            raise _watchdog.Refused(f"Plan command {key} must be a {suffix} file of stage {stage} in "
+                                    f"_watchdog.STAGE_FILES other than {stage}.json: {name!r}")
     timeout = command["timeout_seconds"]
     if timeout is None and budget is None:
         raise _watchdog.Refused("Plan command timeout_seconds may be null only within a budget_seconds")

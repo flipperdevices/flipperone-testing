@@ -1,0 +1,151 @@
+"""Which files a stage owns in results/, how a repeated stage keeps them, and where root writes.
+
+``_watchdog.STAGE_FILES`` is the one table of stage file names: history rotation and the
+launcher's plan rules both read it. Stages run in-process (scenarios/launcher.py loaded the
+DUT way with its sibling ``_watchdog``), ``_watchdog.PROC``/``SYS`` pointing at a fake root.
+"""
+import contextlib
+import io
+import json
+import sys
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+
+from fone_testing.domains.storage.operations import STORAGE_REFERENCE
+from fone_testing.platforms.linux.workloads import command_plan
+from tests.framework.fakes import scenario_loader
+from tests.framework.unit.test_golden_results import GOLDEN_RESULTS
+
+launcher = scenario_loader.load('launcher')
+watchdog = scenario_loader.load('_watchdog')
+
+BOOT = 'boot-1'
+# A table entry as file names: an indexed family by two of its members.
+INDICES = ('0', '17')
+# What no stage owns: shared, kept across attempts, or another mechanism's.
+RESERVED = ('telemetry.csv', 'history', 'selftest-attempts', STORAGE_REFERENCE)
+
+
+def names(entry):
+    return [entry.replace('<i>', index) for index in INDICES] if '<i>' in entry else [entry]
+
+
+def owners(name):
+    return [stage for stage in watchdog.STAGE_FILES if watchdog.owned(stage, name)]
+
+
+def never_rotated(name):
+    return name.startswith('baseline') or name == 'telemetry.csv' or (
+        name.startswith('selftest-') and name.endswith('.log'))
+
+
+@pytest.fixture
+def dut(tmp_path):
+    root = tmp_path / 'dut'
+    (root / 'proc/sys/kernel/random').mkdir(parents=True)
+    (root / 'proc/sys/kernel/random/boot_id').write_text(BOOT + '\n')
+    zone = root / 'sys/class/thermal/thermal_zone0'
+    zone.mkdir(parents=True)
+    (zone / 'temp').write_text('45000\n')
+    (zone / 'type').write_text('soc\n')
+    with mock.patch.object(watchdog, 'PROC', root / 'proc'), mock.patch.object(watchdog, 'SYS', root / 'sys'):
+        yield SimpleNamespace(results=tmp_path / 'results', tmp=tmp_path)
+
+
+def passed_baseline(results):
+    results.mkdir(exist_ok=True)
+    watchdog.write_json(results / 'baseline.json', {'stage': 'baseline', 'status': 'pass', 'boot_id': BOOT})
+
+
+def launch(results, stage, plan):
+    """``launch <stage>`` with ``plan`` (output: ``results``) on stdin; (exit code, reply)."""
+    printed = io.StringIO()
+    with mock.patch.object(sys, 'stdin', io.StringIO(json.dumps({**plan, 'output': str(results)}))), \
+            contextlib.redirect_stdout(printed):
+        code = launcher.main(['launch', stage])
+    return code, json.loads(printed.getvalue().strip().splitlines()[-1])
+
+
+def files(directory):
+    return sorted(str(path.relative_to(directory)) for path in directory.rglob('*')) if directory.exists() else []
+
+
+def test_stage_file_table_owns_each_name_once():
+    entries = [entry for table in watchdog.STAGE_FILES.values() for entry in table]
+    assert len(entries) == len(set(entries))
+    for stage, table in watchdog.STAGE_FILES.items():
+        for entry in table:
+            for name in names(entry):
+                assert owners(name) == [stage], (stage, name)
+    # The three storage stages sit side by side: none takes another's files.
+    for name in [name for entry in watchdog.STAGE_FILES['storage'] for name in names(entry)]:
+        assert not name.startswith(('storage-removable', 'storage-after-reboot')), name
+    assert set(launcher.LAUNCH_STAGES) <= set(watchdog.STAGE_FILES)
+
+
+def test_owned_names_avoid_reserved_names():
+    owned = [name for table in watchdog.STAGE_FILES.values() for entry in table for name in names(entry)]
+    for name in owned:
+        assert name not in RESERVED and not name.startswith('baseline'), name
+    for name in [*RESERVED, 'baseline.json', 'baseline-dmesg.log', 'selftest-pidfd-pidfd_open_test.log',
+                 'storage-lsblk-.log', 'storage-lsblk-x.log', 'cpu-first.log', 'cpuinfo.log']:
+        assert owners(name) == [], name
+
+
+def test_every_golden_results_file_is_owned_or_never_rotated():
+    for path in GOLDEN_RESULTS:
+        parts = path.split('/')
+        if parts[1] == 'history':
+            # history/<stage>-<n>/<name>: rotation put there only the stage's own files.
+            stage = parts[2].removesuffix('-<n>')
+            assert watchdog.owned(stage, parts[3]), path
+        elif len(parts) == 2:
+            name = parts[1]
+            # Its stage is the longest stage name it starts with; final-check's other names have none.
+            stage = max((stage for stage in watchdog.STAGE_FILES if name.startswith(stage)), key=len,
+                        default='final-check')
+            assert owners(name) == ([] if never_rotated(name) else [stage]), path
+        else:
+            assert parts[1] == 'selftest-attempts', path
+            assert owners(parts[1]) == [], path
+
+
+@pytest.mark.parametrize('stage, commands, reason', [
+    ('cpu', [{'result': 'cpu-one.json'}], 'result'),
+    ('cpu', [{'log': 'cpu-first.log'}], 'log'),
+    ('cpu', [{'log': 'memory.log'}], 'log'),
+    ('memory', [{'log': 'memory-extra.log'}], 'log'),
+    ('memory', [{'log': 'memory-stress.json'}], 'log'),
+    ('memory', [{'result': 'memory-stress.log'}], 'result'),
+    ('memory', [{'result': 'memory.json'}], 'result'),
+    ('network-server', [{'log': 'storage.log'}], 'log'),
+    # Every command needs its own owned name: the second memory command writes the first one's result.
+    ('memory', [{'log': 'memory-stress.log', 'result': 'memory-stress.json'}, {'result': 'memory-stress.json'}],
+     'twice'),
+    ('cpu', [{}, {}], 'twice'),
+], ids=['cpu-free-result', 'cpu-free-log', 'cpu-other-stage-log', 'memory-free-log', 'memory-json-log',
+        'memory-log-result', 'memory-stage-file-result', 'network-server-storage-log', 'memory-result-twice',
+        'cpu-two-commands'])
+def test_launch_plan_names_must_be_owned_by_the_stage(dut, stage, commands, reason):
+    passed_baseline(dut.results)
+    marker = dut.tmp / 'started'
+    plan = command_plan([{'argv': [sys.executable, '-c', f'open({str(marker)!r}, "w").close()'],
+                          'timeout_seconds': 5, **command} for command in commands])
+    code, reply = launch(dut.results, stage, plan)
+    assert (code, reply['status']) == (2, 'refused'), reply
+    assert reason in reply['error']
+    assert not marker.exists()
+    assert files(dut.results) == ['baseline.json']
+
+
+def test_owned_plan_names_are_accepted(dut):
+    # The other side of the refusals: memory's own names, as the host's memory plan writes them.
+    passed_baseline(dut.results)
+    plan = command_plan([{'argv': [sys.executable, '-c', 'pass'], 'timeout_seconds': 5, 'log': 'memory-stress.log',
+                          'result': 'memory-stress.json'},
+                         {'argv': [sys.executable, '-c', 'pass'], 'timeout_seconds': 5}])
+    code, reply = launch(dut.results, 'memory', plan)
+    assert code == 0, reply
+    assert {'memory.json', 'memory.log', 'memory-stress.log', 'memory-stress.json'} <= set(files(dut.results))

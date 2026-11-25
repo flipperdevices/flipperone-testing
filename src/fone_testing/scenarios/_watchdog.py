@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
@@ -37,6 +38,26 @@ LEASE_FD = 1
 lease_armed = False
 # The host writes its request at once and closes stdin; a stream still open after this is refused.
 REQUEST_SECONDS = 10
+# The files each stage owns at the top of results/, by exact name; "<i>" stands for a decimal
+# index. History rotation takes exactly these, and a launch plan may write no others. Never
+# owned: baseline* (baseline keeps its own replace history), telemetry.csv (every stage
+# appends), selftest-<name>.log and selftest-attempts/ (kept across attempts), history/ and the
+# retained storage reference.
+STAGE_FILES = {
+    "final-check": ("final-check.json", "final-dmesg.log", "new-dmesg.log", "kernel-events.json",
+                    "network-counters-final.json"),
+    "storage": ("storage.json", "storage.log", "storage-fio.json", "storage-findmnt.log", "storage-lsblk-<i>.log",
+                "storage-sha256.log"),
+    "storage-removable": ("storage-removable.json", "storage-removable.log", "storage-removable-fio.json",
+                          "storage-removable-findmnt.log", "storage-removable-lsblk-<i>.log",
+                          "storage-removable-mount.log", "storage-removable-unmount.log"),
+    "storage-after-reboot": ("storage-after-reboot.json", "storage-after-reboot-findmnt.log",
+                             "storage-after-reboot-sha256.log", "storage-after-reboot-checksum.json"),
+    "selftests": ("selftests.json",),
+    "cpu": ("cpu.json", "cpu.log"),
+    "memory": ("memory.json", "memory.log", "memory-stress.log", "memory-stress.json"),
+    "network-server": ("network-server.json", "network-server.log"),
+}
 
 
 def timestamp():
@@ -275,15 +296,18 @@ def load_baseline(output):
         raise StageFailure("A successful baseline stage is required") from exc
 
 
+def owned(stage, name):
+    """True when ``name`` is one of ``stage``'s files in STAGE_FILES."""
+    return any(re.fullmatch("[0-9]+".join(map(re.escape, entry.split("<i>"))), name)
+               for entry in STAGE_FILES.get(stage, ()))
+
+
 def rotate(output, stage):
-    """Copy the files of the stage's last attempt into history/<stage>-<ns>/ before this one overwrites them."""
+    """Copy the stage's own files of its last attempt into history/<stage>-<ns>/ before this one overwrites them."""
     history = output / "history" / (stage + "-" + str(time.time_ns()))
     history.mkdir(parents=True)
     for path in output.iterdir():
-        if path.is_file() and (path.name.startswith(stage) or
-                              (stage == "final-check" and path.name in {
-                                  "final-dmesg.log", "new-dmesg.log", "kernel-events.json",
-                                  "network-counters-final.json"})):
+        if path.is_file() and owned(stage, path.name):
             shutil.copy2(path, history / path.name)
 
 

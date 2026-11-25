@@ -117,7 +117,7 @@ INVALID_PLANS = {
     'log-traversal-after-the-stage': (lambda output: _with_command(output, log='cpu/../x.log'), 'log'),
     'log-deep-traversal-after-the-stage': (lambda output: _with_command(output, log='cpu/../../etc/x'), 'log'),
     'result-traversal-in-the-suffix': (lambda output: _with_command(output, result='cpu-../x.json'), 'result'),
-    # Outside the stage's own namespace: a longer name, an empty suffix, another extension.
+    # Not a file the stage owns (_watchdog.STAGE_FILES): a longer name, an empty suffix, another extension.
     'log-sharing-only-a-prefix': (lambda output: _with_command(output, log='cpuinfo.log'), 'log'),
     'log-with-an-empty-suffix': (lambda output: _with_command(output, log='cpu-.log'), 'log'),
     'log-with-another-extension': (lambda output: _with_command(output, log='cpu-a.txt'), 'log'),
@@ -128,7 +128,6 @@ INVALID_PLANS = {
     'two-commands-with-the-default-log': (
         lambda output: json.dumps({**command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 2),
                                    'output': output}), 'twice'),
-    'log-equals-result': (lambda output: _with_command(output, log='cpu-a.json', result='cpu-a.json'), 'twice'),
     # What execve cannot take is refused here, not left to fail as an error at start.
     'env-name-with-equals': (lambda output: _with_command(output, env={'A=B': 'x'}), 'env'),
     'env-empty-name': (lambda output: _with_command(output, env={'': 'x'}), 'env'),
@@ -202,21 +201,6 @@ def test_reserved_stage_names_are_refused(dut, stage):
     assert not marker.exists()
 
 
-# What the other stages write in results/ (names, or the prefix of a family of names), and the
-# prefixes they rotate into history; the last is the retained storage reference.
-STAGE_FILES = ('baseline', 'final-check', 'final-dmesg.log', 'new-dmesg.log', 'kernel-events.json',
-                'network-counters-final.json', 'storage', 'selftest', 'telemetry.csv', 'history',
-                '.storage-reference.bin')
-
-
-def test_launch_stages_own_their_file_names():
-    # The extension point: a stage added to LAUNCH_STAGES must keep this namespace. History
-    # rotation copies every file whose name starts with the stage, so no prefix may be shared.
-    for stage in launcher.LAUNCH_STAGES:
-        for name in [*STAGE_FILES, *(other for other in launcher.LAUNCH_STAGES if other != stage)]:
-            assert not name.startswith(stage) and not stage.startswith(name), (stage, name)
-
-
 def test_monitored_stage_requires_a_passed_baseline_with_the_same_boot_id(dut):
     marker = dut.tmp / 'started'
     plan = command_plan([{'argv': marker_program(marker), 'timeout_seconds': 5}])
@@ -273,11 +257,11 @@ def test_each_command_is_bounded_by_its_own_wall_clock(dut):
 def test_shared_budget_bounds_the_commands_together_and_is_recorded(dut):
     passed_baseline(dut.results)
     plan = command_plan([{'argv': program('import time; time.sleep(0.2)'), 'timeout_seconds': 2,
-                          'log': 'cpu-first.log', 'result': 'cpu-first.json'},
+                          'log': 'memory-stress.log', 'result': 'memory-stress.json'},
                          {'argv': program('pass'), 'timeout_seconds': None}], budget=3)
-    code, reply = launch(dut.results, 'cpu', plan)
+    code, reply = launch(dut.results, 'memory', plan)
     assert code == 0, reply
-    stage = document(dut.results)
+    stage = document(dut.results, 'memory')
     assert stage['budget_seconds'] == 3
     # The second command gets what the first left of the budget.
     assert 0 < stage['timeout_seconds'] <= 3 - 0.2
@@ -349,14 +333,15 @@ def test_stage_document_carries_the_last_command_argv_and_whole_stage_duration(d
     passed_baseline(dut.results)
     first = program('import time; time.sleep(0.3)')
     second = program('print("x" * 64)')
-    plan = command_plan([{'argv': first, 'timeout_seconds': 5, 'log': 'cpu-first.log', 'result': 'cpu-first.json'},
+    plan = command_plan([{'argv': first, 'timeout_seconds': 5, 'log': 'memory-stress.log',
+                          'result': 'memory-stress.json'},
                          {'argv': second, 'timeout_seconds': 5, 'return_output': True}])
     # A capped output makes the reply carry output and truncated, which the document must not.
     with mock.patch.object(launcher, 'OUTPUT_LIMIT_BYTES', 16):
-        code, reply = launch(dut.results, 'cpu', plan)
+        code, reply = launch(dut.results, 'memory', plan)
     assert code == 0, reply
-    stage = document(dut.results)
-    earlier = json.loads((dut.results / 'cpu-first.json').read_text())
+    stage = document(dut.results, 'memory')
+    earlier = json.loads((dut.results / 'memory-stress.json').read_text())
     assert stage['argv'] == second
     assert earlier['argv'] == first
     assert stage['duration_seconds'] >= earlier['duration_seconds']
@@ -369,9 +354,9 @@ def test_stage_document_carries_the_last_command_argv_and_whole_stage_duration(d
 def test_failing_second_command_is_a_failed_step_after_a_passed_one(dut):
     passed_baseline(dut.results)
     first, second = program('pass'), program('raise SystemExit(3)')
-    plan = command_plan([{'argv': first, 'timeout_seconds': 5, 'log': 'cpu-first.log'},
+    plan = command_plan([{'argv': first, 'timeout_seconds': 5, 'log': 'memory-stress.log'},
                          {'argv': second, 'timeout_seconds': 5}])
-    code, reply = launch(dut.results, 'cpu', plan)
+    code, reply = launch(dut.results, 'memory', plan)
     assert code == 1
     assert reply['status'] == 'error'
     assert [row['status'] for row in reply['steps']] == ['passed', 'failed']
@@ -498,12 +483,13 @@ def test_repeated_stage_rotates_its_earlier_files_into_history(dut):
 
 def test_plan_field_names_do_not_match_the_redaction_key(dut):
     passed_baseline(dut.results)
-    command = {'argv': program('print("z" * 64)'), 'timeout_seconds': 5, 'log': 'cpu.log', 'result': 'cpu-one.json',
-               'env': {}, 'unset_env': [], 'cwd': None, 'return_output': True, 'ready_tcp_port': None}
+    command = {'argv': program('print("z" * 64)'), 'timeout_seconds': 5, 'log': 'memory-stress.log',
+               'result': 'memory-stress.json', 'env': {}, 'unset_env': [], 'cwd': None, 'return_output': True,
+               'ready_tcp_port': None}
     plan = {**command_plan([command], budget=10, max_temp_mc=90000, host_verdict='stress-ng'),
             'output': str(dut.results)}
     with mock.patch.object(launcher, 'OUTPUT_LIMIT_BYTES', 16):
-        code, reply = launch(dut.results, 'cpu', plan)
+        code, reply = launch(dut.results, 'memory', plan)
     assert code == 0, reply
     assert set(command) == launcher.COMMAND_KEYS
     assert set(plan) == launcher.PLAN_KEYS
