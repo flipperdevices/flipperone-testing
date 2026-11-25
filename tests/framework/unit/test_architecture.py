@@ -174,40 +174,61 @@ def test_only_the_tools_layer_names_the_moved_workload_tools():
 # The name the deleted device runner was delivered under. Tests are not scanned: a pinned
 # test keeps it as synthetic argv data (D-07).
 RUNNER_NAME = 'dut_runner'
+# The two family files split into one file per scenario (Phase 7). Tests are not scanned
+# either: the frozen signal pin names them, and its adapter maps them to the split files.
+REMOVED_NAMES = ('product_features', 'profile_features')
 
 
-def device_runner_mentions(roots):
-    """``file:line`` of every mention of RUNNER_NAME in the ``*.py`` and ``*.md`` files under ``roots``, comments included."""
+def removed_device_file_mentions(roots):
+    """``file:line`` of every mention of a removed device file in the ``*.py`` and ``*.md`` files under ``roots``.
+
+    RUNNER_NAME and REMOVED_NAMES, comments included; a line is reported once.
+    """
     found = []
     for root in roots:
         for path in sorted(Path(root).rglob('*')):
             if path.suffix in ('.py', '.md') and path.is_file():
                 lines = path.read_text(encoding='utf-8').splitlines()
                 found += [f'{path.relative_to(Path(root).parent).as_posix()}:{number}'
-                          for number, line in enumerate(lines, 1) if RUNNER_NAME in line]
+                          for number, line in enumerate(lines, 1)
+                          if any(name in line for name in (RUNNER_NAME, *REMOVED_NAMES))]
     return found
 
 
-def test_no_device_runner_name_in_the_product():
-    # Stages are scenario files started through dut.workloads; nothing in the product or its
-    # documentation may name, deliver or describe the runner they replaced.
-    assert device_runner_mentions([PROJECT_ROOT / 'src', PROJECT_ROOT / 'docs']) == []
+def test_no_removed_device_file_name_in_the_product():
+    # Stages are scenario files started through dut.workloads, and the two family files are
+    # one file per scenario now; nothing in the product or its documentation may name,
+    # deliver or describe the files they replaced.
+    assert removed_device_file_mentions([PROJECT_ROOT / 'src', PROJECT_ROOT / 'docs']) == []
 
 
-def test_the_runner_name_rule_finds_a_mention(tmp_path):
+def _append(path, line):
+    """Append ``line`` to ``path``; the line number it lands on."""
+    text = path.read_text(encoding='utf-8')
+    path.write_text(text + '\n' + line + '\n', encoding='utf-8')
+    return len(text.splitlines()) + 2
+
+
+def test_the_removed_name_rule_finds_each_mention(tmp_path):
     src, docs = tmp_path / 'src', tmp_path / 'docs'
     shutil.copytree(PROJECT_ROOT / 'src', src, ignore=shutil.ignore_patterns('__pycache__', '*.egg-info'))
     shutil.copytree(PROJECT_ROOT / 'docs', docs)
-    assert device_runner_mentions([src, docs]) == []
+    assert removed_device_file_mentions([src, docs]) == []
     tools = src / 'fone_testing/platforms/linux/tools.py'
     source = tools.read_text(encoding='utf-8')
     tools.write_text(source.replace('"""The workload tools', f'"""The workload tools and {RUNNER_NAME}.py', 1),
                      encoding='utf-8')
-    page = docs / 'reference/dut-api.md'
-    text = page.read_text(encoding='utf-8')
-    page.write_text(text + f'\nThe stages once ran in `{RUNNER_NAME}.py`.\n', encoding='utf-8')
-    assert device_runner_mentions([src, docs]) == ['src/fone_testing/platforms/linux/tools.py:1',
-                                                   f'docs/reference/dut-api.md:{len(text.splitlines()) + 2}']
+    product, profile = REMOVED_NAMES
+    package = src / 'fone_testing/scenarios/__init__.py'
+    source = package.read_text(encoding='utf-8')
+    package.write_text(source.replace('"""Scenario files', f'"""Scenario files, once {product}.py,', 1),
+                       encoding='utf-8')
+    runner_line = _append(docs / 'reference/dut-api.md', f'The stages once ran in `{RUNNER_NAME}.py`.')
+    profile_line = _append(docs / 'reference/result-contract.md', f'Profiles once ran in `{profile}.py`.')
+    assert removed_device_file_mentions([src, docs]) == ['src/fone_testing/platforms/linux/tools.py:1',
+                                                         'src/fone_testing/scenarios/__init__.py:1',
+                                                         f'docs/reference/dut-api.md:{runner_line}',
+                                                         f'docs/reference/result-contract.md:{profile_line}']
 
 
 def _literal(path, name):
