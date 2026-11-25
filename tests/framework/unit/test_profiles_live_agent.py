@@ -373,10 +373,28 @@ def test_whole_lifecycle_returns_the_device_to_its_original_state_through_minima
     assert dut.changes() == WRITERS
 
 
-def test_catalog_probe_mounts_read_only_and_keeps_its_plain_reply(dut):
+def reply_of(result):
+    """``(exit code, envelope)`` of an in-process ``main`` call, which returns the reply line."""
+    code, line = result
+    return code, json.loads(line)
+
+
+def failed(error, code=None):
+    return {'status': 'failed', 'value': None, 'error': error, 'diagnostics': {}, 'steps': [],
+            **({'error_code': code} if code else {})}
+
+
+REFUSED_ARGV = failed('Unexpected profile probe arguments', 'refused')
+
+
+def test_catalog_probe_mounts_read_only_and_replies_with_its_value_in_the_envelope(dut):
     code, line = dut.agent.main(['-c'], None)
-    value = json.loads(line)
-    assert code == 0 and set(value) == {'root', 'listing', 'entries'}
+    reply = json.loads(line)
+    assert code == 0 and {key: reply[key] for key in ('status', 'error', 'diagnostics', 'steps')} == {
+        'status': 'passed', 'error': None, 'diagnostics': {}, 'steps': []}
+    value = reply['value']
+    assert set(reply) == {'status', 'value', 'error', 'diagnostics', 'steps'}
+    assert set(value) == {'root', 'listing', 'entries'}
     assert value['root'] == {'source': '/dev/mmcblk0p3[/@Desktop]', 'fstype': 'btrfs',
                              'fsroot': '/@Desktop', 'uuid': FSUUID}
     assert [entry['name'] for entry in value['entries']] == ['Desktop.conf', 'Minimal.conf']
@@ -385,15 +403,15 @@ def test_catalog_probe_mounts_read_only_and_keeps_its_plain_reply(dut):
 
 
 def test_catalog_word_in_argv_reads_the_same_catalog(dut):
-    # The runner starts `profiles.py catalog`; a direct call without arguments reads the same bare value.
+    # The runner starts `profiles.py catalog`; a direct call without arguments reads the same value.
     code, line = dut.agent.main(['-c', 'catalog'], None)
     assert (code, line) == dut.agent.main(['-c'], None)
-    assert code == 0 and set(json.loads(line)) == {'root', 'listing', 'entries'}
+    assert code == 0 and set(json.loads(line)['value']) == {'root', 'listing', 'entries'}
     assert dut.modes == ['ro', 'ro'] and dut.settled() and not dut.changes()
     for argv in (['-c', 'catalog', 'now'], ['-c', 'live'], ['-c', 'snapshot', 'now'],
                  ['-c', 'live', 'runtime', 'extra']):
-        assert dut.agent.main(argv, io.StringIO('{}')) == (
-            1, json.dumps({'status': 'failed', 'error': 'ValueError: Unexpected profile probe arguments'}))
+        assert reply_of(dut.agent.main(argv, io.StringIO('{}'))) == (2, REFUSED_ARGV)
+    assert dut.modes == ['ro', 'ro'] and not dut.changes()
 
 
 def refuse(action, sabotage, error, message, *, mode, writers=()):
@@ -592,9 +610,9 @@ def test_failed_unmount_leaves_the_mounted_filesystem_untouched_and_keeps_the_ac
     reply = dut.agent.failure_reply(failure.value)
     if own_error:
         assert str(failure.value) == own_error and failure.value.release_failure == left
-        assert reply == {'status': 'failed', 'error': 'RuntimeError: ' + own_error + '; cleanup: ' + left}
+        assert reply == failed('RuntimeError: ' + own_error + '; cleanup: ' + left)
     else:
-        assert reply == {'status': 'failed', 'error': 'RuntimeError: ' + left}
+        assert reply == failed('RuntimeError: ' + left)
 
 
 def test_unmount_is_verified_from_kernel_state_not_from_the_exit_status(dut):
@@ -618,20 +636,27 @@ def test_failed_mount_removes_only_an_unmounted_empty_directory(dut, mount, mess
     assert dut.settled() and tree(dut.volume) == before
 
 
-def test_reply_envelope_of_the_command_line_is_unchanged(dut):
+def test_the_command_line_replies_with_the_scenario_envelope(dut):
     request = stage(dut, 'runtime')
     main = dut.agent.main
 
-    code, line = main(['-c', 'live', 'runtime'], io.StringIO(json.dumps(request)))
-    assert code == 0 and set(json.loads(line)) == {'status', 'value'}
-    assert json.loads(line)['status'] == 'passed' and json.loads(line)['value']['fsroot'] == '/@Desktop'
+    code, reply = reply_of(main(['-c', 'live', 'runtime'], io.StringIO(json.dumps(request))))
+    assert code == 0 and set(reply) == {'status', 'value', 'error', 'diagnostics', 'steps'}
+    assert (reply['status'], reply['error'], reply['diagnostics'], reply['steps']) == ('passed', None, {}, [])
+    assert reply['value']['fsroot'] == '/@Desktop'
 
     dut.boot('@Minimal')
-    assert main(['-c', 'live', 'create'], io.StringIO(json.dumps(request))) == (
-        1, json.dumps({'status': 'failed', 'error': 'RuntimeError: ' + CREATION}))
-    for argv in (['-c', 'live'], ['-c', 'snapshot', 'now'], ['-c', 'live', 'runtime', 'extra']):
-        assert main(argv, io.StringIO('{}')) == (
-            1, json.dumps({'status': 'failed', 'error': 'ValueError: Unexpected profile probe arguments'}))
+    assert reply_of(main(['-c', 'live', 'create'], io.StringIO(json.dumps(request)))) == (
+        1, failed('RuntimeError: ' + CREATION))
+    for argv in (['-c', 'live'], ['-c', 'snapshot', 'now'], ['-c', 'live', 'runtime', 'extra'],
+                 ['-c', 'live', 'bogus']):
+        assert reply_of(main(argv, io.StringIO(json.dumps(request)))) == (2, REFUSED_ARGV)
+
+    # What the cleanup could not release follows the action's own error in the one error text.
+    dut.umount = 'busy'
+    code, reply = reply_of(main(['-c', 'live', 'create'], io.StringIO(json.dumps(request))))
+    assert code == 1 and reply == failed(reply['error'])
+    assert reply['error'].startswith('RuntimeError: ' + CREATION + '; cleanup: top-level volume was left mounted at ')
 
 
 # The bounded runner itself, with real short-lived processes.

@@ -575,29 +575,58 @@ def live(action, request):
                         lambda top: perform(action, Scenario(request, root, top)))
 
 
+class Refused(Exception):
+    """A start that does not run: its argv or request is wrong, and nothing on the DUT was read or changed."""
+
+
+def envelope(value=None, *, error=None, code=None):
+    """The reply envelope: passed with ``value``, or failed with the non-empty ``error`` and an optional code.
+
+    Shared with user_update.py, so both sessions answer the host's one parser alike.
+    """
+    reply = {'status': 'failed' if error else 'passed', 'value': value, 'error': error, 'diagnostics': {},
+             'steps': []}
+    if code:
+        reply['error_code'] = code
+    return reply
+
+
 def failure_reply(error):
     """The action's own error first, then anything its cleanup could not release."""
     text = type(error).__name__ + ': ' + str(error)
     problem = getattr(error, 'release_failure', None)
-    return {'status': 'failed', 'error': text + ('; cleanup: ' + problem if problem else '')}
+    return envelope(error=text + ('; cleanup: ' + problem if problem else ''))
+
+
+def read_request(stream):
+    """The request in ``stream`` (a live action's, or user_update.py's): one JSON object, or Refused."""
+    try:
+        request = json.load(stream)
+    except ValueError:
+        request = None
+    if not isinstance(request, dict):
+        raise Refused('The request is not one JSON object')
+    return request
 
 
 def main(argv, stdin):
-    # The runner names the catalog in argv; a direct call without arguments reads it too.
-    catalog = len(argv) == 1 or argv[1:] == ['catalog']
+    """``(exit code, reply line)``: 0 passed, 1 failed, 2 refused before the request is used."""
     try:
-        if catalog:
+        # The runner names the catalog in argv; a direct call without arguments reads it too.
+        if argv[1:] in ([], ['catalog']):
             value = snapshot()
-        elif len(argv) == 3 and argv[1] == 'live':
-            value = live(argv[2], json.load(stdin))
+        elif len(argv) == 3 and argv[1] == 'live' and (argv[2] == 'preflight' or argv[2] in ACTIONS):
+            value = live(argv[2], read_request(stdin))
         else:
-            raise ValueError('Unexpected profile probe arguments')
-        return 0, json.dumps(value if catalog else {'status': 'passed', 'value': value})
+            raise Refused('Unexpected profile probe arguments')
+        return 0, json.dumps(envelope(value))
+    except Refused as error:
+        return 2, json.dumps(envelope(error=str(error), code='refused'))
     except Exception as error:
         return 1, json.dumps(failure_reply(error))
 
 
 if __name__ == '__main__':
     code, reply = main(sys.argv, sys.stdin)
-    print(reply)
+    print(reply, flush=True)
     raise SystemExit(code)

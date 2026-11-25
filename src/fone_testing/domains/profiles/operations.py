@@ -96,8 +96,8 @@ class Profiles(Component):
 
     @step('Read the booted product profile, catalog and boot entries')
     def snapshot(self):
-        _, value = self.context.dut.scenarios.run('profiles', 'catalog', label='product-profiles', timeout=60,
-                                                  private_mount=True, check=True)
+        value = self.context.dut.scenarios.run('profiles', 'catalog', label='product-profiles', timeout=60,
+                                               private_mount=True, envelope=True)['value']
         value['profiles'] = parse_listing(value['listing'])
         self.attach('Product profile catalog and boot entries', value)
         return value

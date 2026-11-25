@@ -49,9 +49,10 @@ class UserUpdateScenario(ProfileScenario):
         # /var/tmp belongs to each profile root: the runner delivers the files again
         # after a handover, including to the original root when returning for cleanup.
         scenarios = self.context.dut.scenarios
+        title = 'User update ' + action
         if action not in ('create', 'seed', 'update', 'reject', 'prepare_boot', 'restore_home', 'cleanup'):
-            code, result = scenarios.run('user_update', action, self.request, label=label, timeout=timeout,
-                                         private_mount=True)
+            reply = scenarios.run('user_update', action, self.request, label=label, timeout=timeout,
+                                  private_mount=True, envelope=True, attach=title, failure=title + ': {error}')
         else:
             unit = 'fone-user-update-' + self.request['token'] + '-' + uuid.uuid4().hex + '.service'
             # Commands.run clamps its timeout to the overall deadline. Do not
@@ -70,8 +71,10 @@ class UserUpdateScenario(ProfileScenario):
             self.units.append(unit)
             budget = 1620 if action in ('create', 'update', 'reject') else timeout - 10
             try:
-                code, result = scenarios.run('user_update', action, self.request, label=label, timeout=timeout,
-                                             unit=unit, runtime=budget, private_mount=True)
+                # A failed reply raises here too, so the writer is drained below before it propagates.
+                reply = scenarios.run('user_update', action, self.request, label=label, timeout=timeout,
+                                      unit=unit, runtime=budget, private_mount=True, envelope=True, attach=title,
+                                      failure=title + ': {error}')
             except (ConnectionLost, CommandTimeout):
                 # No usable SSH: the unit stays pending for the case drain, over the
                 # CPU console when managed.
@@ -90,10 +93,7 @@ class UserUpdateScenario(ProfileScenario):
                     self.mutated = False
                 raise
             self._stop_pending()
-        self.attach('User update ' + action, result)
-        if code or result.get('status') != 'passed':
-            raise Failure('User update ' + action + ': ' + str(result.get('error', code)))
-        return result['value']
+        return reply['value']
 
     def _stop_pending(self):
         for unit, boot_id in list(self.pending.items()):

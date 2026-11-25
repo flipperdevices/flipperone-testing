@@ -42,13 +42,11 @@ class ProfileScenario(Component):
         if action not in ('preflight', 'runtime'):
             require_available(self.context)
         label = 'profile-' + self.request['kind'].lower() + '-' + action
-        code, value = self.context.dut.scenarios.run(
+        title = 'Product profile ' + action
+        return self.context.dut.scenarios.run(
             'profiles', 'live', self.request, args=(action,), label=label,
-            timeout=210 if action == 'create' and 'stock_pack' in self.request else 90, private_mount=True)
-        self.attach('Product profile ' + action, value)
-        if code or value.get('status') != 'passed':
-            raise Failure('Product profile ' + action + ': ' + str(value.get('error', code)))
-        return value['value']
+            timeout=210 if action == 'create' and 'stock_pack' in self.request else 90, private_mount=True,
+            envelope=True, attach=title, failure=title + ': {error}')['value']
 
     def _await_handover(self):
         """Return once the running profile is gone and the next one shows its console login prompt."""

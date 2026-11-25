@@ -28,8 +28,10 @@ _profile_volume = load('_profile_volume')
 
 BOOT = '00000000-0000-0000-0000-000000000001'
 SCENARIOS_DIR = '/var/tmp/test/scenarios'
+# user_update_control.py (source-sent) keeps its {status, value} reply; the scenario replies with the envelope.
 STOPPED = b'{"status":"passed","value":{"stopped":true}}'
-PASSED = b'{"status":"passed","value":{"seen":true}}\n'
+PASSED = b'{"status":"passed","value":{"seen":true},"error":null,"diagnostics":{},"steps":[]}\n'
+BOOM = b'{"status":"failed","value":null,"error":"boom","diagnostics":{},"steps":[]}\n'
 # What user-update delivers: its scenario file and its two declared siblings.
 DELIVERED = ('user_update.py', 'profiles.py', '_profile_volume.py')
 
@@ -307,7 +309,7 @@ def test_windows_password_transport_is_rejected_before_mutation(tmp_path):
 
 def test_shortened_host_budget_never_launches_a_remote_updater(tmp_path):
     shell = SimpleNamespace(upload=Mock(), run=Mock(return_value=SimpleNamespace(
-        returncode=0, stdout=b'{"status":"passed","value":{}}')))
+        returncode=0, stdout=PASSED)))
     context = runner_context(tmp_path, shell)
     context.remaining = lambda limit: min(limit, 500)
     s = UserUpdateScenario(context, '1190', '1200')
@@ -690,11 +692,12 @@ def test_host_cleanup_timeout_includes_planned_work_and_drain(tmp_path, monkeypa
     def run(argv, label, **kwargs):
         calls.append((label, kwargs['timeout']))
         if label == 'user-update-cleanup_plan':
-            return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{"budget":630,"owned":[],"stocks":[]}}')
+            return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{"budget":630,"owned":[],"stocks":[]},'
+                                                        b'"error":null,"diagnostics":{},"steps":[]}')
         if label == 'user-update-cleanup':
             assert context.deadline > time.time() + 759
             assert '--property=RuntimeMaxSec=660' in argv
-            return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{}}')
+            return SimpleNamespace(returncode=0, stdout=PASSED)
         return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{"stopped":true}}')
     context = runner_context(tmp_path, SimpleNamespace(upload=Mock(), run=run), deadline=time.time() + 1)
     s = UserUpdateScenario(context, '1190', '1200')
@@ -1425,7 +1428,7 @@ class WriterShell:
 
 @pytest.mark.parametrize(('answers', 'upload_error', 'error', 'events'), [
     ([(0, PASSED)], None, None, [('launch', True), 'drain']),
-    ([(1, b'{"status":"failed","error":"boom"}\n')], None, 'User update seed: boom', [('launch', True), 'drain']),
+    ([(1, BOOM)], None, 'User update seed: boom', [('launch', True), 'drain']),
     ([(0, b'Traceback: not a reply\n')], None, 'not a JSON object', [('launch', True), 'drain']),
     ([(96, b'')], None, 'request file already exists', [('launch', True), 'drain']),
     ([(97, b''), (97, b'')], None, 'still not verified',
@@ -1452,7 +1455,7 @@ def test_writer_records_ownership_before_its_launch_and_drains_after(tmp_path, a
     ([(97, b'')], Failure('user-update-create: exit 1: upload refused'), 'upload refused', False),
     # The guard reached exec: the writer may have changed the root.
     ([(0, b'Traceback: not a reply\n')], None, 'not a JSON object', True),
-    ([(1, b'{"status":"failed","error":"boom"}\n')], None, 'User update create: boom', True),
+    ([(1, BOOM)], None, 'User update create: boom', True),
 ], ids=['96', 'second-97', 'failed-delivery', 'not-json', 'failed'])
 def test_a_create_the_guard_never_launched_leaves_nothing_to_restore(tmp_path, answers, upload_error, error,
                                                                       launched):

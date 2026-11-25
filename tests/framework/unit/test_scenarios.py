@@ -42,7 +42,8 @@ REMOTE = '/var/tmp/fone-unit'
 # A value that must reach the scenario's stdin and nothing else. Not a profile token, so
 # the scenario refuses it before it touches the system.
 CANARY = 'canary-request-5d1f0b'
-REFUSED = {'status': 'failed', 'error': 'ValueError: Invalid profile scenario identity'}
+REFUSED = {'status': 'failed', 'value': None, 'error': 'ValueError: Invalid profile scenario identity',
+           'diagnostics': {}, 'steps': []}
 
 
 def unit_context(tmp_path, shell, secrets=()):
@@ -623,10 +624,16 @@ def test_catalog_and_live_probes_launch_under_sudo_and_a_private_mount(tmp_path)
                                                    REMOTE + '/scenarios/profiles.py', *launch_words]
         assert call.options['via'] == ['delivery check', 'unshare --mount', 'python3']
 
-    # The catalog: no request, so an empty stdin rather than the controller's; the bare value as today.
-    shell = ScenarioShell(reply=lambda launch, input, label: (0, (json.dumps(CATALOG) + '\n').encode()))
-    value = Profiles(scenario_context(tmp_path, shell)).snapshot()
+    # The catalog: no request, so an empty stdin rather than the controller's; its value in the envelope.
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, (json.dumps(
+        {'status': 'passed', 'value': CATALOG, 'error': None, 'diagnostics': {}, 'steps': []}) + '\n').encode()))
+    ctx = scenario_context(tmp_path, shell)
+    value = Profiles(ctx).snapshot()
     assert value['profiles'] == [{'name': '@Desktop', 'booted': True, 'id': '300'}]
+    # One attachment: the value enriched on the host, as before the envelope.
+    recorded = reported_text(ctx)
+    title = json.dumps('Product profile catalog and boot entries')
+    assert recorded.count(title) == 1 and recorded[recorded.index(title) + 1] == json.dumps(value)
     assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/profiles.py']
     assert len(shell.runs()) == 2
     for call in shell.runs():
@@ -634,7 +641,7 @@ def test_catalog_and_live_probes_launch_under_sudo_and_a_private_mount(tmp_path)
         assert (call.label, call.timeout, call.input) == ('product-profiles', 60, b'')
 
     # A live probe: its action in argv, its request (with the scenario token) only on stdin.
-    shell = ScenarioShell(reply=lambda launch, input, label: (0, b'{"status": "passed", "value": {"seen": true}}\n'))
+    shell = ScenarioShell(reply=enveloped)
     ctx = scenario_context(tmp_path, shell)
     ctx.known_hosts = tmp_path / 'known_hosts'
     scenario = ProfileScenario(ctx, 'Desktop')
@@ -651,6 +658,24 @@ def test_catalog_and_live_probes_launch_under_sudo_and_a_private_mount(tmp_path)
         assert call.options['shown'] == ['profiles.py', 'live', action]
         assert json.loads(call.input)['token'] == scenario.request['token']
         assert scenario.request['token'] not in json.dumps(call.argv)
+    # Each probe attaches its envelope once under the action's title.
+    recorded = reported_text(ctx)
+    assert [recorded.count(json.dumps('Product profile ' + action)) for action in ('preflight', 'create')] == [1, 2]
+
+
+def test_a_failed_live_probe_raises_exactly_failure_with_its_text_and_attaches_its_envelope(tmp_path):
+    failed = {'status': 'failed', 'value': None, 'diagnostics': {}, 'steps': [],
+              'error': 'RuntimeError: Creation refused; cleanup: top-level volume was left mounted at /run/x'}
+    shell = ScenarioShell(reply=lambda launch, input, label: (1, (json.dumps(failed) + '\n').encode()))
+    ctx = scenario_context(tmp_path, shell)
+    ctx.known_hosts = tmp_path / 'known_hosts'
+    with pytest.raises(Failure) as failure:
+        ProfileScenario(ctx, 'Desktop')._probe('create')
+    assert type(failure.value) is Failure and failure.value.reply == failed
+    assert str(failure.value) == 'Product profile create: ' + failed['error']
+    recorded = reported_text(ctx)
+    title = json.dumps('Product profile create')
+    assert recorded.count(title) == 1 and recorded[recorded.index(title) + 1] == json.dumps(failed)
 
 
 WIFI_PASSPHRASE = 'wifi-masked-Passphrase-61'

@@ -568,9 +568,30 @@ def cleanup(s):
     return result
 
 
-def main(argv, request):
+ACTIONS = {'preflight': preflight, 'create': create, 'seed': seed, 'update': update, 'reject': reject,
+           'prepare_boot': prepare_boot, 'observe': observation, 'cleanup_plan': cleanup_plan,
+           'restore_home': restore_home, 'cleanup': cleanup}
+# The live profile actions this session runs on its own clone.
+DELEGATED = ('runtime', 'rollback', 'change')
+
+
+def main(argv, stdin):
+    """``(exit code, reply envelope)``: 0 passed, 1 failed, 2 refused before the request is used.
+
+    A unit reads its request from the file named by ``argv[2]``, a direct run from ``stdin``.
+    """
     try:
+        if len(argv) not in (2, 3) or argv[1] not in (*ACTIONS, *DELEGATED):
+            raise profile.Refused('Unexpected user update arguments')
         action = argv[1]
+        if len(argv) == 3:
+            try:
+                with open(argv[2]) as request_file:
+                    request = profile.read_request(request_file)
+            except OSError:
+                raise profile.Refused('The request file cannot be read') from None
+        else:
+            request = profile.read_request(stdin)
         profile.clone_name(request)
         profile.require_private_root()
         budget = UPDATE_BUDGET + 100 if action in ('create', 'update', 'reject') else profile.LIVE_BUDGET
@@ -583,15 +604,15 @@ def main(argv, request):
         original = request.get('original')
         if original and root['uuid'] != original['filesystem_uuid']:
             raise RuntimeError('DUT filesystem changed')
-        actions = {'preflight': preflight, 'create': create, 'seed': seed, 'update': update,
-                   'reject': reject, 'prepare_boot': prepare_boot, 'observe': observation, 'cleanup_plan': cleanup_plan, 'restore_home': restore_home, 'cleanup': cleanup}
-        if action in ('runtime', 'rollback', 'change'):
+        if action in DELEGATED:
             work = lambda s: profile.perform(action, s)
         else:
-            work = actions[action]
+            work = ACTIONS[action]
         value = profile.on_top_level('UUID=' + root['uuid'], action in ('create', 'seed', 'reject', 'prepare_boot', 'restore_home', 'cleanup'),
                                      'fone-user-update-', lambda top: work(profile.Scenario(request, root, top)))
-        return 0, {'status': 'passed', 'value': value}
+        return 0, profile.envelope(value)
+    except profile.Refused as error:
+        return 2, profile.envelope(error=str(error), code='refused')
     except Exception as error:
         return 1, profile.failure_reply(error)
 
@@ -600,11 +621,6 @@ if __name__ == '__main__':
     # SSH forwards stdout/stderr independently. Keep diagnostics and the final
     # JSON reply on one channel so a late stderr packet cannot break framing.
     sys.stderr = sys.stdout
-    if len(sys.argv) > 2:
-        with open(sys.argv[2]) as request_file:
-            request = json.load(request_file)
-    else:
-        request = json.load(sys.stdin)
-    code, reply = main(sys.argv, request)
-    print(json.dumps(reply))
+    code, reply = main(sys.argv, sys.stdin)
+    print(json.dumps(reply), flush=True)
     raise SystemExit(code)

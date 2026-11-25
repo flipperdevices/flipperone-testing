@@ -15,6 +15,9 @@ from tests.framework.fakes.local_dut import local_context, reported_text
 
 # Not a profile token: the scenario refuses it before it touches the system.
 TOKEN = 'not-a-token'
+# The real scenario's envelope for that token.
+INVALID_IDENTITY = {'status': 'failed', 'value': None, 'error': 'ValueError: Invalid profile scenario identity',
+                    'diagnostics': {}, 'steps': []}
 
 
 def command_steps(ctx, label):
@@ -42,7 +45,7 @@ def test_runner_delivers_and_starts_a_moved_scenario_file_on_a_real_shell(tmp_pa
                                      label='scenario-tracer', timeout=60)
 
     # The request reached the scenario's stdin and the words its argv: it refused the identity.
-    assert run() == (1, {'status': 'failed', 'error': 'ValueError: Invalid profile scenario identity'})
+    assert run() == (1, INVALID_IDENTITY)
     delivered = tmp_path / 'var tmp' / 'fone run' / 'scenarios' / 'profiles.py'
     assert delivered.read_bytes() == scenario_file('profiles').read_bytes()
     steps = command_steps(ctx, 'scenario-tracer')
@@ -54,7 +57,7 @@ def test_runner_delivers_and_starts_a_moved_scenario_file_on_a_real_shell(tmp_pa
     assert steps[1]['via'] == 'local sh, verified rename'
 
     # The file verifies now: one call, nothing uploaded.
-    assert run() == (1, {'status': 'failed', 'error': 'ValueError: Invalid profile scenario identity'})
+    assert run() == (1, INVALID_IDENTITY)
     assert [step['command'] for step in command_steps(ctx, 'scenario-tracer')[3:]] == ['profiles.py live create']
     assert sorted(path.name for path in delivered.parent.iterdir()) == ['profiles.py']
 
@@ -100,9 +103,12 @@ def test_a_stale_sibling_is_delivered_again_with_its_scenario(tmp_path):
                 'user_update.py preflight']
     first, steps = run()
     # The sibling ran: its identity check refused the request.
-    assert first == (1, {'status': 'failed', 'error': 'ValueError: Invalid profile scenario identity'})
+    assert first == (1, INVALID_IDENTITY)
     assert steps == delivery
     (directory / 'profiles.py').write_text('# the sibling of an earlier delivery\n')
     assert run() == (first, delivery)
     assert (directory / 'profiles.py').read_bytes() == scenario_file('profiles').read_bytes()
     assert run() == (first, ['user_update.py preflight'])
+    # An action the session does not know is refused before its request is used.
+    assert ctx.dut.scenarios.run('user_update', 'bogus', {'token': TOKEN}, label='scenario-heal', timeout=60) == (
+        2, {**INVALID_IDENTITY, 'error': 'Unexpected user update arguments', 'error_code': 'refused'})
