@@ -1,3 +1,6 @@
+import contextlib
+import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -5,9 +8,11 @@ import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 from types import SimpleNamespace
@@ -117,18 +122,21 @@ def runner_root(work, *, baseline=True):
 def _start(work, root, files, args, *, stdout, stdin=None, path=()):
     """``files`` ({name: source}) copied alone into ``work``; the first started as ``python3 <copy> <args>``.
 
-    The started file runs in its own session.
+    The started file runs in its own session. ``stdin`` is bytes, written and closed, or a
+    descriptor (int) the caller keeps writing to.
     """
     interpreter = write_interpreter(work / 'interpreter', root)
     for name, source in files.items():
         shutil.copyfile(source, work / name)
     copy = work / next(iter(files))
     env = {'PATH': os.pathsep.join([*map(str, path), str(interpreter), os.environ.get('PATH', os.defpath)])}
+    descriptor = isinstance(stdin, int)
     with open(work / 'stderr.txt', 'wb') as stderr:
         process = subprocess.Popen([str(interpreter / 'python3'), str(copy), *args], cwd=work, env=env,
-                                   stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                                   stdin=stdin if descriptor else subprocess.PIPE if stdin is not None
+                                   else subprocess.DEVNULL,
                                    stdout=stdout, stderr=stderr, start_new_session=True)
-    if stdin is not None:
+    if stdin is not None and not descriptor:
         process.stdin.write(stdin)
         process.stdin.close()
     return Running(process, work, root)
@@ -353,6 +361,86 @@ def test_second_signal_during_cleanup_does_not_skip_the_kill(tmp_path, stop_clea
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+def unread(fd):
+    """Bytes still waiting in the pipe whose read end is ``fd``."""
+    return struct.unpack('i', fcntl.ioctl(fd, termios.FIONREAD, b'\0' * 4))[0]
+
+
+def test_a_sigterm_while_the_request_stream_stays_open_ends_within_a_second(tmp_path):
+    work = tmp_path.resolve()
+    root, results = runner_root(work)
+    plan = json.dumps({**command_plan([{'argv': [sys.executable, '-c', 'pass'], 'timeout_seconds': 30}]),
+                       'output': str(results)}).encode()
+    # The test keeps its own read end: it only asks the pipe how much is unread, so the
+    # started file sees no EOF for as long as the write end stays open.
+    read_end, write_end = os.pipe()
+    running = None
+    try:
+        with open(work / 'stdout.txt', 'wb') as stdout:
+            running = start_scenario(work, root, 'launcher', ['launch', 'cpu'], stdout=stdout, stdin=read_end)
+        os.write(write_end, plan[:len(plan) // 2])
+        # The half plan is consumed once the request read began, after the stop handlers were installed.
+        deadline = time.monotonic() + START_TIMEOUT
+        while unread(read_end) and running.process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert unread(read_end) == 0 and running.process.poll() is None, running.output()
+        os.kill(running.process.pid, signal.SIGTERM)
+        try:
+            code = running.process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pytest.fail('a SIGTERM during the request read did not end the launcher within 1.0 s')
+        assert code == 1, running.output()
+        reply = last_line((work / 'stdout.txt').read_text())
+        assert reply['status'] == 'interrupted' and reply['stage'] == 'cpu', reply
+        assert sorted(path.name for path in results.iterdir()) == ['baseline.json']
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+        if running is not None:
+            if running.process.poll() is None:
+                try:
+                    os.killpg(running.process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            kill_recorded(running)
+
+
+def test_a_request_that_never_ends_is_refused_after_its_deadline(monkeypatch, tmp_path, stop_cleared):
+    launcher = scenario_loader.load('launcher')
+    results = tmp_path / 'results'
+    read_end, write_end = os.pipe()
+    lock = threading.Lock()
+    closed = []
+
+    def close_writer():
+        with lock:
+            if not closed:
+                closed.append(True)
+                os.close(write_end)
+    # Ends a read that ignores the deadline, so a regression fails below instead of hanging.
+    guard = threading.Timer(5, close_writer)
+    monkeypatch.setattr(watchdog, 'REQUEST_SECONDS', 0.3)
+    try:
+        os.write(write_end, json.dumps({'output': str(results)}).encode()[:-1])
+        guard.start()
+        reply = io.StringIO()
+        with open(read_end, closefd=False) as stdin, mock.patch.object(sys, 'stdin', stdin), \
+                contextlib.redirect_stdout(reply):
+            started = time.monotonic()
+            code = launcher.main(['launch', 'cpu'])
+            elapsed = time.monotonic() - started
+        assert code == 2
+        assert elapsed < 2, elapsed
+        value = last_line(reply.getvalue())
+        assert value['status'] == 'refused' and '0.3 seconds' in value['error'], value
+        assert not results.exists()
+    finally:
+        guard.cancel()
+        guard.join()
+        close_writer()
+        os.close(read_end)
 
 
 def exit_code_cases():

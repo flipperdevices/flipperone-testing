@@ -236,9 +236,10 @@ def run(argv, lease):
     stage = argv[1]
     try:
         plan = read_plan(stage)
-    except _watchdog.Refused as exc:
+    except _watchdog.StageFailure as exc:
+        # Refused, or interrupted while the plan was read: nothing written, nothing started.
         _watchdog.print_reply({"stage": stage, "status": exc.status, "error": str(exc), "lease": lease})
-        return 2
+        return 2 if isinstance(exc, _watchdog.Refused) else 1
     launched = [({}, [], {}, False)]
 
     def body(monitor, directory):

@@ -9,6 +9,7 @@ import contextlib
 import csv
 import datetime as dt
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,8 @@ STOP_SIGNALS = []
 # The SSH channel: the controller is gone when the reader of this descriptor is.
 LEASE_FD = 1
 lease_armed = False
+# The host writes its request at once and closes stdin; a stream still open after this is refused.
+REQUEST_SECONDS = 10
 
 
 def timestamp():
@@ -295,10 +298,38 @@ def print_reply(value):
         os.close(devnull)
 
 
+def read_stream(fd, limit):
+    """Bytes from ``fd`` up to EOF in 0.1 s slices, so a stop is not deferred while the stream stays open.
+
+    Refused past ``limit`` bytes or REQUEST_SECONDS without EOF; a stop raises ``interrupted``.
+    """
+    chunks, size = [], 0
+    deadline = time.monotonic() + REQUEST_SECONDS
+    while True:
+        check_stop(lease=False)
+        if time.monotonic() >= deadline:
+            raise Refused(f"Request did not end within {REQUEST_SECONDS} seconds")
+        if not select.select([fd], [], [], 0.1)[0]:
+            continue
+        chunk = os.read(fd, limit + 1 - size)
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
+        size += len(chunk)
+        if size > limit:
+            raise Refused(f"Request exceeds {limit} bytes")
+
+
 def read_request(limit):
     """The host's JSON object from stdin, at most ``limit`` bytes; Refused for anything else, never a traceback."""
     try:
-        text = sys.stdin.read(limit + 1)
+        try:
+            fd = sys.stdin.fileno()
+        except (io.UnsupportedOperation, AttributeError, ValueError):
+            # In-process callers (tests, the golden run) give a StringIO.
+            text = sys.stdin.read(limit + 1)
+        else:
+            text = read_stream(fd, limit).decode()
         if len(text.encode()) > limit:
             raise Refused(f"Request exceeds {limit} bytes")
         request = json.loads(text)

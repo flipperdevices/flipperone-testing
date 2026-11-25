@@ -391,9 +391,10 @@ def run(argv, lease):
     action = argv[0]
     try:
         args = parse_request(action, _watchdog.read_request(MAX_REQUEST_BYTES))
-    except _watchdog.Refused as exc:
+    except _watchdog.StageFailure as exc:
+        # Refused, or interrupted while the request was read: nothing written.
         _watchdog.print_reply({"stage": STAGES[action], "status": exc.status, "error": str(exc), "lease": lease})
-        return 2
+        return 2 if isinstance(exc, _watchdog.Refused) else 1
     if action == "after-reboot":
         # No baseline gate and no monitor: the stage runs after the planned reboot.
         return _watchdog.run_stage(args.stage, args.output, lambda _monitor, _directory: storage_after_reboot(args),

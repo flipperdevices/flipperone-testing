@@ -218,9 +218,10 @@ def run(argv, lease):
     stage = argv[0]
     try:
         args = read_request(stage)
-    except _watchdog.Refused as exc:
+    except _watchdog.StageFailure as exc:
+        # Refused, or interrupted while the request was read: nothing written.
         _watchdog.print_reply({"stage": stage, "status": exc.status, "error": str(exc), "lease": lease})
-        return 2
+        return 2 if isinstance(exc, _watchdog.Refused) else 1
 
     def write(result):
         # A failed attempt to capture a new baseline must not destroy the last
