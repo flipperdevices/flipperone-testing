@@ -109,8 +109,9 @@ a thermal safety verdict.
 Every stage scenario stops the load when its controller is gone: SIGTERM,
 SIGINT and SIGHUP set a stop flag, and a stdout reader that vanished (the SSH
 client died) trips its lease. Either ends the running process group and leaves
-the stage `interrupted`. `lease` is a field of the reply only and never appears
-in a file under `results/`; see [DUT API](dut-api.md#stop-flag-and-lease).
+the stage `interrupted`. The lease is `diagnostics.lease` of the stage's
+[reply envelope](#scenario-replies) only and never appears in a file under
+`results/`; see [DUT API](dut-api.md#stop-flag-and-lease).
 Cancellation and the overall deadline prohibit further
 operations; deadline exhaustion is a setup failure, not a skip. Evidence collection has its own grace
 period. Planned reboot records the current boot ID immediately before restart
@@ -206,6 +207,18 @@ the report reads. `memory.json` no longer has `vm_stress` and `integrity`, and
 `memory-stress.json`, `memory-stress.log`, `memory.log` and
 `network-server.log`. The file names and their history copies are unchanged.
 
+Stage files keep their own shape: `status` (`pass` or the failing stage
+status) and flat fields. The stage document travels to the host as the `value`
+of the stage's [reply envelope](#scenario-replies); the lease is the envelope's
+`diagnostics.lease` and a launch's command steps are its `steps`, never part of
+a stage file. `started_at` in a stage file is the stage's own start, taken
+before history rotation; a command result that carries its own start, such as
+`memory-stress.json`, keeps that later time. A launch stage file takes `argv`,
+`timeout_seconds` and `returncode` from its last command only when the whole
+plan completed: an interrupted launch, or one that timed out or failed, has
+none of them, since its body never returned a command result. Nothing on the
+host reads these fields.
+
 Host verdicts: `memory.json` and `network-server.json` carry `host_verdict`
 (`memtester`, `iperf3-server`). Their `status: pass` means only that the tools
 ran to completion on the DUT. The case verdict is the host's: the memtester
@@ -232,6 +245,53 @@ are calculated before export; CSV/SVG attachments retain the time series.
 A performance gate requires defined repetition, warm-up, baseline variation and
 effect size. Record cooling, initial temperature, CPU policy, background load and
 network-peer conditions when interpreting measurements.
+
+## Scenario replies
+
+Every scenario file on the DUT answers with one reply envelope, the last line of
+its stdout, and the host reads it with one parser
+([`dut.scenarios`](dut-api.md#reply-envelope)):
+
+| Key | Content |
+| --- | --- |
+| `status` | `passed` or `failed` |
+| `value` | The scenario's result: a product or profile observation, a Wi-Fi join's connections, a stage's stage document. A failed stage still carries its stage document (a refused one only its `status`, `error` and, when known, `stage`); every other failed reply has `null` |
+| `error` | `null` when passed; a non-empty text when failed |
+| `error_code` | Only on a failed reply, and optional there: one code of the table below |
+| `diagnostics` | Always an object, for example Wi-Fi's `stage`, a product scenario's `cleanup_error`, a stage's `lease` |
+| `steps` | Always a list: the actions the scenario performed, which the host replays as report steps |
+
+No other key is accepted. A held Wi-Fi join is `status: passed` with
+`value.held: true`. A listener's ready line `{"event": "ready", "port": N}`
+comes before the reply and is never an envelope.
+
+The exit code goes with the status: 0 for `passed`, 1 for `failed` and 2 for a
+refusal (a wrong argv or request; nothing was started). A failed reply with exit
+124 is accepted only from a call with an outer `budget`, which GNU `timeout`
+ended. A reply that is not an envelope, a missing reply, and an exit code that
+contradicts the status are protocol errors: exactly `Failure`, also for a caller
+that collects failed replies. The guard codes 95, 96 and 97 never reach the
+parser, and exit 255 is a lost SSH connection.
+
+A failed reply raises exactly `Failure`, with the caller's message template
+(default `<label>: <error>`; at exit 124 the error reads `timed out after
+<budget> s on the DUT: <error>`) and the envelope as `.reply`. A caller maps a
+code to its own exception with `errors=`, at exit 1 only. The closed set of
+codes:
+
+| `error_code` | Produced by | Host exception |
+| --- | --- | --- |
+| `refused` | Any scenario file: a wrong argv, or a request that is not one JSON object or names a key the file does not read (exit 2). A stage request that breaks its rules | `Failure`; exit 2 is never mapped |
+| `interrupted` | The first SIGTERM of a product or profile scenario (`_panel.serve`, `_profile_volume.serve`); a stage's stop signal or lost lease | `Failure` |
+| `timeout` | A stage command past its bound, or a launch past its budget | `Failure` |
+| `missing_dependency` | A stage whose required executable is missing | `Failure` |
+| `missing_removable` | `storage.py removable` when no SD card is visible to the DUT; its stage file keeps `status: missing_removable` | `RemovableStorageUnavailable` for `storage-removable` only, which the case records as a skipped resource; `Failure` for any other stage |
+| `load_monitoring_failed` | Any stage whose telemetry monitor failed; it takes precedence over the stage's own status, and the monitor's error is the reply's `error` | `LoadMonitoringFailed` (`Workload monitoring failed: <error>`) for every stage |
+| `hello_app_close_timeout` | `apps_lifecycle.py` when the Hello app stayed alive after Close and its cleanup passed | `HelloAppCloseTimeout` for `apps-lifecycle` only |
+
+The stage statuses `error` and `fail` give a failed reply without a code.
+Wi-Fi alone collects a failed reply (`check=False`) to write its `wifi-*.json`
+and attachment before its verdict; every other caller raises.
 
 ## Evidence
 

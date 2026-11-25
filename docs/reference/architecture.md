@@ -27,14 +27,23 @@ src/fone_testing/
     storage/
   platforms/        Linux inventory/workload access and MCU command access
     linux/tools.py  workload tool commands, bundle guard and delivery (dut.tools)
-    linux/scenarios.py  scenario delivery and launch (dut.scenarios)
+    linux/scenarios.py  scenario delivery, launch and the reply parser (dut.scenarios)
+    linux/workloads.py  stage table, command plans and stage judgement (dut.workloads)
   infrastructure/   transports, fo-lab, external equipment and tool building
   execution/        qualification phases, prerequisites and workload profiles
   reporting/        Allure, TestOps export and sanitized evidence
   pytest_plugin/    pytest hooks, fixtures and metadata validation
   scenarios/        scenario files, delivered and started by platforms/linux/scenarios.py,
-                    never imported by the host; the stage scenarios health.py,
-                    storage.py, kselftest.py and launcher.py share _watchdog.py
+                    never imported by the host:
+                    sessions: wifi.py, network_link.py, profiles.py, user_update.py,
+                      media_playback.py
+                    product scenarios, sharing _panel.py: flipctl_ipc.py,
+                      flipctl_frame.py, apps_remove.py, apps_unknown.py,
+                      apps_lifecycle.py, mediabox_service.py
+                    profile scenarios, sharing _profile_volume.py (user_update.py
+                      too): profile_tools_lifecycle.py, linux_update.py
+                    stage scenarios, sharing _watchdog.py: health.py, storage.py,
+                      kselftest.py, launcher.py
   agents/linux/     programs sent to the DUT as python3 -c source: inventory.py and
                     user_update_control.py
 tests/
@@ -92,24 +101,66 @@ case decorators belong in `tests/product`. Domain, platform and infrastructure
 modules do not import pytest or the test tree. Payload structure, units and
 internal consistency are validated by the parsers that read the protocol.
 
+### Tools layer
+
+The host builds tool argv and checks limits; the DUT launcher runs a plan and
+knows no tool. `dut.tools.<tool>` (`stress_ng`, `memtester`, `iperf3`, in
+`platforms/linux/tools.py`) returns a command dictionary and raises `ValueError`
+for a value outside its limits before any SSH call; `dut.tools.ensure()` checks
+the DUT bundle by hash and delivers it when it differs. `dut.workloads` puts
+those commands into a command plan, and `scenarios/launcher.py` runs the plan as
+one of the stages of its allow-list `LAUNCH_STAGES`. The baseline, final-check,
+storage and selftest stages are scenario files of their own. Domains reach every
+stage only through `dut.workloads`, which names the stage; its `STAGES` table
+names the scenario. The tool tar carries only the bundle's `tools/`; see
+[workload tools](dut-api.md#workload-tools) and
+[stage scenarios](dut-api.md#stage-scenarios).
+
+### Scenario runner
+
+`dut.scenarios` (`platforms/linux/scenarios.py`) is the only host module that
+reads the scenario directory and the only way a domain starts a scenario file
+on the DUT. Each call is one SSH call whose delivery check verifies the file
+and its declared siblings by sha256 before the launch; it exits 97 when one is
+absent, stale or a link, and the host then uploads them and runs the same call
+once more. 96 (a request or result file that exists or cannot be written) and
+the bundle check's 95 are the other guard codes; a scenario file exits only 0,
+1 or 2. Launch
+options add the wrappers a call needs: `sudo`, a transient unit, a private mount
+namespace, an outer `timeout`, the tool bundle's `PATH`.
+
+Every scenario answers with one reply envelope, and one parser reads it:
+`Scenarios.reply` checks the schema and that the exit code matches the status,
+replays the reply's `steps` as report steps, attaches it once and raises a
+failed reply as exactly `Failure`, or as the caller's own exception for an
+`error_code` it maps. Apart from this module, only the readers of programs sent
+as `python3 -c` source (`platforms/linux/client.py`,
+`domains/profiles/user_update.py`) and the stage lease shown in a report step
+(`platforms/linux/workloads.py`) parse a last JSON line. See
+[scenario files](dut-api.md#scenario-files) and
+[scenario replies](result-contract.md#scenario-replies).
+
+### Scenario files
+
 Scenario files and agents run on the DUT without the host package installed.
 Each is one file limited to the Python standard library; a scenario file may also
 import the siblings declared for it in `SIBLINGS`, which are delivered with it.
 `wifi.py`, `network_link.py`, `inventory.py` and `user_update_control.py` import
 no sibling: each also runs alone, as the Wi-Fi rollback copy, on the network peer
 or as source in argv. No file stem may be a standard-library module name, since
-it would shadow that module for every file in its directory. Domains start
-scenario files only through `dut.scenarios`; see
-[scenario files](dut-api.md#scenario-files).
+it would shadow that module for every file in its directory.
 
-The host builds tool argv and checks limits; the DUT launcher runs a plan and
-knows no tool. `platforms/linux/tools.py` builds every workload tool command,
-`scenarios/launcher.py` runs a command plan as one of the stages of its
-allow-list `LAUNCH_STAGES`, and the baseline, final-check, storage and selftest
-stages are scenario files of their own. Domains reach every stage only through
-`dut.workloads`, which names the stage; its `STAGES` table names the scenario.
-The tool tar carries only the bundle's `tools/`; see
-[stage scenarios](dut-api.md#stage-scenarios).
+A scenario file is one session with its own state and cleanup. Independent
+scenarios get a file each, started as `<file>.py run` with only their inputs in
+the request. Actions that share state stay verbs of one session file: a Wi-Fi
+`join` and its `release`, a live profile and its `cleanup`, a user update and
+its `cleanup`, the actions of the Kodi smoke. Code that several files of one
+family share lives in a helper module whose name starts with `_`: `_watchdog.py` for the
+stage scenarios, `_panel.py` for the product scenarios and `_profile_volume.py`
+for the profile scenarios and user-update. A helper is delivered with every file
+that declares it, is never started (a started name cannot begin with `_`) and is
+reached only as `<helper>.<name>`, never with `from <helper> import …`, so a
+helper's own state and a test's patch have one module object.
 
 ## Helper ownership
 
@@ -128,9 +179,14 @@ it hides ownership and makes unrelated code depend on one module.
 | Candidate installation contract | `domains/firmware/contracts.py` |
 | NetworkManager profile generation | `scenarios/wifi.py` |
 | Scenario delivery and launch: the delivery check, launch options, listeners and removal (`dut.scenarios`) | `platforms/linux/scenarios.py` |
+| The reply envelope parser: schema, exit rule, step replay, attachment and the exception a failed reply raises (`scenario_reply`, `scenario_failure`, `Scenarios.reply`) | `platforms/linux/scenarios.py` |
+| Product action to scenario file, title and request keys (`SCENARIOS`), `HelloAppCloseTimeout` | `domains/applications/operations.py` |
+| Profile action to scenario file and title (`SCENARIOS`) | `domains/profiles/operations.py` |
 | Workload tool argv and limits, the by-hash bundle guard and bundle delivery (`dut.tools`) | `platforms/linux/tools.py` |
 | Stage table `STAGES`, command plan shape, tool launches, background readiness and stage judgement | `platforms/linux/workloads.py` |
-| Services every stage scenario shares: stop flag, lease, telemetry monitor, process-group commands, baseline gate, history rotation, request read and the stage scaffold | `scenarios/_watchdog.py` |
+| Services every stage scenario shares: stop flag, lease, telemetry monitor, process-group commands, baseline gate, history rotation, request read, the stage scaffold and the stage's reply envelope (`print_reply`) | `scenarios/_watchdog.py` |
+| What the product scenarios share: journal, panel client, FlipCTL service environment, app inventory and `serve` (request check, raise-once SIGTERM handler, reply envelope) | `scenarios/_panel.py` |
+| What the profile scenarios and user-update share: journal, tool runner, `stop_process`, the disposable Btrfs volume, `profile_build` and `serve` | `scenarios/_profile_volume.py` |
 | Launcher of command plans for the stages in `LAUNCH_STAGES` (it names no tool) | `scenarios/launcher.py` |
 | Baseline and final kernel health check | `scenarios/health.py` |
 | UFS, removable and after-reboot storage stages | `scenarios/storage.py` |
@@ -205,7 +261,8 @@ Use native Allure decorators for case names and requirement associations, and
 `runtime/steps.py` reports operations inside a case. Its reporting adapter handles
 sanitization without capturing operation arguments automatically; a step title
 shows only the parameters it names. Scenario files that perform several actions
-return the actions they performed, and `Component.replay` reports them as steps.
+return the actions they performed as the `steps` of their reply envelope, and
+`Scenarios.reply` reports them as steps through `Component.replay`.
 
 The HTML report includes product, framework and preparation outcomes. TestOps
 receives product results and their referenced evidence. See
