@@ -9,6 +9,8 @@ import time
 
 
 CLIP = '/var/lib/fone-mediabox-smoke/smoke.mp4'
+# The action words the host sends; any other argv is refused before Kodi is touched.
+ACTIONS = ('menu', 'play', 'pause', 'resume', 'state', 'stop')
 
 
 def rpc(method, **params):
@@ -94,5 +96,25 @@ def exercise(action):
     return playback_state(pid)
 
 
+def main():
+    """Run one action and print its reply envelope: exit 0 passed, 1 failed, 2 refused before Kodi is touched.
+
+    No SIGTERM handler: the host's ``stop`` action in its ``finally`` is the cleanup.
+    """
+    words = sys.argv[1:]
+    if len(words) != 1 or words[0] not in ACTIONS:
+        print(json.dumps({'status': 'failed', 'value': None, 'error': 'Expected one action of ' + ', '.join(ACTIONS),
+                          'error_code': 'refused', 'diagnostics': {}, 'steps': []}))
+        return 2
+    try:
+        value = exercise(words[0])
+    except Exception as error:
+        print(json.dumps({'status': 'failed', 'value': None, 'error': f'{type(error).__name__}: {error}',
+                          'diagnostics': {}, 'steps': []}))
+        return 1
+    print(json.dumps({'status': 'passed', 'value': value, 'error': None, 'diagnostics': {}, 'steps': []}))
+    return 0
+
+
 if __name__ == '__main__':
-    print(json.dumps(exercise(sys.argv[1])))
+    raise SystemExit(main())

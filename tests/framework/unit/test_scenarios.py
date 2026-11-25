@@ -943,11 +943,14 @@ def test_start_refuses_malformed_words_before_any_shell_call(tmp_path, options):
 
 
 KODI_STATE = {'position': 2.5, 'speed': 1, 'video': {'codec': 'h264'}}
+KODI_PASSED = {'status': 'passed', 'value': KODI_STATE, 'error': None, 'diagnostics': {}, 'steps': []}
+KODI_FAILED = {'status': 'failed', 'value': None, 'error': 'RuntimeError: The smoke clip did not start',
+               'diagnostics': {}, 'steps': []}
 
 
 @pytest.mark.parametrize('action', ['menu', 'play', 'pause', 'state', 'resume', 'stop'])
 def test_kodi_actions_run_as_the_ssh_user_through_the_runner(tmp_path, action):
-    shell = ScenarioShell(reply=lambda launch, input, label: (0, (json.dumps(KODI_STATE) + '\n').encode()))
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, (json.dumps(KODI_PASSED) + '\n').encode()))
     ctx = scenario_context(tmp_path, shell)
     assert MediaBoxSmoke(ctx).kodi(action) == KODI_STATE
     # Delivered by the first call into the scenario directory; no source travels in argv.
@@ -964,22 +967,29 @@ def test_kodi_actions_run_as_the_ssh_user_through_the_runner(tmp_path, action):
         assert call.options == {'shown': ['media_playback.py', action], 'via': ['delivery check', 'python3']}
         assert source not in json.dumps(call.argv)
     recorded = reported_text(ctx)
-    assert recorded.index(json.dumps('Kodi ' + action)) + 1 == recorded.index(json.dumps(KODI_STATE))
+    # The attachment holds the whole envelope; the call site returns its value.
+    assert recorded.count(json.dumps('Kodi ' + action)) == 1
+    assert recorded.index(json.dumps('Kodi ' + action)) + 1 == recorded.index(json.dumps(KODI_PASSED))
     assert json.dumps('Control Kodi: ' + action) in recorded
 
 
-def test_a_failing_kodi_action_fails_with_its_label_and_exit(tmp_path):
-    shell = ScenarioShell(reply=lambda launch, input, label: (1, b'RuntimeError: The smoke clip did not start\n'))
+def test_a_failing_kodi_action_raises_its_error_and_attaches_its_envelope(tmp_path):
+    shell = ScenarioShell(reply=lambda launch, input, label: (1, (json.dumps(KODI_FAILED) + '\n').encode()))
     ctx = scenario_context(tmp_path, shell)
     with pytest.raises(Failure) as failure:
         MediaBoxSmoke(ctx).kodi('play')
-    assert str(failure.value).startswith('mediabox-kodi-play: exit 1: ')
-    assert 'The smoke clip did not start' in str(failure.value)
-    assert json.dumps('Kodi play') not in reported_text(ctx)
+    assert type(failure.value) is Failure
+    assert str(failure.value) == 'mediabox-kodi-play: RuntimeError: The smoke clip did not start'
+    assert failure.value.reply == KODI_FAILED
+    recorded = reported_text(ctx)
+    assert recorded.count(json.dumps('Kodi play')) == 1
+    assert recorded.index(json.dumps('Kodi play')) + 1 == recorded.index(json.dumps(KODI_FAILED))
 
 
-# Stands in for media_playback.py: its action and the user it ran as (geteuid follows the sudo shim).
-WHO_RUNS = 'import json, os, sys\nprint(json.dumps({"action": sys.argv[1], "euid": os.geteuid()}))\n'
+# Stands in for media_playback.py: an envelope with its action and the user it ran as (geteuid
+# follows the sudo shim).
+WHO_RUNS = ('import json, os, sys\nprint(json.dumps({"status": "passed", "value": {"action": sys.argv[1],'
+            ' "euid": os.geteuid()}, "error": None, "diagnostics": {}, "steps": []}))\n')
 
 
 def test_root_and_ssh_user_runs_share_one_scenario_directory(tmp_path, monkeypatch):
@@ -998,8 +1008,8 @@ def test_root_and_ssh_user_runs_share_one_scenario_directory(tmp_path, monkeypat
         return 'fone-upload' in (ctx.output / (label + '.log')).read_text()
 
     # A root run delivers first, as the earlier root-run scenarios of this root did.
-    assert ctx.dut.scenarios.run('media_playback', 'menu', label='root-first', timeout=30) == (
-        0, {'action': 'menu', 'euid': 0})
+    assert ctx.dut.scenarios.run('media_playback', 'menu', label='root-first', timeout=30,
+                                 envelope=True)['value'] == {'action': 'menu', 'euid': 0}
     assert delivered('root-first')
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700 and directory.stat().st_uid == user
     played = directory / 'media_playback.py'
@@ -1017,8 +1027,8 @@ def test_root_and_ssh_user_runs_share_one_scenario_directory(tmp_path, monkeypat
         assert smoke.kodi('pause') == {'action': 'pause', 'euid': user}
         assert delivered('mediabox-kodi-pause')
         # And root verifies the SSH user's delivery.
-        assert ctx.dut.scenarios.run('media_playback', 'stop', label='root-again', timeout=30) == (
-            0, {'action': 'stop', 'euid': 0})
+        assert ctx.dut.scenarios.run('media_playback', 'stop', label='root-again', timeout=30,
+                                     envelope=True)['value'] == {'action': 'stop', 'euid': 0}
         assert not delivered('root-again')
     finally:
         request_file.chmod(0o600)

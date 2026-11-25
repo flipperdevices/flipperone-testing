@@ -267,7 +267,9 @@ def test_public_component_operations_report_steps():
     factories = {('Profiles', 'scenario'), ('Scenarios', 'run'), ('Scenarios', 'start'),
                  ('Scenarios', 'refuse_request_file'),
                  # A builder and the guards' recovery; their steps are the transport's.
-                 ('Scenarios', 'command'), ('Scenarios', 'recover')}
+                 ('Scenarios', 'command'), ('Scenarios', 'recover'),
+                 # The envelope parser; its steps are the scenario's replayed journal.
+                 ('Scenarios', 'reply')}
     silent = []
     for path in PACKAGE_ROOT.rglob('*.py'):
         for cls in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):

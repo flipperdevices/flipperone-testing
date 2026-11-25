@@ -67,6 +67,51 @@ RESULT_READ = 'cat -- "$1"; status=$?; rm -f -- "$1"; exit "$status"'
 # Seconds between two reads of a result file while waiting for the ready reply.
 READY_POLL = 0.2
 
+# The keys of a scenario's reply envelope; ``error_code`` is the one optional key, only on a failure.
+ENVELOPE_KEYS = ('status', 'value', 'error', 'diagnostics', 'steps')
+_ERROR_CODE = re.compile(r'[a-z][a-z0-9_]*')
+
+
+def scenario_reply(stdout, returncode, label, *, budget=None):
+    """The envelope a scenario printed as its last line, checked against its exit code.
+
+    The one parser of scenario replies, so every caller gets the same exact exception types.
+    A reply that breaks the schema or contradicts the exit code is a protocol error: a
+    Failure, also for a caller that collects failed envelopes. Exit 124 (GNU timeout) goes
+    with a failed envelope only when the call had an outer ``budget``.
+    """
+    reply = json_reply(stdout, label)
+    status, error = reply.get('status'), reply.get('error')
+    if (not set(ENVELOPE_KEYS) <= set(reply) <= {*ENVELOPE_KEYS, 'error_code'}
+            or status not in ('passed', 'failed')
+            or (error is not None if status == 'passed' else not isinstance(error, str) or not error)
+            or 'error_code' in reply and (status != 'failed' or not isinstance(reply['error_code'], str)
+                                          or not _ERROR_CODE.fullmatch(reply['error_code']))
+            or not isinstance(reply['diagnostics'], dict) or not isinstance(reply['steps'], list)):
+        raise Failure(label + ': the reply is not a scenario envelope')
+    allowed = {0} if status == 'passed' else {1, 2, *([124] if budget is not None else [])}
+    if returncode not in allowed:
+        raise Failure(f'{label}: exit {returncode} contradicts the reply status {status}')
+    return reply
+
+
+def scenario_failure(reply, returncode, label, *, errors=None, failure=None, budget=None):
+    """The exception a failed envelope raises; the caller raises it.
+
+    The caller owns its typed exceptions: ``errors`` maps an ``error_code`` to one, and
+    only at exit 1 (exit 2 is a refusal, 124 the outer timeout). Every other failure is
+    exactly Failure, never a subclass, with the caller's ``failure`` template. The
+    instance carries the envelope as ``.reply``.
+    """
+    code = reply.get('error_code')
+    if returncode == 1 and code in (errors or {}):
+        error = errors[code](reply['error'])
+    else:
+        text = reply['error'] if returncode != 124 else f'timed out after {budget} s on the DUT: ' + reply['error']
+        error = Failure((failure or '{label}: {error}').format(label=label, error=text))
+    error.reply = reply
+    return error
+
 
 def scenario_file(name):
     """The host path of scenario ``name``; a ValueError for a malformed or unknown name."""
@@ -144,10 +189,15 @@ class Scenarios(Component):
                          for found in self.context.secrets if found):
             raise ValueError(label + ': a secret request is never written to a request file on the DUT')
 
-    def run(self, name, action, request=None, *, label, timeout, args=(), sudo=True, check=False,
+    def run(self, name, action, request=None, *, label, timeout, args=(), sudo=True, check=None,
             budget=None, kill_after=None, private_mount=False, unit=None, runtime=None, secret=False,
-            tools_path=False, shown=None, facts=None):
+            tools_path=False, shown=None, facts=None, envelope=False, attach=None, failure=None, errors=None):
         """Start scenario ``name`` on the DUT; ``(returncode, reply)``, reply the last stdout line as a JSON object.
+
+        With ``envelope`` the reply is the scenario's envelope and ``run`` returns what
+        ``reply`` makes of it (``check``, ``attach``, ``failure`` and ``errors`` are its
+        options; raising is the default there). Without it, ``check`` raises on any
+        non-zero exit and the other three are refused.
 
         The files are checked by hash in the same SSH call that starts them and delivered
         only when the check fails; the host remembers nothing of what it delivered, since
@@ -172,6 +222,8 @@ class Scenarios(Component):
         to the transport's report step.
         """
         ctx = self.context
+        if not envelope and (attach is not None or failure is not None or errors is not None):
+            raise ValueError('attach, failure and errors read a reply envelope; give envelope=True')
         # Without a request the scenario still gets an empty stdin, never the controller's.
         payload = b'' if request is None else json.dumps(request).encode()
         if tools_path and unit is not None:
@@ -206,10 +258,33 @@ class Scenarios(Component):
         if unit is not None and response.returncode == 96:
             # One code for both: an existing path, or a write that failed (no space, I/O error).
             raise NotLaunched(label + ': the request file already exists or could not be written on the DUT')
+        if envelope:
+            return self.reply(response.stdout, response.returncode, label, budget=budget,
+                              check=True if check is None else check, attach=attach, failure=failure, errors=errors)
         if check and response.returncode:
             tail = safe_output(response.stdout, ctx.secrets).decode(errors='replace')[-1200:]
             raise Failure(f'{label}: exit {response.returncode}: {tail}')
         return response.returncode, json_reply(response.stdout, label)
+
+    def reply(self, stdout, returncode, label, *, budget=None, check=True, attach=None, failure=None, errors=None):
+        """The envelope of a finished scenario: its steps replayed, attached once, raised when failed.
+
+        ``scenario_reply`` checks it first, so a protocol error raises even with
+        ``check=False``. The attachment under the title ``attach`` leaves out
+        ``value.output``, a tool's raw output kept for host parsers; the returned envelope
+        keeps it. A failed envelope raises ``scenario_failure``'s exception unless ``check``
+        is false, for a caller that records it before its verdict.
+        """
+        reply = scenario_reply(stdout, returncode, label, budget=budget)
+        self.replay(reply['steps'])
+        if attach is not None:
+            value = reply['value']
+            if isinstance(value, dict) and 'output' in value:
+                value = {key: item for key, item in value.items() if key != 'output'}
+            self.attach(attach, {**reply, 'value': value})
+        if check and reply['status'] == 'failed':
+            raise scenario_failure(reply, returncode, label, errors=errors, failure=failure, budget=budget)
+        return reply
 
     def command(self, name, action, *, args=(), sudo=True, private_mount=False, tools_path=False, shown=None):
         """``(argv, shown, via)`` of the guarded start ``run`` builds, for a caller that starts it itself.
