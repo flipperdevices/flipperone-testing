@@ -195,7 +195,7 @@ five options add wrappers in the table's order, outermost first, each named in
 
 | Option | Effect |
 | --- | --- |
-| `sudo` | `sudo -n` before the delivery check (default). `sudo=False` runs as the SSH user, as MediaBox Kodi control does |
+| `sudo` | `sudo -n` before the delivery check (default). `sudo=False` runs as the SSH user, as MediaBox Kodi control does, and refuses `unit` and `private_mount`, which need root |
 | `unit`, `runtime` | The lease opt-out, for work that must outlive SSH: a transient unit `systemd-run --wait --pipe --collect --unit=<unit>` with `Type=exec`, `KillMode=control-group`, `SendSIGKILL=yes`, `TimeoutStopSec=10s`, `RuntimeMaxSec=<runtime>` and the cancel fence `ExecCondition=/usr/bin/test ! -e /run/<unit>.cancelled`. The delivery check writes the request to `<remote>/scenarios/<unit>.json` (root's, 0600, never over an existing path) and the scenario gets that path as its last argument. The caller drains the unit after the call. Refused with `budget`, without a request or a runtime, and for a secret request: `secret=True`, a string of the request (key or value, decoded) equal to a registered secret, or one containing a registered secret of at least 8 characters; a value equal to the SSH user or address is exempt. `refuse_request_file(request, label, secret=False)` gives the same `ValueError` without a DUT call, so a caller that records the unit (user-update) asks it first and a refusal leaves nothing to drain or restore |
 | `private_mount` | `unshare --mount --propagation private`: a mount the scenario leaves behind dies with it |
 | `budget`, `kill_after` | `timeout --kill-after=<kill_after> <budget>` on the DUT, which bounds the scenario whatever happens to SSH. Both positive whole seconds, given together |

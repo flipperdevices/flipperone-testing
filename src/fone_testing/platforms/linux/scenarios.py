@@ -170,6 +170,9 @@ class Scenarios(Component):
             if not isinstance(word, str) or not _WORD.fullmatch(word):
                 raise ValueError(f'invalid scenario word {word!r}')
         payload = None if request is None else json.dumps(request).encode()
+        if not sudo and (unit is not None or private_mount):
+            # A system unit and a mount namespace need root; the request file is root's.
+            raise ValueError('unit and private_mount run under sudo; sudo=False refuses them')
         if unit is not None:
             _check_unit(unit)
             if budget is not None or kill_after is not None:

@@ -206,12 +206,14 @@ def test_the_report_step_names_scenario_action_and_wrappers(tmp_path, sudo):
 @pytest.mark.parametrize('sudo', [True, False])
 def test_tools_path_runs_the_system_interpreter_after_the_bundle_path(tmp_path, tools_path, sudo):
     # Under the bundle's PATH, env would find a python3 in tools/bin first; the system one is named by path.
+    # A private mount needs root, so only the sudo runs ask for one.
     shell = ScenarioShell()
     Scenarios(unit_context(tmp_path, shell)).run('profile_features', 'profile-lifecycle', {}, label='scenario-tools',
-                                                 timeout=1000, sudo=sudo, private_mount=True, budget=900,
+                                                 timeout=1000, sudo=sudo, private_mount=sudo, budget=900,
                                                  kill_after=75, tools_path=tools_path)
     assert len(shell.runs()) == 2
-    bounds = ['unshare', '--mount', '--propagation', 'private', 'timeout', '--kill-after=75', '900']
+    mount = ['unshare', '--mount', '--propagation', 'private'] if sudo else []
+    bounds = [*mount, 'timeout', '--kill-after=75', '900']
     for call in shell.runs():
         guarded = split_guarded(call.argv)
         assert guarded.sudo is sudo
@@ -223,7 +225,7 @@ def test_tools_path_runs_the_system_interpreter_after_the_bundle_path(tmp_path, 
             assert guarded.launch == [*bounds, 'python3', '-B', SCENARIOS_DIR + '/profile_features.py',
                                       'profile-lifecycle']
             assert 'env' not in call.argv and not [word for word in call.argv if word.startswith('PATH=')]
-        assert call.options['via'] == ['delivery check', 'unshare --mount', 'timeout 900s',
+        assert call.options['via'] == ['delivery check', *(['unshare --mount'] if sudo else []), 'timeout 900s',
                                        *(['env PATH'] if tools_path else []), 'python3']
 
 
@@ -405,6 +407,17 @@ def test_unit_mode_refuses_an_outer_budget_and_needs_a_runtime_and_a_request(tmp
     with pytest.raises(ValueError):
         Scenarios(unit_mode_context(tmp_path, shell)).run('user_update', 'create', request,
                                                           label='user-update-create', timeout=1650, **options)
+    assert shell.calls == []
+
+
+@pytest.mark.parametrize('options', [{'unit': UNIT, 'runtime': 1620}, {'private_mount': True},
+                                     {'unit': UNIT, 'runtime': 1620, 'private_mount': True}])
+def test_root_only_options_are_refused_without_sudo(tmp_path, options):
+    shell = ScenarioShell()
+    with pytest.raises(ValueError, match='run under sudo'):
+        Scenarios(unit_mode_context(tmp_path, shell)).run('user_update', 'create', WRITER_REQUEST,
+                                                          label='user-update-create', timeout=1650, sudo=False,
+                                                          **options)
     assert shell.calls == []
 
 
