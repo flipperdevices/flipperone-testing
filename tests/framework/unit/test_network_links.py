@@ -6,6 +6,7 @@ from http.client import HTTPConnection
 import io
 import json
 import re
+import shlex
 import socket
 import threading
 from types import SimpleNamespace
@@ -230,6 +231,26 @@ def test_link_scenarios_launch_under_sudo(tmp_path, kind):
     assert launched == expected
     assert all(guarded.sudo for guarded in runs + starts)
     assert all(call.argv[5:7] == ['sudo', '-n'] for call in shell.backgrounds())
+
+
+def test_a_reserved_peer_transfer_passes_on_the_peers_envelopes(tmp_path):
+    # The branch without a router, with the real peer call: the reserved peer answers envelopes
+    # whose value has no status, so a passed exchange passes on nonce, byte counts and digests alone.
+    shell = link_shell()
+    ctx = link_context(shell)
+    modes = []
+
+    def run(argv, label, timeout, check, **shown):
+        mode, request = shlex.split(argv[-1])[-2:]
+        modes.append((mode, json.loads(request)['role']))
+        value = {'role': 'peer'} if mode == 'observe' else serve_client(shell)
+        return SimpleNamespace(returncode=0, stdout=BANNER + json.dumps(passed(value)).encode() + b'\n')
+    ctx.commands = SimpleNamespace(run=run)
+    with fixed_nonce():
+        result = NetworkLinks(ctx, topology(tmp_path)).verify('usb')
+    assert modes == [('observe', 'peer'), ('client', 'peer')]
+    assert result['client'] == result['server'] == OUTCOME
+    assert 'status' not in result['client'] and result['observations'][1] == {'role': 'peer'}
 
 
 def test_link_scenario_reads_its_request_from_stdin_and_the_peer_from_argv(monkeypatch, capsys):
