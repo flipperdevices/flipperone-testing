@@ -25,6 +25,7 @@ apps_lifecycle = load('apps_lifecycle')
 mediabox_service = load('mediabox_service')
 _profile_volume = load('_profile_volume')
 linux_update = load('linux_update')
+profile_tools_lifecycle = load('profile_tools_lifecycle')
 
 
 class FrameResponse(io.BytesIO):
@@ -554,6 +555,44 @@ def test_a_wrong_start_is_refused_before_the_scenario_runs(monkeypatch, capsys, 
     # The same file with its accepted start runs the (spied) scenario once.
     assert run_as_file(module, ['run'], '{}') == 0
     assert json.loads(capsys.readouterr().out)['value'] == {'ran': True} and calls == [{}]
+
+
+PROFILE_FILES = [profile_tools_lifecycle, linux_update]
+
+
+@pytest.mark.parametrize('argv, stdin', [
+    ([], '{}'), (['profile-lifecycle'], '{}'), (['run', 'x'], '{}'),
+    (['run'], json.dumps({'action': 'linux-update'})), (['run'], json.dumps({'build': '200', 'extra': 1})),
+    (['run'], '[]'), (['run'], ''),
+], ids=['no argument', 'an action word', 'an extra word', 'the action key', 'an unknown key beside build',
+        'a list', 'empty stdin'])
+@pytest.mark.parametrize('module', PROFILE_FILES, ids=lambda module: module.__name__)
+def test_a_wrong_profile_start_is_refused_before_the_scenario_runs(monkeypatch, capsys, module, argv, stdin):
+    # The same contract as the product files, through _profile_volume.serve and each file's own request keys.
+    calls = []
+    monkeypatch.setattr(module, 'scenario', lambda request: calls.append(request) or {'ran': True})
+    assert run_as_file(module, argv, stdin) == 2
+    reply = json.loads(capsys.readouterr().out)
+    assert reply['status'] == 'failed' and reply['error_code'] == 'refused' and reply['error'], reply
+    assert (reply['value'], reply['diagnostics'], reply['steps']) == (None, {}, [])
+    assert calls == []
+    assert run_as_file(module, ['run'], '{}') == 0
+    assert json.loads(capsys.readouterr().out)['value'] == {'ran': True} and calls == [{}]
+
+
+@pytest.mark.parametrize('sent, arguments', [
+    ({'build': '200', 'source_build': '150'}, ('200', '150')),
+    ({'build': '200'}, ('200', None)),
+    # Validation is the body's: a value that is no build string still reaches it as it came.
+    ({'build': 200, 'source_build': ['150']}, (200, ['150'])),
+    ({}, (None, None)),
+], ids=['both builds', 'target only', 'unvalidated values', 'empty request'])
+def test_linux_update_passes_its_builds_to_the_body_unchanged(monkeypatch, capsys, sent, arguments):
+    calls = []
+    monkeypatch.setattr(linux_update, 'linux_update', lambda *args: calls.append(args) or {'updated': True})
+    assert run_as_file(linux_update, ['run'], json.dumps(sent)) == 0
+    assert json.loads(capsys.readouterr().out)['value'] == {'updated': True}
+    assert calls == [arguments]
 
 
 @pytest.mark.parametrize('cleanup_fails', [False, True], ids=['cleanup passed', 'cleanup failed'])

@@ -144,6 +144,12 @@ def test_a_helper_module_is_never_started(tmp_path):
     assert shell.calls == []
 
 
+def test_user_update_brings_exactly_its_session_module_and_the_profile_helper():
+    # _profile_volume.py replaced the profile family file in this closure; nothing else joins it.
+    assert [path.name for path in closure('user_update')] == ['user_update.py', 'profiles.py', '_profile_volume.py']
+    assert all(path.is_file() for path in closure('user_update'))
+
+
 def test_the_runner_never_logs_attaches_or_stores_the_request(tmp_path):
     ctx = local_runner(tmp_path)
     calls = []
