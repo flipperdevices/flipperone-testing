@@ -45,6 +45,7 @@ from fone_testing.platforms.linux.workloads import Workloads
 from tests.framework.fakes import scenario_loader
 from tests.framework.fakes.frozen.nightly import (BOOT_BEFORE, CPU_FREQUENCY_KHZ, DMESG_BOOT, NETWORK_COUNTERS,
                                                   THERMAL_ZONE)
+from tests.framework.fakes.frozen.signal_tools import GRANDCHILD, MARKER, alive
 from tests.framework.fakes.frozen.stage_tools import TOOL_NAMES, TOOL_SOURCE, host_iperf
 from tests.framework.fakes.frozen.sudo_shim import write_shims
 from tests.framework.fakes.local_dut import local_context
@@ -330,12 +331,144 @@ def _pinned(verified):
     yield Path(verified['root'])
 
 
+# adapter: may change in Phases 4-7
+class StageRoot:
+    """The fake DUT on which a stage scenario runs in-process: the one dispatch of a scenario launch.
+
+    The golden run starts every scenario through ``execute``; the stage tests
+    (tests/framework/unit/test_stage_services.py) use ``run`` with a request, ``baseline``
+    and ``tool``. ``_write_root`` lays out dut-root, remote (tools, results/), sd and output.
+    """
+
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self.dut_root, self.remote = _write_root(self.root)
+        self.results = self.remote / 'results'
+        # Programs a test puts first on PATH (tool); the golden run writes none, so every
+        # executable under its root stays a frozen fake.
+        self.first_bin = self.root / 'fone-pin-fake-bin'
+
+    def execute(self, name, args, stdin=None, patches=()):
+        """Run scenario ``name`` in-process, as ``python3 <name>.py <args>`` starts it; (exit code, stdout text).
+
+        Loaded the DUT way, so ``_watchdog`` is the one module object the scenario reads
+        PROC, SYS and subprocess from. ``patches`` ((module, name, value)) come on top.
+        """
+        module = scenario_loader.load(name)
+        watchdog = scenario_loader.load('_watchdog')
+        applied = [(watchdog, 'PROC', self.dut_root / 'proc'), (watchdog, 'SYS', self.dut_root / 'sys'),
+                   (watchdog, 'subprocess', _ListeningServers(self.dut_root / 'proc/net/tcp'))]
+        if name == 'storage':
+            # The fake removable root is a plain directory: no mount id to pin, the space the DUT has.
+            applied += [(module, 'pin_removable_mount', _pinned), (module, 'shutil', _AmpleDisk())]
+        return self._in_process(module.main, args, stdin, [*applied, *patches])
+
+    def run(self, name, words, request=None, patches=()):
+        """Scenario ``name`` with ``words`` and ``request`` (output: results/ unless given) on stdin; (exit code, reply)."""
+        stdin = json.dumps({'output': str(self.results), **(request or {})}).encode()
+        code, text = self.execute(name, words, stdin, patches)
+        return code, json.loads(text.strip().splitlines()[-1])
+
+    def baseline(self):
+        """Record a passed baseline of the current boot with the real ``health.py baseline``; its reply."""
+        code, reply = self.run('health', ['baseline'])
+        assert (code, reply['status']) == (0, 'pass'), reply
+        return reply
+
+    def tool(self, name, source):
+        """Put the Python program ``source`` first on PATH as ``name``; its path."""
+        path = self.first_bin / name
+        _write_tool(path, source)
+        return path
+
+    def events(self):
+        """The tool events the frozen fakes recorded, in order."""
+        path = self.root / 'tool-events.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+
+    def _in_process(self, main, args, stdin, patches):
+        """``main(args)`` with ``patches`` ((module, name, value)), stdin and stdout, and no host package importable."""
+        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+        original_stat = os.stat
+
+        def device_stat(path, *more, **options):
+            if str(path).startswith('/dev/'):
+                return os.stat_result((stat.S_IFBLK | 0o660, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+            return original_stat(path, *more, **options)
+
+        captured = io.StringIO()
+        first = [str(self.first_bin)] if self.first_bin.is_dir() else []
+        environment = {'PATH': os.pathsep.join([*first, str(self.remote / 'tools/bin'), os.environ.get('PATH', '')]),
+                       'FONE_FAKE_ROOT': str(self.root)}
+        try:
+            with ExitStack() as stack:
+                for module, name, value in patches:
+                    stack.enter_context(mock.patch.object(module, name, value))
+                stack.enter_context(mock.patch.dict(os.environ, environment))
+                stack.enter_context(mock.patch.object(os, 'stat', device_stat))
+                stack.enter_context(redirect_stdout(captured))
+                stack.enter_context(mock.patch.object(sys, 'stdin', io.StringIO((stdin or b'').decode())))
+                stack.enter_context(_device_imports_only())
+                returncode = main(list(args))
+        finally:
+            for sig, handler in saved.items():
+                signal.signal(sig, handler)
+        return returncode, captured.getvalue()
+
+
+# adapter: may change in Phases 4-7
+# A long-running program that ignores SIGTERM and forks a TERM-ignoring child (the frozen
+# GRANDCHILD) in its own process group; both append their pids to PIDS_TEXT before the
+# program goes on. Given ``--filename=<name>`` it keeps appending to that file in its cwd, as
+# fio writes its job file. Only SIGKILL of the group ends it.
+STUBBORN_LOAD = r'''
+import os, signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(PIDS_TEXT, "a") as stream:
+    stream.write(str(os.getpid()) + "\n")
+child = subprocess.Popen([sys.executable, "-I", "-c", GRANDCHILD_TEXT, MARKER_TEXT, PIDS_TEXT],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+child.stdout.readline()
+name = next((value.split("=", 1)[1] for value in sys.argv[1:] if value.startswith("--filename=")), None)
+while True:
+    if name:
+        with open(name, "ab") as data:
+            data.write(bytes(4096))
+    time.sleep(0.05)
+'''
+
+
+def stubborn_load(pids):
+    """The source of STUBBORN_LOAD recording into the file ``pids``."""
+    return (f'PIDS_TEXT = {str(pids)!r}\nGRANDCHILD_TEXT = {GRANDCHILD!r}\nMARKER_TEXT = {MARKER!r}\n'
+            + STUBBORN_LOAD)
+
+
+def recorded(pids):
+    """The pids a STUBBORN_LOAD appended to ``pids``."""
+    return [int(line) for line in Path(pids).read_text().split()] if Path(pids).exists() else []
+
+
+def reap(pids):
+    """SIGKILL every live recorded fake and its process group; every test that starts one calls this in finally."""
+    for pid in pids:
+        if alive(pid):
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
 class GoldenRun:
-    def __init__(self, suite, root, dut_root, remote):
-        self.suite, self.root, self.dut_root, self.remote = suite, root, dut_root, remote
-        self.results = remote / 'results'
+    def __init__(self, suite, stages):
+        self.suite, self.stages = suite, stages
+        self.root, self.dut_root, self.remote, self.results = stages.root, stages.dut_root, stages.remote, stages.results
         self.output = suite.output
-        self.removable_mount = str(root / 'sd')
+        self.removable_mount = str(self.root / 'sd')
         self.replies, self.stage_sequence = {}, []
         self.reference = None
         # Every stand-in for a background process the host started.
@@ -366,47 +499,8 @@ class GoldenRun:
         path.write_text(json.dumps(document))
 
     def run_scenario(self, name, args, stdin=None):
-        """Run scenario ``name`` in-process, as ``python3 <name>.py <args>`` starts it; returns (exit code, stdout).
-
-        Loaded the DUT way, so ``_watchdog`` is the one module object the scenario reads
-        PROC, SYS and subprocess from.
-        """
-        module = scenario_loader.load(name)
-        watchdog = scenario_loader.load('_watchdog')
-        patches = [(watchdog, 'PROC', self.dut_root / 'proc'), (watchdog, 'SYS', self.dut_root / 'sys'),
-                   (watchdog, 'subprocess', _ListeningServers(self.dut_root / 'proc/net/tcp'))]
-        if name == 'storage':
-            # The fake removable root is a plain directory: no mount id to pin, the space the DUT has.
-            patches += [(module, 'pin_removable_mount', _pinned), (module, 'shutil', _AmpleDisk())]
-        return self._in_process(module.main, args, stdin, patches)
-
-    def _in_process(self, main, args, stdin, patches):
-        """``main(args)`` with ``patches`` ((module, name, value)), stdin and stdout, and no host package importable."""
-        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
-        original_stat = os.stat
-
-        def device_stat(path, *more, **options):
-            if str(path).startswith('/dev/'):
-                return os.stat_result((stat.S_IFBLK | 0o660, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-            return original_stat(path, *more, **options)
-
-        captured = io.StringIO()
-        environment = {'PATH': str(self.remote / 'tools/bin') + os.pathsep + os.environ.get('PATH', ''),
-                       'FONE_FAKE_ROOT': str(self.root)}
-        try:
-            with ExitStack() as stack:
-                for module, name, value in patches:
-                    stack.enter_context(mock.patch.object(module, name, value))
-                stack.enter_context(mock.patch.dict(os.environ, environment))
-                stack.enter_context(mock.patch.object(os, 'stat', device_stat))
-                stack.enter_context(redirect_stdout(captured))
-                stack.enter_context(mock.patch.object(sys, 'stdin', io.StringIO((stdin or b'').decode())))
-                stack.enter_context(_device_imports_only())
-                returncode = main(list(args))
-        finally:
-            for sig, handler in saved.items():
-                signal.signal(sig, handler)
-        text = captured.getvalue()
+        """Run scenario ``name`` in-process through the StageRoot, recording its reply; (exit code, stdout bytes)."""
+        returncode, text = self.stages.execute(name, args, stdin)
         reply = json.loads(text.strip().splitlines()[-1])
         self.stage_sequence.append(reply['stage'])
         self.replies[reply['stage']] = reply
@@ -458,14 +552,14 @@ def run_golden_nightly(root, sequence):
 
     Returns a GoldenRun. The pin modules pass the frozen NIGHTLY_SEQUENCE.
     """
-    root = Path(root).resolve()
-    dut_root, remote = _write_root(root)
+    stages = StageRoot(root)
+    root, remote = stages.root, stages.remote
     shims = write_shims(root / 'shims')
     suite = local_context(root / 'output', remote, shims, factory=Suite)
     # The host's bundle is the one already in place: a tool launch builds its guard from it.
     # Suite.collect archives results/ because a launch passed the guard (remote_created).
     suite.args.tools_dir = str(remote / 'tools')
-    golden = GoldenRun(suite, root, dut_root, remote)
+    golden = GoldenRun(suite, stages)
     with mock.patch.object(commands_module, 'subprocess', _Subprocess(golden)):
         for _title, action in sequence:
             action(golden)
