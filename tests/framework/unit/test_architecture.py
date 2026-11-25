@@ -1,5 +1,6 @@
 """Source-layout and deployment boundaries must remain valid after moves."""
 import ast
+import importlib.util
 from pathlib import Path
 import re
 import shutil
@@ -639,19 +640,28 @@ def _names_device_code(name):
     return any(name == package or name.startswith(package + '.') for package in DEVICE_PACKAGES)
 
 
-def device_imports(tree):
-    """Line numbers where a module imports device code: an import statement, or a call naming it by its dotted name."""
+def device_imports(tree, package):
+    """Line numbers where a module imports device code: an import statement, or a call naming it by its dotted name.
+
+    ``package`` is the module's dotted package: a relative import names device code once resolved against it.
+    """
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             hit = any(_names_device_code(alias.name) for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            module = node.module or ''
-            hit = (_names_device_code(module)
-                   or module == 'fone_testing' and any(alias.name in ('agents', 'scenarios') for alias in node.names))
+            # In fone_testing.execution, `from ..scenarios import health` imports fone_testing.scenarios.
+            module = importlib.util.resolve_name('.' * node.level + (node.module or ''), package)
+            hit = _names_device_code(module) or any(_names_device_code(module + '.' + alias.name)
+                                                    for alias in node.names)
         elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
             # importlib.import_module('fone_testing.agents.linux.x'), mock.patch('fone_testing.scenarios.x.y').
             text = node.args[0].value
+            anchor = node.args[1] if len(node.args) > 1 else None
+            if (isinstance(text, str) and text.startswith('.') and isinstance(anchor, ast.Constant)
+                    and isinstance(anchor.value, str)):
+                # importlib.import_module('.health', 'fone_testing.scenarios').
+                text = importlib.util.resolve_name(text, anchor.value)
             hit = isinstance(text, str) and _names_device_code(text)
         else:
             hit = False
@@ -667,7 +677,8 @@ def host_device_imports(package):
         module = path.relative_to(package)
         if module.parts[0] in ('agents', 'scenarios'):
             continue
-        lines = device_imports(ast.parse(path.read_text(encoding='utf-8')))
+        lines = device_imports(ast.parse(path.read_text(encoding='utf-8')), '.'.join(('fone_testing',
+                                                                                     *module.parent.parts)))
         if lines:
             found[module.as_posix()] = lines
     return found
@@ -686,6 +697,10 @@ DEVICE_IMPORT_FORMS = {
     'from scenarios': 'from fone_testing.scenarios import health\n',
     'import_module': "importlib.import_module('fone_testing.agents.linux.inventory')\n",
     'patch string': "mock.patch('fone_testing.scenarios.storage.SYS')\n",
+    # The package's host code already imports relatively (domains/compute/operations.py).
+    'relative': 'from ..scenarios import health\n',
+    'relative package root': 'from .. import scenarios\n',
+    'relative import_module': "importlib.import_module('.health', 'fone_testing.scenarios')\n",
 }
 
 
