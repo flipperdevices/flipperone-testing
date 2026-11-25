@@ -29,7 +29,7 @@ from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.redaction import REDACTED
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext as Suite
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, NotLaunched
 from tests.framework.fakes.device_root import FakeRoot, write_interpreter
 from tests.framework.fakes.frozen.sudo_shim import write_shims
 from tests.framework.fakes.local_dut import RecordingReporting, local_context, reported_text
@@ -89,6 +89,8 @@ def test_a_second_97_fails_naming_the_label(tmp_path):
         Scenarios(unit_context(tmp_path, shell)).run('user_update', 'preflight', {}, label='scenario-twice',
                                                      timeout=60)
     assert str(failure.value) == 'scenario-twice: the scenario files are still not verified on the DUT'
+    # The guard refused both calls before the launch.
+    assert type(failure.value) is NotLaunched
     # One delivery of the whole closure between the two runs, and no third run.
     assert [call.kind for call in shell.calls] == ['run', 'upload', 'upload', 'upload', 'run']
     assert [call.options['path'] for call in shell.uploads()] == [
@@ -354,7 +356,27 @@ def test_unit_mode_maps_96_to_a_named_failure(tmp_path):
                                                           label='user-update-create', timeout=1650, unit=UNIT,
                                                           runtime=1620, private_mount=True)
     assert str(failure.value) == 'user-update-create: the request file already exists on the DUT'
+    assert type(failure.value) is NotLaunched
     assert [call.kind for call in shell.calls] == ['run']
+
+
+@pytest.mark.parametrize(('error', 'raised'), [
+    (Failure('scenario-upload: exit 1: upload refused'), NotLaunched),
+    (ConnectionLost('lost SSH during the delivery'), ConnectionLost),
+    (CommandTimeout('scenario-upload: no result within 60 seconds'), CommandTimeout),
+], ids=['refused', 'lost', 'timeout'])
+def test_a_failed_delivery_after_97_is_not_launched_unless_the_transport_failed(tmp_path, error, raised):
+    shell = FixedShell((97, b''))
+
+    def upload(path, contents, label):
+        shell.calls.append(SimpleNamespace(kind='upload', label=label))
+        raise error
+    shell.upload = upload
+    with pytest.raises(Failure, match=re.escape(str(error))) as failure:
+        Scenarios(unit_context(tmp_path, shell)).run('profiles', 'live', {}, args=('create',),
+                                                     label='scenario-upload', timeout=60)
+    assert type(failure.value) is raised
+    assert [call.kind for call in shell.calls] == ['run', 'upload']
 
 
 @pytest.mark.parametrize('options', [
@@ -799,6 +821,7 @@ def test_start_fails_when_the_scenario_ends_before_ready_or_never_gets_ready(tmp
         pass
     assert str(failure.value) == (f'net-listener: the result file {SCENARIOS_DIR}/net-listener.1.out '
                                   'already exists on the DUT')
+    assert type(failure.value) is NotLaunched
     assert [call.kind for call in shell.calls] == ['background', 'run']
     # Refused twice by the guard.
     shell = ScenarioShell()
@@ -806,6 +829,7 @@ def test_start_fails_when_the_scenario_ends_before_ready_or_never_gets_ready(tmp
     with pytest.raises(Failure) as failure, start(shell):
         pass
     assert str(failure.value) == 'net-listener: the scenario files are still not verified on the DUT'
+    assert type(failure.value) is NotLaunched
     assert [call.kind for call in shell.calls] == ['background', 'run', 'upload', 'background', 'run']
 
 

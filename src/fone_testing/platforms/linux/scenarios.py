@@ -15,7 +15,7 @@ import time
 from fone_testing.infrastructure.transports.commands import json_reply, safe_output
 from fone_testing.platforms.linux.workloads import SYSTEM_PYTHON
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, NotLaunched
 from fone_testing.runtime.paths import SCENARIOS_ROOT
 from fone_testing.runtime.steps import step
 
@@ -221,9 +221,9 @@ class Scenarios(Component):
             self._deliver(files, directory, label)
             response = start()
             if response.returncode == 97:
-                raise Failure(label + ': the scenario files are still not verified on the DUT')
+                raise NotLaunched(label + ': the scenario files are still not verified on the DUT')
         if unit is not None and response.returncode == 96:
-            raise Failure(label + ': the request file already exists on the DUT')
+            raise NotLaunched(label + ': the request file already exists on the DUT')
         if check and response.returncode:
             tail = safe_output(response.stdout, ctx.secrets).decode(errors='replace')[-1200:]
             raise Failure(f'{label}: exit {response.returncode}: {tail}')
@@ -259,13 +259,13 @@ class Scenarios(Component):
                     yield Started(self, label, path, process, reply)
                     return
             if status == 96:
-                raise Failure(f'{label}: the result file {path} already exists on the DUT')
+                raise NotLaunched(f'{label}: the result file {path} already exists on the DUT')
             if status != 97:
                 error = (reply or {}).get('error')
                 raise Failure(f'{label}: the scenario ended before it was ready (exit {status})'
                               + (f': {error}' if error else ''))
             if attempt == 2:
-                raise Failure(label + ': the scenario files are still not verified on the DUT')
+                raise NotLaunched(label + ': the scenario files are still not verified on the DUT')
             # Absent or stale in this root: deliver, then start once more under a new result file.
             # A run label: the second background start rewrites <label>.log, the upload lines stay.
             self._deliver(files, directory, label + '-listener')
@@ -294,8 +294,17 @@ class Scenarios(Component):
             time.sleep(READY_POLL)
 
     def _deliver(self, files, directory, label):
-        for path in files:
-            self.context.shell.upload(f'{directory}/{path.name}', path.read_bytes(), label)
+        """Upload ``files`` after the guard refused with 97, so a failed upload started nothing.
+
+        A lost or timed-out transport stays what it is: the caller cannot use SSH to clean up.
+        """
+        try:
+            for path in files:
+                self.context.shell.upload(f'{directory}/{path.name}', path.read_bytes(), label)
+        except (ConnectionLost, CommandTimeout):
+            raise
+        except Failure as error:
+            raise NotLaunched(str(error)) from error
 
     @step('Remove the delivered scenario files from the DUT')
     def remove(self, name, *, label, requests=()):

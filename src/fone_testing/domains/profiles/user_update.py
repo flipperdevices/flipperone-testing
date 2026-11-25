@@ -7,7 +7,7 @@ import time
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
-from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, require_available
+from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, NotLaunched, require_available
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 from .lifecycle import HANDOVER_START, ProfileScenario
@@ -77,12 +77,17 @@ class UserUpdateScenario(ProfileScenario):
                 # CPU console when managed.
                 raise
             except BaseException as error:
-                # A reply that is not JSON, a 96 or a failed delivery: the writer may
-                # have been enqueued all the same.
+                # A reply that is not JSON may come from an enqueued writer; after a
+                # NotLaunched the drain only confirms that, and fences a late start.
                 try:
                     self._stop_pending()
                 except Exception as drain_error:
                     raise error from drain_error
+                if action == 'create' and isinstance(error, NotLaunched):
+                    # The guard refused before it started anything: no clone and no
+                    # sentinel, so a restore could only fail and quarantine. The unit
+                    # stays in units, so its request file is still removed.
+                    self.mutated = False
                 raise
             self._stop_pending()
         self.attach('User update ' + action, result)

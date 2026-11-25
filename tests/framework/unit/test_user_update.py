@@ -18,7 +18,7 @@ import sys
 
 from fone_testing.domains.profiles.user_update import UserUpdateScenario
 from fone_testing.platforms.linux.scenarios import SCENARIO_GUARD, Scenarios
-from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure
+from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, NotLaunched
 from fone_testing.runtime.paths import AGENTS_ROOT
 from tests.framework.fakes.scenario_loader import fresh, load
 from tests.framework.fakes.scenario_shell import ScenarioShell, split_guarded
@@ -1444,6 +1444,30 @@ def test_writer_records_ownership_before_its_launch_and_drains_after(tmp_path, a
             s._probe('seed')
     assert shell.events == events
     assert not s.pending and len(s.units) == 1
+
+
+@pytest.mark.parametrize(('answers', 'upload_error', 'error', 'launched'), [
+    ([(96, b'')], None, 'request file already exists', False),
+    ([(97, b''), (97, b'')], None, 'still not verified', False),
+    ([(97, b'')], Failure('user-update-create: exit 1: upload refused'), 'upload refused', False),
+    # The guard reached exec: the writer may have changed the root.
+    ([(0, b'Traceback: not a reply\n')], None, 'not a JSON object', True),
+    ([(1, b'{"status":"failed","error":"boom"}\n')], None, 'User update create: boom', True),
+], ids=['96', 'second-97', 'failed-delivery', 'not-json', 'failed'])
+def test_a_create_the_guard_never_launched_leaves_nothing_to_restore(tmp_path, answers, upload_error, error,
+                                                                      launched):
+    shell = WriterShell(answers, upload_error)
+    s = shell.owner = UserUpdateScenario(runner_context(tmp_path, shell), '1190', '1200')
+    s.last = {'boot_id': BOOT}
+    with pytest.raises(Failure, match=error) as raised:
+        s.create()
+    assert isinstance(raised.value, NotLaunched) is not launched
+    # Drained either way, and the unit stays listed so its request file is removed.
+    assert shell.events[-1] == 'drain' and not s.pending and len(s.units) == 1
+    assert s.mutated is launched
+    if not launched:
+        # restore() would otherwise look for the sentinel only a launched create writes.
+        assert s.restore() is None
 
 
 def test_a_failed_drain_is_chained_to_the_writer_error(tmp_path):

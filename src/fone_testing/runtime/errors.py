@@ -21,6 +21,10 @@ class CommandTimeout(Failure):
     """A bounded command did not finish; its partial output is in the command log."""
 
 
+class NotLaunched(Failure):
+    """A scenario call whose delivery check refused before it started anything on the DUT."""
+
+
 def require_available(context):
     """Fail before new device operations after unsafe cleanup or termination."""
     reason = getattr(context, 'quarantined', None)
