@@ -170,11 +170,81 @@ def test_only_the_tools_layer_names_the_moved_workload_tools():
     assert not found, 'Workload tools named outside platforms/linux/tools.py: ' + ', '.join(found)
 
 
-def test_domains_do_not_start_the_device_runner():
-    # A domain runs a tool through dut.tools and dut.workloads, never the runner's command line.
-    found = [f'{path.relative_to(PROJECT_ROOT)}: {value!r}' for path in sorted((PACKAGE_ROOT / 'domains').rglob('*.py'))
-             for value in _string_constants(path) if 'dut_runner.py' in value]
-    assert not found, 'Domains naming the device runner: ' + ', '.join(found)
+# The name the deleted device runner was delivered under. Tests are not scanned: a pinned
+# test keeps it as synthetic argv data (D-07).
+RUNNER_NAME = 'dut_runner'
+
+
+def device_runner_mentions(roots):
+    """``file:line`` of every mention of RUNNER_NAME in the ``*.py`` and ``*.md`` files under ``roots``, comments included."""
+    found = []
+    for root in roots:
+        for path in sorted(Path(root).rglob('*')):
+            if path.suffix in ('.py', '.md') and path.is_file():
+                lines = path.read_text(encoding='utf-8').splitlines()
+                found += [f'{path.relative_to(Path(root).parent).as_posix()}:{number}'
+                          for number, line in enumerate(lines, 1) if RUNNER_NAME in line]
+    return found
+
+
+def test_no_device_runner_name_in_the_product():
+    # Stages are scenario files started through dut.workloads; nothing in the product or its
+    # documentation may name, deliver or describe the runner they replaced.
+    assert device_runner_mentions([PROJECT_ROOT / 'src', PROJECT_ROOT / 'docs']) == []
+
+
+def test_the_runner_name_rule_finds_a_mention(tmp_path):
+    src, docs = tmp_path / 'src', tmp_path / 'docs'
+    shutil.copytree(PROJECT_ROOT / 'src', src, ignore=shutil.ignore_patterns('__pycache__', '*.egg-info'))
+    shutil.copytree(PROJECT_ROOT / 'docs', docs)
+    assert device_runner_mentions([src, docs]) == []
+    tools = src / 'fone_testing/platforms/linux/tools.py'
+    source = tools.read_text(encoding='utf-8')
+    tools.write_text(source.replace('"""The workload tools', f'"""The workload tools and {RUNNER_NAME}.py', 1),
+                     encoding='utf-8')
+    page = docs / 'reference/dut-api.md'
+    text = page.read_text(encoding='utf-8')
+    page.write_text(text + f'\nThe stages once ran in `{RUNNER_NAME}.py`.\n', encoding='utf-8')
+    assert device_runner_mentions([src, docs]) == ['src/fone_testing/platforms/linux/tools.py:1',
+                                                   f'docs/reference/dut-api.md:{len(text.splitlines()) + 2}']
+
+
+def _literal(path, name):
+    """The literal value a module assigns to ``name`` at its top level, read from source."""
+    for node in ast.parse(path.read_text(encoding='utf-8')).body:
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == name
+                                                for target in node.targets):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f'{path.name} assigns no {name}')
+
+
+def collect_offers(directory):
+    """``file:line`` of every ``'collect'`` string and every function named ``collect`` in the scenario files of ``directory``."""
+    found = []
+    for path in sorted(Path(directory).glob('*.py')):
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if (isinstance(node, ast.Constant) and node.value == 'collect'
+                    or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == 'collect'):
+                found.append(f'{path.name}:{node.lineno}')
+    return found
+
+
+def test_the_device_runner_and_its_collect_stage_are_gone():
+    # The runner's last stage listed results/; Suite.collect archives them on the host.
+    assert not (AGENTS_ROOT / 'workloads.py').exists()
+    stages = _literal(PACKAGE_ROOT / 'platforms/linux/workloads.py', 'STAGES')
+    assert 'collect' not in stages and 'collect' not in _literal(SCENARIOS_ROOT / 'launcher.py', 'LAUNCH_STAGES')
+    assert collect_offers(SCENARIOS_ROOT) == []
+
+
+@pytest.mark.parametrize('source', ["ACTIONS = ('collect',)", 'def collect(output):\n    return []'])
+def test_the_collect_rule_finds_an_offer(tmp_path, source):
+    for path in SCENARIOS_ROOT.glob('*.py'):
+        shutil.copyfile(path, tmp_path / path.name)
+    with (tmp_path / 'health.py').open('a') as stream:
+        stream.write('\n\n' + source + '\n')
+    found = collect_offers(tmp_path)
+    assert len(found) == 1 and found[0].startswith('health.py:')
 
 
 def test_tool_builders_are_not_components():
