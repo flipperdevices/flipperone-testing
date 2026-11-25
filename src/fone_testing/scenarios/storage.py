@@ -96,14 +96,38 @@ def removable_storage_root(selected, output):
     # The caller uses a private mount namespace. This mount is never published to the DUT desktop.
     if os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt'):
         raise _watchdog.StageFailure('Automatic SD mounting requires a private mount namespace')
-    with tempfile.TemporaryDirectory(prefix='fone-nightly-sd-') as temporary:
-        target = Path(temporary)
+    # Removed only by os.rmdir, which cannot descend into a card still mounted there.
+    target = Path(tempfile.mkdtemp(prefix='fone-nightly-sd-'))
+    try:
         _watchdog.run_command(['mount', '-o', 'rw,nosuid,nodev,noexec', '--', selected['name'], str(target)],
                               15, Path(output) / 'storage-removable-mount.log')
+    except BaseException as exc:
+        # A stop can arrive after the mount syscall completed: unmount before the directory goes.
         try:
-            yield target
-        finally:
-            _watchdog.run_command(['umount', '--', str(target)], 15, Path(output) / 'storage-removable-unmount.log')
+            unmount(target, output)
+        except _watchdog.StageFailure:
+            pass  # "not mounted" is the expected answer here; the log keeps it
+        try:
+            os.rmdir(target)
+        except OSError as error:
+            raise _watchdog.StageFailure(f'{exc}; the mountpoint {target} was left in place: {error}',
+                                         getattr(exc, 'status', 'error')) from error
+        raise
+    try:
+        yield target
+    finally:
+        try:
+            unmount(target, output)
+        except _watchdog.StageFailure as exc:
+            raise _watchdog.StageFailure(f'Cannot unmount the SD card; its mountpoint {target} and files were '
+                                         f'left in place') from exc
+        os.rmdir(target)
+
+
+def unmount(target, output):
+    """umount ``target`` even after a stop or a lost lease: only its own bound ends it."""
+    _watchdog.run_command(['umount', '--', str(target)], 15, Path(output) / 'storage-removable-unmount.log',
+                          interruptible=False)
 
 
 def verify_ufs_storage(storage_root, output):

@@ -1,5 +1,8 @@
 """SD discovery must never select UFS, format media, or leak mounts."""
 from pathlib import Path
+import signal
+import threading
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -78,6 +81,132 @@ def test_automatic_sd_mount_is_cleaned_after_a_failed_crc(monkeypatch, tmp_path)
     assert mount[:4] == ['mount', '-o', 'rw,nosuid,nodev,noexec', '--']
     assert mount[4] == '/dev/mmcblk0p1'
     assert unmount == ['umount', '--', str(root)]
+
+
+# Fake mount and umount on PATH, so the automount branch runs its real commands without root on
+# macOS and Linux. The fake mount puts a card file into the mountpoint as a mounted card shows its
+# files there; the fake umount takes it away again, as a real unmount does. A cleanup that
+# removes the mountpoint recursively while the card is "mounted" deletes that file.
+CARD_FILE = 'card-photo.jpg'
+MOUNT = """#!/bin/sh
+target="$5"
+echo kept > "$target/{card}"
+echo "mount $target" >> "{events}"
+{after}
+"""
+UMOUNT = """#!/bin/sh
+echo "umount $*" >> "{events}"
+{after}
+"""
+
+
+@pytest.fixture
+def stop_cleared():
+    """STOP is module state of the shared _watchdog module: no test may leave it set."""
+    watchdog.STOP.clear()
+    watchdog.STOP_SIGNALS.clear()
+    yield
+    watchdog.STOP.clear()
+    watchdog.STOP_SIGNALS.clear()
+
+
+def card_tools(monkeypatch, tmp_path, *, umount_fails=False, mount_waits=False):
+    """Discovery of one unmounted SD filesystem with the fake mount and umount first on PATH; the events file.
+
+    run_command stays the real one, so both commands run in their own groups under their bounds.
+    """
+    kind = tmp_path / 'sys/class/block/mmcblk0/device/type'
+    kind.parent.mkdir(parents=True)
+    kind.write_text('SD\n')
+    monkeypatch.setattr(watchdog, 'SYS', tmp_path / 'sys')
+    monkeypatch.setattr(storage, 'command_json', lambda *args: {'blockdevices': [sd()]})
+    monkeypatch.setattr(storage.os, 'readlink', lambda path: 'private' if '/self/' in path else 'global')
+    # Mountpoints are created under tmp_path, so a mountpoint a test leaves in place is removed with it.
+    temporary = tmp_path / 'tmp'
+    temporary.mkdir()
+    monkeypatch.setattr(storage.tempfile, 'tempdir', str(temporary))
+    tools = tmp_path / 'bin'
+    tools.mkdir()
+    events = tmp_path / 'events.txt'
+    # The sleep is the script's child, so a survivor still names this tmp_path in its parent's argv.
+    scripts = {'mount': MOUNT.format(card=CARD_FILE, events=events, after='sleep 30' if mount_waits else ''),
+               'umount': UMOUNT.format(events=events,
+                                       after='exit 1' if umount_fails else f'rm -f -- "$2/{CARD_FILE}"')}
+    for name, text in scripts.items():
+        (tools / name).write_text(text)
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{watchdog.os.environ['PATH']}")
+    (tmp_path / 'results').mkdir()
+    return events
+
+
+def mountpoints(tmp_path):
+    return sorted((tmp_path / 'tmp').glob('fone-nightly-sd-*'))
+
+
+def interrupt():
+    watchdog.STOP_SIGNALS.append(signal.SIGTERM)
+    watchdog.STOP.set()
+
+
+def test_interrupted_automatic_mount_is_unmounted_before_its_mountpoint_is_removed(monkeypatch, tmp_path,
+                                                                                    stop_cleared):
+    events = card_tools(monkeypatch, tmp_path)
+    output = tmp_path / 'results'
+    with pytest.raises(watchdog.StageFailure) as error:
+        with storage.removable_storage_root(None, output) as root:
+            assert (root / CARD_FILE).is_file()
+            # A SIGTERM while fio runs: run_command raises interrupted out of the body.
+            interrupt()
+            watchdog.check_stop()
+    assert error.value.status == 'interrupted'
+    assert events.read_text().splitlines() == [f'mount {root}', f'umount -- {root}']
+    assert (output / 'storage-removable-unmount.log').is_file()
+    assert not root.exists() and mountpoints(tmp_path) == []
+
+
+def test_a_failed_umount_leaves_the_mountpoint_and_the_card_files(monkeypatch, tmp_path, stop_cleared):
+    events = card_tools(monkeypatch, tmp_path, umount_fails=True)
+    with pytest.raises(watchdog.StageFailure) as error:
+        with storage.removable_storage_root(None, tmp_path / 'results') as root:
+            interrupt()
+            watchdog.check_stop()
+    assert events.read_text().splitlines() == [f'mount {root}', f'umount -- {root}']
+    # The card's files are still there: nothing removed the still-mounted tree.
+    assert (root / CARD_FILE).read_text() == 'kept\n'
+    assert error.value.status == 'error'
+    assert str(root) in str(error.value)
+    assert isinstance(error.value.__cause__, watchdog.StageFailure)
+
+
+@pytest.mark.parametrize('umount_fails', [False, True], ids=['umount-passes', 'umount-fails'])
+def test_a_stop_during_mount_still_unmounts_before_removing_the_mountpoint(monkeypatch, tmp_path, stop_cleared,
+                                                                          umount_fails):
+    events = card_tools(monkeypatch, tmp_path, umount_fails=umount_fails, mount_waits=True)
+
+    def stop_once_mounted():
+        # The mount syscall completed (the card file is there), mount itself has not returned.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not events.exists():
+            time.sleep(0.01)
+        interrupt()
+
+    thread = threading.Thread(target=stop_once_mounted)
+    thread.start()
+    try:
+        with pytest.raises(watchdog.StageFailure) as error:
+            with storage.removable_storage_root(None, tmp_path / 'results'):
+                pytest.fail('An interrupted mount must not yield its mountpoint')
+    finally:
+        thread.join(timeout=15)
+    assert error.value.status == 'interrupted'
+    root = Path(events.read_text().splitlines()[0].split(' ', 1)[1])
+    assert events.read_text().splitlines() == [f'mount {root}', f'umount -- {root}']
+    if umount_fails:
+        assert (root / CARD_FILE).read_text() == 'kept\n'
+        assert str(root) in str(error.value)
+    else:
+        assert not root.exists() and mountpoints(tmp_path) == []
 
 
 def test_auto_mount_cannot_change_the_global_namespace(monkeypatch, tmp_path):

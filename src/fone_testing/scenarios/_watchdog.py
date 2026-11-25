@@ -216,12 +216,14 @@ class Monitor:
                 self.error = str(exc)
 
 
-def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, unset_env=(), ready=None):
+def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, unset_env=(), ready=None,
+                interruptible=True):
     """No shell; every command owns a process group and has a wall clock bound.
 
     ``ready()`` is called before the first wait and on every tick until it returns
     True, only while the command runs: a port that listens after the command ended
-    is not that command's server.
+    is not that command's server. A cleanup command that must run after a stop
+    (``interruptible=False``) ignores the stop flag and the lease, never its bound.
     """
     if not shutil.which(argv[0]):
         raise StageFailure(f"Required executable is missing: {argv[0]}", "missing_dependency")
@@ -229,7 +231,8 @@ def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, uns
         env = dict(env or os.environ)
         for name in unset_env:
             env.pop(name, None)
-    check_stop()
+    if interruptible:
+        check_stop()
     started = time.monotonic()
     process = None
     result = {"argv": list(argv), "started_at": timestamp(), "timeout_seconds": timeout}
@@ -238,7 +241,8 @@ def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, uns
             process = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
                                        start_new_session=True, env=env, cwd=cwd)
             while process.poll() is None:
-                check_stop()
+                if interruptible:
+                    check_stop()
                 if monitor is not None and monitor.error:
                     raise StageFailure(monitor.error)
                 if time.monotonic() - started >= timeout:
