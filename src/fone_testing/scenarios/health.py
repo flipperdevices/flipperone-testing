@@ -120,7 +120,7 @@ def baseline(args):
     saved = output / "baseline.json"
     if saved.exists():
         if not args.replace:
-            raise _watchdog.StageFailure("Baseline already exists; use baseline --replace after an intentional reboot")
+            raise _watchdog.StageFailure("Baseline already exists; request replace: true after an intentional reboot")
         history = output / "history" / str(time.time_ns())
         history.mkdir(parents=True)
         for name in ("baseline.json", "baseline-dmesg.log", "baseline-sysinfo.json", "baseline-kernel-events.json"):

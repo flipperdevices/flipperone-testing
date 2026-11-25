@@ -308,7 +308,7 @@ def test_the_gate_refuses_before_any_program_starts(tmp_path, stage):
         saved, before = (stages.results / 'baseline.json').read_bytes(), stages.events()
         code, reply = run(stages, stage)
         assert (code, reply['status'], reply['error']) == (
-            1, 'error', 'Baseline already exists; use baseline --replace after an intentional reboot')
+            1, 'error', 'Baseline already exists; request replace: true after an intentional reboot')
         assert stages.events() == before
         # The passed baseline stays; the refused attempt has its own file.
         assert (stages.results / 'baseline.json').read_bytes() == saved
