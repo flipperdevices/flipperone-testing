@@ -10,6 +10,7 @@ previous one, because tests and other in-process callers keep their own.
 import io
 import json
 import signal
+import sys
 
 import pytest
 
@@ -145,3 +146,28 @@ def test_main_restores_the_previous_sigterm_handler(monkeypatch, capsys, sentine
     assert main(family) == 1
     assert signal.getsignal(signal.SIGTERM) is sentinel[0]
     reply_of(capsys)
+
+
+class FlushRecorder(io.StringIO):
+    """The entry point's stdout: at each flush it records what was written and the SIGTERM handler then."""
+
+    def __init__(self):
+        super().__init__()
+        self.flushes = []
+
+    def flush(self):
+        self.flushes.append((self.getvalue(), signal.getsignal(signal.SIGTERM)))
+        super().flush()
+
+
+@pytest.mark.parametrize('family', FAMILIES)
+def test_the_reply_line_is_flushed_before_the_previous_handler_is_back(monkeypatch, sentinel, family):
+    # Started as a file the previous handler is SIG_DFL: a SIGTERM after the restore ends the
+    # process at once, and a reply still in the buffer would be lost.
+    start(monkeypatch, family, lambda: {'observed': True})
+    stdout = FlushRecorder()
+    monkeypatch.setattr(sys, 'stdout', stdout)
+    assert main(family) == 0
+    line = stdout.getvalue()
+    assert line.endswith('\n') and verdict(json.loads(line)) == (True, {'observed': True})
+    assert [handler is not sentinel[0] for text, handler in stdout.flushes if text == line] == [True]

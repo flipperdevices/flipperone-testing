@@ -208,7 +208,8 @@ def serve(argv, body, keys):
             elif getattr(type(error), 'error_code', None) and not diagnostics.get('cleanup_error'):
                 reply['error_code'] = type(error).error_code
             code = 1
-        print(json.dumps(reply))
+        # Flushed while the handler above still holds a late SIGTERM: the reply line is out before it is restored.
+        print(json.dumps(reply), flush=True)
         return code
     finally:
         # In-process callers keep their own handler.
