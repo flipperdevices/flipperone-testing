@@ -250,7 +250,7 @@ def test_args_given_as_a_string_are_refused_before_any_shell_call(tmp_path):
 def test_an_outer_timeout_needs_both_positive_whole_seconds(tmp_path, budget, kill_after):
     shell = ScenarioShell()
     with pytest.raises(ValueError, match='budget and kill_after'):
-        Scenarios(unit_context(tmp_path, shell)).run('product_features', 'mediabox', {}, label='scenario-budget',
+        Scenarios(unit_context(tmp_path, shell)).run('mediabox_service', 'run', {}, label='scenario-budget',
                                                      timeout=60, budget=budget, kill_after=kill_after)
     assert shell.calls == []
 
@@ -531,30 +531,40 @@ def observed(launch, input, label):
     return 0, b'{"ok": true, "observation": {"seen": true}, "steps": []}\n'
 
 
+def enveloped(launch, input, label):
+    return 0, b'{"status": "passed", "value": {"seen": true}, "error": null, "diagnostics": {}, "steps": []}\n'
+
+
+# action -> the scenario file Applications starts for it
+APPLICATION_FILES = {'ipc': 'flipctl_ipc', 'frame': 'flipctl_frame', 'apps-remove': 'apps_remove',
+                     'apps-unknown': 'apps_unknown', 'apps-lifecycle': 'apps_lifecycle', 'mediabox': 'mediabox_service'}
+
+
 @pytest.mark.parametrize('action', sorted(APPLICATIONS))
-def test_applications_start_product_features_under_sudo_and_an_outer_timeout(tmp_path, action):
-    shell = ScenarioShell(reply=observed)
+def test_applications_start_their_scenario_file_under_sudo_and_an_outer_timeout(tmp_path, action):
+    shell = ScenarioShell(reply=enveloped)
     assert Applications(scenario_context(tmp_path, shell)).observe(action) == {'seen': True}
+    name = APPLICATION_FILES[action]
     # Delivered by the first call: the scenario file, then its panel helper, into the scenario directory.
-    assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/product_features.py',
+    assert [call.options['path'] for call in shell.uploads()] == [f'{REMOTE}/scenarios/{name}.py',
                                                                   REMOTE + '/scenarios/_panel.py']
     assert len(shell.runs()) == 2
     for call in shell.runs():
         assert call.argv[:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]
         assert split_guarded(call.argv).launch == ['timeout', '--kill-after=30', '180', 'python3', '-B',
-                                                   REMOTE + '/scenarios/product_features.py', action]
+                                                   f'{REMOTE}/scenarios/{name}.py', 'run']
         assert call.timeout == 220 and re.fullmatch('applications-[0-9a-f]{12}', call.label)
-        assert call.options == {'shown': ['product_features.py', action],
+        assert call.options == {'shown': [name + '.py', 'run'],
                                 'via': ['delivery check', 'timeout 180s', 'python3']}
 
 
-def test_applications_send_the_same_action_in_argv_and_on_stdin(tmp_path):
-    # product_features.py reads its scenario from the request (D-09); argv names it for the report.
-    shell = ScenarioShell(reply=observed)
-    Applications(scenario_context(tmp_path, shell)).observe('apps-unknown', port=8123)
+@pytest.mark.parametrize('action', sorted(APPLICATIONS))
+def test_applications_send_only_the_scenario_inputs_on_stdin(tmp_path, action):
+    # The file is the scenario: no action word in the request, only the panel port where the file reads it.
+    shell = ScenarioShell(reply=enveloped)
+    Applications(scenario_context(tmp_path, shell)).observe(action, port=8123)
     for call in shell.runs():
-        assert json.loads(call.input) == {'action': 'apps-unknown', 'port': 8123}
-        assert split_guarded(call.argv).launch[-1] == 'apps-unknown'
+        assert json.loads(call.input) == ({'port': 8123} if action in ('frame', 'apps-remove', 'apps-unknown') else {})
 
 
 @pytest.mark.parametrize(('action', 'budget', 'ssh_timeout'), [('profile-lifecycle', 900, 1000),

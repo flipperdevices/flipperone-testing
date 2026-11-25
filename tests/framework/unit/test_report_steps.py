@@ -12,8 +12,9 @@ from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.steps import step
 from tests.framework.fakes.scenario_loader import load
 
-product_features = load('product_features')
 _panel = load('_panel')
+apps_unknown = load('apps_unknown')
+apps_lifecycle = load('apps_lifecycle')
 profile_features = load('profile_features')
 
 
@@ -136,13 +137,13 @@ def test_dut_helper_journal_records_outcome_and_keeps_the_scenario_error(agent):
 
 def test_application_helper_returns_the_journal_of_the_requested_scenario(monkeypatch, capsys):
     _panel.JOURNAL.append({'title': 'A previous scenario', 'status': 'passed'})
-    monkeypatch.setattr(product_features.sys, 'stdin', io.StringIO(json.dumps({'action': 'apps-unknown'})))
+    monkeypatch.setattr(_panel.sys, 'stdin', io.StringIO(json.dumps({'port': 8899})))
     answers = iter([{'installed': []}, {'ok': False, 'said': 'no such app'},
                     {'ok': False, 'said': 'no such app'}, {'installed': []}])
     monkeypatch.setattr(_panel.Panel, 'request', lambda self, path, body=None, **_: next(answers))
-    assert product_features.main() == 0
+    assert _panel.serve(['run'], apps_unknown.scenario, ('port',)) == 0
     reply = json.loads(capsys.readouterr().out)
-    assert reply['observation']['inventory_unchanged'] is True
+    assert reply['status'] == 'passed' and reply['value']['inventory_unchanged'] is True
     assert [(row['title'], row['status']) for row in reply['steps']] == [
         ('List the installed apps through the app manager', 'passed'),
         ('Request run and uninstall of an app key that does not exist', 'passed'),
@@ -167,10 +168,12 @@ def test_scenario_operation_replays_the_helper_journal_under_its_named_step(tmp_
     from fone_testing.domains.applications.operations import SCENARIOS, Applications
     reporting = Recorder()
     reporting.attach_json = lambda name, value: None
-    reply = {'ok': False, 'error': 'App Manager rejected Hello World launch', 'steps': [
+    steps = [
         {'title': 'Install Hello World through the app manager and verify its SHA-256 and size', 'status': 'passed'},
         {'title': 'Launch Hello World and wait for its focused window', 'status': 'failed',
-         'error': 'RuntimeError: App Manager rejected Hello World launch'}]}
+         'error': 'RuntimeError: App Manager rejected Hello World launch'}]
+    reply = {'status': 'failed', 'value': None, 'error': 'App Manager rejected Hello World launch',
+             'diagnostics': {}, 'steps': steps}
     shell = SimpleNamespace(
         upload=lambda *args, **kwargs: None,
         run=lambda argv, label, **kwargs: SimpleNamespace(
@@ -181,7 +184,7 @@ def test_scenario_operation_replays_the_helper_journal_under_its_named_step(tmp_
         Applications(context).observe('apps-lifecycle')
     # The runner's delivery and launch are one Command step of the transport, not a step of their own.
     assert reporting.titles == [
-        SCENARIOS['apps-lifecycle'], 'Run the scenario on the DUT',
+        SCENARIOS['apps-lifecycle'][1], 'Run the scenario on the DUT',
         'Install Hello World through the app manager and verify its SHA-256 and size',
         'Launch Hello World and wait for its focused window']
     assert reporting.failed[0] == 'Launch Hello World and wait for its focused window'
@@ -198,13 +201,13 @@ def test_hello_close_timeout_retains_cleanup_failures(monkeypatch, capsys, clean
             raise RuntimeError('cleanup failed')
 
     def scenario():
-        failure = product_features.HelloAppCloseTimeout('Close input did not terminate the hosted Hello World app')
+        failure = apps_lifecycle.HelloAppCloseTimeout('Close input did not terminate the hosted Hello World app')
         _panel.finish_cleanup(failure, cleanup)
         raise failure
 
-    monkeypatch.setattr(product_features, 'app_lifecycle', scenario)
-    monkeypatch.setattr(product_features.sys, 'stdin', io.StringIO('{"action": "apps-lifecycle"}'))
-    returncode = product_features.main()
+    monkeypatch.setattr(apps_lifecycle, 'app_lifecycle', scenario)
+    monkeypatch.setattr(_panel.sys, 'stdin', io.StringIO('{}'))
+    returncode = _panel.serve(['run'], apps_lifecycle.scenario, ())
     stdout = capsys.readouterr().out.encode()
     shell = SimpleNamespace(
         upload=lambda *args, **kwargs: None,

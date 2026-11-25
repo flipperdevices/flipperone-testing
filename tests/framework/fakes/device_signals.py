@@ -65,6 +65,9 @@ class Running:
 
     def failed(self):
         """The finished family file reported its scenario as failed."""
+        # The product scenarios reply with the envelope; the profile family still with ``ok``.
+        if self.family == 'product':
+            return self.reply()['status'] == 'failed'
         return self.reply()['ok'] is False
 
     def cleanup_outcome(self):
@@ -141,14 +144,16 @@ PROFILE_TOOLS = ('btrfs', 'mkfs.btrfs', 'losetup', 'mount', 'umount', 'create-pr
 def start_family_scenario(work, family):
     """A family file as a file from an empty directory, stopped at its signalled point.
 
-    'product' runs mediabox and returns once Kodi's stop was requested (the stop-wait
-    loop then runs until a signal); 'profile' runs profile-lifecycle and returns once
-    the TERM-ignoring ``btrfs send`` and its receiver are running.
+    'product' runs mediabox_service.py (the pins' product_features.py) and returns once
+    Kodi's stop was requested (the stop-wait loop then runs until a signal); 'profile'
+    runs profile-lifecycle and returns once the TERM-ignoring ``btrfs send`` and its
+    receiver are running.
     """
     work = Path(work).resolve()
     root = FakeRoot(work / 'root')
     if family == 'product':
-        name, request, tools, ready = 'product_features.py', {'action': 'mediabox'}, ('systemctl', 'pgrep'), ('stop',)
+        name, request, tools, ready = 'product_features.py', {}, ('systemctl', 'pgrep'), ('stop',)
+        argv = ['mediabox_service.py', 'run']
         root.path('/etc/profile_origin').write_text('origin_stock_name=@TV-Media-Box_101_stock\n')
         display = root.path('/sys/class/drm/card0-HDMI-A-1')
         display.mkdir(parents=True)
@@ -156,11 +161,12 @@ def start_family_scenario(work, family):
         (work / 'kodi-state').write_text('active\n')
     elif family == 'profile':
         name, request, tools = 'profile_features.py', {'action': 'profile-lifecycle'}, PROFILE_TOOLS
+        argv = [name]
         ready = ('started', 'receiving')
         root.path('/etc/profile_origin').write_text('origin_stock_name=@Desktop_101_stock\n')
     else:
         raise ValueError('unknown family: ' + family)
     interpreter = write_interpreter(work / 'interpreter', root)
     tools = write_signal_tools(work, tools)
-    return _start(work, root, interpreter, tools, name, [name], stdin=json.dumps(request).encode(), ready=ready,
+    return _start(work, root, interpreter, tools, name, argv, stdin=json.dumps(request).encode(), ready=ready,
                   family=family)

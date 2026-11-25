@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The product scenarios' shared code: their journal, the panel client and the FlipCTL service (stdlib only).
+"""The product scenarios' shared code: journal, panel client, FlipCTL service and reply (stdlib only).
 
 Delivered beside every product scenario and never started itself. A scenario reaches it
 only as ``_panel.<name>``, so there is one module object and one patch target.
@@ -10,8 +10,10 @@ import http.client
 import json
 from pathlib import Path
 import pwd
+import signal
 import struct
 import subprocess
+import sys
 import time
 
 
@@ -140,3 +142,74 @@ def app_inventory(rows):
     # Live app data/cache sizes may change without changing the installed apps.
     return sorted([{key: row.get(key) for key in ('key', 'name', 'runtime', 'location', 'shipped')}
                    for row in rows], key=lambda row: row['key'])
+
+
+class Interrupted(RuntimeError):
+    """The first SIGTERM; a RuntimeError, so the scenario's own except and finally blocks still clean up."""
+
+
+class Refused(ValueError):
+    """A start serve does not run: its argv or request is wrong, and nothing on the DUT has changed."""
+
+
+def read_request(argv, keys):
+    """The request on stdin for the argv ``['run']``: one JSON object whose keys are all in ``keys``."""
+    if argv != ['run']:
+        raise Refused('Expected the single argument run')
+    try:
+        request = json.load(sys.stdin)
+    except ValueError:
+        request = None
+    if not isinstance(request, dict):
+        raise Refused('The request is not one JSON object')
+    unknown = sorted(set(request) - set(keys))
+    if unknown:
+        raise Refused('Unknown request keys: ' + ', '.join(unknown))
+    return request
+
+
+def serve(argv, body, keys):
+    """Run ``body(request)`` and print its reply envelope as the last line; the exit code 0, 1 or 2.
+
+    A refused start (exit 2) runs nothing. A failure (exit 1) carries the exception's
+    ``fone_diagnostics``; its class's ``error_code`` only when the cleanup passed, since a
+    failed cleanup is what the host has to see then.
+    """
+    JOURNAL.clear()
+    stopping = []
+
+    def terminate(signum, frame):
+        # Only the first SIGTERM interrupts: a second one must not abort the cleanup the first started.
+        if not stopping:
+            stopping.append(signum)
+            raise Interrupted('Application scenario interrupted; cleaning its owned resources')
+
+    # Caught, never ignored: an ignored SIGTERM would survive exec into the cleanup's children.
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        reply = {'status': 'failed', 'value': None, 'error': None, 'diagnostics': {}, 'steps': JOURNAL}
+        try:
+            try:
+                value = body(read_request(argv, keys))
+            finally:
+                # The scenario is over: no later signal may replace its reply.
+                stopping.append('done')
+            reply.update(status='passed', value=value)
+            code = 0
+        except Refused as error:
+            reply.update(error=str(error), error_code='refused')
+            code = 2
+        except Exception as error:
+            diagnostics = getattr(error, 'fone_diagnostics', None) or {}
+            # The envelope needs a non-empty error text.
+            reply.update(error=str(error) or type(error).__name__, diagnostics=diagnostics)
+            if isinstance(error, Interrupted):
+                reply['error_code'] = 'interrupted'
+            elif getattr(type(error), 'error_code', None) and not diagnostics.get('cleanup_error'):
+                reply['error_code'] = type(error).error_code
+            code = 1
+        print(json.dumps(reply))
+        return code
+    finally:
+        # In-process callers keep their own handler.
+        signal.signal(signal.SIGTERM, previous)

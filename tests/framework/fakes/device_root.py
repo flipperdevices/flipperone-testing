@@ -30,8 +30,9 @@ from tests.framework.fakes.scenario_shell import split_guarded
 # adapter: may change in Phases 4-7
 def device_file(name):
     """Where the device file ``name`` lives today: scenarios/, or agents/linux/ for a source-sent program."""
-    # D-07: the pins' workloads.py is the logical name of the launcher closure (launcher.py, _watchdog.py).
-    name = 'launcher.py' if name == 'workloads.py' else name
+    # D-07: the pins' workloads.py is the logical name of the launcher closure (launcher.py, _watchdog.py);
+    # Phase 7 D-04: product_features.py names the mediabox scenario's closure (mediabox_service.py, _panel.py).
+    name = {'workloads.py': 'launcher.py', 'product_features.py': 'mediabox_service.py'}.get(name, name)
     scenario = SCENARIOS_ROOT / name
     return scenario if scenario.exists() else AGENTS_ROOT / name
 
@@ -116,6 +117,7 @@ def delivered_files(name, work):
                 ap = router.create('DeliveryCheck', band='2ghz', security='wpa2', passphrase='DeliveryCheck1')
                 WifiClient(ctx).connect(ap)
         elif name == 'product_features.py':
+            # The logical name's scenario: the mediabox call delivers mediabox_service.py and _panel.py.
             Applications(ctx).observe('mediabox')
         elif name == 'profile_features.py':
             Profiles(ctx).observe('profile-lifecycle')

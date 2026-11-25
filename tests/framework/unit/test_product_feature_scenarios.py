@@ -10,8 +10,11 @@ import pytest
 
 from tests.framework.fakes.scenario_loader import load
 
-apps = load('product_features')
 _panel = load('_panel')
+apps_remove = load('apps_remove')
+apps_unknown = load('apps_unknown')
+apps_lifecycle = load('apps_lifecycle')
+mediabox_service = load('mediabox_service')
 profiles = load('profile_features')
 
 
@@ -65,7 +68,7 @@ def test_app_fixture_removed_when_discovery_api_fails(monkeypatch, tmp_path):
         def request(self, *args):
             raise RuntimeError('discovery unavailable')
     with pytest.raises(RuntimeError, match='discovery unavailable'):
-        apps.app_remove(BrokenPanel())
+        apps_remove.app_remove(BrokenPanel())
     assert list(neighbor.parent.iterdir()) == [neighbor]
     assert not list(tmp_path.glob('.local/share/flipctl/apps/qa-*'))
     assert not list(tmp_path.glob('.cache/flipctl/bundles/qa-*'))
@@ -80,7 +83,7 @@ def test_unknown_app_failures_do_not_require_a_previous_install_case():
                 return {'installed': [{'key': 'existing'}]}
             assert body['key'].startswith('qa-missing-')
             return {'ok': False, 'said': 'no such app'}
-    result = apps.app_unknown(Panel())
+    result = apps_unknown.app_unknown(Panel())
     assert result['inventory_unchanged']
     assert set(result['answers']) == {'run', 'remove'}
 
@@ -215,9 +218,9 @@ def test_isolated_panel_ownership_includes_other_process_groups_and_detached_hom
         proc.mkdir()
         (proc / 'stat').write_text(f'{pid} (fixture) S 1 {group} {session} 0 0')
         (proc / 'environ').write_bytes(('HOME=' + home).encode() + b'\0')
-    real_path = apps.Path
-    monkeypatch.setattr(apps, 'Path', lambda *args: procroot if args == ('/proc',) else real_path(*args))
-    assert sorted(apps.owned_session_processes(50, os.getuid(), private)) == [50, 51, 52]
+    real_path = apps_lifecycle.Path
+    monkeypatch.setattr(apps_lifecycle, 'Path', lambda *args: procroot if args == ('/proc',) else real_path(*args))
+    assert sorted(apps_lifecycle.owned_session_processes(50, os.getuid(), private)) == [50, 51, 52]
 
 
 def test_cleanup_failure_is_the_verdict_only_without_a_scenario_failure():
@@ -241,13 +244,14 @@ class Kodi:
         status = tmp_path / 'drm/card2-HDMI-A-1/status'
         status.parent.mkdir(parents=True)
         status.write_text(display + '\n')
-        real_path = apps.Path
+        real_path = mediabox_service.Path
         places = {'/etc/profile_origin': tmp_path / 'profile_origin', '/sys/class/drm': tmp_path / 'drm'}
-        monkeypatch.setattr(apps, 'Path', lambda value, *rest: real_path(places.get(str(value), value), *rest))
+        monkeypatch.setattr(mediabox_service, 'Path',
+                            lambda value, *rest: real_path(places.get(str(value), value), *rest))
         clock = iter(range(0, 100000))
-        monkeypatch.setattr(apps.time, 'monotonic', lambda: next(clock))
-        monkeypatch.setattr(apps.time, 'sleep', lambda seconds: None)
-        monkeypatch.setattr(apps.subprocess, 'run', self.run)
+        monkeypatch.setattr(mediabox_service.time, 'monotonic', lambda: next(clock))
+        monkeypatch.setattr(mediabox_service.time, 'sleep', lambda seconds: None)
+        monkeypatch.setattr(mediabox_service.subprocess, 'run', self.run)
 
     def run(self, argv, **kwargs):
         self.calls.append(argv)
@@ -264,7 +268,7 @@ class Kodi:
 
 def test_mediabox_watches_kodi_then_stops_and_restarts_its_service(monkeypatch, tmp_path):
     kodi = Kodi(monkeypatch, tmp_path)
-    result = apps.mediabox()
+    result = mediabox_service.mediabox()
     assert result['profile_origin'] == '@TV-Media-Box_1354_stock' and result['displays'] == ['card2-HDMI-A-1']
     assert result['alive_samples'] == result['restarted_samples'] == [{'unit': 'active', 'kodi_running': True}] * 3
     assert result['stopped'] == {'unit': 'inactive', 'kodi_running': False}
@@ -280,7 +284,7 @@ def test_mediabox_refuses_another_profile_or_a_missing_display_without_touching_
         monkeypatch, tmp_path, settings, reason):
     kodi = Kodi(monkeypatch, tmp_path, **settings)
     with pytest.raises(RuntimeError, match=reason):
-        apps.mediabox()
+        mediabox_service.mediabox()
     assert not kodi.calls
 
 
@@ -288,7 +292,7 @@ def test_mediabox_that_never_starts_kodi_fails_without_stopping_anything(monkeyp
     kodi = Kodi(monkeypatch, tmp_path)
     kodi.running = False
     with pytest.raises(RuntimeError, match='did not stay alive after the TV Media Box profile booted'):
-        apps.mediabox()
+        mediabox_service.mediabox()
     assert not [argv for argv in kodi.calls if argv[1] in ('stop', 'start')]
 
 
@@ -296,7 +300,7 @@ def test_mediabox_stop_that_leaves_kodi_running_is_a_failure_and_still_restarts_
     kodi = Kodi(monkeypatch, tmp_path)
     kodi.stops = False
     with pytest.raises(RuntimeError, match='left Kodi running'):
-        apps.mediabox()
+        mediabox_service.mediabox()
     assert ['systemctl', 'start', '--no-block', 'kodi.service'] in kodi.calls
 
 
@@ -304,7 +308,7 @@ def test_mediabox_whose_service_does_not_come_back_is_a_failure(monkeypatch, tmp
     kodi = Kodi(monkeypatch, tmp_path)
     kodi.starts = False
     with pytest.raises(RuntimeError, match='did not come back'):
-        apps.mediabox()
+        mediabox_service.mediabox()
 
 
 def test_hello_catalogue_without_pinned_size_is_rejected_before_install(monkeypatch, tmp_path):
@@ -314,7 +318,7 @@ def test_hello_catalogue_without_pinned_size_is_rejected_before_install(monkeypa
             return self
         def __exit__(self, *args):
             pass
-    monkeypatch.setattr(apps.urllib.request, 'urlopen', lambda url, timeout: Response(catalogue))
+    monkeypatch.setattr(apps_lifecycle.urllib.request, 'urlopen', lambda url, timeout: Response(catalogue))
     calls = []
     def request(path, body=None):
         calls.append(path)
@@ -322,19 +326,20 @@ def test_hello_catalogue_without_pinned_size_is_rejected_before_install(monkeypa
     panel = _panel.Panel()
     monkeypatch.setattr(panel, 'request', request)
     with pytest.raises(RuntimeError, match='size-pinned'):
-        apps.app_lifecycle_in(panel, os.getuid(), tmp_path, {})
+        apps_lifecycle.app_lifecycle_in(panel, os.getuid(), tmp_path, {})
     assert calls == ['/apps.json']
 
 
 def isolated_panel(monkeypatch, tmp_path):
     directory = tmp_path / 'app-private'
     directory.mkdir()
-    monkeypatch.setattr(apps.tempfile, 'mkdtemp', lambda **kwargs: str(directory))
+    monkeypatch.setattr(apps_lifecycle.tempfile, 'mkdtemp', lambda **kwargs: str(directory))
     uid = os.getuid() or 1000
     monkeypatch.setattr(_panel, 'service_environment', lambda: (uid, tmp_path, {}))
-    monkeypatch.setattr(apps.pwd, 'getpwuid', lambda selected: SimpleNamespace(pw_gid=os.getgid(), pw_name='fixture'))
-    monkeypatch.setattr(apps.os, 'getgrouplist', lambda *args: [os.getgid()])
-    monkeypatch.setattr(apps.os, 'chown', lambda *args: None)
+    monkeypatch.setattr(apps_lifecycle.pwd, 'getpwuid',
+                        lambda selected: SimpleNamespace(pw_gid=os.getgid(), pw_name='fixture'))
+    monkeypatch.setattr(apps_lifecycle.os, 'getgrouplist', lambda *args: [os.getgid()])
+    monkeypatch.setattr(apps_lifecycle.os, 'chown', lambda *args: None)
     class Reservation:
         def __enter__(self):
             return self
@@ -344,16 +349,16 @@ def isolated_panel(monkeypatch, tmp_path):
             pass
         def getsockname(self):
             return ('127.0.0.1', 45678)
-    monkeypatch.setattr(apps.socket, 'socket', Reservation)
+    monkeypatch.setattr(apps_lifecycle.socket, 'socket', Reservation)
     process = SimpleNamespace(pid=55, poll=lambda: None)
     def start(*args, **kwargs):
         assert kwargs['user'] == uid and uid != 0
-        assert kwargs['preexec_fn'] is apps.deny_new_privileges
+        assert kwargs['preexec_fn'] is apps_lifecycle.deny_new_privileges
         assert kwargs['env']['APPIMAGE_EXTRACT_AND_RUN'] == '1'
         assert kwargs['env']['TMPDIR'] == str(directory / 'tmp')
         return process
-    monkeypatch.setattr(apps.subprocess, 'Popen', start)
-    monkeypatch.setattr(apps, 'verify_isolated_privileges', lambda *args: None)
+    monkeypatch.setattr(apps_lifecycle.subprocess, 'Popen', start)
+    monkeypatch.setattr(apps_lifecycle, 'verify_isolated_privileges', lambda *args: None)
     monkeypatch.setattr(_panel, 'Panel', lambda port: SimpleNamespace(installed_apps=lambda: []))
     return directory, process
 
@@ -365,9 +370,9 @@ def test_failed_panel_setup_removes_the_partially_prepared_home(monkeypatch, tmp
         if path == directory / 'run':
             raise PermissionError('cannot prepare the runtime directory')
 
-    monkeypatch.setattr(apps.os, 'chown', chown)
+    monkeypatch.setattr(apps_lifecycle.os, 'chown', chown)
     with pytest.raises(PermissionError, match='cannot prepare the runtime directory'):
-        apps.app_lifecycle()
+        apps_lifecycle.app_lifecycle()
     assert not directory.exists()
 
 
@@ -375,12 +380,12 @@ def test_failed_panel_stop_keeps_the_scenario_error_and_private_root(monkeypatch
     directory, _ = isolated_panel(monkeypatch, tmp_path)
     def timeout(*args):
         raise subprocess.TimeoutExpired('install HTTP', 90)
-    monkeypatch.setattr(apps, 'app_lifecycle_in', timeout)
+    monkeypatch.setattr(apps_lifecycle, 'app_lifecycle_in', timeout)
     def stop(*args):
         raise RuntimeError('Isolated panel/downloader/app processes did not terminate; preserving private root')
-    monkeypatch.setattr(apps, 'stop_owned_session', stop)
+    monkeypatch.setattr(apps_lifecycle, 'stop_owned_session', stop)
     with pytest.raises(subprocess.TimeoutExpired) as raised:
-        apps.app_lifecycle()
+        apps_lifecycle.app_lifecycle()
     assert 'did not terminate' in raised.value.fone_diagnostics['cleanup_error']
     assert directory.exists()
 
@@ -391,19 +396,19 @@ def test_timed_out_install_stops_panel_session_before_removing_partial_download(
     def timeout(*args):
         (directory / 'hello-aarch64.fap.part').write_bytes(b'in-progress download')
         raise subprocess.TimeoutExpired('install HTTP', 90)
-    monkeypatch.setattr(apps, 'app_lifecycle_in', timeout)
+    monkeypatch.setattr(apps_lifecycle, 'app_lifecycle_in', timeout)
     def stop(selected, uid, home):
         assert selected is process and home == directory
         assert (directory / 'hello-aarch64.fap.part').exists()
         stopped.append(True)
-    monkeypatch.setattr(apps, 'stop_owned_session', stop)
-    original = apps.shutil.rmtree
+    monkeypatch.setattr(apps_lifecycle, 'stop_owned_session', stop)
+    original = apps_lifecycle.shutil.rmtree
     def remove(path, *args, **kwargs):
         assert stopped, 'Removing partial files before downloader termination permits a late rename'
         return original(path, *args, **kwargs)
-    monkeypatch.setattr(apps.shutil, 'rmtree', remove)
+    monkeypatch.setattr(apps_lifecycle.shutil, 'rmtree', remove)
     with pytest.raises(subprocess.TimeoutExpired):
-        apps.app_lifecycle()
+        apps_lifecycle.app_lifecycle()
     assert stopped and not directory.exists()
 
 
@@ -422,23 +427,23 @@ def test_isolated_panel_denies_privilege_gain_before_executing_product_code(monk
         def __call__(self, *args):
             calls.append(args)
             return 1 if args[0] == 39 else 0
-    monkeypatch.setattr(apps.os, 'geteuid', lambda: 1000)
-    monkeypatch.setattr(apps.ctypes, 'CDLL', lambda *args, **kwargs: SimpleNamespace(prctl=Prctl()))
-    apps.deny_new_privileges()
+    monkeypatch.setattr(apps_lifecycle.os, 'geteuid', lambda: 1000)
+    monkeypatch.setattr(apps_lifecycle.ctypes, 'CDLL', lambda *args, **kwargs: SimpleNamespace(prctl=Prctl()))
+    apps_lifecycle.deny_new_privileges()
     assert calls == [(38, 1, 0, 0, 0), (39, 0, 0, 0, 0)]
 
 
 def test_isolated_panel_refuses_root_and_cannot_continue_when_barrier_fails(monkeypatch):
-    monkeypatch.setattr(apps.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(apps_lifecycle.os, 'geteuid', lambda: 0)
     with pytest.raises(RuntimeError, match='non-root'):
-        apps.deny_new_privileges()
-    monkeypatch.setattr(apps.os, 'geteuid', lambda: 1000)
+        apps_lifecycle.deny_new_privileges()
+    monkeypatch.setattr(apps_lifecycle.os, 'geteuid', lambda: 1000)
     class FailedPrctl:
         def __call__(self, *args):
             return -1
-    monkeypatch.setattr(apps.ctypes, 'CDLL', lambda *args, **kwargs: SimpleNamespace(prctl=FailedPrctl()))
+    monkeypatch.setattr(apps_lifecycle.ctypes, 'CDLL', lambda *args, **kwargs: SimpleNamespace(prctl=FailedPrctl()))
     with pytest.raises(OSError, match='deny child privilege'):
-        apps.deny_new_privileges()
+        apps_lifecycle.deny_new_privileges()
 
 
 @pytest.mark.parametrize('change', [{}, {'NoNewPrivs': '0'}, {'Uid': '1000 0 0 0'},
@@ -449,12 +454,12 @@ def test_executed_panel_must_retain_non_root_identity_and_no_capabilities(monkey
     fields.update(change)
     status = tmp_path / 'status'
     status.write_text('\n'.join(key + ': ' + value for key, value in fields.items()))
-    monkeypatch.setattr(apps, 'Path', lambda *args: status)
+    monkeypatch.setattr(apps_lifecycle, 'Path', lambda *args: status)
     if change:
         with pytest.raises(RuntimeError, match='unexpected UID/capabilities'):
-            apps.verify_isolated_privileges(SimpleNamespace(pid=50), 1000)
+            apps_lifecycle.verify_isolated_privileges(SimpleNamespace(pid=50), 1000)
     else:
-        apps.verify_isolated_privileges(SimpleNamespace(pid=50), 1000)
+        apps_lifecycle.verify_isolated_privileges(SimpleNamespace(pid=50), 1000)
 
 
 @pytest.mark.parametrize('node,ready', [
@@ -488,8 +493,8 @@ def test_process_birth_does_not_establish_app_keyboard_readiness(monkeypatch, no
         def __str__(self):
             return '/private-owned/sway-ipc.1000.55.sock'
     runtime = SimpleNamespace(rglob=lambda pattern: [SocketPath()])
-    monkeypatch.setattr(apps.socket, 'socket', lambda *args: PrivateSocket())
-    observed = apps.focused_app_window(runtime, [42])
+    monkeypatch.setattr(apps_lifecycle.socket, 'socket', lambda *args: PrivateSocket())
+    observed = apps_lifecycle.focused_app_window(runtime, [42])
     assert bool(observed) is ready
     if ready:
         assert observed == {'pid': 42, 'focused': True, 'width': 256, 'height': 144}
@@ -502,6 +507,6 @@ def test_panel_failure_evidence_preserves_only_bounded_input_and_render_mileston
                    'remote viewer  connected, sending the current app frame\n'
                    'wl: first frame has 45000 lit bytes, 0 blank held back\n'
                    'app            Hello World exited, giving the panel back\n')
-    observed = apps.panel_lifecycle_evidence(log)
+    observed = apps_lifecycle.panel_lifecycle_evidence(log)
     assert len(observed) == 4
     assert not any('unrelated' in line for line in observed)

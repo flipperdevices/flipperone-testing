@@ -223,7 +223,7 @@ def test_run_with_envelope_raises_by_default_and_collects_with_check_false(tmp_p
 def test_run_hands_its_outer_budget_to_the_parser(tmp_path):
     shell = ScenarioShell(reply=lambda launch, input, label: (124, line(FAILED)))
     with pytest.raises(Failure, match=f'^{LABEL}: timed out after 30 s on the DUT: RuntimeError: it broke$'):
-        Scenarios(context(tmp_path, shell)).run('product_features', 'kodi', {'action': 'kodi'}, label=LABEL,
+        Scenarios(context(tmp_path, shell)).run('mediabox_service', 'run', {}, label=LABEL,
                                                 timeout=60, budget=30, kill_after=5, envelope=True)
 
 

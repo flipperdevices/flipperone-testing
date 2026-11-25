@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded on-device probes for the shipped panel, its apps and the TV Media Box service (stdlib only)."""
+"""Install, launch, close and uninstall the Hello app in an isolated FlipCTL instance (stdlib only)."""
 import ctypes
 import hashlib
 import http.client
@@ -15,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
 import tomllib
 import urllib.request
 
@@ -25,93 +24,8 @@ import _panel
 class HelloAppCloseTimeout(RuntimeError):
     """The hosted app processes stayed alive after Close."""
 
-
-def ipc_ping():
-    with _panel.step('Send ping to the FlipCTL desktop IPC socket and read the reply'):
-        uid, _, env = _panel.service_environment()
-        path = str(Path(env.get('XDG_RUNTIME_DIR', '/run/user/' + str(uid))) / 'flipctl.sock')
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(5)
-            client.connect(path)
-            client.sendall(b'ping\n')
-            answer = client.recv(256).decode().strip()
-    with _panel.step('Read the flipctl.service activity state'):
-        active = _panel.command('systemctl', 'is-active', 'flipctl.service')
-    return {'reply': answer, 'service_active': active}
-
-
-def remote_frame(panel):
-    with _panel.step('Read one rendered frame from the remote panel stream'):
-        return panel.frame()
-
-
-def app_remove(panel):
-    """Discover and remove only a uniquely owned script, preserving an adjacent file."""
-    uid, home, env = _panel.service_environment()
-    token = 'qa-' + uuid.uuid4().hex
-    folder = home / 'Apps' / token
-    key = token + '-probe'
-    data = Path(env.get('XDG_DATA_HOME', str(home / '.local/share'))) / 'flipctl/apps' / key
-    cache = Path(env.get('XDG_CACHE_HOME', str(home / '.cache'))) / 'flipctl/bundles' / key
-    sentinel = folder / 'executed'
-    script = folder / 'probe.fap.py'
-    neighbor = folder / 'keep.txt'
-    owned = (folder, data, cache)
-    created_parents = []
-    if any(path.exists() for path in owned):
-        raise RuntimeError('Unique app fixture already exists')
-    try:
-        with _panel.step('Create a test-owned user app with its data, cache and an adjacent file'):
-            for path in owned:
-                missing = []
-                parent = path
-                while not parent.exists():
-                    missing.append(parent)
-                    parent = parent.parent
-                for parent in reversed(missing):
-                    parent.mkdir(mode=0o755)
-                    os.chown(parent, uid, pwd.getpwuid(uid).pw_gid)
-                    created_parents.append(parent)
-            script.write_text('# /// flipctl\n# name = "QA discovery fixture"\n# ///\n'
-                              'from pathlib import Path\nPath(' + repr(str(sentinel)) + ').touch()\n')
-            neighbor.write_bytes(b'preserve unrelated app folder content\n')
-            for path in (script, neighbor):
-                os.chown(path, uid, -1)
-            for path in (data, cache):
-                (path / 'owned-marker').write_bytes(b'owned app state')
-        with _panel.step('List the installed apps through the app manager'):
-            found = [item for item in panel.installed_apps() if item['key'] == key]
-        with _panel.step('Remove the app through the app manager'):
-            removed = panel.remove_app(key)
-        with _panel.step('List the installed apps again and inspect the app, data, cache and adjacent files'):
-            after = panel.installed_apps()
-            return {'discovered': found, 'remove': removed,
-                    'listed_after': any(item['key'] == key for item in after),
-                    'file_removed': not script.exists(), 'data_removed': not data.exists(),
-                    'cache_removed': not cache.exists(), 'executed_during_discovery': sentinel.exists(),
-                    'neighbor_preserved': neighbor.read_bytes() == b'preserve unrelated app folder content\n'}
-    finally:
-        with _panel.step('Delete the remaining fixture files'):
-            for path in reversed(owned):
-                if path.exists():
-                    shutil.rmtree(path)
-            for path in reversed(created_parents):
-                if path.exists():
-                    try:
-                        path.rmdir()
-                    except OSError:
-                        pass  # Preserve a parent another actor has populated.
-
-
-def app_unknown(panel):
-    key = 'qa-missing-' + uuid.uuid4().hex
-    with _panel.step('List the installed apps through the app manager'):
-        before = _panel.app_inventory(panel.installed_apps())
-    with _panel.step('Request run and uninstall of an app key that does not exist'):
-        answers = {'run': panel.run_app(key), 'remove': panel.remove_app(key)}
-    with _panel.step('List the installed apps again'):
-        after = _panel.app_inventory(panel.installed_apps())
-    return {'answers': answers, 'inventory_unchanged': before == after}
+    # serve() reports this code, unless the cleanup failed too.
+    error_code = 'hello_app_close_timeout'
 
 
 def focused_app_window(runtime, pids):
@@ -450,124 +364,9 @@ def app_lifecycle():
     return result
 
 
-KODI_UNIT = 'kodi.service'
-
-
-def kodi_running():
-    """Kodi's own binary; the kodi and kodi-standalone wrappers around it do not count."""
-    return subprocess.run(['pgrep', '-x', 'kodi.bin'], capture_output=True, timeout=3).returncode == 0
-
-
-def kodi_unit():
-    return subprocess.run(['systemctl', 'is-active', KODI_UNIT],
-                          capture_output=True, text=True, timeout=5).stdout.strip()
-
-
-def kodi_samples(seconds, needed=3):
-    """Consecutive one-second samples of a live Kodi under an active unit; an empty list on timeout."""
-    deadline = time.monotonic() + seconds
-    samples = []
-    while time.monotonic() < deadline and len(samples) < needed:
-        unit = kodi_unit()
-        if unit == 'active' and kodi_running():
-            samples.append({'unit': unit, 'kodi_running': True})
-        else:
-            samples.clear()
-        time.sleep(1)
-    return samples if len(samples) == needed else []
-
-
-def mediabox():
-    """Kodi as the TV Media Box profile ships it: a boot-time service on the main display.
-
-    A started unit is not playback and not even a window, so the process is watched
-    on its own, and the service is left running as it was found.
-    """
-    with _panel.step('Verify the booted profile is TV Media Box and its main display is connected'):
-        origin = next((line.partition('=')[2] for line in Path('/etc/profile_origin').read_text().splitlines()
-                       if line.startswith('origin_stock_name=')), '')
-        if not origin.startswith('@TV-Media-Box_'):
-            raise RuntimeError('MediaBox scenario must run in the TV Media Box profile, not in ' + (origin or 'an unknown one'))
-        # The same connectors the profile's kodi-display-gate waits for before it starts Kodi.
-        displays = sorted(path.parent.name for pattern in ('card*-HDMI-A-1/status', 'card*-DP-1/status')
-                          for path in Path('/sys/class/drm').glob(pattern)
-                          if path.read_text().strip() == 'connected')
-        if not displays:
-            raise RuntimeError('MediaBox scenario requires a connected HDMI or DP display')
-    with _panel.step('Observe Kodi running under ' + KODI_UNIT + ' in three consecutive samples'):
-        started = kodi_samples(60)
-        if not started:
-            raise RuntimeError('Kodi did not stay alive after the TV Media Box profile booted: '
-                               + KODI_UNIT + ' is ' + (kodi_unit() or 'unknown'))
-    stopped = restarted = None
-    pending = None
-
-    def cleanup():
-        nonlocal restarted
-        with _panel.step('Start ' + KODI_UNIT + ' again and observe Kodi running'):
-            subprocess.run(['systemctl', 'start', '--no-block', KODI_UNIT], capture_output=True, timeout=10)
-            restarted = kodi_samples(45)
-            if not restarted:
-                raise RuntimeError('Kodi did not come back after ' + KODI_UNIT + ' was started again')
-
-    try:
-        with _panel.step('Stop ' + KODI_UNIT + ' and wait for Kodi to exit'):
-            # The unit's own stop asks Kodi to quit and gives it five seconds before killing it.
-            subprocess.run(['systemctl', 'stop', KODI_UNIT], capture_output=True, timeout=30)
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                stopped = {'unit': kodi_unit(), 'kodi_running': kodi_running()}
-                if stopped['unit'] in ('inactive', 'failed') and not stopped['kodi_running']:
-                    break
-                time.sleep(0.5)
-            else:
-                raise RuntimeError('Stopping ' + KODI_UNIT + ' left Kodi running')
-    except Exception as error:
-        pending = error
-        raise
-    finally:
-        _panel.finish_cleanup(pending, cleanup)
-    return {'profile_origin': origin, 'displays': displays, 'alive_samples': started,
-            'stopped': stopped, 'restarted_samples': restarted}
-
-
-def main():
-    _panel.JOURNAL.clear()
-    stopping = []
-
-    def terminate(signum, frame):
-        # Only the first SIGTERM interrupts: a second one must not abort the cleanup the first started.
-        if not stopping:
-            stopping.append(signum)
-            raise RuntimeError('Application scenario interrupted; cleaning its owned resources')
-
-    # Caught, never ignored: an ignored SIGTERM would survive exec into the cleanup's children.
-    previous = signal.signal(signal.SIGTERM, terminate)
-    try:
-        request = json.load(sys.stdin)
-        panel = _panel.Panel(request.get('port', 8899))
-        actions = {'ipc': ipc_ping, 'frame': lambda: remote_frame(panel), 'apps-remove': lambda: app_remove(panel),
-                   'apps-lifecycle': app_lifecycle,
-                   'apps-unknown': lambda: app_unknown(panel), 'mediabox': mediabox}
-        try:
-            try:
-                result = {'ok': True, 'observation': actions[request['action']]()}
-            finally:
-                # The scenario is over: no later signal may replace its reply.
-                stopping.append('done')
-        except Exception as error:
-            result = {'ok': False, 'error': str(error)}
-            if isinstance(error, HelloAppCloseTimeout):
-                result['error_code'] = 'hello_app_close_timeout'
-            if getattr(error, 'fone_diagnostics', None):
-                result['diagnostics'] = error.fone_diagnostics
-        result['steps'] = _panel.JOURNAL
-        print(json.dumps(result))
-        return 0 if result['ok'] else 1
-    finally:
-        # In-process callers keep their own handler.
-        signal.signal(signal.SIGTERM, previous)
+def scenario(request):
+    return app_lifecycle()
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(_panel.serve(sys.argv[1:], scenario, ()))
