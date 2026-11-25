@@ -181,13 +181,23 @@ def test_failed_server_stage_replays_its_step_before_the_failure(tmp_path):
     reply = server_reply(status='error', error=error,
                          steps=[{'title': shlex.join(SERVER_ARGV), 'status': 'failed', 'error': error}])
     ctx = server_context(tmp_path, [started(reply, returncode=1)], reporting=reporting)
-    with pytest.raises(Failure, match='Workload network-server failed: ' + error):
+    with pytest.raises(Failure) as caught:
         ctx.dut.ethernet.transfer('forward')
+    assert (type(caught.value), str(caught.value)) == (Failure, 'Workload network-server failed: ' + error)
     steps = dict((title, outcome) for title, outcome in reporting.steps)
     assert steps[shlex.join(SERVER_ARGV)] == error
-    assert reporting.recorded.index(json.dumps(shlex.join(SERVER_ARGV))) < reporting.recorded.index(
-        json.dumps('DUT workload result'))
-    assert LEASE_STEP in steps and 'Workload network-server failed' in steps[WAIT_STEP]
+    title = json.dumps('DUT workload result')
+    attached = reporting.recorded.index(title)
+    assert reporting.recorded.index(json.dumps(shlex.join(SERVER_ARGV))) < attached
+    # The lease is shown as a step of its own, closed before the stage's failure is raised.
+    titles = [name for name, _ in reporting.steps]
+    assert steps[LEASE_STEP] is None and titles.index(shlex.join(SERVER_ARGV)) < titles.index(LEASE_STEP)
+    assert steps[WAIT_STEP] == 'Workload network-server failed: ' + error
+    # Attached once, without the server's log, which only the host's parser reads.
+    assert reporting.recorded.count(title) == 1
+    document = json.loads(reporting.recorded[attached + 1])
+    assert 'output' not in document['value'] and document['diagnostics'] == {'lease': LEASE}
+    assert ctx.remote_created is True
     assert ctx.shell.closed == ['network-server-forward']
 
 

@@ -17,7 +17,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -25,14 +25,17 @@ from fone_testing.domains.storage.operations import STORAGE_REFERENCE
 from fone_testing.platforms.linux.tools import LAUNCH_GUARD, Iperf3, Memtester, StressNg
 from fone_testing.platforms.linux.scenarios import Scenarios
 from fone_testing.platforms.linux.workloads import STAGES, Workloads, _reply_options, command_plan
+from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, RemovableStorageUnavailable
 from tests.framework.fakes import device_stages, scenario_loader
 from tests.framework.fakes.device_stages import StageRoot, reap, recorded, stubborn_load
 from tests.framework.fakes.frozen.nightly import BOOT_BEFORE, THERMAL_ZONE
 from tests.framework.fakes.frozen.signal_tools import alive
+from tests.framework.fakes.local_dut import RecordingReporting
 from tests.framework.fakes.scenario_shell import split_guarded
 from tests.framework.fakes.workload_bundle import fake_bundle
+from tests.framework.unit.test_tools import printed
 
 watchdog = scenario_loader.load('_watchdog')
 launcher = scenario_loader.load('launcher')
@@ -161,8 +164,8 @@ def run(stages, stage, request=None, patches=()):
     return stages.run(row.scenario, row.words, row.request(stages) if request is None else request, patches)
 
 
-def judged(stage, code, reply):
-    """The exception type the host raises for this envelope at exit ``code`` (None when it raises nothing).
+def raised(stage, code, reply):
+    """The exception the host raises for this envelope at exit ``code`` (None when it raises nothing).
 
     The envelope goes through the real parser with the options ``Workloads._stage`` gives it.
     """
@@ -171,8 +174,14 @@ def judged(stage, code, reply):
         Workloads(context)._replied(stage, lambda: Scenarios(context).reply(
             json.dumps(reply).encode(), code, 'dut-' + stage, **_reply_options(stage)))
     except Failure as exc:
-        return type(exc)
+        return exc
     return None
+
+
+def judged(stage, code, reply):
+    """The type of ``raised``'s exception (None when it raises nothing)."""
+    exc = raised(stage, code, reply)
+    return None if exc is None else type(exc)
 
 
 def top(results):
@@ -472,12 +481,16 @@ def test_a_special_status_reaches_the_host_as_its_exception(tmp_path, stage):
     assert (code, reply['value']['status']) == (2, 'refused'), reply
     assert top(stages.results) == before and stages.events() == events
     assert judged(stage, code, reply) is row.special['refused']
+    assert str(raised(stage, code, reply)) == f'Workload {stage} failed: ' + reply['error']
     # The removable stage's own reply when no card is visible (the frozen lsblk shows none).
     card = StageRoot(tmp_path / 'no-card')
     card.baseline()
     code, absent = card.run('storage', ['removable'])
-    assert (code, absent['value']['status']) == (1, 'missing_removable'), absent
+    assert (code, absent['value']['status'], absent['error_code']) == (1, 'missing_removable', 'missing_removable')
     assert judged(stage, code, absent) is row.special['missing_removable']
+    # The skip carries the stage's own words; a failure names the stage.
+    assert str(raised(stage, code, absent)) == (absent['error'] if stage == 'storage-removable'
+                                                else f'Workload {stage} failed: ' + absent['error'])
     # Only exit 1 with that reply is the skip; a stage that ended otherwise failed.
     assert judged(stage, 2, absent) is Failure
     # No thermal sensor left after the baseline.
@@ -488,3 +501,87 @@ def test_a_special_status_reaches_the_host_as_its_exception(tmp_path, stage):
     if expected is not None:
         assert (code, reply['value']['status']) == (1, 'missing_dependency'), reply
         assert reply['error'] == 'No thermal sensors are available for load monitoring'
+    if expected is LoadMonitoringFailed:
+        # The monitor's own error decides, whatever status it led to.
+        assert reply['error_code'] == 'load_monitoring_failed', reply
+        assert str(raised(stage, code, reply)) == 'Workload monitoring failed: ' + reply['error']
+
+
+# Every status a stage ends with, and the exit code its stage file gives it (refused: 2; pass: 0).
+STATUS_EXITS = {'pass': 0, 'error': 1, 'fail': 1, 'interrupted': 1, 'timeout': 1, 'missing_dependency': 1,
+                'missing_removable': 1, 'refused': 2}
+MONITOR_ERROR = 'DUT boot_id changed during the stage'
+LEASE = {'state': 'armed', 'stdout': 'fifo'}
+
+
+@pytest.mark.parametrize('stage', ROWS)
+def test_every_stage_status_keeps_its_host_outcome(stage):
+    """D-07 for each row, printed by the device's printer and read by the real parser: one
+    typed exception per condition the host acts on, at exit 1 only; everything else exactly
+    Failure with the stage's failure message."""
+    row = STAGE_TABLE[stage]
+    for status, code in STATUS_EXITS.items():
+        reply = {'stage': stage, 'status': status, **({} if status == 'pass' else {'error': 'stage said ' + status})}
+        envelope = json.loads(printed(reply, LEASE))
+        # The same envelope at the refusal's exit too: only exit 1 maps to a typed exception.
+        for exit_code in [0] if status == 'pass' else sorted({code, 2}):
+            exc = raised(stage, exit_code, envelope)
+            where = (status, exit_code)
+            if status == 'pass':
+                assert exc is None, where
+            elif (status, exit_code, stage) == ('missing_removable', 1, 'storage-removable'):
+                assert (type(exc), str(exc)) == (RemovableStorageUnavailable, reply['error']), where
+            else:
+                assert (type(exc), str(exc)) == (Failure, f'Workload {stage} failed: ' + reply['error']), where
+            if status == 'pass' or row.monitor != THREAD:
+                # Only the telemetry thread reports a monitor error; the other rows have no telemetry key.
+                continue
+            monitored = {**reply, 'telemetry': {'samples': 1, 'maximum_temperature_mc': None, 'error': MONITOR_ERROR}}
+            exc = raised(stage, exit_code, json.loads(printed(monitored, LEASE)))
+            expected = ((LoadMonitoringFailed, 'Workload monitoring failed: ' + MONITOR_ERROR) if exit_code == 1
+                        else (Failure, f'Workload {stage} failed: ' + MONITOR_ERROR))
+            assert (type(exc), str(exc)) == expected, where
+
+
+@pytest.mark.parametrize('outcome', ['pass', 'error'])
+@pytest.mark.parametrize('stage', ROWS)
+def test_a_stage_reply_marks_the_workspace_shows_its_lease_and_is_attached_once(tmp_path, stage, outcome):
+    """D-06 through the real SSH transport: a failed stage also created the workspace and
+    shows its lease on the Command step; the attachment leaves out a launch's tool output,
+    which the returned value keeps for the host's parsers."""
+    tools = tmp_path / 'tools'
+    fake_bundle(tools)
+    ctx = RunContext(SimpleNamespace(output=tmp_path / 'run', started_at=None, timeout_seconds=300,
+                                     tools_dir=str(tools)))
+    ctx.remote = SERVICES_REMOTE
+    ctx.network = {'address': '192.0.2.10', 'username': 'user'}
+    ctx.reporting = reporting = RecordingReporting(Sanitizer())
+    reply = {'stage': stage, 'status': outcome, **({} if outcome == 'pass' else {'error': 'stage said error'})}
+    if stage not in STAGES:
+        reply.update(steps=[], output={stage + '.log': 'returned tool output'}, truncated=False)
+    completed = SimpleNamespace(returncode=0 if outcome == 'pass' else 1, stdout=printed(reply, LEASE))
+    assert ctx.remote_created is False
+    with patch('fone_testing.infrastructure.transports.commands.subprocess.run', return_value=completed):
+        if stage in STAGES:
+            call = lambda: ctx.dut.workloads._stage(stage)
+        else:
+            plan = STAGE_TABLE[stage].request(None)
+            call = lambda: ctx.dut.workloads._stage(stage, commands=plan['commands'], budget=plan['budget_seconds'],
+                                                    host_verdict=plan['host_verdict'])
+        if outcome == 'pass':
+            assert call() == {key: item for key, item in reply.items() if key != 'steps'}
+        else:
+            with pytest.raises(Failure) as caught:
+                call()
+            assert (type(caught.value), str(caught.value)) == (Failure, f'Workload {stage} failed: stage said error')
+    assert ctx.remote_created is True
+    step = reporting.recorded.index(json.dumps('Command dut-' + stage))
+    title = json.dumps('DUT workload result')
+    attached = reporting.recorded.index(title)
+    facts = [json.loads(text) for text in reporting.recorded[step + 2:attached] if text.startswith('{"')]
+    assert facts == [{'exit_code': completed.returncode}, {'lease': 'armed (fifo)'}]
+    assert reporting.recorded.count(title) == 1
+    document = json.loads(reporting.recorded[attached + 1])
+    assert document['diagnostics'] == {'lease': LEASE}
+    assert document['value'] == {key: item for key, item in reply.items() if key not in ('steps', 'output')}
+    assert not any('returned tool output' in text for text in reporting.recorded)
