@@ -28,6 +28,9 @@ _NAME = re.compile(r'_?[a-z][a-z0-9_]*')
 _WORD = re.compile(r'[a-z][a-z0-9_-]*')
 # A transient unit the caller owns by this exact name; its request file is <unit>.json.
 _UNIT = re.compile(r'[a-z0-9][a-z0-9-]*\.service')
+# A shorter secret refuses a request file only when a string of the request equals it: inside
+# longer text it matches profile, connection and unit names by chance.
+SUBSTRING_SECRET = 8
 
 # Exit 97 means the scenario files under $1 are absent, stale or symbolic links: $1 must be a
 # directory and every line of the check list $2 (sha256sum's format, the bare name from
@@ -121,6 +124,23 @@ def _strings(value):
 
 
 class Scenarios(Component):
+    def refuse_request_file(self, request, label, *, secret=False):
+        """A ValueError when ``request`` may not be written to a unit's request file; no DUT call.
+
+        Refused when ``secret``, when a string of the request (key or value, decoded) equals a
+        registered secret, or when it contains one of at least SUBSTRING_SECRET characters.
+        The transport already shows the SSH user and address in every step, so they may be
+        the request's values even when a secret (a password equal to the user) matches them.
+        A caller that records ownership of a unit asks this first, so a refusal records nothing.
+        """
+        network = self.context.network or {}
+        published = {network.get('username'), network.get('address')}
+        # Decoded values, not the JSON text, which escapes quotes, backslashes and non-ASCII.
+        if secret or any(value == found or len(found) >= SUBSTRING_SECRET and found in value
+                         for value in _strings(json.loads(json.dumps(request))) if value not in published
+                         for found in self.context.secrets if found):
+            raise ValueError(label + ': a secret request is never written to a request file on the DUT')
+
     def run(self, name, action, request=None, *, label, timeout, args=(), sudo=True, check=False,
             budget=None, kill_after=None, private_mount=False, unit=None, runtime=None, secret=False,
             tools_path=False):
@@ -137,7 +157,7 @@ class Scenarios(Component):
         systemd unit, bounded by ``runtime`` (RuntimeMaxSec) and stopped by the cancel fence
         /run/<unit>.cancelled plus the caller's drain. The guard writes the request into
         <unit>.json (root's, 0600) in the same call, and the scenario reads it from there; a
-        request that is ``secret`` or carries a secret is never written to a file.
+        request ``refuse_request_file`` refuses is never written to a file.
 
         ``tools_path`` puts the tool bundle's bin/ before the system directories on PATH and
         starts the system interpreter by path: env would otherwise find a python3 in that bin/.
@@ -157,13 +177,8 @@ class Scenarios(Component):
                 raise ValueError('a unit outlives SSH; RuntimeMaxSec bounds it')
             if type(runtime) is not int or runtime < 1 or request is None:
                 raise ValueError(f'a unit needs a request and a runtime in whole seconds, not {runtime!r}')
-            # The transport already shows the SSH user and address in every step, so they may be
-            # the request's values even when a secret (a password equal to the user) contains them.
-            published = {(ctx.network or {}).get('username'), (ctx.network or {}).get('address')}
-            # Decoded values, not the JSON text, which escapes quotes, backslashes and non-ASCII.
-            if secret or any(found in value for value in _strings(json.loads(payload)) if value not in published
-                             for found in ctx.secrets if found):
-                raise ValueError(label + ': a secret request is never written to a request file on the DUT')
+            # A caller that records the unit asks before it does; this is the backstop.
+            self.refuse_request_file(request, label, secret=secret)
         elif runtime is not None:
             raise ValueError('runtime bounds a unit; give unit= with it')
         elif (budget is None) != (kill_after is None) or budget is not None and not all(

@@ -304,33 +304,47 @@ def test_writer_unit_carries_the_fence_kill_mode_and_runtime_bound(tmp_path):
     (['pässwörd'], {**WRITER_REQUEST, 'note': 'pässwörd'}, False, True),
     # A key is a string of the request too.
     (['hunter-secret-42'], {**WRITER_REQUEST, 'hunter-secret-42': 1}, False, False),
+    # A short secret refuses when a value or a key equals it.
+    (['flip'], {**WRITER_REQUEST, 'note': 'flip'}, False, False),
+    (['flip'], {**WRITER_REQUEST, 'flip': 1}, False, False),
+    # From eight characters on, inside longer text too.
+    (['abcdefgh'], {**WRITER_REQUEST, 'note': 'x-abcdefgh-y'}, False, False),
 ])
 def test_request_file_mode_is_refused_for_a_secret_request(tmp_path, secrets, request_value, secret, escaped):
     for value in secrets:
         assert (value.encode() in json.dumps(request_value).encode()) is not escaped
     shell = ScenarioShell()
+    ctx = unit_mode_context(tmp_path, shell, secrets)
     with pytest.raises(ValueError, match='never written to a request file') as refused:
-        Scenarios(unit_mode_context(tmp_path, shell, secrets)).run(
-            'user_update', 'create', request_value, label='user-update-create', timeout=1650, unit=UNIT,
-            runtime=1620, private_mount=True, secret=secret)
+        Scenarios(ctx).run('user_update', 'create', request_value, label='user-update-create', timeout=1650,
+                           unit=UNIT, runtime=1620, private_mount=True, secret=secret)
     assert shell.calls == []
     assert not [value for value in secrets if value in str(refused.value)]
-
-
-def test_request_file_mode_allows_the_published_ssh_identity(tmp_path):
-    # The password equals the user name: every step already shows `ssh fone@192.0.2.10`, so the
-    # request may carry that user and address; any other value containing the secret is refused.
-    shell = ScenarioShell(reply=lambda launch, input, label: (0, PASSED))
-    ctx = unit_mode_context(tmp_path, shell, secrets=['fone'])
-    assert Scenarios(ctx).run('user_update', 'create', WRITER_REQUEST, label='user-update-create', timeout=1650,
-                              unit=UNIT, runtime=1620, private_mount=True)[0] == 0
-    assert split_guarded(shell.runs()[-1].argv).request_path == SCENARIOS_DIR + '/' + UNIT + '.json'
-    shell = ScenarioShell()
+    # The same answer without a launch, for a caller that decides before it records the unit.
     with pytest.raises(ValueError, match='never written to a request file'):
-        Scenarios(unit_mode_context(tmp_path, shell, secrets=['fone'])).run(
-            'user_update', 'create', {**WRITER_REQUEST, 'home': '/home/fone'}, label='user-update-create',
-            timeout=1650, unit=UNIT, runtime=1620)
+        Scenarios(ctx).refuse_request_file(request_value, 'user-update-create', secret=secret)
     assert shell.calls == []
+
+
+@pytest.mark.parametrize(('secrets', 'request_value'), [
+    # The password equals the user name: every step already shows `ssh fone@192.0.2.10`, so the
+    # request may carry that user and address.
+    (['fone'], WRITER_REQUEST),
+    # A secret under eight characters inside a longer string: a home directory, a NetworkManager
+    # connection named after a lab, a seven-character value in text.
+    (['fone'], {**WRITER_REQUEST, 'home': '/home/fone'}),
+    (['flip'], {**WRITER_REQUEST, 'original': {'update_guard': {'flipper-lab.nmconnection': 'digest'}}}),
+    (['abcdefg'], {**WRITER_REQUEST, 'note': 'x-abcdefg-y'}),
+])
+def test_request_file_mode_allows_the_ssh_identity_and_short_secrets_inside_text(tmp_path, secrets, request_value):
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, PASSED))
+    ctx = unit_mode_context(tmp_path, shell, secrets=secrets)
+    Scenarios(ctx).refuse_request_file(request_value, 'user-update-create')
+    assert Scenarios(ctx).run('user_update', 'create', request_value, label='user-update-create', timeout=1650,
+                              unit=UNIT, runtime=1620, private_mount=True)[0] == 0
+    launch = shell.runs()[-1]
+    assert split_guarded(launch.argv).request_path == SCENARIOS_DIR + '/' + UNIT + '.json'
+    assert launch.input == json.dumps(request_value).encode()
 
 
 def test_unit_mode_maps_96_to_a_named_failure(tmp_path):

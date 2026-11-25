@@ -1496,3 +1496,41 @@ def test_cleanup_removes_the_delivered_files_and_every_request_file(tmp_path, mo
         ['sudo', '-n', 'rm', '-f', '--', *(SCENARIOS_DIR + '/' + name for name in DELIVERED),
          *(SCENARIOS_DIR + '/' + unit + '.json' for unit in s.units)], 'user-update-remove-probes', 15)
     assert [call for call in shell.runs() if call.label == 'user-update-remove-probes'] == [removal]
+
+
+def test_a_short_lease_password_inside_the_original_reply_does_not_refuse_a_writer(tmp_path):
+    # The preflight reply is DUT text: a connection file named after the lab contains a short
+    # password by chance. Only a password of eight characters or more is matched inside text.
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, PASSED), handler=drain_reply)
+    context = runner_context(tmp_path, shell)
+    context.network, context.secrets = {'username': 'flipper', 'address': '192.0.2.10'}, ['flip']
+    s = UserUpdateScenario(context, '1190', '1200')
+    s.last = {'boot_id': BOOT}
+    s.request['original'] = {'update_guard': {'flipper-lab.nmconnection': 'digest'}}
+    assert s._probe('create') == {'seen': True}
+    launch = [call for call in shell.runs() if call.label == 'user-update-create'][-1]
+    assert split_guarded(launch.argv).request_path == SCENARIOS_DIR + '/' + s.units[0] + '.json'
+    assert launch.input == json.dumps(s.request).encode()
+    assert s.mutated is True and not s.pending
+
+
+def test_a_refused_writer_request_records_nothing_and_quarantines_nothing(tmp_path, monkeypatch):
+    def removal(argv, label, input):
+        assert label == 'user-update-remove-probes'
+        return 0, b''
+    shell = ScenarioShell(handler=removal)
+    context = runner_context(tmp_path, shell, deadline=time.time() + 4000)
+    context.secrets = ['lab-password-7f3a']
+    monkeypatch.setattr(UserUpdateScenario, 'begin', lambda self: setattr(self, 'last', {'boot_id': BOOT}))
+    from fone_testing.domains.profiles import user_update
+    with pytest.raises(ValueError, match='never written to a request file'):
+        with user_update.user_update_scenario(context, '1190', '1200') as s:
+            s.request['original'] = {'runtime': {'failed_units': 'x lab-password-7f3a y'}}
+            try:
+                s._probe('create')
+            finally:
+                # Refused before ownership is recorded, and before any DUT call.
+                assert (s.mutated, s.pending, s.units, shell.calls) == (False, {}, [], [])
+    # restore() had nothing to restore: no quarantine, and the finalizer only removed the files.
+    assert getattr(context, 'quarantined', None) is None
+    assert [call.label for call in shell.calls] == ['user-update-remove-probes']

@@ -59,6 +59,10 @@ class UserUpdateScenario(ProfileScenario):
             # the 1600 s agent budget plus process shutdown and mount release.
             if action in ('create', 'update', 'reject') and self.context.remaining(timeout + 30) < timeout + 30:
                 raise Failure('Not enough time for the full user-update probe and shutdown allowance')
+            # A request the runner would refuse fails here, before anything is recorded:
+            # recorded ownership of a create that never ran sends the case into a restore
+            # that cannot find this scenario's root.
+            scenarios.refuse_request_file(self.request, label)
             # Record ownership BEFORE an SSH command can enqueue the service.
             if action == 'create':
                 self.mutated = True
