@@ -268,7 +268,8 @@ class FakeSuite(run.Suite):
             if mode == 'load-monitor-failed' and name == 'cpu':
                 self.thermal_fault = True
                 raise LoadMonitoringFailed('Synthetic thermal limit')
-            if mode == 'ssh-lost-after-reboot' and name == 'final-check' and '--expected-boot-id' in args:
+            if (mode == 'ssh-lost-after-reboot' and name == 'final-check'
+                    and (kwargs.get('request') or {}).get('expected_boot_id')):
                 raise ConnectionLost('Synthetic lost DUT SSH')
             if mode == 'expired-after-cpu' and name == 'cpu': self.deadline = 0
         if name == 'baseline': self.baseline_available = True

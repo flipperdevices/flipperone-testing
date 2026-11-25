@@ -450,11 +450,11 @@ def test_commands(ctx):
                   'profiles-1')
     # What runs is unchanged: the whole wrapper still goes to the DUT.
     assert ctx.argv[0][:2] == ['sshpass', '-e']
-    assert ctx.argv[0][-1].startswith('sudo -n env PATH=/var/tmp/fone-run/tools/bin:')
+    assert ctx.argv[0][-1].startswith('sudo -n sh -c ')
     assert all('fresh-ssh-password' not in part for argv in ctx.argv for part in argv)
     # The command log keeps the complete line.
     log = (ctx.output / 'dut-baseline.log').read_text()
-    assert log.startswith('COMMAND sshpass -e ssh -o StrictHostKeyChecking=') and '--output' in log
+    assert log.startswith('COMMAND sshpass -e ssh -o StrictHostKeyChecking=') and 'health.py' in log
 ''')
     assert proc.returncode == 0, proc.stdout + proc.stderr
     [record] = records
@@ -464,8 +464,8 @@ def test_commands(ctx):
             for nested in [child, *child.get('steps', [])]:
                 if nested['name'].startswith('Command '):
                     parameters[nested['name']] = {p['name']: p['value'] for p in nested['parameters']}
-    assert parameters['Command dut-baseline']['command'] == 'dut_runner.py baseline'
-    assert parameters['Command dut-baseline']['via'] == 'ssh fone@192.0.2.10, sudo, env PATH, python3'
+    assert parameters['Command dut-baseline']['command'] == 'health.py baseline'
+    assert parameters['Command dut-baseline']['via'] == 'ssh fone@192.0.2.10, sudo, delivery check, python3'
     assert parameters['Command before-udev']['command'] == 'udevadm settle --timeout=30'
     assert parameters['Command before-udev']['via'] == 'ssh fone@192.0.2.10'
     # An agent sent as source is named, not repeated.

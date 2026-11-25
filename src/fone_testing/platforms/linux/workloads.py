@@ -14,6 +14,11 @@ from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, Removable
 from fone_testing.runtime.steps import step
 
 
+# The stages a scenario file runs: stage name -> (scenario, action, Scenarios.run options). The
+# rest still start the runner; a domain names the stage, never the scenario.
+STAGES = {'baseline': ('health', 'baseline', {}), 'final-check': ('health', 'final-check', {})}
+
+
 def command_plan(commands, *, budget=None, monitored=True, max_temp_mc=None, host_verdict=None):
     """The JSON plan the launcher scenario reads on stdin (with ``output``); the one place its shape is built."""
     return {'monitored': monitored, 'budget_seconds': budget, 'max_temp_mc': max_temp_mc,
@@ -124,11 +129,21 @@ class Workloads(Component):
         return ['env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                 'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results']
 
-    def _stage(self, name, *extra, timeout=650, commands=None, budget=None, monitored=True, max_temp_mc=None,
-               host_verdict=None):
-        """One SSH call: a runner subcommand, or with ``commands`` the launcher scenario running them as ``name``."""
+    def _stage(self, name, *extra, request=None, timeout=650, commands=None, budget=None, monitored=True,
+               max_temp_mc=None, host_verdict=None):
+        """One SSH call for stage ``name``: its STAGES scenario, the runner, or the launcher running ``commands``."""
         ctx = self.context
         label = 'dut-' + name
+        if name in STAGES:
+            scenario, action, options = STAGES[name]
+            request = {**(request or {}), 'output': ctx.remote + '/results'}
+            code, value = ctx.dut.scenarios.run(scenario, action, request, label=label, timeout=timeout,
+                                                facts=lease_fact, **options)
+            # Only the scenario its guard let run prints a reply.
+            ctx.remote_created = True
+            self.replay(value.get('steps'))
+            self._judge(name, code, value)
+            return value
         if commands is None:
             argv = ['sudo', '-n', *self._runner(), name, *extra]
             if name == 'storage-removable':
@@ -212,5 +227,5 @@ class Workloads(Component):
 
     @step('Check Linux kernel health after workloads or reboot')
     def health(self, *, expected_boot_id=None):
-        args = ('--expected-boot-id', expected_boot_id) if expected_boot_id else ()
-        return self._stage('final-check', *args, timeout=90)
+        return self._stage('final-check', request={'expected_boot_id': expected_boot_id} if expected_boot_id else None,
+                           timeout=90)
