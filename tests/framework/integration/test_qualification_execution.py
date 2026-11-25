@@ -257,6 +257,7 @@ class FakeSuite(run.Suite):
         self.event(name)
         with (self.output / 'fake-commands.jsonl').open('a') as stream:
             stream.write(json.dumps({'stage': name, 'args': args, 'timeout': kwargs.get('timeout'),
+                                     'request': kwargs.get('request'),
                                      'commands': [command['argv'] for command in kwargs.get('commands') or ()]})+'\n')
         with self.commands.record(['fake-dut', name, *args], 'Synthetic '+name, kwargs.get('timeout',60)):
             if mode == 'interrupted' and name == 'cpu': raise KeyboardInterrupt()
@@ -280,13 +281,16 @@ class FakeSuite(run.Suite):
             return {'reference': {'boot_id': self.current_boot, 'sha256': 'a' * 64, 'size_mib': 128,
                                   'filesystem_uuid': 'fake-ufs', 'filesystem_root': '/@linux', 'inode': 42}}
         if name == 'storage-after-reboot':
-            assert args == ('--expected-boot-id', self.current_boot,
-                            '--expected-sha256', 'a' * 64, '--size-mib', '128',
-                            '--expected-uuid', 'fake-ufs', '--expected-fsroot', '/@linux', '--expected-inode', '42')
+            assert args == ()
+            assert kwargs.get('request') == {'expected_boot_id': self.current_boot, 'expected_sha256': 'a' * 64,
+                                             'expected_uuid': 'fake-ufs', 'expected_fsroot': '/@linux',
+                                             'expected_inode': 42, 'size_mib': 128,
+                                             'reference_name': '.storage-reference.bin'}
         if name == 'storage-removable':
             if mode == 'missing-sd':
                 raise RemovableStorageUnavailable('Synthetic SD card is absent')
-            assert args in ((), ('--storage-root', '/mnt/test-sd'))
+            assert args == ()
+            assert kwargs.get('request') in (None, {'storage_root': '/mnt/test-sd'})
         return SimpleNamespace(stdout=b'{}')
     def network_test(self, direction=None): self.event('network-'+str(direction))
     def reboot(self, expected, old_boot):
@@ -494,16 +498,17 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('mcu-unit_tests', calls[stop:start])
                     self.assertEqual(calls[stop:start].count('mcu-uptime'), 2)
                     commands = [json.loads(row) for row in (output / 'fake-commands.jsonl').read_text().splitlines()]
-                    self.assertIn({'stage': 'cpu', 'args': [], 'timeout': 160,
+                    self.assertIn({'stage': 'cpu', 'args': [], 'timeout': 160, 'request': None,
                                    'commands': [['stress-ng', '--cpu', '0', '--cpu-method', 'all', '--verify',
                                                  '--timeout', '120s', '--metrics-brief']]}, commands)
-                    self.assertIn({'stage': 'memory', 'args': [], 'timeout': 90,
+                    self.assertIn({'stage': 'memory', 'args': [], 'timeout': 90, 'request': None,
                                    'commands': [['stress-ng', '--vm', '2', '--vm-bytes', '512M', '--vm-keep',
                                                  '--vm-method', 'all', '--verify', '--abort', '--timeout', '45s',
                                                  '--metrics-brief'],
                                                 ['memtester', '16M', '1']]}, commands)
-                    self.assertIn({'stage': 'storage', 'args': ['--size-mib', '128', '--timeout', '60',
-                                                               '--retain-reference'], 'timeout': 90,
+                    self.assertIn({'stage': 'storage', 'args': [], 'timeout': 90,
+                                   'request': {'size_mib': 128, 'timeout': 60, 'retain_reference': True,
+                                               'reference_name': '.storage-reference.bin'},
                                    'commands': []}, commands)
                     self.assertLess(calls.index('storage'), calls.index('reboot'))
                     self.assertLess(calls.index('reboot'), calls.index('storage-after-reboot'))

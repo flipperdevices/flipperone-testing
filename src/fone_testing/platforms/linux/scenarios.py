@@ -21,7 +21,8 @@ from fone_testing.runtime.steps import step
 
 # Declared siblings delivered with a scenario; every other scenario imports only the
 # standard library.
-SIBLINGS = {'user_update': ('profiles', 'profile_features'), 'launcher': ('_watchdog',), 'health': ('_watchdog',)}
+SIBLINGS = {'user_update': ('profiles', 'profile_features'), 'launcher': ('_watchdog',), 'health': ('_watchdog',),
+            'storage': ('_watchdog',)}
 # The DUT's interpreter for a scenario on the tool bundle's PATH (Debian's python3, bench record: 3.13).
 SYSTEM_PYTHON = '/usr/bin/python3'
 

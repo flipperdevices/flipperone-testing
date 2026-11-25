@@ -16,7 +16,11 @@ from fone_testing.runtime.steps import step
 
 # The stages a scenario file runs: stage name -> (scenario, action, Scenarios.run options). The
 # rest still start the runner; a domain names the stage, never the scenario.
-STAGES = {'baseline': ('health', 'baseline', {}), 'final-check': ('health', 'final-check', {})}
+STAGES = {'baseline': ('health', 'baseline', {}), 'final-check': ('health', 'final-check', {}),
+          'storage': ('storage', 'ufs', {'tools_path': True}),
+          # A card the stage mounts itself dies with the stage's own mount namespace.
+          'storage-removable': ('storage', 'removable', {'tools_path': True, 'private_mount': True}),
+          'storage-after-reboot': ('storage', 'after-reboot', {'tools_path': True})}
 
 
 def command_plan(commands, *, budget=None, monitored=True, max_temp_mc=None, host_verdict=None):
@@ -146,8 +150,6 @@ class Workloads(Component):
             return value
         if commands is None:
             argv = ['sudo', '-n', *self._runner(), name, *extra]
-            if name == 'storage-removable':
-                argv[2:2] = ['unshare', '--mount', '--propagation', 'private']
             # The report shows the runner's stage; its results directory is in the log.
             response = ctx.shell.run(argv, label, timeout, check=False, shown=['dut_runner.py', name, *extra],
                                      facts=lease_fact)

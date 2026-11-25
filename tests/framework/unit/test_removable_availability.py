@@ -1,5 +1,4 @@
 """Only absent SD media is optional; broken media and transport remain failures."""
-import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -17,10 +16,10 @@ from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, Removable
     ('storage-removable', 1, 'missing_removable', {'error': 'temperature limit'}, LoadMonitoringFailed),
 ])
 def test_missing_media_status_is_narrow_and_never_masks_other_errors(stage, code, status, telemetry, exception):
-    response = SimpleNamespace(returncode=code, stdout=json.dumps(
-        {'status': status, 'error': 'No SD card', 'telemetry': telemetry}).encode())
+    reply = {'status': status, 'error': 'No SD card', 'telemetry': telemetry}
+    # The storage stages reply through the storage scenario.
     context = SimpleNamespace(remote='/var/tmp/fone-nightly-test', reporting=None,
-                              shell=SimpleNamespace(run=Mock(return_value=response)))
+                              dut=SimpleNamespace(scenarios=SimpleNamespace(run=Mock(return_value=(code, reply)))))
     with pytest.raises(exception) as error:
         Workloads(context)._stage(stage)
     assert type(error.value) is exception

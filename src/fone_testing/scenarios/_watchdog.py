@@ -5,6 +5,7 @@ the stop flag, the lease and the patched constants (PROC, SYS, SAMPLE_SECONDS) e
 once, here, so a stage and its tests see the same values. The process tree is the one
 the runner had: the scenario is the direct child of sudo and owns its commands' groups.
 """
+import contextlib
 import csv
 import datetime as dt
 import fcntl
@@ -333,14 +334,16 @@ def serve(argv, prepare):
 
 
 def run_stage(stage, output, body, *, lease, monitored, rotate, writes=True, max_temp_mc=None, extra=None,
-              reply=None, write=None):
+              reply=None, write=None, prepare=None, publish=None):
     """Run ``body(monitor, directory)`` as stage ``stage``, write its stage file and print its reply; 0 or 1.
 
     ``monitored`` adds the baseline gate and the telemetry Monitor, ``rotate`` keeps the
     last attempt's files in history/ when <stage>.json exists, and without ``writes``
     nothing is written under ``output``: the body's logs go to a temporary directory.
     ``write(result)`` replaces the default stage file, ``reply(result)`` the reply value;
-    ``lease`` joins the reply, never a stage document.
+    ``lease`` joins the reply, never a stage document. A monitored stage may also give
+    ``prepare()``, a context manager held around the monitor, and ``publish(result)``,
+    called inside it once the monitor's last sample passed.
     """
     output = Path(output)
     if writes:
@@ -359,10 +362,13 @@ def run_stage(stage, output, body, *, lease, monitored, rotate, writes=True, max
         elif monitored:
             base = load_baseline(output)
             monitor = Monitor(output, stage, base["boot_id"], max_temp_mc)
-            with monitor:
-                result.update(body(monitor, output))
-            if monitor.error:
-                raise StageFailure(monitor.error)
+            with prepare() if prepare is not None else contextlib.nullcontext():
+                with monitor:
+                    result.update(body(monitor, output))
+                if monitor.error:
+                    raise StageFailure(monitor.error)
+                if publish is not None:
+                    publish(result)
         else:
             result.update(body(None, output))
         # A stop request that arrived outside a command (while sampling, between steps)

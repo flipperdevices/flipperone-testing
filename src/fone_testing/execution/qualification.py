@@ -6,7 +6,7 @@ import shutil
 import time
 import xml.etree.ElementTree as ET
 
-from fone_testing.agents.linux.workloads import STORAGE_REFERENCE
+from fone_testing.domains.storage.operations import STORAGE_REFERENCE
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.errors import Failure

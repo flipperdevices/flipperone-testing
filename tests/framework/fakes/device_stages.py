@@ -64,6 +64,8 @@ STAGE_CONDITIONS = {
     # The runner ended normally without completing the stage.
     'incomplete': (0, {'status': 'incomplete'}),
 }
+# The stages the host starts as a launch of their tool commands.
+LAUNCH_STAGES = ('cpu', 'memory', 'network-server')
 
 
 def stage_outcome(stage, condition, document=None):
@@ -78,8 +80,13 @@ def stage_outcome(stage, condition, document=None):
     else:
         returncode, reply = STAGE_CONDITIONS[condition]
     response = SimpleNamespace(returncode=returncode, stdout=json.dumps(reply).encode())
+    # A scenario stage replies through dut.scenarios.run, a runner stage through shell.run.
     context = SimpleNamespace(remote='/var/tmp/fone-nightly-outcome', reporting=None,
-                              shell=SimpleNamespace(run=lambda *args, **kwargs: response))
+                              shell=SimpleNamespace(run=lambda *args, **kwargs: response),
+                              dut=SimpleNamespace(scenarios=SimpleNamespace(
+                                  run=lambda *args, **kwargs: (returncode, reply))))
+    if stage in LAUNCH_STAGES:
+        return Workloads(context)._stage(stage, commands=[{'argv': ['true'], 'timeout_seconds': 1}])
     return Workloads(context)._stage(stage)
 
 
@@ -329,6 +336,12 @@ class _AmpleDisk:
         return type(usage)(usage.total, usage.used, max(usage.free, 64 * 1024 ** 3))
 
 
+@contextmanager
+def _pinned(verified):
+    """``pin_removable_mount`` for the fake card: its root as it is, without a descriptor or mount id."""
+    yield Path(verified['root'])
+
+
 class GoldenRun:
     def __init__(self, suite, root, dut_root, remote):
         self.suite, self.root, self.dut_root, self.remote = suite, root, dut_root, remote
@@ -369,13 +382,9 @@ class GoldenRun:
 
         ``stdin`` is what the host sent (a launch stage's plan); stages without a plan send none.
         """
-        @contextmanager
-        def pinned(verified):
-            yield Path(verified['root'])
-
         return self._in_process(runner.main, args, stdin, [
             (runner, 'PROC', self.dut_root / 'proc'), (runner, 'SYS', self.dut_root / 'sys'),
-            (runner, 'pin_removable_mount', pinned), (runner, 'shutil', _AmpleDisk()),
+            (runner, 'pin_removable_mount', _pinned), (runner, 'shutil', _AmpleDisk()),
             (runner, 'subprocess', _ListeningServers(self.dut_root / 'proc/net/tcp'))])
 
     def run_scenario(self, name, args, stdin=None):
@@ -386,9 +395,12 @@ class GoldenRun:
         """
         module = scenario_loader.load(name)
         watchdog = scenario_loader.load('_watchdog')
-        return self._in_process(module.main, args, stdin, [
-            (watchdog, 'PROC', self.dut_root / 'proc'), (watchdog, 'SYS', self.dut_root / 'sys'),
-            (watchdog, 'subprocess', _ListeningServers(self.dut_root / 'proc/net/tcp'))])
+        patches = [(watchdog, 'PROC', self.dut_root / 'proc'), (watchdog, 'SYS', self.dut_root / 'sys'),
+                   (watchdog, 'subprocess', _ListeningServers(self.dut_root / 'proc/net/tcp'))]
+        if name == 'storage':
+            # The fake removable root is a plain directory: no mount id to pin, the space the DUT has.
+            patches += [(module, 'pin_removable_mount', _pinned), (module, 'shutil', _AmpleDisk())]
+        return self._in_process(module.main, args, stdin, patches)
 
     def _in_process(self, main, args, stdin, patches):
         """``main(args)`` with ``patches`` ((module, name, value)), stdin and stdout, and no host package importable."""
