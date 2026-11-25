@@ -324,7 +324,8 @@ DUT `results/` tree. Each stage has its label `dut-<stage>` and its stage file
 | `cpu`, `memory`, `network-server` | `launcher.py launch <stage>` | the [command plan](#command-plan) | bundle check |
 
 `output` is the absolute, normalised `results/` directory; the host always sends
-`<remote>/results`. `max_temp_mc` is a positive integer or null; no host request
+`<remote>/results`, and a directory of any other name (`/`, the workspace) is
+refused. `max_temp_mc` is a positive integer or null; no host request
 sets it. A request that breaks any rule, or any key a stage does not name, is
 refused whole.
 

@@ -27,7 +27,9 @@ class DutRunnerTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        # A stage writes only into a directory named results; the fake DUT root shares it.
+        self.root = Path(self.temporary.name) / "results"
+        self.root.mkdir()
 
     def test_dmesg_only_new_lines_and_ring_buffer_loss(self):
         old = "[1] old BUG: already present\n[2] ready"
@@ -75,7 +77,8 @@ class DutRunnerTests(unittest.TestCase):
                   "scheduling while atomic: swapper/0/0/0x00000002")
         for index, fault in enumerate(faults):
             with self.subTest(fault=fault):
-                output = self.root / f"fatal-{index}"
+                output = self.root / f"fatal-{index}" / "results"
+                output.parent.mkdir()
                 def fatal_dmesg(argv, timeout, logfile):
                     Path(logfile).write_text(f"[0.1] {fault}\n")
                 with mock.patch.object(watchdog, "PROC", proc), \

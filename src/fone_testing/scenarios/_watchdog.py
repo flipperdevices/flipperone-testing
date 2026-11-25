@@ -378,6 +378,9 @@ def output_path(request):
     if not (isinstance(output, str) and "\x00" not in output and output.startswith("/")
             and os.path.normpath(output) == output):
         raise Refused("Request output must be an absolute normalised path")
+    if os.path.basename(output) != "results":
+        # The host always sends <remote>/results: a stage never writes into /, /etc or the workspace itself.
+        raise Refused("Request output must be a directory named results")
     return Path(output)
 
 

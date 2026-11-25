@@ -237,6 +237,29 @@ def test_a_symlinked_results_directory_is_refused_and_its_target_untouched(dut, 
     assert (dut.tmp / 'results').is_symlink()
 
 
+@pytest.mark.parametrize('where', ['workspace', 'other-name'])
+@pytest.mark.parametrize('writer', list(WRITERS))
+def test_an_output_not_named_results_is_refused_before_anything_is_written(dut, writer, where):
+    # The workspace holds a passed baseline, so a stage that accepted it would run and write there.
+    passed_baseline(dut.tmp)
+    output = dut.tmp if where == 'workspace' else dut.tmp / 'evidence'
+    before = listing(dut.tmp)
+    module, argv, request = WRITERS[writer]
+    with mock.patch.object(watchdog, 'run_command') as invoked:
+        code, reply = started(module, argv, {**request, 'output': str(output)})
+    assert (code, reply['status'], reply['error']) == (2, 'refused',
+                                                       'Request output must be a directory named results'), reply
+    assert not invoked.called and listing(dut.tmp) == before
+
+
+@pytest.mark.parametrize('output', ['/', '/etc', '/var/tmp/fone-nightly'])
+def test_only_a_directory_named_results_is_an_output(output):
+    with pytest.raises(watchdog.Refused, match='^Request output must be a directory named results$'):
+        watchdog.output_path({'output': output})
+    results = output.rstrip('/') + '/results'
+    assert str(watchdog.output_path({'output': results})) == results
+
+
 @pytest.mark.parametrize('kind', ['world-writable', 'symlink', 'missing', 'foreign-owner'])
 def test_an_unsafe_workspace_is_refused(dut, kind):
     workspace = dut.tmp / 'workspace'

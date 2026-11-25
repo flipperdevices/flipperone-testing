@@ -194,7 +194,7 @@ def test_kselftest_takes_exactly_the_run_action(tmp_path, argv):
 @pytest.mark.parametrize('request_', [{**VALID}, {**VALID, 'timeout': 300, 'max_temp_mc': 95000},
                                       {'selftest_dir': VALID['selftest_dir']}], ids=['one', 'bounds', 'all-four'])
 def test_the_valid_requests_of_the_refused_cases_are_accepted(tmp_path, request_):
-    args = kselftest.parse_request({**request_, 'output': str(tmp_path)})
+    args = kselftest.parse_request({**request_, 'output': str(tmp_path / 'results')})
     assert args.selftest_dir == Path(VALID['selftest_dir'])
     assert args.test == request_.get('test')
     assert args.timeout == request_.get('timeout', 120)
