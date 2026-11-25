@@ -15,6 +15,7 @@ from tests.framework.fakes.scenario_loader import load
 _panel = load('_panel')
 apps_unknown = load('apps_unknown')
 apps_lifecycle = load('apps_lifecycle')
+_profile_volume = load('_profile_volume')
 profile_features = load('profile_features')
 
 
@@ -120,7 +121,7 @@ def test_replay_without_reporting_is_silent():
     Component(SimpleNamespace(reporting=None)).replay([{'title': 'Launch', 'status': 'failed'}])
 
 
-@pytest.mark.parametrize('agent', [_panel, profile_features])
+@pytest.mark.parametrize('agent', [_panel, _profile_volume])
 def test_dut_helper_journal_records_outcome_and_keeps_the_scenario_error(agent):
     agent.JOURNAL.clear()
     with agent.step('Create the fixture'):
@@ -152,9 +153,9 @@ def test_application_helper_returns_the_journal_of_the_requested_scenario(monkey
 
 def test_failed_profile_helper_still_returns_the_actions_it_completed(monkeypatch, capsys):
     def scenario():
-        with profile_features.step('Create a profile from the golden stock with create-profile'):
+        with _profile_volume.step('Create a profile from the golden stock with create-profile'):
             pass
-        with profile_features.step('Rename the profile with rename-profile and read its boot entries'):
+        with _profile_volume.step('Rename the profile with rename-profile and read its boot entries'):
             raise RuntimeError('rename-profile failed (1)')
     monkeypatch.setattr(profile_features, 'profile_lifecycle', scenario)
     monkeypatch.setattr(profile_features.sys, 'stdin', io.StringIO(json.dumps({'action': 'profile-lifecycle'})))

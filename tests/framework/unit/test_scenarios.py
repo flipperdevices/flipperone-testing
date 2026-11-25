@@ -521,14 +521,14 @@ def test_remove_deletes_the_closure_and_the_named_request_files_under_sudo(tmp_p
     Scenarios(ctx).remove('user_update', label='user-update-remove-probes', requests=[UNIT, second])
     assert [(call.argv, call.label, call.timeout) for call in shell.calls] == [(
         ['sudo', '-n', 'rm', '-f', '--', SCENARIOS_DIR + '/user_update.py', SCENARIOS_DIR + '/profiles.py',
-         SCENARIOS_DIR + '/profile_features.py', SCENARIOS_DIR + '/' + UNIT + '.json',
+         SCENARIOS_DIR + '/_profile_volume.py', SCENARIOS_DIR + '/' + UNIT + '.json',
          SCENARIOS_DIR + '/' + second + '.json'],
         'user-update-remove-probes', 15)]
     assert seen == ['Remove the delivered scenario files from the DUT']
     # Without requests only the closure; a malformed unit name or a bare string removes nothing.
     Scenarios(ctx).remove('user_update', label='user-update-remove-probes')
     assert shell.calls[-1].argv[5:] == [SCENARIOS_DIR + '/user_update.py', SCENARIOS_DIR + '/profiles.py',
-                                        SCENARIOS_DIR + '/profile_features.py']
+                                        SCENARIOS_DIR + '/_profile_volume.py']
     for requests in (['../x.service'], ['x.service; rm -rf /'], UNIT):
         with pytest.raises(ValueError):
             Scenarios(ctx).remove('user_update', label='user-update-remove-probes', requests=requests)
@@ -590,7 +590,8 @@ def test_profile_tools_launch_under_sudo_a_private_mount_and_an_outer_timeout(tm
     monkeypatch.setenv('FO_TEST_LINUX_UPDATE_BUILD', '1300')
     shell = ScenarioShell(reply=observed)
     assert Profiles(scenario_context(tmp_path, shell)).observe(action) == {'seen': True}
-    assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/profile_features.py']
+    assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/profile_features.py',
+                                                                  REMOTE + '/scenarios/_profile_volume.py']
     assert len(shell.runs()) == 2
     for call in shell.runs():
         assert call.argv[:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]

@@ -23,6 +23,7 @@ apps_remove = load('apps_remove')
 apps_unknown = load('apps_unknown')
 apps_lifecycle = load('apps_lifecycle')
 mediabox_service = load('mediabox_service')
+_profile_volume = load('_profile_volume')
 profiles = load('profile_features')
 
 
@@ -130,10 +131,10 @@ def test_profile_boot_oracle_requires_real_kernel_and_initrd(tmp_path):
     initrd.write_bytes(b'real-initrd-fixture')
     entry.write_text('linux /@QA/usr/lib/modules/test/vmlinuz\n'
                      'initrd /@QA/usr/lib/modules/test/initrd\noptions rootflags=subvol=@QA,compress=zstd\n')
-    assert profiles.entries(tmp_path, '@QA') == ['qa.conf']
+    assert _profile_volume.entries(tmp_path, '@QA') == ['qa.conf']
     initrd.unlink()
     with pytest.raises(RuntimeError, match='missing/empty/outside initrd'):
-        profiles.entries(tmp_path, '@QA')
+        _profile_volume.entries(tmp_path, '@QA')
 
 
 @pytest.mark.parametrize('unmount_fails,lost_allocation_reply', [(False, False), (True, False), (False, True)])
@@ -142,12 +143,12 @@ def test_failed_profile_setup_detaches_owned_loop_and_never_deletes_failed_mount
         monkeypatch, tmp_path, unmount_fails, lost_allocation_reply, image_gib, free_gib):
     root = tmp_path / 'scratch'
     root.mkdir()
-    monkeypatch.setattr(profiles.tempfile, 'mkdtemp', lambda **kwargs: str(root))
-    monkeypatch.setattr(profiles, 'origin', lambda path: '@Minimal_100_stock')
-    monkeypatch.setattr(profiles, 'info', lambda path: {'Flags': 'readonly'})
-    monkeypatch.setattr(profiles, 'mounted', lambda path: False)
-    monkeypatch.setattr(profiles.shutil, 'which', lambda tool: '/bin/' + tool)
-    monkeypatch.setattr(profiles.shutil, 'disk_usage', lambda path: SimpleNamespace(free=(free_gib + 1) * 1024**3))
+    monkeypatch.setattr(_profile_volume.tempfile, 'mkdtemp', lambda **kwargs: str(root))
+    monkeypatch.setattr(_profile_volume, 'origin', lambda path: '@Minimal_100_stock')
+    monkeypatch.setattr(_profile_volume, 'info', lambda path: {'Flags': 'readonly'})
+    monkeypatch.setattr(_profile_volume, 'mounted', lambda path: False)
+    monkeypatch.setattr(_profile_volume.shutil, 'which', lambda tool: '/bin/' + tool)
+    monkeypatch.setattr(_profile_volume.shutil, 'disk_usage', lambda path: SimpleNamespace(free=(free_gib + 1) * 1024**3))
     calls = []
     def run(*argv, **kwargs):
         calls.append(argv)
@@ -172,10 +173,10 @@ def test_failed_profile_setup_detaches_owned_loop_and_never_deletes_failed_mount
         if argv == ('umount', str(root / 'target')) and unmount_fails:
             raise RuntimeError('target still busy')
         return ''
-    monkeypatch.setattr(profiles, 'run', run)
+    monkeypatch.setattr(_profile_volume, 'run', run)
     expected = subprocess.TimeoutExpired if lost_allocation_reply else RuntimeError
     with pytest.raises(expected):
-        with profiles.volume(image_gib=image_gib, free_gib=free_gib):
+        with _profile_volume.volume(image_gib=image_gib, free_gib=free_gib):
             pytest.fail('Failed setup must not yield a filesystem')
     assert ('losetup', '--detach', '/dev/loop42') in calls
     assert ('umount', str(root / 'source')) in calls
@@ -187,12 +188,12 @@ def test_profile_scratch_admission_reports_required_physical_space_before_loop_a
         monkeypatch, tmp_path, image_gib, free_gib):
     root = tmp_path / 'scratch'
     root.mkdir()
-    monkeypatch.setattr(profiles.tempfile, 'mkdtemp', lambda **kwargs: str(root))
-    monkeypatch.setattr(profiles, 'origin', lambda path: '@Desktop_100_stock')
-    monkeypatch.setattr(profiles, 'info', lambda path: {'Flags': 'readonly'})
-    monkeypatch.setattr(profiles, 'mounted', lambda path: False)
-    monkeypatch.setattr(profiles.shutil, 'which', lambda tool: '/bin/' + tool)
-    monkeypatch.setattr(profiles.shutil, 'disk_usage', lambda path: SimpleNamespace(free=free_gib * 1024**3 - 1))
+    monkeypatch.setattr(_profile_volume.tempfile, 'mkdtemp', lambda **kwargs: str(root))
+    monkeypatch.setattr(_profile_volume, 'origin', lambda path: '@Desktop_100_stock')
+    monkeypatch.setattr(_profile_volume, 'info', lambda path: {'Flags': 'readonly'})
+    monkeypatch.setattr(_profile_volume, 'mounted', lambda path: False)
+    monkeypatch.setattr(_profile_volume.shutil, 'which', lambda tool: '/bin/' + tool)
+    monkeypatch.setattr(_profile_volume.shutil, 'disk_usage', lambda path: SimpleNamespace(free=free_gib * 1024**3 - 1))
     calls = []
     def run(*argv, **kwargs):
         calls.append(argv)
@@ -202,16 +203,16 @@ def test_profile_scratch_admission_reports_required_physical_space_before_loop_a
             return '12345678-1234-1234-1234-123456789012'
         assert argv[0] in ('mount', 'umount'), 'Insufficient storage must not allocate/query a loop image'
         return ''
-    monkeypatch.setattr(profiles, 'run', run)
+    monkeypatch.setattr(_profile_volume, 'run', run)
     with pytest.raises(RuntimeError, match=f'at least {free_gib} GiB free scratch storage'):
-        with profiles.volume(image_gib=image_gib, free_gib=free_gib):
+        with _profile_volume.volume(image_gib=image_gib, free_gib=free_gib):
             pytest.fail('Insufficient physical storage must fail before yielding a filesystem')
     assert ('umount', str(root / 'source')) in calls
     assert not root.exists()
 
 
 def test_update_requires_a_pinned_numeric_build_before_allocating_storage(monkeypatch):
-    monkeypatch.setattr(profiles, 'volume', lambda: pytest.fail('must validate input first'))
+    monkeypatch.setattr(_profile_volume, 'volume', lambda: pytest.fail('must validate input first'))
     with pytest.raises(RuntimeError, match='numeric real target'):
         profiles.linux_update('latest')
 
@@ -426,7 +427,7 @@ def test_profile_build_reads_target_root_even_with_absolute_os_release_symlink(t
     (tmp_path / 'usr/lib').mkdir(parents=True)
     (tmp_path / 'usr/lib/os-release').write_text('NAME=Flipper\nBUILD_ID="1234"\n')
     (tmp_path / 'etc/os-release').symlink_to(target)
-    assert profiles.profile_build(tmp_path) == '1234'
+    assert _profile_volume.profile_build(tmp_path) == '1234'
 
 
 def test_isolated_panel_denies_privilege_gain_before_executing_product_code(monkeypatch):

@@ -24,14 +24,14 @@ from tests.framework.fakes.scenario_loader import fresh, load
 from tests.framework.fakes.scenario_shell import ScenarioShell, split_guarded
 
 profiles = load('profiles')
-profile_features = load('profile_features')
+_profile_volume = load('_profile_volume')
 
 BOOT = '00000000-0000-0000-0000-000000000001'
 SCENARIOS_DIR = '/var/tmp/test/scenarios'
 STOPPED = b'{"status":"passed","value":{"stopped":true}}'
 PASSED = b'{"status":"passed","value":{"seen":true}}\n'
 # What user-update delivers: its scenario file and its two declared siblings.
-DELIVERED = ('user_update.py', 'profiles.py', 'profile_features.py')
+DELIVERED = ('user_update.py', 'profiles.py', '_profile_volume.py')
 
 
 def runner_context(tmp_path, shell, **fields):
@@ -46,7 +46,7 @@ def runner_context(tmp_path, shell, **fields):
 @pytest.fixture
 def agent(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, 'profiles', profiles)
-    monkeypatch.setitem(sys.modules, 'profile_features', profile_features)
+    monkeypatch.setitem(sys.modules, '_profile_volume', _profile_volume)
     module = fresh('user_update')
     module.SCRATCH = str(tmp_path)
     return module

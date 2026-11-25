@@ -18,16 +18,19 @@ from tests.framework.fakes.scenario_loader import load
 
 _panel = load('_panel')
 mediabox_service = load('mediabox_service')
+_profile_volume = load('_profile_volume')
 profile_features = load('profile_features')
 
-# family -> (module of the scenario function, its name, the module that records the journal and prints the reply,
-#            request, interruption text)
+# family -> (module of the scenario function, its name, the module that records the journal, request,
+#            interruption text)
 FAMILIES = {
     'product': (mediabox_service, 'mediabox', _panel, {},
                 'Application scenario interrupted; cleaning its owned resources'),
-    'profile': (profile_features, 'profile_lifecycle', profile_features, {'action': 'profile-lifecycle'},
+    'profile': (profile_features, 'profile_lifecycle', _profile_volume, {'action': 'profile-lifecycle'},
                 'Profile scenario interrupted; restoring owned mounts and loop device'),
 }
+# family -> the module that prints the reply.
+REPLIERS = {'product': _panel, 'profile': profile_features}
 FIRST_STEP = 'Stop what the scenario owns'
 
 
@@ -47,9 +50,9 @@ def sentinel():
 
 
 def start(monkeypatch, family, body):
-    module, name, journal, request, _ = FAMILIES[family]
+    module, name, _, request, _ = FAMILIES[family]
     monkeypatch.setattr(module, name, body)
-    monkeypatch.setattr(journal.sys, 'stdin', io.StringIO(json.dumps(request)))
+    monkeypatch.setattr(module.sys, 'stdin', io.StringIO(json.dumps(request)))
 
 
 def main(family):
@@ -132,7 +135,7 @@ class SignallingJson:
 def test_a_sigterm_after_the_scenario_returned_never_replaces_the_reply(monkeypatch, capsys, sentinel, family):
     start(monkeypatch, family, lambda: {'observed': True})
     proxy = SignallingJson()
-    monkeypatch.setattr(FAMILIES[family][2], 'json', proxy)
+    monkeypatch.setattr(REPLIERS[family], 'json', proxy)
     assert main(family) == 0
     assert proxy.signalled
     assert verdict(family, reply_of(capsys)) == (True, {'observed': True})

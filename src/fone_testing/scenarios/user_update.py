@@ -17,8 +17,8 @@ import tempfile
 import threading
 import time
 
+import _profile_volume
 import profiles as profile
-from profile_features import profile_build
 
 SERVER = 'https://dl-linux-images.flipp.dev/rootfs/'
 UPDATE_BUDGET = 1500
@@ -68,7 +68,7 @@ def digest(path):
 
 
 def describe(path):
-    return {'name': path.name, 'subvolume': profile.subvolume(path), 'build': profile_build(path),
+    return {'name': path.name, 'subvolume': profile.subvolume(path), 'build': _profile_volume.profile_build(path),
             'default_target': (path / 'etc/systemd/system/default.target').readlink().name,
             'kernels': sorted(p.name for p in (path / 'usr/lib/modules').iterdir()
                               if (p / 'vmlinuz').is_file())}

@@ -96,7 +96,7 @@ def test_a_stale_sibling_is_delivered_again_with_its_scenario(tmp_path):
     # The whole closure, the scenario first, every time any of it fails the check.
     delivery = ['user_update.py preflight',
                 *(shlex.join(['upload', str(directory / name)])
-                  for name in ('user_update.py', 'profiles.py', 'profile_features.py')),
+                  for name in ('user_update.py', 'profiles.py', '_profile_volume.py')),
                 'user_update.py preflight']
     first, steps = run()
     # The sibling ran: its identity check refused the request.

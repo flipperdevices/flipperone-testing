@@ -13,6 +13,7 @@ from fone_testing.runtime.errors import Failure
 from tests.framework.fakes.scenario_loader import load
 
 agent = load('profile_features')
+_profile_volume = load('_profile_volume')
 
 
 @pytest.fixture
@@ -104,9 +105,9 @@ def update_dut(monkeypatch, tmp_path):
         yield top, '/dev/loop99', '@Desktop_1200_stock', tmp_path
 
     stock('1200')
-    monkeypatch.setattr(agent, 'volume', volume)
-    monkeypatch.setattr(agent, 'run', run)
-    monkeypatch.setattr(agent, 'info', lambda path: dict(identities[path.name]))
+    monkeypatch.setattr(_profile_volume, 'volume', volume)
+    monkeypatch.setattr(_profile_volume, 'run', run)
+    monkeypatch.setattr(_profile_volume, 'info', lambda path: dict(identities[path.name]))
     monkeypatch.setattr(agent.shutil, 'which', lambda tool: '/usr/bin/' + tool)
     return fixture
 
@@ -170,7 +171,7 @@ def test_a_requested_source_build_is_used_without_asking_the_updater_for_a_list(
     ('build 1355 dev 9\nbuild 1354 nightly 0\nbuild 1352 dev 9\nbuild 1340 nightly 9\n', '1340'),
 ])
 def test_the_older_build_comes_from_the_channel_of_the_target(monkeypatch, listing, chosen):
-    monkeypatch.setattr(agent, 'run', lambda *argv, **kwargs: listing)
+    monkeypatch.setattr(_profile_volume, 'run', lambda *argv, **kwargs: listing)
     assert agent.older_published_build('/dev/loop99', '@QA', '1354', {}) == chosen
 
 
@@ -199,7 +200,7 @@ def test_standalone_newer_target_still_upgrades_directly_without_bootstrap(updat
 
 @pytest.mark.parametrize('source', ['latest', '', ' 1199', '1199;true', 1199, '1200', '1201'])
 def test_source_build_is_strict_numeric_and_older_before_allocating_volume(monkeypatch, source):
-    monkeypatch.setattr(agent, 'volume', lambda: pytest.fail('Invalid source must not allocate storage'))
+    monkeypatch.setattr(_profile_volume, 'volume', lambda: pytest.fail('Invalid source must not allocate storage'))
     with pytest.raises(RuntimeError, match='FO_TEST_LINUX_UPDATE_SOURCE_BUILD'):
         agent.linux_update('1200', source)
 

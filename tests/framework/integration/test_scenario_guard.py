@@ -103,7 +103,7 @@ def test_guard_refuses_a_tampered_file_with_97(tmp_path, shell):
 def test_guard_refuses_a_missing_sibling_with_97(tmp_path, shell):
     directory = dut_directory(tmp_path)
     command, marker = launch(tmp_path)
-    (directory / 'profile_features.py').unlink()
+    (directory / '_profile_volume.py').unlink()
     assert_refused(run_guard(shell, directory, command, marker), marker)
 
 
