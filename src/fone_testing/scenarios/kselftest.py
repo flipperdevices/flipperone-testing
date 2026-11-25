@@ -95,21 +95,37 @@ def merge_selftest_result(previous, result, selected):
 
 
 def read_previous(args):
-    """The aggregate of the earlier attempts, read before the rotation moves it into history/."""
+    """The aggregate of the earlier attempts, read before the rotation moves it into history/.
+
+    One that cannot be read stays where it is (``args.previous`` None): the attempt fails
+    before the rotation, and no merge writes over the only record of the earlier attempts.
+    """
     path = args.output / "selftests.json"
-    args.previous = json.loads(path.read_text()) if path.exists() else {}
+    if not path.exists():
+        args.previous = {}
+        return
+    args.previous = None
+    try:
+        previous = json.loads(path.read_text())
+    except ValueError as exc:
+        # Also bytes that are not UTF-8.
+        raise _watchdog.StageFailure(f"The earlier selftests.json is not valid JSON and is kept: {exc}") from None
+    if not isinstance(previous, dict):
+        raise _watchdog.StageFailure("The earlier selftests.json is not a JSON object and is kept")
+    args.previous = previous
 
 
 def write_attempt(args, result):
     """The stage file of a ``test`` request: its attempt file, then the earlier aggregate with it merged in."""
     result_path = args.output / "selftests.json"
-    merged = merge_selftest_result(args.previous, result, args.test)
+    merged = None if args.previous is None else merge_selftest_result(args.previous, result, args.test)
     attempt = args.output / "selftest-attempts" / (args.test.replace("/", "-") + ".json")
     attempt.parent.mkdir(exist_ok=True)
     if attempt.exists():
         attempt = attempt.with_name(attempt.stem + "-" + str(time.time_ns()) + ".json")
     _watchdog.write_json(attempt, result)
-    _watchdog.write_json(result_path, merged)
+    if merged is not None:
+        _watchdog.write_json(result_path, merged)
 
 
 def positive(value):

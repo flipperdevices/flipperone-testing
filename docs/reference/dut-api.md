@@ -368,7 +368,9 @@ connection, or a guard's code 95, 96 or 97.
 
 `selftests` keeps one attempt file per binary under `selftest-attempts/`; the
 aggregate `selftests.json` passes only once every binary passed, so a binary
-that was not run keeps it incomplete.
+that was not run keeps it incomplete. An aggregate that is not a readable JSON
+object is kept as it is: the attempt fails with `error` before its binary runs
+and writes only its attempt file.
 
 `storage-removable` runs in a private mount namespace. Without a `storage_root`
 it looks for one unambiguous SD filesystem; one that is not mounted it mounts

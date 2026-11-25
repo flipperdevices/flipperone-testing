@@ -132,6 +132,26 @@ def test_aggregate_completes_across_four_attempts_with_moved_history(tmp_path):
         assert json.loads((output / 'selftests.json').read_text())['status'] == 'fail'
 
 
+@pytest.mark.parametrize('aggregate', [b'{"stage": "selftests", "tests": [', b'[]', b'\xff'],
+                         ids=['not-json', 'not-an-object', 'not-utf8'])
+def test_an_unreadable_aggregate_is_kept_and_the_attempt_fails(tmp_path, aggregate):
+    # The earlier attempts' record is never overwritten by a merge that could not read it:
+    # the attempt fails before its binary, writes only its attempt file, and replies.
+    binaries, output = tmp_path / 'binaries', tmp_path / 'results'
+    output.mkdir()
+    (output / 'selftests.json').write_bytes(aggregate)
+    name = kselftest.SELFTESTS[0]
+    with mock.patch.object(watchdog, 'load_baseline', return_value={'boot_id': 'fake'}), \
+            mock.patch.object(watchdog, 'run_command') as invoked:
+        code, reply = _start({'output': str(output), 'selftest_dir': str(binaries), 'test': name})
+    assert (output / 'selftests.json').read_bytes() == aggregate
+    assert (code, reply['stage'], reply['status']) == (1, 'selftests', 'error'), reply
+    assert 'selftests.json' in reply['error'] and 'kept' in reply['error']
+    assert not (output / 'history').exists() and not invoked.called
+    attempt, = (output / 'selftest-attempts').iterdir()
+    assert json.loads(attempt.read_text())['status'] == 'error'
+
+
 VALID = {'selftest_dir': '/var/tmp/fone-nightly/tools/selftests', 'test': 'pidfd/pidfd_open_test'}
 # Each case is a valid request that breaks one rule of the runner's selftests command line.
 REFUSED = {
