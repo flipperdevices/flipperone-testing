@@ -682,14 +682,16 @@ WIFI_PASSPHRASE = 'wifi-masked-Passphrase-61'
 
 
 def wifi_reply(launch, input, label):
-    """A passed join of every requested AP, shaped like scenarios/wifi.py's reply."""
+    """A passed join of every requested AP, shaped like scenarios/wifi.py's envelope."""
     aps = json.loads(input)['aps']
     rows = [{**{key: ap[key] for key in ('ssid', 'security', 'band', 'bssid')}, 'interface': 'wlan0',
              'address': '172.31.250.10', 'channel': 6, 'seconds': 1.0, 'gateway_ping': 'passed',
              'default_route_unchanged': True} for ap in aps]
-    return 0, (json.dumps({'status': 'passed', 'connections': rows, 'scans': [],
-                           'restoration': {'connection_uuid': 'user-uuid', 'radio': 'enabled', 'autoconnect': 'yes',
-                                           'temporary_profiles_removed': len(rows)}}) + '\n').encode()
+    value = {'connections': rows, 'scans': [],
+             'restoration': {'connection_uuid': 'user-uuid', 'radio': 'enabled', 'autoconnect': 'yes',
+                             'temporary_profiles_removed': len(rows)}}
+    return 0, (json.dumps({'status': 'passed', 'value': value, 'error': None, 'diagnostics': {}, 'steps': []})
+               + '\n').encode()
 
 
 def station_bench(tmp_path):
@@ -804,13 +806,13 @@ def test_wifi_file_removed_between_two_joins_is_delivered_again(tmp_path):
 
 
 # Scenarios.start: a background scenario whose stdout goes to a result file on the DUT.
-LISTENING = {'status': 'listening', 'port': 40123}
-FINAL = {'status': 'passed', 'nonce': 'a' * 32}
+LISTENING = {'event': 'ready', 'port': 40123}
+FINAL = {'status': 'passed', 'value': {'nonce': 'a' * 32}, 'error': None, 'diagnostics': {}, 'steps': []}
 LISTENER_REQUEST = {'interface': 'flipusb0', 'address': '10.0.0.1', 'nonce': 'a' * 32, 'note': CANARY}
 
 
-def listening(reply):
-    return reply.get('status') == 'listening'
+def listening(line):
+    return line.get('event') == 'ready'
 
 
 def delivered_shell(**options):
@@ -893,8 +895,9 @@ def test_start_on_a_local_dut_delivers_reads_and_removes_its_result_file(tmp_pat
                                  ready=lambda reply: reply.get('status') == 'failed', ready_seconds=20) as started:
         assert started.ready['error'] == 'ValueError: Invalid scenario nonce'
         assert sorted(path.name for path in directory.iterdir()) == ['net-local.2.out', 'network_link.py']
-        reply = started.result(20)
-    assert reply == started.ready
+        # The failed envelope collected, not raised: the same line, judged against exit 1.
+        reply = started.result(20, check=False)
+    assert reply == started.ready and reply['status'] == 'failed'
     # The read removed the result file; attempt 1 left no empty file behind.
     assert sorted(path.name for path in directory.iterdir()) == ['network_link.py']
     logs = {path.name: path.read_text() for path in ctx.output.iterdir()}

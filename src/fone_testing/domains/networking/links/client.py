@@ -12,7 +12,6 @@ import tempfile
 import time
 import uuid
 
-from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import ConnectionLost, Failure
@@ -243,9 +242,9 @@ class AccessPoint(Component):
         return state
 
 
-def _listening(reply):
-    """The line scenarios/network_link.py's server modes print once they accept connections."""
-    return reply.get('status') == 'listening'
+def _listening(line):
+    """The ready event scenarios/network_link.py's server modes print once they accept connections."""
+    return line.get('event') == 'ready'
 
 
 class NetworkLinks(Component):
@@ -271,16 +270,15 @@ class NetworkLinks(Component):
             # Exit 255 here is the reserved peer's SSH, not the DUT transport:
             # it must not invalidate DUT readiness for the following cases.
             raise Failure('Reserved network peer SSH connection failed (exit 255)') from error
-        result = json_reply(response.stdout, label)
-        if response.returncode or result.get('status') == 'failed':
-            raise Failure('Network peer helper failed: ' + str(result.get('error', 'exit ' + str(response.returncode))))
-        return result
+        # The peer's envelope through the DUT's parser: the same schema and exit rule.
+        return self.context.dut.scenarios.reply(response.stdout, response.returncode, label,
+                                                failure='Network peer helper failed: {error}')['value']
 
     @step('Read the DUT access point identity and associate the MikroTik station with it')
     def associate_station(self, request):
         row = self.topology
         ap = self.context.dut.scenarios.run('network_link', 'ap-identity', request, label='network-link-ap-identity',
-                                            timeout=60, check=True)[1]
+                                            timeout=60, envelope=True)['value']
         if frequency_band(ap['frequency']) != row['band']:
             raise Failure('DUT AP is operating in another frequency band')
         settings = row['peer']
@@ -326,7 +324,7 @@ class NetworkLinks(Component):
             peer_request['remote_address'] = row['address']
         with self.step('Read the current link identity on the DUT'):
             dut = ctx.dut.scenarios.run('network_link', 'observe', dut_request, label='network-link-dut-' + token,
-                                        timeout=60, check=True)[1]
+                                        timeout=60, envelope=True)['value']
         if not self.router:
             peer = self.peer('observe', peer_request, 'network-link-peer-' + token)
         observations = [dut, peer]
@@ -355,9 +353,10 @@ class NetworkLinks(Component):
                                    'network-link-transfer-' + token)
                 expected += ('upload_sha256', 'download_sha256')
             with self.step('Read the listener result on the DUT'):
-                server = listener.result(8)
+                server = listener.result(8)['value']
             with self.step('Verify both endpoints confirm the same complete 256 KiB exchange in each direction'):
-                if (client.get('status') != 'passed' or server.get('status') != 'passed'
+                # The MikroTik station reports its own status; a failed peer or listener has raised.
+                if ((self.router and client.get('status') != 'passed')
                         or any(client.get(key) != server.get(key) for key in expected)
                         or client.get('nonce') != token or client.get('upload_bytes') != 256 * 1024
                         or client.get('download_bytes') != 256 * 1024):

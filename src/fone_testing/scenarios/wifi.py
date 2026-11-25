@@ -245,7 +245,7 @@ def wait_link(request, expected):
             value = carrier(interface)
             now = time.monotonic()
             if value != '1' and now <= deadline:
-                return {'status': 'passed', 'link': 'down', 'carrier': value,
+                return {'link': 'down', 'carrier': value,
                         'seconds': round(now - started, 3), 'device_state': device_state(interface)}
             if now >= deadline:
                 seen = observe_link(session)
@@ -289,7 +289,7 @@ def wait_link(request, expected):
                           {'bssid': seen['bssid'], 'device_state': device_state(interface)}) from None
     if json.loads(command(['ip', '-j', '-4', 'route', 'show', 'default'])) != session['routes']:
         raise WifiFailure('Wi-Fi changed the default route after rejoining', {'bssid': seen['bssid']})
-    return {'status': 'passed', 'link': 'up', 'seconds': seconds, 'rescan_requests': requests,
+    return {'link': 'up', 'seconds': seconds, 'rescan_requests': requests,
             'connection': {'ssid': session['ssid'], 'security': session['security'], 'band': session['band'],
                            'bssid': session['bssid'], 'interface': interface, 'address': seen['addresses'][0],
                            'channel': seen['channel'], 'seconds': seconds, 'gateway_ping': 'passed',
@@ -301,7 +301,7 @@ def release(request):
     token = request.get('session')
     root = session_root(token)
     if not root.exists():
-        return {'status': 'passed', 'session': 'absent'}
+        return {'session': 'absent'}
     state_path = root / 'state.json'
     try:
         state = json.loads(state_path.read_text())
@@ -311,7 +311,7 @@ def release(request):
     cleanup(state_path)
     command(['systemctl', 'stop', 'fone-wifi-cleanup-' + token + '.timer'], check=False)
     shutil.rmtree(root)
-    return {'status': 'passed', 'session': 'released',
+    return {'session': 'released',
             'restoration': {'connection_uuid': state['previous'], 'radio': state['radio'],
                             'autoconnect': state['autoconnect'],
                             'temporary_profiles_removed': len(state['profiles'])}}
@@ -427,9 +427,9 @@ def run(request):
             (root / 'session.json').write_text(json.dumps(session))
             held = True
             # The armed timer restores everything if --release never arrives.
-            return {'status': 'held', 'session': token, 'connections': results, 'scans': scans}
+            return dict(held=True, session=token, connections=results, scans=scans)
         # This value reaches stdout only after the finally block restores state.
-        return {'status': 'passed', 'connections': results, 'scans': scans,
+        return {'connections': results, 'scans': scans,
                 'restoration': {'connection_uuid': state['previous'],
                                 'radio': state['radio'], 'autoconnect': state['autoconnect'],
                                 'temporary_profiles_removed': len(profiles)}}
@@ -465,18 +465,24 @@ def main():
         cleanup(sys.argv[2])
         shutil.rmtree(Path(sys.argv[2]).parent, ignore_errors=True)
         return 0
-    try:
-        if len(sys.argv) != 2 or sys.argv[1] not in MODES:
-            # Never a join by default: an unknown call touches nothing.
-            raise ValueError('Unexpected Wi-Fi scenario arguments')
-        result = MODES[sys.argv[1]](json.load(sys.stdin))
-    except Exception as error:
-        # Only our fixed exceptions escape command(); do not dump traceback/args.
-        result = {'status': 'failed', 'error': type(error).__name__ + ': ' + str(error)}
-        if isinstance(error, WifiFailure):
-            result['diagnostics'] = error.diagnostics
-    print(json.dumps(result))
-    return 0 if result['status'] in ('passed', 'held') else 1
+    # The reply envelope: a held join is passed with value.held; a failure keeps its diagnostics.
+    reply = {'status': 'failed', 'value': None, 'error': None, 'diagnostics': {}, 'steps': []}
+    if len(sys.argv) != 2 or sys.argv[1] not in MODES:
+        # Never a join by default: an unknown call touches nothing.
+        reply.update(error='Unexpected Wi-Fi scenario arguments', error_code='refused')
+        code = 2
+    else:
+        try:
+            reply.update(status='passed', value=MODES[sys.argv[1]](json.load(sys.stdin)))
+            code = 0
+        except Exception as error:
+            # Only our fixed exceptions escape command(); do not dump traceback/args.
+            reply['error'] = type(error).__name__ + ': ' + str(error)
+            if isinstance(error, WifiFailure):
+                reply['diagnostics'] = error.diagnostics
+            code = 1
+    print(json.dumps(reply), flush=True)
+    return code
 
 
 if __name__ == '__main__':

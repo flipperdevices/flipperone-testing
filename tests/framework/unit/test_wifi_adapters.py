@@ -325,11 +325,11 @@ class Stdin:
 def start_main(monkeypatch, capsys, argv):
     """Run wifi.py's main as python3 <dir>/wifi.py <argv> does; returns the exit code, reply, handler calls, stdin."""
     calls = []
-    monkeypatch.setattr(dut_client, 'run', lambda request: calls.append(('join', request)) or {'status': 'passed'})
+    monkeypatch.setattr(dut_client, 'run', lambda request: calls.append(('join', request)) or {'seen': True})
     monkeypatch.setattr(dut_client, 'wait_link',
-                        lambda request, expected: calls.append(('wait-' + expected, request)) or {'status': 'passed'})
+                        lambda request, expected: calls.append(('wait-' + expected, request)) or {'seen': True})
     monkeypatch.setattr(dut_client, 'release',
-                        lambda request: calls.append(('release', request)) or {'status': 'passed'})
+                        lambda request: calls.append(('release', request)) or {'seen': True})
     monkeypatch.setattr(dut_client, 'cleanup', lambda state: calls.append(('cleanup', state)))
     stdin = Stdin('{"session": "' + 'a' * 32 + '"}')
     monkeypatch.setattr(dut_client.sys, 'stdin', stdin)
@@ -343,7 +343,8 @@ def test_wifi_main_maps_actions_and_keeps_the_cleanup_entry(monkeypatch, capsys,
     request = {'session': 'a' * 32}
     for action in ('join', 'wait-down', 'wait-up', 'release'):
         code, reply, calls, stdin = start_main(monkeypatch, capsys, [action])
-        assert (code, reply, calls) == (0, {'status': 'passed'}, [(action, request)]), action
+        assert (code, reply, calls) == (0, {'status': 'passed', 'value': {'seen': True}, 'error': None,
+                                            'diagnostics': {}, 'steps': []}, [(action, request)]), action
         assert stdin.read_by == ['read']
 
     # The watchdog's entry: the command the rollback timer records, exactly as wifi.py arms it.
@@ -360,8 +361,29 @@ def test_wifi_main_maps_actions_and_keeps_the_cleanup_entry(monkeypatch, capsys,
                  ['--cleanup'], ['--cleanup', str(state), 'extra'], ['cleanup', str(state)]):
         code, reply, calls, stdin = start_main(monkeypatch, capsys, argv)
         assert (code, reply, calls, stdin.read_by) == (
-            1, {'status': 'failed', 'error': 'ValueError: Unexpected Wi-Fi scenario arguments'}, [], []), argv
+            2, {'status': 'failed', 'value': None, 'error': 'Unexpected Wi-Fi scenario arguments',
+                'error_code': 'refused', 'diagnostics': {}, 'steps': []}, [], []), argv
 
+
+def test_wifi_main_replies_held_as_passed_and_keeps_the_failure_diagnostics(monkeypatch, capsys):
+    def join(run):
+        monkeypatch.setattr(dut_client, 'run', run)
+        monkeypatch.setattr(dut_client.sys, 'stdin', Stdin('{}'))
+        monkeypatch.setattr(dut_client.sys, 'argv', ['/var/tmp/fone/scenarios/wifi.py', 'join'])
+        code = dut_client.main()
+        return code, json.loads(capsys.readouterr().out.splitlines()[-1])
+
+    held = {'held': True, 'session': 'a' * 32, 'connections': [], 'scans': []}
+    assert join(lambda request: held) == (0, {'status': 'passed', 'value': held, 'error': None,
+                                              'diagnostics': {}, 'steps': []})
+
+    def failing(request):
+        raise dut_client.WifiFailure('connection 1: loading profile: nmcli failed with exit 4',
+                                     {'stage': 'connection 1: loading profile', 'scans': []})
+    assert join(failing) == (1, {'status': 'failed', 'value': None,
+                                 'error': 'WifiFailure: connection 1: loading profile: nmcli failed with exit 4',
+                                 'diagnostics': {'stage': 'connection 1: loading profile', 'scans': []},
+                                 'steps': []})
 
 if __name__ == '__main__':
     unittest.main()

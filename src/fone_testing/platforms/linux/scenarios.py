@@ -139,21 +139,26 @@ def _guarded(files, directory, request_file, launch, sudo):
 
 
 class Started:
-    """A background scenario that is ready: ``ready`` is the reply it accepted, ``result`` its final one."""
+    """A background scenario that is ready: ``ready`` is the line it accepted, ``result`` its final envelope."""
 
     def __init__(self, scenarios, label, path, process, ready):
         self.scenarios, self.label, self.path, self.process, self.ready = scenarios, label, path, process, ready
 
-    def result(self, wait):
-        """The scenario's last line once it ended within ``wait`` seconds; the read removes its result file."""
+    def result(self, wait, *, check=True, attach=None, failure=None, errors=None):
+        """The scenario's envelope once it ended within ``wait`` seconds; the read removes its result file.
+
+        The envelope is the result file's last line, judged against the scenario's exit code
+        by ``Scenarios.reply`` with these options.
+        """
         try:
-            self.process.wait(wait)
+            returncode = self.process.wait(wait)
         except subprocess.TimeoutExpired:
             raise Failure(f'{self.label}: the scenario did not end within {wait:g} s') from None
         label = self.label + '-result'
         response = self.scenarios.context.shell.run(['sh', '-c', RESULT_READ, 'fone-scenario-result', self.path],
                                                     label, shown=['cat', self.path], via=['removed after the read'])
-        return json_reply(response.stdout, label)
+        return self.scenarios.reply(response.stdout, returncode, label, check=check, attach=attach,
+                                    failure=failure, errors=errors)
 
 
 def _check_unit(unit):

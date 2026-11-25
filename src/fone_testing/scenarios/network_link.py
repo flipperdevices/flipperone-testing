@@ -165,7 +165,8 @@ def serve(request):
         listener.listen(1)
         listener.settimeout(15)
         port = listener.getsockname()[1]
-        print(json.dumps({'status': 'listening', 'port': port}), flush=True)
+        # An event, never an envelope: the host reads it for readiness only.
+        print(json.dumps({'event': 'ready', 'port': port}), flush=True)
         with listener.accept()[0] as stream:
             stream.settimeout(5)
             if stream.getpeername()[0] != address(request['remote_address']):
@@ -177,7 +178,7 @@ def serve(request):
             acknowledgement = receive(stream, 64).decode('ascii')
             if acknowledgement != hashlib.sha256(payload(nonce, 'down')).hexdigest():
                 raise RuntimeError('TCP download acknowledgement mismatch')
-            return {'status': 'passed', 'upload_bytes': len(received), 'download_bytes': SIZE,
+            return {'upload_bytes': len(received), 'download_bytes': SIZE,
                     'upload_sha256': hashlib.sha256(received).hexdigest(),
                     'download_sha256': acknowledgement, 'nonce': nonce}
 
@@ -193,7 +194,7 @@ def exchange(request):
             raise RuntimeError('TCP download payload mismatch')
         digest = hashlib.sha256(received).hexdigest()
         stream.sendall(digest.encode('ascii'))
-        return {'status': 'passed', 'upload_bytes': len(sent), 'download_bytes': len(received),
+        return {'upload_bytes': len(sent), 'download_bytes': len(received),
                 'upload_sha256': hashlib.sha256(sent).hexdigest(),
                 'download_sha256': digest, 'nonce': request['nonce']}
 
@@ -240,32 +241,40 @@ def serve_http(request):
         server.server_bind()
         server.server_activate()
         server.timeout = 4
-        print(json.dumps({'status': 'listening', 'port': server.server_port}), flush=True)
+        print(json.dumps({'event': 'ready', 'port': server.server_port}), flush=True)
         while index < SIZE // HTTP_CHUNK:
             previous = index
             server.handle_request()
             if previous == index:
                 raise RuntimeError('Missing or invalid station HTTP chunk')
-    return {'status': 'passed', 'nonce': nonce, 'upload_bytes': SIZE, 'download_bytes': SIZE,
+    return {'nonce': nonce, 'upload_bytes': SIZE, 'download_bytes': SIZE,
             'upload_sha256': upload_hash.hexdigest(), 'download_sha256': download_hash.hexdigest()}
 
 
 def main():
     # A lost SSH controller cannot leave an indefinitely live server.
     signal.alarm(35)
-    try:
-        # The peer is sent this file as source with its request in argv; the DUT's runner
-        # sends the request on stdin.
-        request = json.loads(sys.argv[2]) if len(sys.argv) > 2 else json.load(sys.stdin)
-        if not re.fullmatch(r'[a-f0-9]{32}', request.get('nonce', '')):
-            raise ValueError('Invalid scenario nonce')
-        result = {'observe': observe, 'server': serve, 'client': exchange,
-                  'http-server': serve_http, 'ap-identity': ap_identity}[sys.argv[1]](request)
-        print(json.dumps(result), flush=True)
-        return 0
-    except Exception as error:
-        print(json.dumps({'status': 'failed', 'error': type(error).__name__ + ': ' + str(error)}), flush=True)
-        return 1
+    modes = {'observe': observe, 'server': serve, 'client': exchange, 'http-server': serve_http,
+             'ap-identity': ap_identity}
+    # The reply envelope, on the DUT and on the peer alike.
+    reply = {'status': 'failed', 'value': None, 'error': None, 'diagnostics': {}, 'steps': []}
+    # The peer is sent this file as source with its request in argv; the DUT's runner
+    # sends the request on stdin.
+    if len(sys.argv) not in (2, 3) or sys.argv[1] not in modes:
+        reply.update(error='Unexpected network link arguments', error_code='refused')
+        code = 2
+    else:
+        try:
+            request = json.loads(sys.argv[2]) if len(sys.argv) > 2 else json.load(sys.stdin)
+            if not re.fullmatch(r'[a-f0-9]{32}', request.get('nonce', '')):
+                raise ValueError('Invalid scenario nonce')
+            reply.update(status='passed', value=modes[sys.argv[1]](request))
+            code = 0
+        except Exception as error:
+            reply['error'] = type(error).__name__ + ': ' + str(error)
+            code = 1
+    print(json.dumps(reply), flush=True)
+    return code
 
 
 if __name__ == '__main__':

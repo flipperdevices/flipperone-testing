@@ -165,8 +165,8 @@ def test_existing_wifi_scenario_command_sequence_is_unchanged(monkeypatch, tmp_p
         ('nmcli', '-g', 'GENERAL.AUTOCONNECT', 'device', 'show', 'wlan0'),
         ('systemctl', 'stop', unit + '.timer'),
     ]
-    assert set(result) == {'status', 'connections', 'scans', 'restoration'}
-    assert result['status'] == 'passed'
+    # The value of the passed envelope: its status is the envelope's.
+    assert set(result) == {'connections', 'scans', 'restoration'}
     assert result['restoration'] == {'connection_uuid': 'user-uuid', 'radio': 'enabled', 'autoconnect': 'yes',
                                      'temporary_profiles_removed': 1}
     assert [row['bssid'] for row in result['connections']] == [BSSID]
@@ -346,7 +346,7 @@ def test_failed_scenario_releases_dut_and_router(tmp_path, stage, knobs, match):
     assert len(releases) == 1
     reply = json.loads(bench.suite.output.joinpath(releases[0]['label'] + '.json').read_text())
     # session: absent is the expected reply only when the begin call did not hold a session.
-    assert reply['session'] == ('absent' if stage == 'begin' else 'released')
+    assert reply['value']['session'] == ('absent' if stage == 'begin' else 'released')
     assert 'restoration' not in str(error)
 
 
@@ -522,7 +522,7 @@ def held_session(monkeypatch, tmp_path, fake=None, clock=None):
     fake = fake or FakeNetworkManager()
     session = uuid.uuid4().hex
     result = drive_agent(monkeypatch, fake, agent.run, scenario_request(hold=True, session=session))
-    assert result['status'] == 'held' and result['session'] == session
+    assert result['held'] is True and result['session'] == session
     if clock is not None:
         fake.clock = clock
 
@@ -547,7 +547,7 @@ def test_agent_wait_down_requires_carrier_loss(monkeypatch, tmp_path):
     values = iter(['1', '1', '0'])
     monkeypatch.setattr(agent, 'carrier', lambda interface: next(values))
     result = agent.wait_link({'session': session, 'timeout': 5}, 'down')
-    assert result['status'] == 'passed' and result['link'] == 'down' and result['carrier'] == '0'
+    assert result['link'] == 'down' and result['carrier'] == '0'
     assert result['seconds'] == pytest.approx(0.4)
     # An unreadable carrier file (interface down or gone) is no carrier.
     monkeypatch.undo()
@@ -585,7 +585,7 @@ def test_agent_wait_up_requires_same_network_without_activation_command(monkeypa
     begin_calls = len(fake.calls)
     fake.address = '172.31.250.11'
     result = agent.wait_link({'session': session, 'timeout': 30}, 'up')
-    assert result['status'] == 'passed' and result['link'] == 'up' and result['rescan_requests'] == 0
+    assert result['link'] == 'up' and result['rescan_requests'] == 0
     assert result['connection'] == {'ssid': 'FONE-test', 'security': 'wpa2', 'band': '2ghz', 'bssid': BSSID,
                                     'interface': 'wlan0', 'address': '172.31.250.11', 'channel': 6,
                                     'seconds': 0.0, 'gateway_ping': 'passed', 'default_route_unchanged': True}
@@ -621,7 +621,7 @@ def test_agent_wait_ignores_an_observation_that_completes_after_its_window(monke
     # The same observation inside the window passes.
     clock[0] = 0.0
     monkeypatch.setattr(agent, 'observe_link', observe)
-    assert agent.wait_link({'session': session, 'timeout': 5}, 'up')['status'] == 'passed'
+    assert agent.wait_link({'session': session, 'timeout': 5}, 'up')['link'] == 'up'
 
     # Link-down: the carrier is first read as down after the window.
     clock[0] = 0.0
@@ -651,13 +651,13 @@ def test_agent_hold_keeps_session_and_release_restores(monkeypatch, tmp_path):
     assert 'autoconnect=false' in fake.profiles[profile]
 
     result = agent.release({'session': session})
-    assert result == {'status': 'passed', 'session': 'released',
+    assert result == {'session': 'released',
                       'restoration': {'connection_uuid': 'user-uuid', 'radio': 'enabled', 'autoconnect': 'yes',
                                       'temporary_profiles_removed': 1}}
     assert ('nmcli', 'connection', 'delete', 'uuid', profile) in fake.calls
     assert fake.calls[-1] == ('systemctl', 'stop', unit + '.timer')
     assert not root.exists()
-    assert agent.release({'session': session}) == {'status': 'passed', 'session': 'absent'}
+    assert agent.release({'session': session}) == {'session': 'absent'}
 
     # A failing held run cleans up exactly as an ordinary one.
     failing = FakeNetworkManager()

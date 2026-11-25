@@ -115,6 +115,11 @@ def test_truncated_tcp_payload_fails_and_nonce_changes_expected_bytes():
     assert agent.payload('a' * 32, 'up') != agent.payload('a' * 32, 'down')
 
 
+def passed(value):
+    """The envelope network_link.py prints for a passed mode."""
+    return {'status': 'passed', 'value': value, 'error': None, 'diagnostics': {}, 'steps': []}
+
+
 def test_malformed_remote_output_is_not_success(tmp_path):
     run = mock.Mock(return_value=SimpleNamespace(returncode=0, stdout=b'warning: no output'))
     with pytest.raises(Failure, match='peer-observe: .*not a JSON object'):
@@ -125,7 +130,8 @@ NONCE = 'a' * 32
 # The DUT's own bound on a link scenario; a listener's host timeout stays above it plus SSH and guard time.
 ALARM = int(re.search(r'signal\.alarm\((\d+)\)', scenario_file('network_link').read_text()).group(1))
 BSSID = '02:11:22:33:44:55'
-OUTCOME = {'status': 'passed', 'nonce': NONCE, 'upload_bytes': agent.SIZE, 'download_bytes': agent.SIZE,
+# The value of a listener's or a peer client's passed envelope.
+OUTCOME = {'nonce': NONCE, 'upload_bytes': agent.SIZE, 'download_bytes': agent.SIZE,
            'upload_sha256': 'up', 'download_sha256': 'down'}
 
 
@@ -136,11 +142,11 @@ def link_shell():
         assert request['nonce'] == NONCE
         action = launch[3]
         value = {'observe': {'role': 'dut', 'bssid': BSSID}, 'ap-identity': {'bssid': BSSID, 'frequency': 2437}}
-        return 0, BANNER + json.dumps(value[action]).encode() + b'\n'
+        return 0, BANNER + json.dumps(passed(value[action])).encode() + b'\n'
 
     def start(launch, input, label, path, process):
         assert json.loads(input)['nonce'] == NONCE
-        shell.files[path] = b'{"status":"listening","port":58073}\n'
+        shell.files[path] = b'{"event":"ready","port":58073}\n'
     shell = ScenarioShell(reply=reply, start=start)
     return shell
 
@@ -148,7 +154,7 @@ def link_shell():
 def serve_client(shell):
     """The client exchange: the DUT listener prints its result and ends."""
     path = split_output(shell.backgrounds()[-1].argv)[0]
-    shell.files[path] += json.dumps(OUTCOME).encode() + b'\n'
+    shell.files[path] += json.dumps(passed(OUTCOME)).encode() + b'\n'
     shell.processes[-1].returncode = 0
     return OUTCOME
 
@@ -188,7 +194,8 @@ def station_router():
 
     def station_exchange(port, nonce):
         assert (port, nonce) == (58073, NONCE)
-        return {**serve_client(router.shell), 'bssid': BSSID, 'dhcp_server': '192.168.88.1',
+        # The station's own result keeps its own status.
+        return {'status': 'passed', **serve_client(router.shell), 'bssid': BSSID, 'dhcp_server': '192.168.88.1',
                 'address': '192.168.88.20/24'}
     router = SimpleNamespace(require_station_fetch=lambda: None, station_exchange=station_exchange,
                              connect_station=lambda ssid, **options: dict(station))
@@ -228,19 +235,19 @@ def test_link_scenarios_launch_under_sudo(tmp_path, kind):
 def test_link_scenario_reads_its_request_from_stdin_and_the_peer_from_argv(monkeypatch, capsys):
     seen = []
     monkeypatch.setattr(agent, 'signal', SimpleNamespace(alarm=seen.append))
-    monkeypatch.setattr(agent, 'observe', lambda request: {'status': 'passed', 'request': request})
+    monkeypatch.setattr(agent, 'observe', lambda request: {'request': request})
     request = {'nonce': NONCE, 'interface': 'flipusb0'}
     # The DUT through the runner: only the action in argv, the request on stdin.
     monkeypatch.setattr(agent.sys, 'argv', ['network_link.py', 'observe'])
     monkeypatch.setattr(agent.sys, 'stdin', io.StringIO(json.dumps(request)))
     assert agent.main() == 0
-    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {'status': 'passed', 'request': request}
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == passed({'request': request})
     # The peer, sent the file as source: the request in argv, stdin not read.
     other = {**request, 'interface': 'enx123'}
     monkeypatch.setattr(agent.sys, 'argv', ['network_link.py', 'observe', json.dumps(other)])
     monkeypatch.setattr(agent.sys, 'stdin', io.StringIO('not a request'))
     assert agent.main() == 0
-    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {'status': 'passed', 'request': other}
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == passed({'request': other})
     assert seen == [35, 35]
 
 
@@ -317,7 +324,9 @@ def test_station_http_exchange_validates_every_chunk(monkeypatch, corrupt):
 
 
 def peer_links(tmp_path, run):
-    context = SimpleNamespace(commands=SimpleNamespace(run=run))
+    context = SimpleNamespace(commands=SimpleNamespace(run=run), network=None, reporting=None)
+    # The peer's reply goes through the DUT's one envelope parser.
+    context.dut = SimpleNamespace(scenarios=Scenarios(context))
     return NetworkLinks(context, topology(tmp_path))
 
 
@@ -330,10 +339,13 @@ def test_peer_ssh_loss_is_not_reported_as_dut_transport_loss(tmp_path):
 
 
 def test_peer_helper_failure_reports_its_structured_error(tmp_path):
-    output = json.dumps({'status': 'failed', 'error': 'RuntimeError: Data link has no carrier'}).encode()
+    output = json.dumps({'status': 'failed', 'value': None, 'error': 'RuntimeError: Data link has no carrier',
+                         'diagnostics': {}, 'steps': []}).encode()
     run = mock.Mock(return_value=SimpleNamespace(returncode=1, stdout=output))
-    with pytest.raises(Failure, match='no carrier'):
+    with pytest.raises(Failure) as raised:
         peer_links(tmp_path, run).peer('observe', {}, 'peer-observe')
+    assert type(raised.value) is Failure
+    assert str(raised.value) == 'Network peer helper failed: RuntimeError: Data link has no carrier'
     assert run.call_args.kwargs['check'] is False
 
 

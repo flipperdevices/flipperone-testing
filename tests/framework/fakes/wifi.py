@@ -96,6 +96,21 @@ def chunk_digests(nonce):
     return upload.hexdigest(), download.hexdigest()
 
 
+def envelope(result):
+    """The reply envelope wifi.py and network_link.py print for a flat result of these fakes.
+
+    ``held`` is a passed envelope with ``value.held``; a failure keeps its diagnostics.
+    """
+    status = result['status']
+    if status == 'failed':
+        return {'status': 'failed', 'value': None, 'error': result['error'],
+                'diagnostics': result.get('diagnostics', {}), 'steps': []}
+    value = {key: item for key, item in result.items() if key != 'status'}
+    if status == 'held':
+        value = {'held': True, **value}
+    return {'status': 'passed', 'value': value, 'error': None, 'diagnostics': {}, 'steps': []}
+
+
 class FakeProcess:
     def __init__(self):
         self.returncode = None
@@ -206,13 +221,14 @@ class FakeStationDut:
         elif (mode != 'http-server' or request.get('interface') != 'wlan0' or request.get('remote_address') != GATEWAY
                 or not self.associated or request.get('address') != self.address):
             # Binding to an absent address or interface fails before listening.
-            self.files[path] = b'{"status": "failed", "error": "OSError: cannot bind"}\n'
+            failed = envelope({'status': 'failed', 'error': 'OSError: cannot bind'})
+            self.files[path] = json.dumps(failed).encode() + b'\n'
             process.returncode = 1
         else:
             port = 40000 + len(self.listeners)
             self.listeners[port] = {'nonce': request['nonce'], 'path': path, 'process': process,
                                     'address': request['address']}
-            self.files[path] = json.dumps({'status': 'listening', 'port': port}).encode() + b'\n'
+            self.files[path] = json.dumps({'event': 'ready', 'port': port}).encode() + b'\n'
         try:
             yield process
         finally:
@@ -247,7 +263,7 @@ class FakeStationDut:
             download = hashlib.sha256(b'corrupted ' + download.encode()).hexdigest()
         final = {'status': 'passed', 'nonce': nonce, 'upload_bytes': PAYLOAD_BYTES, 'download_bytes': PAYLOAD_BYTES,
                  'upload_sha256': upload, 'download_sha256': download}
-        self.files[listener['path']] += json.dumps(final).encode() + b'\n'
+        self.files[listener['path']] += json.dumps(envelope(final)).encode() + b'\n'
         listener['process'].returncode = 0
         return None
 
@@ -255,7 +271,8 @@ class FakeStationDut:
     @staticmethod
     def _reply(result):
         code = 0 if result['status'] in ('passed', 'held') else 1
-        return SimpleNamespace(returncode=code, stdout=b'Welcome to Flipper One\n' + json.dumps(result).encode())
+        return SimpleNamespace(returncode=code,
+                               stdout=b'Welcome to Flipper One\n' + json.dumps(envelope(result)).encode())
 
     def _held(self):
         return any(state == 'held' for state in self.sessions.values())

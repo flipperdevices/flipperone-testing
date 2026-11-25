@@ -131,9 +131,10 @@ def test_wifi_component_uses_owned_aps_and_sends_credentials_only_as_stdin(tmp_p
                  'interface': 'wlan0', 'address': '172.31.250.10', 'channel': 1,
                  'seconds': 1.0, 'gateway_ping': 'passed', 'default_route_unchanged': True}
                 for ap in request['aps']]
-        return 0, json.dumps({'status': 'passed', 'connections': rows,
-            'restoration': {'radio': 'enabled', 'autoconnect': 'yes',
-                            'temporary_profiles_removed': len(rows)}}).encode()
+        value = {'connections': rows,
+                 'restoration': {'radio': 'enabled', 'autoconnect': 'yes', 'temporary_profiles_removed': len(rows)}}
+        return 0, json.dumps({'status': 'passed', 'value': value, 'error': None, 'diagnostics': {},
+                              'steps': []}).encode()
     shell = ScenarioShell(reply=reply)
     suite.shell = shell
     with MikroTik(FakeBroker(), register_secret=suite.reporting.register_secret) as router:
