@@ -243,7 +243,8 @@ MAIN_PID_QUESTION = "['show', 'flipctl.service', '--property=MainPID', '--value'
 SYSTEMCTL_BLOCKED = (f'\nif argv != {MAIN_PID_QUESTION}:\n    unexpected()\n'
                      "event('blocked')\nsleep_forever()\n")
 SYSTEMCTL_MAIN_PID = f'\nif argv != {MAIN_PID_QUESTION}:\n    unexpected()\nprint({FLIPCTL_MAIN_PID})\n'
-# name -> (fake systemctl or None, a stalling panel, the ready word): where each split product file is signalled.
+# name -> (fake systemctl or None, a stalling panel, the ready word): where each split product file is signalled
+# (linux_update, the split profile file the pins do not start, has its own branch in start_split_scenario).
 SPLIT_SCENARIOS = {
     'flipctl_ipc': (SYSTEMCTL_BLOCKED, False, 'blocked'),
     'apps_lifecycle': (SYSTEMCTL_BLOCKED, False, 'blocked'),
@@ -251,21 +252,41 @@ SPLIT_SCENARIOS = {
     'apps_unknown': (None, True, 'accepted'),
     'apps_remove': (SYSTEMCTL_MAIN_PID, True, 'accepted'),
 }
+# The shipped updater linux_update looks for before its volume; nothing calls it before the signalled point.
+UPDATE_PROFILE = '\nunexpected()\n'
+
+
+# adapter: may change in Phases 4-7
+def _write_tool(tools, work, name, body):
+    """A fake tool ``name`` that is not in the frozen set, written with the frozen prelude (pid and marker)."""
+    tool = tools / name
+    tool.write_text('#!' + sys.executable + ' -I\n' + 'WORK_TEXT = ' + repr(str(work)) + '\n'
+                    + 'MARKER_TEXT = ' + repr(MARKER) + '\n' + TOOL_PRELUDE + body)
+    tool.chmod(0o755)
 
 
 # adapter: may change in Phases 4-7
 def start_split_scenario(work, name):
-    """Split product file ``name`` started from an empty directory with ``_panel.py``, at its signalled point.
+    """Split file ``name`` started from an empty directory with its helper, at its signalled point.
 
     flipctl_ipc and apps_lifecycle wait for a ``systemctl show`` that never answers (before
     apps_lifecycle owns a private home); flipctl_frame, apps_unknown and apps_remove wait for
     a panel that never answers its first request (apps_remove once its app fixture exists in
     the HOME of the fake flipctl.service). The fake systemctl is written with the frozen
-    prelude, so it records its pid and carries the marker.
+    prelude, so it records its pid and carries the marker. linux_update runs on the profile
+    pin's fake root and frozen tools (plus a fake ``update-profile``) and, like that pin,
+    stops at the TERM-ignoring ``btrfs send`` of its volume.
     """
     work = Path(work).resolve()
-    systemctl, stalls, ready = SPLIT_SCENARIOS[name]
     root = FakeRoot(work / 'root')
+    if name == 'linux_update':
+        root.path('/etc/profile_origin').write_text('origin_stock_name=@Desktop_101_stock\n')
+        interpreter = write_interpreter(work / 'interpreter', root)
+        tools = write_signal_tools(work, PROFILE_TOOLS)
+        _write_tool(tools, work, 'update-profile', UPDATE_PROFILE)
+        return _start(work, root, interpreter, tools, 'linux_update.py', ['linux_update.py', 'run'],
+                      stdin=json.dumps({'build': '200'}).encode(), ready=('started', 'receiving'), family='profile')
+    systemctl, stalls, ready = SPLIT_SCENARIOS[name]
     if name == 'apps_remove':
         proc = root.path(f'/proc/{FLIPCTL_MAIN_PID}')
         proc.mkdir(parents=True)
@@ -275,10 +296,7 @@ def start_split_scenario(work, name):
     tools = work / BIN_NAME
     tools.mkdir()
     if systemctl is not None:
-        tool = tools / 'systemctl'
-        tool.write_text('#!' + sys.executable + ' -I\n' + 'WORK_TEXT = ' + repr(str(work)) + '\n'
-                        + 'MARKER_TEXT = ' + repr(MARKER) + '\n' + TOOL_PRELUDE + systemctl)
-        tool.chmod(0o755)
+        _write_tool(tools, work, 'systemctl', systemctl)
     listener = StallingPanel(work / 'events.txt') if stalls else None
     try:
         running = _start(work, root, interpreter, tools, name + '.py', [name + '.py', 'run'],

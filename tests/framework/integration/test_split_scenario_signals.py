@@ -1,13 +1,15 @@
-"""SPLIT-02: every split product scenario file, started as a file, reaches its cleanup on one and on two SIGTERMs.
+"""SPLIT-02: every split scenario file, started as a file, reaches its cleanup on one and on two SIGTERMs.
 
-The frozen family pins start mediabox_service.py; these tests start the other five the
-same way: copied with ``_panel.py`` into an empty directory and started through the
+The frozen family pins start mediabox_service.py and profile_tools_lifecycle.py; these
+tests start the other five product files and linux_update the same way: copied with
+``_panel.py`` or ``_profile_volume.py`` into an empty directory and started through the
 interpreter fake (site-packages and this checkout hidden, the script directory first on
 sys.path, as ``python3 -B <file>`` has it on the DUT), then signalled at the point
 tests/framework/fakes/device_signals.py stops them. Every fake records its pid and is
 killed by pid in the teardown; the stalling panel is closed there too.
 """
 import json
+from pathlib import Path
 import signal
 import time
 
@@ -15,7 +17,7 @@ import pytest
 
 from tests.framework.fakes.device_signals import FLIPCTL_HOME, SPLIT_SCENARIOS, start_split_scenario
 from tests.framework.fakes.frozen.signal_tools import (FAMILY_EXIT_TIMEOUT, SETTLE_SECONDS, START_TIMEOUT, alive,
-                                                       kill_recorded)
+                                                       kill_recorded, wait_for_line)
 
 # The journal row of apps_remove that deletes its fixture; the other four have no cleanup step.
 FIXTURE_CLEANUP = 'Delete the remaining fixture files'
@@ -83,4 +85,37 @@ def test_split_product_file_reaches_its_cleanup_on_sigterm(request, tmp_path, na
         assert fixture_paths(home) == [] and list(home.iterdir()) == [], sorted(home.rglob('*'))
     if name == 'apps_lifecycle':
         assert list(running.root.path('/var/tmp').glob('fone-app-manager-qa-*')) == []
+    assert survivors(running) == []
+
+
+# The events, new after the first SIGTERM, that show linux_update's cleanup is under way (as in the profile pin):
+# the TERM-ignoring sender is being stopped, or the volume released.
+VOLUME_CLEANUP_UNDER_WAY = ('term', 'umount', 'detach')
+
+
+@pytest.mark.parametrize('signals', [1, 2], ids=['one-sigterm', 'two-sigterms'])
+def test_linux_update_releases_its_volume_on_sigterm(request, tmp_path, signals):
+    running = guarded(request, start_split_scenario(tmp_path, 'linux_update'))
+    # Blocked in volume() at the TERM-ignoring btrfs send and its receiver, with the loop device attached.
+    assert running.process.poll() is None, running.output()
+    before = len(running.events())
+    running.process.send_signal(signal.SIGTERM)
+    if signals == 2:
+        # RuntimeError at once if the file exits before its cleanup is under way.
+        wait_for_line(running.events_file, VOLUME_CLEANUP_UNDER_WAY, START_TIMEOUT, running.process, after=before)
+        running.process.send_signal(signal.SIGTERM)
+    code = running.process.wait(timeout=FAMILY_EXIT_TIMEOUT)
+    lines = [line for line in running.stdout_file.read_text().splitlines() if line.strip()]
+    assert code == 1 and len(lines) == 1, running.output()
+    assert 'Traceback' not in running.stderr_file.read_text(), running.output()
+    reply = json.loads(lines[0])
+    assert reply['status'] == 'failed' and reply['error_code'] == 'interrupted', reply
+    assert running.cleanup_outcome() == 'passed', reply
+    events = running.events()[before:]
+    # The sender ignored its SIGTERM and is gone all the same: stop_process reached its SIGKILL.
+    assert 'term' in events and 'detach' in events and 'umount' in events, events
+    # The disposable image lived in the fake root, and nothing of it is left there.
+    image = Path((running.work / 'loop-image').read_text())
+    assert image.resolve().is_relative_to(running.root.root), image
+    assert list(running.root.path('/var/tmp').iterdir()) == []
     assert survivors(running) == []
