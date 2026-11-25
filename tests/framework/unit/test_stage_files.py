@@ -7,6 +7,7 @@ DUT way with its sibling ``_watchdog``), ``_watchdog.PROC``/``SYS`` pointing at 
 import contextlib
 import io
 import json
+import os
 import sys
 from types import SimpleNamespace
 from unittest import mock
@@ -20,6 +21,9 @@ from tests.framework.unit.test_golden_results import GOLDEN_RESULTS
 
 launcher = scenario_loader.load('launcher')
 watchdog = scenario_loader.load('_watchdog')
+health = scenario_loader.load('health')
+kselftest = scenario_loader.load('kselftest')
+storage = scenario_loader.load('storage')
 
 BOOT = 'boot-1'
 # A table entry as file names: an indexed family by two of its members.
@@ -191,3 +195,102 @@ def test_a_rotation_error_is_an_error_reply(dut):
     assert not marker.exists()
     document = json.loads((dut.results / 'cpu.json').read_text())
     assert (document['status'], document['error']) == ('error', reply['error'])
+
+
+def listing(root):
+    return sorted((path.relative_to(root).as_posix(), path.read_bytes() if path.is_file() else None)
+                  for path in root.rglob('*'))
+
+
+def started(module, argv, request):
+    """``module.main(argv)`` with ``request`` on stdin; (exit code, reply)."""
+    printed = io.StringIO()
+    with mock.patch.object(sys, 'stdin', io.StringIO(json.dumps(request))), contextlib.redirect_stdout(printed):
+        code = module.main(argv)
+    return code, json.loads(printed.getvalue().strip().splitlines()[-1])
+
+
+# One writing stage of each scenario file, by its request without the output.
+WRITERS = {
+    'launcher': (launcher, ['launch', 'cpu'], command_plan([{'argv': [sys.executable, '-c', 'pass'],
+                                                             'timeout_seconds': 5}])),
+    'health': (health, ['final-check'], {}),
+    'storage': (storage, ['ufs'], {'size_mib': 1}),
+    'kselftest': (kselftest, ['run'], {'selftest_dir': '/nonexistent/selftests', 'test': kselftest.SELFTESTS[0]}),
+}
+
+
+@pytest.mark.parametrize('writer', list(WRITERS))
+def test_a_symlinked_results_directory_is_refused_and_its_target_untouched(dut, writer):
+    # The link target holds a passed baseline, so a stage that followed the link would run there.
+    target = dut.tmp / 'elsewhere'
+    passed_baseline(target)
+    (dut.tmp / 'results').symlink_to(target, target_is_directory=True)
+    before, outside = listing(target), listing(dut.tmp / 'dut')
+    module, argv, request = WRITERS[writer]
+    with mock.patch.object(watchdog, 'run_command') as invoked:
+        code, reply = started(module, argv, {**request, 'output': str(dut.results)})
+    assert (code, reply['status']) == (1, 'error'), reply
+    assert reply['error'] == f'Output directory is not a directory (a symbolic link is refused): {dut.results}'
+    assert not invoked.called
+    assert listing(target) == before and listing(dut.tmp / 'dut') == outside
+    assert (dut.tmp / 'results').is_symlink()
+
+
+@pytest.mark.parametrize('kind', ['world-writable', 'symlink', 'missing', 'foreign-owner'])
+def test_an_unsafe_workspace_is_refused(dut, kind):
+    workspace = dut.tmp / 'workspace'
+    real = dut.tmp / 'real-workspace'
+    real.mkdir()
+    uid = os.getuid()
+    if kind == 'world-writable':
+        workspace.mkdir()
+        workspace.chmod(0o777)
+    elif kind == 'symlink':
+        workspace.symlink_to(real, target_is_directory=True)
+    elif kind == 'foreign-owner':
+        # This user's directory, seen by a stage run for another user (neither root nor SUDO_UID).
+        workspace.mkdir()
+        uid = os.getuid() + 1
+    before = listing(dut.tmp)
+    marker = dut.tmp / 'started'
+    plan = command_plan([{'argv': [sys.executable, '-c', f'open({str(marker)!r}, "w").close()'],
+                          'timeout_seconds': 5}])
+    with mock.patch.object(watchdog.os, 'getuid', return_value=uid), mock.patch.dict(os.environ):
+        os.environ.pop('SUDO_UID', None)
+        code, reply = launch(workspace / 'results', 'cpu', plan)
+    assert (code, reply['status']) == (1, 'error'), reply
+    assert reply['error'].startswith('Output workspace ') and str(workspace) in reply['error']
+    assert not marker.exists()
+    assert listing(dut.tmp) == before
+
+
+def test_results_is_created_without_parents(dut, monkeypatch):
+    monkeypatch.delenv('SUDO_UID', raising=False)
+    umask = os.umask(0o022)
+    os.umask(umask)
+    # Absent under a good workspace: created by this stage, at most rwxr-xr-x.
+    code, reply = run_cpu(dut.results, 'run')
+    assert (code, reply['status']) == (1, 'error') and 'baseline' in reply['error'], reply
+    assert dut.results.is_dir() and not dut.results.is_symlink()
+    assert dut.results.stat().st_mode & 0o777 == 0o755 & ~umask
+    assert files(dut.results) == ['cpu.json']
+    # An existing real directory of this user is accepted as it is; a group-writable workspace too.
+    dut.tmp.chmod(0o770)
+    watchdog.prepare_output(dut.results)
+    assert files(dut.results) == ['cpu.json']
+    # Another user's directory is accepted for the user sudo ran the stage for.
+    monkeypatch.setenv('SUDO_UID', str(os.getuid()))
+    with mock.patch.object(watchdog.os, 'getuid', return_value=0):
+        watchdog.prepare_output(dut.results)
+    monkeypatch.delenv('SUDO_UID')
+    with mock.patch.object(watchdog.os, 'getuid', return_value=0), \
+            pytest.raises(watchdog.StageFailure, match='belongs to uid'):
+        watchdog.prepare_output(dut.results)
+    # A world-writable results/ is refused, and nothing is created below a missing workspace.
+    dut.results.chmod(0o777)
+    with pytest.raises(watchdog.StageFailure, match='writable by others'):
+        watchdog.prepare_output(dut.results)
+    with pytest.raises(watchdog.StageFailure, match='does not exist'):
+        watchdog.prepare_output(dut.tmp / 'missing' / 'results')
+    assert not (dut.tmp / 'missing').exists()

@@ -347,7 +347,10 @@ def parse_request(action, request):
                 "size_mib": 1 if action == "removable" else MAX_SIZE_MIB, "timeout": MAX_TIMEOUT_SECONDS}
     args = SimpleNamespace(**{**defaults, **request})
     args.stage = STAGES[action]
-    args.output = _watchdog.output_path(request).resolve()
+    output = _watchdog.output_path(request)
+    # Only the workspace's ancestors are resolved (the reference path is reported resolved):
+    # prepare_output must see a symbolic link in place of results/ or its workspace.
+    args.output = output.parent.parent.resolve() / output.parent.name / output.name
     if not (positive(args.size_mib) and args.size_mib <= MAX_SIZE_MIB):
         raise _watchdog.Refused(f"Storage test size_mib must be a positive integer of at most {MAX_SIZE_MIB}")
     if not (positive(args.timeout) and args.timeout <= MAX_TIMEOUT_SECONDS):

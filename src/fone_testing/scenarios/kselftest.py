@@ -128,7 +128,8 @@ def parse_request(request):
         raise _watchdog.Refused(f"selftests request has unknown keys: {sorted(unknown)}")
     args = SimpleNamespace(**{"test": None, "timeout": DEFAULT_TIMEOUT_SECONDS, "max_temp_mc": None, **request})
     args.stage = "selftests"
-    args.output = _watchdog.output_path(request).resolve()
+    # Not resolved: prepare_output must see a symbolic link in place of results/ or its workspace.
+    args.output = _watchdog.output_path(request)
     directory = request.get("selftest_dir")
     if not (isinstance(directory, str) and "\x00" not in directory and directory.startswith("/")
             and os.path.normpath(directory) == directory):

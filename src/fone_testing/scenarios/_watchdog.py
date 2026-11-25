@@ -381,6 +381,39 @@ def output_path(request):
     return Path(output)
 
 
+def prepare_output(path):
+    """Create or accept ``path`` (results/) as the directory a root stage writes into, else StageFailure.
+
+    Defence in depth, not a privilege boundary: the workspace and results/ must be real
+    directories (lstat, never a link), not writable by others and owned by root or the
+    invoking user. A group-writable workspace is accepted: the lab user creates it under
+    the lab umask. results/ is created without parents.
+    """
+    owners = {0, os.getuid()}
+    if os.environ.get("SUDO_UID", "").isdigit():
+        owners.add(int(os.environ["SUDO_UID"]))
+
+    def check(directory, what):
+        try:
+            info = os.lstat(directory)
+        except FileNotFoundError:
+            raise StageFailure(f"Output {what} does not exist: {directory}") from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise StageFailure(f"Output {what} is not a directory (a symbolic link is refused): {directory}")
+        if info.st_mode & stat.S_IWOTH:
+            raise StageFailure(f"Output {what} is writable by others: {directory}")
+        if info.st_uid not in owners:
+            raise StageFailure(f"Output {what} belongs to uid {info.st_uid}, not root or the invoking user: "
+                               f"{directory}")
+
+    check(path.parent, "workspace")
+    try:
+        os.mkdir(path, 0o755)
+    except FileExistsError:
+        pass
+    check(path, "directory")
+
+
 def serve(argv, prepare):
     """``prepare(argv, lease)`` with the stop handlers installed and the stdout lease armed; its exit code."""
     global lease_armed
@@ -407,20 +440,23 @@ def run_stage(stage, output, body, *, lease, monitored, rotate, writes=True, max
     ``monitored`` adds the baseline gate and the telemetry Monitor, ``rotate`` moves the
     last attempt's own files into history/ when <stage>.json exists, and without ``writes``
     nothing is written under ``output``: the body's logs go to a temporary directory.
-    ``previous()`` runs right before the rotation, so a stage reads there what the
-    rotation moves away. ``write(result)`` replaces the default stage file,
-    ``reply(result)`` the reply value; ``lease`` joins the reply, never a stage document.
-    A monitored stage may also give ``prepare()``, a context manager held around the
-    monitor, and ``publish(result)``, called inside it once the monitor's last sample passed.
+    With ``writes`` the stage first verifies ``output`` (prepare_output); a refused
+    directory gets an error reply and no stage file. ``previous()`` runs right before the
+    rotation, so a stage reads there what the rotation moves away. ``write(result)``
+    replaces the default stage file, ``reply(result)`` the reply value; ``lease`` joins the
+    reply, never a stage document. A monitored stage may also give ``prepare()``, a context
+    manager held around the monitor, and ``publish(result)``, called inside it once the
+    monitor's last sample passed.
     """
     output = Path(output)
-    if writes:
-        output.mkdir(parents=True, exist_ok=True)
     result = {"stage": stage, "status": "error", "started_at": timestamp(), **(extra or {})}
     started = time.monotonic()
     monitor = None
+    verified = False
     try:
         if writes:
+            prepare_output(output)
+            verified = True
             if previous is not None:
                 previous()
             if rotate and (output / (stage + ".json")).exists():
@@ -456,7 +492,7 @@ def run_stage(stage, output, body, *, lease, monitored, rotate, writes=True, max
         if monitor is not None:
             result["telemetry"] = {"samples": monitor.samples, "maximum_temperature_mc": monitor.maximum_mc,
                                    "error": monitor.error}
-        if writes:
+        if verified:
             if write is None:
                 write_json(output / (stage + ".json"), result)
             else:
