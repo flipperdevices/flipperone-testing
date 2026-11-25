@@ -61,8 +61,8 @@ with Fetch disabled, the station association and DHCP check still work, and
 `station_ping()` checks reachability through the isolated interface.
 
 On the DUT, `network_link.py` is a scenario file started through
-`dut.scenarios`: it is delivered once per root into the run workspace's
-`scenarios/` directory and checked by hash on every call. The DUT listener is
+`dut.scenarios`: it is checked by hash on every call and delivered into the run
+workspace's `scenarios/` directory whenever it is absent or stale in that root. The DUT listener is
 bounded: it expires after at most 35 seconds even if the controller is lost, and
 the local SSH child is terminated after 45 seconds or on context exit. Its reply
 goes to a result file that the final read removes. No daemon, credentials or

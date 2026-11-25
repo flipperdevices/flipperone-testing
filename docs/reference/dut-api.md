@@ -209,8 +209,8 @@ Without `tools_path` the interpreter is `python3 -B`, resolved through sudo's
 out of the scenario directory. A value outside these rules raises `ValueError`
 before any SSH call.
 
-`start(name, action, request=None, *, label, timeout, ready, ready_seconds)` is
-a context manager for a listener. The scenario's stdout goes to the result file
+`start(name, action, request=None, *, label, timeout, ready, ready_seconds, sudo=True)`
+is a context manager for a listener; `sudo` is as in `run`. The scenario's stdout goes to the result file
 `<remote>/scenarios/<label>.<attempt>.out`; the background log carries the SSH
 banner and stderr, so no reply is read from it. The host reads the result
 file's last line every 0.2 s under `<label>-listener` until `ready(reply)`
@@ -298,7 +298,8 @@ sudo, delivery check, python3`; its delivery appears under `<label>-listener`.
 Delivered scenario files stay there between calls and cases and are checked on
 every call; only user-update removes its own at the end of a case. Unit request
 files belong to root. A result file is removed by its final read; one left by a
-case that failed before that read stays until the root is gone. The directory is
+case that failed before that read stays in the run's workspace, which the host
+never removes, until `/var/tmp` aging on the DUT removes it. The directory is
 excluded from the collected `dut-evidence.tar.gz`.
 
 ## Workload tools
