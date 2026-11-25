@@ -18,11 +18,15 @@ import pytest
 
 from fone_testing.platforms.linux.tools import StressNg
 from fone_testing.platforms.linux.workloads import command_plan
-from tests.framework.fakes.device_root import FakeRoot, device_file, write_interpreter
+from fone_testing.runtime.paths import AGENTS_ROOT
+from tests.framework.fakes import scenario_loader
+from tests.framework.fakes.device_root import FakeRoot, device_closure, write_interpreter
 from tests.framework.fakes.device_signals import Running
 from tests.framework.fakes.frozen.signal_tools import (SETTLE_SECONDS, START_TIMEOUT, alive, kill_recorded,
                                                        wait_for_line, write_signal_tools)
-from tests.framework.fakes.workload_agent import runner
+
+# The stage services every stage scenario shares, loaded the DUT way.
+watchdog = scenario_loader.load('_watchdog')
 
 
 class DutRunnerTests(unittest.TestCase):
@@ -32,18 +36,18 @@ class DutRunnerTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
 
     def test_command_failure_and_missing_dependency_are_not_passes(self):
-        with self.assertRaisesRegex(runner.StageFailure, "exited 4"):
-            runner.run_command([sys.executable, "-c", "raise SystemExit(4)"], 3, self.root / "skip.log")
-        with self.assertRaises(runner.StageFailure) as caught:
-            runner.run_command(["fone-nightly-does-not-exist"], 3, self.root / "missing.log")
+        with self.assertRaisesRegex(watchdog.StageFailure, "exited 4"):
+            watchdog.run_command([sys.executable, "-c", "raise SystemExit(4)"], 3, self.root / "skip.log")
+        with self.assertRaises(watchdog.StageFailure) as caught:
+            watchdog.run_command(["fone-nightly-does-not-exist"], 3, self.root / "missing.log")
         self.assertEqual(caught.exception.status, "missing_dependency")
 
     def test_timeout_kills_a_process_which_ignores_term(self):
         program = "import os,signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print(os.getpid(),flush=True); time.sleep(30)"
         log = self.root / "timeout.log"
         started = time.monotonic()
-        with self.assertRaises(runner.StageFailure) as caught:
-            runner.run_command([sys.executable, "-u", "-c", program], .3, log)
+        with self.assertRaises(watchdog.StageFailure) as caught:
+            watchdog.run_command([sys.executable, "-u", "-c", program], .3, log)
         self.assertEqual(caught.exception.status, "timeout")
         self.assertLess(time.monotonic() - started, 5)
         with self.assertRaises(ProcessLookupError):
@@ -57,7 +61,7 @@ class DutRunnerTests(unittest.TestCase):
                  "\nwhile True:\n with p.open('a') as f: f.write('x')\n time.sleep(.02)\n")
         parent = ("import subprocess,sys,time; "
                   f"subprocess.Popen([sys.executable,'-c',{child!r}]); time.sleep(.2)")
-        runner.run_command([sys.executable, "-c", parent], 4, self.root / "parent.log")
+        watchdog.run_command([sys.executable, "-c", parent], 4, self.root / "parent.log")
         before = heartbeat.stat().st_size
         time.sleep(.15)
         self.assertEqual(heartbeat.stat().st_size, before)
@@ -78,8 +82,8 @@ class DutRunnerTests(unittest.TestCase):
                 watcher.start()
                 program = "import os,time; print(os.getpid(),flush=True); time.sleep(30)"
                 try:
-                    with self.assertRaisesRegex(runner.StageFailure, reason):
-                        runner.run_command([sys.executable, "-u", "-c", program], 5, log, monitor)
+                    with self.assertRaisesRegex(watchdog.StageFailure, reason):
+                        watchdog.run_command([sys.executable, "-u", "-c", program], 5, log, monitor)
                 finally:
                     watcher.join(timeout=4)
                 self.assertFalse(watcher.is_alive())
@@ -88,8 +92,9 @@ class DutRunnerTests(unittest.TestCase):
 
 
 # The launcher's lifetime rules as real processes: the stdout lease, flag-only signal
-# handlers and its exit codes. The runner file is started through the interpreter fake
-# with /proc and /sys under a fake root; no device, root or network is needed.
+# handlers and its exit codes. The launcher closure (launcher.py and _watchdog.py) is
+# started through the interpreter fake with /proc and /sys under a fake root; no device,
+# root or network is needed.
 
 BOOT = 'lease-boot'
 
@@ -110,11 +115,15 @@ def runner_root(work, *, baseline=True):
     return root, results
 
 
-def start_runner(work, root, args, *, stdout, stdin=None, path=()):
-    """The runner file copied alone into ``work`` and started as ``python3 <copy> <args>`` in its own session."""
+def _start(work, root, files, args, *, stdout, stdin=None, path=()):
+    """``files`` ({name: source}) copied alone into ``work``; the first started as ``python3 <copy> <args>``.
+
+    The started file runs in its own session.
+    """
     interpreter = write_interpreter(work / 'interpreter', root)
-    copy = work / 'dut_runner.py'
-    shutil.copyfile(device_file('workloads.py'), copy)
+    for name, source in files.items():
+        shutil.copyfile(source, work / name)
+    copy = work / next(iter(files))
     env = {'PATH': os.pathsep.join([*map(str, path), str(interpreter), os.environ.get('PATH', os.defpath)])}
     with open(work / 'stderr.txt', 'wb') as stderr:
         process = subprocess.Popen([str(interpreter / 'python3'), str(copy), *args], cwd=work, env=env,
@@ -124,6 +133,16 @@ def start_runner(work, root, args, *, stdout, stdin=None, path=()):
         process.stdin.write(stdin)
         process.stdin.close()
     return Running(process, work, root)
+
+
+def start_scenario(work, root, name, args, **options):
+    """Scenario ``name`` with its closure copied alone into ``work``, started as ``python3 <name>.py <args>``."""
+    return _start(work, root, {path.name: path for path in device_closure(name + '.py')}, args, **options)
+
+
+def start_runner(work, root, args, **options):
+    """The runner file (agents/linux/workloads.py) copied alone into ``work`` as dut_runner.py and started."""
+    return _start(work, root, {'dut_runner.py': AGENTS_ROOT / 'workloads.py'}, args, **options)
 
 
 def last_line(text):
@@ -144,13 +163,13 @@ def test_lease_stops_the_load_group_when_the_stdout_reader_disappears(tmp_path, 
     work = tmp_path.resolve()
     root, results = runner_root(work)
     tools = write_signal_tools(work, ['stress-ng'])
-    plan = json.dumps(command_plan([StressNg().cpu(120)])).encode()
+    plan = json.dumps({**command_plan([StressNg().cpu(120)]), 'output': str(results)}).encode()
     read_end, write_end = stdout_channel(kind)
     open_fds = [read_end, write_end]
     running = None
     try:
-        running = start_runner(work, root, ['--output', str(results), 'launch', 'cpu'], stdout=write_end,
-                               stdin=plan, path=[tools])
+        running = start_scenario(work, root, 'launcher', ['launch', 'cpu'], stdout=write_end, stdin=plan,
+                                 path=[tools])
         os.close(write_end)
         open_fds.remove(write_end)
         # The TERM-ignoring load and its TERM-ignoring grandchild run; only SIGKILL ends them.
@@ -191,22 +210,22 @@ def test_reader_gone_reads_each_poll_condition(monkeypatch, kind, condition):
 
     class Poll:
         def register(self, fd, mask):
-            assert (fd, mask) == (runner.LEASE_FD, select.POLLOUT)
+            assert (fd, mask) == (watchdog.LEASE_FD, select.POLLOUT)
 
         def poll(self, timeout):
             assert timeout == 0
-            return [(runner.LEASE_FD, events)] if events else []
+            return [(watchdog.LEASE_FD, events)] if events else []
 
-    monkeypatch.setattr(runner.select, 'poll', Poll)
-    monkeypatch.setattr(runner, 'stdout_kind', lambda: kind)
-    monkeypatch.setattr(runner, 'lease_armed', True)
-    assert runner.reader_gone() is gone
+    monkeypatch.setattr(watchdog.select, 'poll', Poll)
+    monkeypatch.setattr(watchdog, 'stdout_kind', lambda: kind)
+    monkeypatch.setattr(watchdog, 'lease_armed', True)
+    assert watchdog.reader_gone() is gone
     # An unarmed lease, or a stdout that is no channel, never trips.
-    monkeypatch.setattr(runner, 'lease_armed', False)
-    assert runner.reader_gone() is False
-    monkeypatch.setattr(runner, 'lease_armed', True)
-    monkeypatch.setattr(runner, 'stdout_kind', lambda: 'file')
-    assert runner.reader_gone() is False
+    monkeypatch.setattr(watchdog, 'lease_armed', False)
+    assert watchdog.reader_gone() is False
+    monkeypatch.setattr(watchdog, 'lease_armed', True)
+    monkeypatch.setattr(watchdog, 'stdout_kind', lambda: 'file')
+    assert watchdog.reader_gone() is False
 
 
 def test_non_launch_stage_completes_normally_with_a_pipe_as_stdout(tmp_path):
@@ -252,10 +271,11 @@ def test_non_launch_stage_completes_normally_with_a_pipe_as_stdout(tmp_path):
 def test_lease_never_trips_on_a_regular_file_stdout(tmp_path):
     work = tmp_path.resolve()
     root, results = runner_root(work)
-    plan = command_plan([{'argv': [sys.executable, '-c', 'import time; time.sleep(1)'], 'timeout_seconds': 30}])
+    plan = {**command_plan([{'argv': [sys.executable, '-c', 'import time; time.sleep(1)'], 'timeout_seconds': 30}]),
+            'output': str(results)}
     with open(work / 'stdout.txt', 'wb') as stdout:
-        running = start_runner(work, root, ['--output', str(results), 'launch', 'cpu'], stdout=stdout,
-                               stdin=json.dumps(plan).encode())
+        running = start_scenario(work, root, 'launcher', ['launch', 'cpu'], stdout=stdout,
+                                 stdin=json.dumps(plan).encode())
     try:
         code = running.process.wait(timeout=60)
     finally:
@@ -270,31 +290,31 @@ def test_lease_never_trips_on_a_regular_file_stdout(tmp_path):
 
 @pytest.fixture
 def stop_cleared():
-    """STOP is module state of the shared runner module: no test may leave it set."""
-    runner.STOP.clear()
-    runner.STOP_SIGNALS.clear()
+    """STOP is module state of the shared _watchdog module: no test may leave it set."""
+    watchdog.STOP.clear()
+    watchdog.STOP_SIGNALS.clear()
     yield
-    runner.STOP.clear()
-    runner.STOP_SIGNALS.clear()
+    watchdog.STOP.clear()
+    watchdog.STOP_SIGNALS.clear()
 
 
 def test_stop_flag_interrupts_run_command_without_raising_from_the_handler(tmp_path, stop_cleared):
     installed = {}
 
-    def stage(args, lease):
+    def prepare(argv, lease):
+        # Stands in for a stage: it only records the handlers serve installed around it.
         installed.update({sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)})
         return 0
-    with mock.patch.object(runner, 'run_stage', stage):
-        assert runner.main(['--output', str(tmp_path / 'results'), 'collect']) == 0
+    assert watchdog.serve(['launch', 'cpu'], prepare) == 0
     handler = installed[signal.SIGTERM]
     assert set(installed.values()) == {handler}
     assert signal.getsignal(signal.SIGTERM) is not handler
     assert handler(signal.SIGTERM, None) is None
     assert handler(signal.SIGHUP, None) is None
-    assert runner.STOP.is_set() and runner.STOP_SIGNALS == [signal.SIGTERM]
+    assert watchdog.STOP.is_set() and watchdog.STOP_SIGNALS == [signal.SIGTERM]
     marker = tmp_path / 'started'
-    with pytest.raises(runner.StageFailure) as caught:
-        runner.run_command([sys.executable, '-c', f'open({str(marker)!r}, "w").close()'], 5, tmp_path / 'stop.log')
+    with pytest.raises(watchdog.StageFailure) as caught:
+        watchdog.run_command([sys.executable, '-c', f'open({str(marker)!r}, "w").close()'], 5, tmp_path / 'stop.log')
     assert caught.value.status == 'interrupted'
     assert str(caught.value) == f'Runner interrupted by signal {int(signal.SIGTERM)}'
     # Refused before its log was opened, so before any process: a killed start leaves the log.
@@ -319,12 +339,12 @@ def test_second_signal_during_cleanup_does_not_skip_the_kill(tmp_path, stop_clea
         time.sleep(0.5)
         os.kill(os.getpid(), signal.SIGTERM)
 
-    previous = signal.signal(signal.SIGTERM, runner.stop_requested)
+    previous = signal.signal(signal.SIGTERM, watchdog.stop_requested)
     thread = threading.Thread(target=signal_twice)
     try:
         thread.start()
-        with pytest.raises(runner.StageFailure) as caught:
-            runner.run_command([sys.executable, '-u', '-c', program], 30, log)
+        with pytest.raises(watchdog.StageFailure) as caught:
+            watchdog.run_command([sys.executable, '-u', '-c', program], 30, log)
         thread.join(timeout=10)
         assert caught.value.status == 'interrupted'
         assert len(pids) == 1, log.read_text()
@@ -342,7 +362,8 @@ def test_second_signal_during_cleanup_does_not_skip_the_kill(tmp_path, stop_clea
 
 def exit_code_cases():
     def plan(*argv, timeout=30):
-        return json.dumps(command_plan([{'argv': [sys.executable, '-c', *argv], 'timeout_seconds': timeout}]))
+        # A dict gets the results directory as its output in the test; text is sent as it is.
+        return command_plan([{'argv': [sys.executable, '-c', *argv], 'timeout_seconds': timeout}])
     launch = ['launch', 'cpu']
     return {
         'pass': (launch, plan('pass'), 0),
@@ -354,9 +375,9 @@ def exit_code_cases():
         'deeply-nested-plan': (launch, '{"commands": ' + '[' * 20000 + ']' * 20000 + '}', 2),
         'not-utf8-plan': (launch, b'{"commands": "\xff"}', 2),
         'top-level-array-plan': (launch, '[]', 2),
-        # The old cpu subcommand is gone: its argv is now a usage error.
+        # The old cpu subcommand is gone: its argv is now an unknown word, refused.
         'usage-error': (['cpu', '--seconds', '120'], None, 2),
-        # launch has its thermal limit in the plan only.
+        # launch takes no option: its thermal limit is in the plan only.
         'max-temp-mc-flag-with-launch': (['--max-temp-mc', '90000', *launch], plan('pass'), 2),
     }
 
@@ -369,9 +390,11 @@ def test_runner_exit_codes_are_only_0_1_or_2(tmp_path, case):
     args, stdin, expected = EXIT_CODE_CASES[case]
     work = tmp_path.resolve()
     root, results = runner_root(work)
+    if isinstance(stdin, dict):
+        stdin = json.dumps({**stdin, 'output': str(results)})
     with open(work / 'stdout.txt', 'wb') as stdout:
-        running = start_runner(work, root, ['--output', str(results), *args], stdout=stdout,
-                               stdin=stdin.encode() if isinstance(stdin, str) else stdin)
+        running = start_scenario(work, root, 'launcher', args, stdout=stdout,
+                                 stdin=stdin.encode() if isinstance(stdin, str) else stdin)
     try:
         code = running.process.wait(timeout=60)
     finally:
@@ -380,6 +403,6 @@ def test_runner_exit_codes_are_only_0_1_or_2(tmp_path, case):
     text = (work / 'stdout.txt').read_text()
     if text.strip():
         assert isinstance(last_line(text), dict), text
-    if expected == 2 and args[0] == 'launch':
-        # A refused plan always gets its reply; a usage error prints none.
+    if expected == 2:
+        # A refused plan or argv always gets its reply.
         assert last_line(text)['status'] == 'refused', text

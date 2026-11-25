@@ -11,7 +11,12 @@ import unittest
 from unittest import mock
 from fone_testing.platforms.linux.tools import Memtester, StressNg
 from fone_testing.platforms.linux.workloads import command_plan
+from tests.framework.fakes import scenario_loader
 from tests.framework.fakes.workload_agent import runner
+
+# The launcher and the stage services it shares, loaded the DUT way.
+launcher = scenario_loader.load('launcher')
+watchdog = scenario_loader.load('_watchdog')
 
 
 class DutRunnerTests(unittest.TestCase):
@@ -98,18 +103,18 @@ class DutRunnerTests(unittest.TestCase):
         zone.mkdir(parents=True)
         (zone / "temp").write_text("98000")
         (zone / "type").write_text("soc")
-        with mock.patch.object(runner, "SYS", sysfs), mock.patch.object(runner, "boot_id", return_value="boot"):
-            monitor = runner.Monitor(self.root, "cpu", "boot", max_temp_mc=95000)
-            with self.assertRaisesRegex(runner.StageFailure, "Thermal limit"):
+        with mock.patch.object(watchdog, "SYS", sysfs), mock.patch.object(watchdog, "boot_id", return_value="boot"):
+            monitor = watchdog.Monitor(self.root, "cpu", "boot", max_temp_mc=95000)
+            with self.assertRaisesRegex(watchdog.StageFailure, "Thermal limit"):
                 monitor.sample()
         csv = (self.root / "telemetry.csv").read_text()
         self.assertIn("98000", csv)
         self.assertIn("+00:00", csv)
 
     def test_monitor_rejects_changed_boot_id(self):
-        with mock.patch.object(runner, "boot_id", return_value="unexpected"):
-            with self.assertRaisesRegex(runner.StageFailure, "boot_id changed"):
-                runner.Monitor(self.root, "memory", "expected").sample()
+        with mock.patch.object(watchdog, "boot_id", return_value="unexpected"):
+            with self.assertRaisesRegex(watchdog.StageFailure, "boot_id changed"):
+                watchdog.Monitor(self.root, "memory", "expected").sample()
 
     def test_network_counters_preserve_missing_values_and_report_real_deltas(self):
         sysfs = self.root / "sys"
@@ -164,9 +169,9 @@ class DutRunnerTests(unittest.TestCase):
                 signals = ([None] if at_probe else []) + [PermissionError('zombie'), ProcessLookupError()]
                 if at_probe:
                     signals.append(ProcessLookupError())
-                with mock.patch.object(runner.sys, 'platform', 'darwin'), \
-                        mock.patch.object(runner.os, 'killpg', side_effect=signals):
-                    runner.terminate_group(process)
+                with mock.patch.object(watchdog.sys, 'platform', 'darwin'), \
+                        mock.patch.object(watchdog.os, 'killpg', side_effect=signals):
+                    watchdog.terminate_group(process)
                 self.assertEqual(process.wait.call_args_list,
                                  [mock.call(timeout=0.1), mock.call(timeout=2)])
 
@@ -177,19 +182,20 @@ class DutRunnerTests(unittest.TestCase):
                 process.poll.return_value = exited
                 if exited is None:
                     process.wait.side_effect = subprocess.TimeoutExpired('child', 0.1)
-                with mock.patch.object(runner.sys, 'platform', platform), \
-                        mock.patch.object(runner.os, 'killpg', side_effect=PermissionError('denied')):
+                with mock.patch.object(watchdog.sys, 'platform', platform), \
+                        mock.patch.object(watchdog.os, 'killpg', side_effect=PermissionError('denied')):
                     with self.assertRaises(PermissionError):
-                        runner.terminate_group(process)
+                        watchdog.terminate_group(process)
 
     def test_workload_never_starts_after_unintended_reboot(self):
-        runner.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "old"})
-        plan = command_plan([StressNg().vm(), Memtester().check()], budget=60, host_verdict="memtester")
-        with mock.patch.object(runner, "boot_id", return_value="new"), \
-                mock.patch.object(runner, "run_command") as run_command, \
+        watchdog.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "old"})
+        plan = {**command_plan([StressNg().vm(), Memtester().check()], budget=60, host_verdict="memtester"),
+                "output": str(self.root)}
+        with mock.patch.object(watchdog, "boot_id", return_value="new"), \
+                mock.patch.object(watchdog, "run_command") as run_command, \
                 mock.patch("sys.stdin", io.StringIO(json.dumps(plan))), \
                 contextlib.redirect_stdout(io.StringIO()):
-            code = runner.main(["--output", str(self.root), "launch", "memory"])
+            code = launcher.main(["launch", "memory"])
         self.assertEqual(code, 1)
         run_command.assert_not_called()
         result = json.loads((self.root / "memory.json").read_text())

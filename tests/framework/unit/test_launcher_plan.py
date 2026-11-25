@@ -1,8 +1,9 @@
 """The launch stage's plan rules and load-stage services, without a device.
 
-``runner.main`` runs in-process with the plan on a patched stdin, ``PROC``/``SYS``
-pointing at a fake root (one boot id, one 45000 mC thermal zone) and commands that
-are short ``python -c`` programs.
+``launcher.main`` (scenarios/launcher.py, loaded the DUT way with its sibling
+``_watchdog``) runs in-process with the plan and its output on a patched stdin,
+``_watchdog.PROC``/``SYS`` pointing at a fake root (one boot id, one 45000 mC thermal
+zone) and commands that are short ``python -c`` programs.
 """
 import contextlib
 import datetime as dt
@@ -23,8 +24,10 @@ import pytest
 
 from fone_testing.platforms.linux.workloads import command_plan
 from fone_testing.reporting.evidence.redaction import SENSITIVE_KEY
-from tests.framework.fakes.workload_agent import runner
+from tests.framework.fakes import scenario_loader
 
+launcher = scenario_loader.load('launcher')
+watchdog = scenario_loader.load('_watchdog')
 
 BOOT = 'boot-1'
 
@@ -38,7 +41,7 @@ def dut(tmp_path):
     zone.mkdir(parents=True)
     (zone / 'temp').write_text('45000\n')
     (zone / 'type').write_text('soc\n')
-    with mock.patch.object(runner, 'PROC', root / 'proc'), mock.patch.object(runner, 'SYS', root / 'sys'):
+    with mock.patch.object(watchdog, 'PROC', root / 'proc'), mock.patch.object(watchdog, 'SYS', root / 'sys'):
         yield SimpleNamespace(results=tmp_path / 'results', tmp=tmp_path, proc=root / 'proc')
 
 
@@ -53,15 +56,18 @@ def marker_program(path, code=''):
 
 def passed_baseline(results, boot=BOOT):
     results.mkdir(exist_ok=True)
-    runner.write_json(results / 'baseline.json', {'stage': 'baseline', 'status': 'pass', 'boot_id': boot})
+    watchdog.write_json(results / 'baseline.json', {'stage': 'baseline', 'status': 'pass', 'boot_id': boot})
 
 
 def launch_lines(results, stage, plan):
-    """Run ``launch <stage>`` with ``plan`` (a dict, or raw text) on stdin; (exit code, stdout lines)."""
-    text = plan if isinstance(plan, str) else json.dumps(plan)
+    """Run ``launch <stage>`` with ``plan`` on stdin; (exit code, stdout lines).
+
+    A dict plan gets ``results`` as its output; raw text goes to stdin as it is.
+    """
+    text = plan if isinstance(plan, str) else json.dumps({**plan, 'output': str(results)})
     printed = io.StringIO()
     with mock.patch.object(sys, 'stdin', io.StringIO(text)), contextlib.redirect_stdout(printed):
-        code = runner.main(['--output', str(results), 'launch', stage])
+        code = launcher.main(['launch', stage])
     return code, printed.getvalue().strip().splitlines()
 
 
@@ -91,59 +97,62 @@ def test_plan_above_the_hard_ceiling_is_refused_before_anything_runs(dut):
     assert not marker.exists()
 
 
-def _valid_plan():
-    return command_plan([{'argv': program('pass'), 'timeout_seconds': 5}])
+def _valid_plan(output):
+    return {**command_plan([{'argv': program('pass'), 'timeout_seconds': 5}]), 'output': output}
 
 
-def _with_command(**changes):
-    plan = _valid_plan()
+def _with_command(output, **changes):
+    plan = _valid_plan(output)
     plan['commands'][0].update(changes)
     return json.dumps(plan)
 
 
 INVALID_PLANS = {
-    'unknown-plan-key': (lambda: json.dumps({**_valid_plan(), 'shell': True}), 'unknown keys'),
-    'unknown-command-key': (lambda: _with_command(shell=True), 'unknown keys'),
-    'empty-argv': (lambda: _with_command(argv=[]), 'argv'),
-    'log-outside-results': (lambda: _with_command(log='../x.log'), 'log'),
-    'log-not-starting-with-stage': (lambda: _with_command(log='memory.log'), 'log'),
+    'unknown-plan-key': (lambda output: json.dumps({**_valid_plan(output), 'shell': True}), 'unknown keys'),
+    'unknown-command-key': (lambda output: _with_command(output, shell=True), 'unknown keys'),
+    'empty-argv': (lambda output: _with_command(output, argv=[]), 'argv'),
+    'log-outside-results': (lambda output: _with_command(output, log='../x.log'), 'log'),
+    'log-not-starting-with-stage': (lambda output: _with_command(output, log='memory.log'), 'log'),
     # Traversal that starts with the stage name.
-    'log-traversal-after-the-stage': (lambda: _with_command(log='cpu/../x.log'), 'log'),
-    'log-deep-traversal-after-the-stage': (lambda: _with_command(log='cpu/../../etc/x'), 'log'),
-    'result-traversal-in-the-suffix': (lambda: _with_command(result='cpu-../x.json'), 'result'),
+    'log-traversal-after-the-stage': (lambda output: _with_command(output, log='cpu/../x.log'), 'log'),
+    'log-deep-traversal-after-the-stage': (lambda output: _with_command(output, log='cpu/../../etc/x'), 'log'),
+    'result-traversal-in-the-suffix': (lambda output: _with_command(output, result='cpu-../x.json'), 'result'),
     # Outside the stage's own namespace: a longer name, an empty suffix, another extension.
-    'log-sharing-only-a-prefix': (lambda: _with_command(log='cpuinfo.log'), 'log'),
-    'log-with-an-empty-suffix': (lambda: _with_command(log='cpu-.log'), 'log'),
-    'log-with-another-extension': (lambda: _with_command(log='cpu-a.txt'), 'log'),
-    'log-hidden': (lambda: _with_command(log='.cpu.log'), 'log'),
-    'result-is-the-stage-file': (lambda: _with_command(result='cpu.json'), 'result'),
-    'log-is-the-stage-file': (lambda: _with_command(log='cpu.json'), 'log'),
+    'log-sharing-only-a-prefix': (lambda output: _with_command(output, log='cpuinfo.log'), 'log'),
+    'log-with-an-empty-suffix': (lambda output: _with_command(output, log='cpu-.log'), 'log'),
+    'log-with-another-extension': (lambda output: _with_command(output, log='cpu-a.txt'), 'log'),
+    'log-hidden': (lambda output: _with_command(output, log='.cpu.log'), 'log'),
+    'result-is-the-stage-file': (lambda output: _with_command(output, result='cpu.json'), 'result'),
+    'log-is-the-stage-file': (lambda output: _with_command(output, log='cpu.json'), 'log'),
     # One file, two writers.
     'two-commands-with-the-default-log': (
-        lambda: json.dumps(command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 2)), 'twice'),
-    'log-equals-result': (lambda: _with_command(log='cpu-a.json', result='cpu-a.json'), 'twice'),
+        lambda output: json.dumps({**command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 2),
+                                   'output': output}), 'twice'),
+    'log-equals-result': (lambda output: _with_command(output, log='cpu-a.json', result='cpu-a.json'), 'twice'),
     # What execve cannot take is refused here, not left to fail as an error at start.
-    'env-name-with-equals': (lambda: _with_command(env={'A=B': 'x'}), 'env'),
-    'env-empty-name': (lambda: _with_command(env={'': 'x'}), 'env'),
-    'env-value-with-nul': (lambda: _with_command(env={'A': 'x\x00y'}), 'env'),
-    'unset-env-name-with-equals': (lambda: _with_command(unset_env=['A=B']), 'unset_env'),
-    'relative-cwd': (lambda: _with_command(cwd='relative'), 'cwd'),
-    'cwd-not-text': (lambda: _with_command(cwd=5), 'cwd'),
-    'cwd-with-nul': (lambda: _with_command(cwd='/tmp\x00x'), 'cwd'),
-    'null-timeout-without-budget': (lambda: _with_command(timeout_seconds=None), 'budget_seconds'),
-    'nine-commands': (lambda: json.dumps(command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 9)),
-                      'commands'),
+    'env-name-with-equals': (lambda output: _with_command(output, env={'A=B': 'x'}), 'env'),
+    'env-empty-name': (lambda output: _with_command(output, env={'': 'x'}), 'env'),
+    'env-value-with-nul': (lambda output: _with_command(output, env={'A': 'x\x00y'}), 'env'),
+    'unset-env-name-with-equals': (lambda output: _with_command(output, unset_env=['A=B']), 'unset_env'),
+    'relative-cwd': (lambda output: _with_command(output, cwd='relative'), 'cwd'),
+    'cwd-not-text': (lambda output: _with_command(output, cwd=5), 'cwd'),
+    'cwd-with-nul': (lambda output: _with_command(output, cwd='/tmp\x00x'), 'cwd'),
+    'null-timeout-without-budget': (lambda output: _with_command(output, timeout_seconds=None), 'budget_seconds'),
+    'nine-commands': (lambda output: json.dumps({**command_plan([{'argv': program('pass'), 'timeout_seconds': 1}] * 9),
+                                                 'output': output}), 'commands'),
     # Valid JSON: only its size breaks a rule.
-    'oversized-plan': (lambda: json.dumps(_valid_plan()) + ' ' * runner.MAX_PLAN_BYTES, 'bytes'),
-    'not-json': (lambda: '{"commands": [', 'not valid JSON'),
+    'oversized-plan': (lambda output: json.dumps(_valid_plan(output)) + ' ' * launcher.MAX_PLAN_BYTES, 'bytes'),
+    'not-json': (lambda output: '{"commands": [', 'not valid JSON'),
     # Far below the size cap, far above the decoder's recursion limit.
-    'deeply-nested': (lambda: '{"commands": ' + '[' * 20000 + ']' * 20000 + '}', 'RecursionError'),
-    'top-level-array': (lambda: json.dumps([_valid_plan()]), 'JSON object'),
-    'top-level-number': (lambda: '1e999', 'JSON object'),
+    'deeply-nested': (lambda output: '{"commands": ' + '[' * 20000 + ']' * 20000 + '}', 'RecursionError'),
+    'top-level-array': (lambda output: json.dumps([_valid_plan(output)]), 'JSON object'),
+    'top-level-number': (lambda output: '1e999', 'JSON object'),
     # Python refuses to convert integers of more than 4300 digits.
-    'huge-integer': (lambda: json.dumps(_valid_plan()).replace('"timeout_seconds": 5', '"timeout_seconds": ' + '9' * 5000),
+    'huge-integer': (lambda output: json.dumps(_valid_plan(output)).replace('"timeout_seconds": 5',
+                                                                            '"timeout_seconds": ' + '9' * 5000),
                      'not valid JSON'),
-    'infinite-budget': (lambda: json.dumps(_valid_plan())[:-1] + ', "budget_seconds": 1e999}', 'budget_seconds'),
+    'infinite-budget': (lambda output: json.dumps(_valid_plan(output))[:-1] + ', "budget_seconds": 1e999}',
+                        'budget_seconds'),
 }
 
 
@@ -151,7 +160,7 @@ INVALID_PLANS = {
 def test_invalid_plans_are_refused(dut, case):
     build, reason = INVALID_PLANS[case]
     passed_baseline(dut.results)
-    code, reply = launch(dut.results, 'cpu', build())
+    code, reply = launch(dut.results, 'cpu', build(str(dut.results)))
     assert code == 2
     assert reply['status'] == 'refused'
     assert reason in reply['error']
@@ -162,11 +171,11 @@ def test_invalid_plans_are_refused(dut, case):
 def test_plan_that_is_not_utf8_is_refused(dut, errors):
     # A UTF-8 stdin decodes strictly; under the C locale Python reads stdin with surrogateescape.
     passed_baseline(dut.results)
-    raw = json.dumps(_valid_plan()).encode().replace(b'"monitored"', b'"\xffmonitored"')
+    raw = json.dumps(_valid_plan(str(dut.results))).encode().replace(b'"monitored"', b'"\xffmonitored"')
     stdin = io.TextIOWrapper(io.BytesIO(raw), encoding='utf-8', errors=errors)
     printed = io.StringIO()
     with mock.patch.object(sys, 'stdin', stdin), contextlib.redirect_stdout(printed):
-        code = runner.main(['--output', str(dut.results), 'launch', 'cpu'])
+        code = launcher.main(['launch', 'cpu'])
     reply = json.loads(printed.getvalue().strip().splitlines()[-1])
     assert code == 2
     assert reply['status'] == 'refused' and 'not valid JSON' in reply['error'], reply
@@ -175,14 +184,14 @@ def test_plan_that_is_not_utf8_is_refused(dut, errors):
 
 @pytest.mark.parametrize('stage', ['baseline', 'final-check', 'storage', 'storage-removable',
                                    'storage-after-reboot', 'selftests', 'collect',
-                                   # A prefix of a file the runner writes, or of another stage's files.
+                                   # A prefix of a file another stage writes, or of another stage's files.
                                    'base', 'final', 't', 'telemetry', 'history', 'selftest', 'storage-x', 'network',
                                    'cp', 'memory-stress', 'kernel-events', 'new-dmesg'])
 def test_reserved_stage_names_are_refused(dut, stage):
     passed_baseline(dut.results)
     existing = dut.results / (stage + '.json')
     if stage != 'baseline':
-        runner.write_json(existing, {'stage': stage, 'status': 'pass'})
+        watchdog.write_json(existing, {'stage': stage, 'status': 'pass'})
     before = existing.read_text()
     marker = dut.tmp / 'started'
     code, reply = launch(dut.results, stage, command_plan([{'argv': marker_program(marker), 'timeout_seconds': 5}]))
@@ -193,18 +202,18 @@ def test_reserved_stage_names_are_refused(dut, stage):
     assert not marker.exists()
 
 
-# What the runner itself writes in results/ (names, or the prefix of a family of names), and the
-# prefixes its own stages rotate into history.
+# What the other stages write in results/ (names, or the prefix of a family of names), and the
+# prefixes they rotate into history; the last is the retained storage reference.
 RUNNER_FILES = ('baseline', 'final-check', 'final-dmesg.log', 'new-dmesg.log', 'kernel-events.json',
                 'network-counters-final.json', 'storage', 'selftest', 'collect.json', 'telemetry.csv', 'history',
-                runner.STORAGE_REFERENCE)
+                '.storage-reference.bin')
 
 
 def test_launch_stages_own_their_file_names():
     # The extension point: a stage added to LAUNCH_STAGES must keep this namespace. History
     # rotation copies every file whose name starts with the stage, so no prefix may be shared.
-    for stage in runner.LAUNCH_STAGES:
-        for name in [*RUNNER_FILES, *(other for other in runner.LAUNCH_STAGES if other != stage)]:
+    for stage in launcher.LAUNCH_STAGES:
+        for name in [*RUNNER_FILES, *(other for other in launcher.LAUNCH_STAGES if other != stage)]:
             assert not name.startswith(stage) and not stage.startswith(name), (stage, name)
 
 
@@ -227,7 +236,7 @@ def test_monitored_stage_requires_a_passed_baseline_with_the_same_boot_id(dut):
 def test_first_sample_precedes_the_load_and_rows_repeat_every_sample_period(dut):
     passed_baseline(dut.results)
     plan = command_plan([{'argv': program('import time; time.sleep(0.5)'), 'timeout_seconds': 5}])
-    with mock.patch.object(runner, 'SAMPLE_SECONDS', 0.05):
+    with mock.patch.object(watchdog, 'SAMPLE_SECONDS', 0.05):
         code, reply = launch(dut.results, 'cpu', plan)
     assert code == 0, reply
     with (dut.results / 'telemetry.csv').open() as handle:
@@ -283,7 +292,7 @@ def test_shared_budget_bounds_the_commands_together_and_is_recorded(dut):
 
 def test_budget_overrun_after_the_last_command_times_the_stage_out(dut):
     passed_baseline(dut.results)
-    real = runner.terminate_group
+    real = watchdog.terminate_group
 
     def slow_cleanup(process, grace=2.0):
         # Each command passed within its share; cleaning up afterwards takes the stage past its budget.
@@ -291,7 +300,7 @@ def test_budget_overrun_after_the_last_command_times_the_stage_out(dut):
         time.sleep(1.2)
 
     plan = command_plan([{'argv': program('pass'), 'timeout_seconds': None}], budget=1)
-    with mock.patch.object(runner, 'terminate_group', slow_cleanup):
+    with mock.patch.object(watchdog, 'terminate_group', slow_cleanup):
         code, reply = launch(dut.results, 'cpu', plan)
     assert code == 1
     assert reply['status'] == 'timeout'
@@ -301,24 +310,24 @@ def test_budget_overrun_after_the_last_command_times_the_stage_out(dut):
 
 @pytest.fixture
 def stop_cleared():
-    """STOP is module state of the shared runner module: no test may leave it set."""
-    runner.STOP.clear()
-    runner.STOP_SIGNALS.clear()
+    """STOP is module state of the shared _watchdog module: no test may leave it set."""
+    watchdog.STOP.clear()
+    watchdog.STOP_SIGNALS.clear()
     yield
-    runner.STOP.clear()
-    runner.STOP_SIGNALS.clear()
+    watchdog.STOP.clear()
+    watchdog.STOP_SIGNALS.clear()
 
 
 def test_stop_requested_during_the_final_sample_interrupts_the_stage(dut, stop_cleared):
     passed_baseline(dut.results)
-    real = runner.Monitor.__exit__
+    real = watchdog.Monitor.__exit__
 
     def final_sample_then_signal(monitor, *exc_info):
         real(monitor, *exc_info)
         # A SIGTERM that arrives while the last telemetry sample is taken, after every command passed.
-        runner.stop_requested(signal.SIGTERM, None)
+        watchdog.stop_requested(signal.SIGTERM, None)
 
-    with mock.patch.object(runner.Monitor, '__exit__', final_sample_then_signal):
+    with mock.patch.object(watchdog.Monitor, '__exit__', final_sample_then_signal):
         code, reply = launch(dut.results, 'cpu', command_plan([{'argv': program('pass'), 'timeout_seconds': 5}]))
     assert code == 1
     assert reply['status'] == 'interrupted'
@@ -330,7 +339,7 @@ def test_stop_requested_during_the_final_sample_interrupts_the_stage(dut, stop_c
 def test_a_stop_left_by_an_earlier_in_process_call_does_not_interrupt_the_next(dut, stop_cleared):
     passed_baseline(dut.results)
     # The golden run and these tests call main() repeatedly in one process; an earlier call was signalled.
-    runner.stop_requested(signal.SIGTERM, None)
+    watchdog.stop_requested(signal.SIGTERM, None)
     code, reply = launch(dut.results, 'cpu', command_plan([{'argv': program('pass'), 'timeout_seconds': 5}]))
     assert code == 0, reply
     assert reply['status'] == 'pass'
@@ -343,7 +352,7 @@ def test_stage_document_carries_the_last_command_argv_and_whole_stage_duration(d
     plan = command_plan([{'argv': first, 'timeout_seconds': 5, 'log': 'cpu-first.log', 'result': 'cpu-first.json'},
                          {'argv': second, 'timeout_seconds': 5, 'return_output': True}])
     # A capped output makes the reply carry output and truncated, which the document must not.
-    with mock.patch.object(runner, 'OUTPUT_LIMIT_BYTES', 16):
+    with mock.patch.object(launcher, 'OUTPUT_LIMIT_BYTES', 16):
         code, reply = launch(dut.results, 'cpu', plan)
     assert code == 0, reply
     stage = document(dut.results)
@@ -389,7 +398,7 @@ def test_returned_output_is_capped_and_flagged_truncated(dut):
     passed_baseline(dut.results)
     plan = command_plan([{'argv': program('import sys; sys.stdout.write("y" * 64)'), 'timeout_seconds': 5,
                           'return_output': True}])
-    with mock.patch.object(runner, 'OUTPUT_LIMIT_BYTES', 16):
+    with mock.patch.object(launcher, 'OUTPUT_LIMIT_BYTES', 16):
         code, reply = launch(dut.results, 'cpu', plan)
     assert code == 0, reply
     assert len(reply['output']['cpu.log']) == 16
@@ -416,16 +425,40 @@ def test_max_temp_mc_is_a_plan_field_that_stops_the_load(dut):
     assert marker.exists()
 
 
-def test_max_temp_mc_flag_is_a_usage_error_for_launch(dut, capsys):
+@pytest.mark.parametrize('argv', [[], ['launch'], ['launch', 'cpu', 'extra'], ['run', 'cpu']],
+                         ids=['no-word', 'no-stage', 'extra-word', 'unknown-action'])
+def test_launch_takes_exactly_one_stage_word(dut, argv):
+    # The thermal limit and the output come in the plan; no option or extra word is taken.
     passed_baseline(dut.results)
     marker = dut.tmp / 'started'
-    stdin = io.StringIO(json.dumps(command_plan([{'argv': marker_program(marker), 'timeout_seconds': 5}])))
-    with mock.patch.object(sys, 'stdin', stdin), pytest.raises(SystemExit) as caught:
-        runner.main(['--output', str(dut.results), '--max-temp-mc', '1000', 'launch', 'cpu'])
-    assert caught.value.code == 2
-    assert "plan's max_temp_mc" in capsys.readouterr().err
+    plan = {**command_plan([{'argv': marker_program(marker), 'timeout_seconds': 5}]), 'output': str(dut.results)}
+    printed = io.StringIO()
+    with mock.patch.object(sys, 'stdin', io.StringIO(json.dumps(plan))), contextlib.redirect_stdout(printed):
+        code = launcher.main(argv)
+    reply = json.loads(printed.getvalue().strip().splitlines()[-1])
+    assert code == 2
+    assert reply['status'] == 'refused' and reply['error'] == 'usage: launcher.py launch <stage>'
     assert not marker.exists()
     assert files(dut.results) == ['baseline.json']
+
+
+@pytest.mark.parametrize('output', [None, 'results', '{results}/../results', '{results}/./cpu', '{results}/',
+                                    '{results}\x00x', 5],
+                         ids=['missing', 'relative', 'dot-dot', 'dot', 'trailing-slash', 'nul', 'not-text'])
+def test_output_must_be_an_absolute_normalised_path(dut, monkeypatch, output):
+    # The output directory reaches a process under sudo: it is refused whole, never resolved or created.
+    passed_baseline(dut.results)
+    monkeypatch.chdir(dut.tmp)
+    before = files(dut.tmp)
+    marker = dut.tmp / 'started'
+    plan = command_plan([{'argv': marker_program(marker), 'timeout_seconds': 5}])
+    if output is not None:
+        plan['output'] = output.format(results=dut.results) if isinstance(output, str) else output
+    code, reply = launch(dut.results, 'cpu', json.dumps(plan))
+    assert code == 2
+    assert reply['status'] == 'refused' and reply['error'] == 'Request output must be an absolute normalised path'
+    assert not marker.exists()
+    assert files(dut.tmp) == before
 
 
 def test_host_verdict_is_recorded_in_the_stage_document(dut):
@@ -467,12 +500,13 @@ def test_plan_field_names_do_not_match_the_redaction_key(dut):
     passed_baseline(dut.results)
     command = {'argv': program('print("z" * 64)'), 'timeout_seconds': 5, 'log': 'cpu.log', 'result': 'cpu-one.json',
                'env': {}, 'unset_env': [], 'cwd': None, 'return_output': True, 'ready_tcp_port': None}
-    plan = command_plan([command], budget=10, max_temp_mc=90000, host_verdict='stress-ng')
-    with mock.patch.object(runner, 'OUTPUT_LIMIT_BYTES', 16):
+    plan = {**command_plan([command], budget=10, max_temp_mc=90000, host_verdict='stress-ng'),
+            'output': str(dut.results)}
+    with mock.patch.object(launcher, 'OUTPUT_LIMIT_BYTES', 16):
         code, reply = launch(dut.results, 'cpu', plan)
     assert code == 0, reply
-    assert set(command) == runner.COMMAND_KEYS
-    assert set(plan) == runner.PLAN_KEYS
+    assert set(command) == launcher.COMMAND_KEYS
+    assert set(plan) == launcher.PLAN_KEYS
     assert {'steps', 'output', 'truncated', 'host_verdict', 'budget_seconds'} <= set(reply)
     keys = {*plan, *command, *reply, *(key for row in reply['steps'] for key in row), *reply['output']}
     assert [key for key in keys if SENSITIVE_KEY.search(key)] == []
@@ -590,9 +624,9 @@ def test_no_ready_line_for_a_port_seen_only_after_the_command_ended(dut):
         return process
 
     listener = listens_while_running(dut.proc, 'tcp', tcp_row('00000000:1457', '00000000:0000', '0A'), code='')
-    with mock.patch.object(runner.subprocess, 'Popen', exited):
+    with mock.patch.object(watchdog.subprocess, 'Popen', exited):
         code, lines = launch_lines(dut.results, 'cpu', ready_plan(listener))
-    assert runner.listening(5207)
+    assert launcher.listening(5207)
     assert code == 0, lines
     assert len(lines) == 1
     assert json.loads(lines[0])['status'] == 'pass'
