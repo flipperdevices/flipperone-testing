@@ -560,3 +560,73 @@ def test_tests_load_scenario_files_only_through_the_dut_import_path():
     found = [f'{path.relative_to(PROJECT_ROOT)}:{line}' for path in sorted((PROJECT_ROOT / 'tests').rglob('*.py'))
              if path != loader for line in scenario_imports(ast.parse(path.read_text(encoding='utf-8')))]
     assert not found, 'Scenario files loaded outside the DUT import path: ' + ', '.join(found)
+
+
+# Device code runs on the DUT as copied files (agents/, scenarios/); a host module never imports it.
+DEVICE_PACKAGES = ('fone_testing.agents', 'fone_testing.scenarios')
+
+
+def _names_device_code(name):
+    return any(name == package or name.startswith(package + '.') for package in DEVICE_PACKAGES)
+
+
+def device_imports(tree):
+    """Line numbers where a module imports device code: an import statement, or a call naming it by its dotted name."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            hit = any(_names_device_code(alias.name) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ''
+            hit = (_names_device_code(module)
+                   or module == 'fone_testing' and any(alias.name in ('agents', 'scenarios') for alias in node.names))
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+            # importlib.import_module('fone_testing.agents.linux.x'), mock.patch('fone_testing.scenarios.x.y').
+            text = node.args[0].value
+            hit = isinstance(text, str) and _names_device_code(text)
+        else:
+            hit = False
+        if hit:
+            found.append(node.lineno)
+    return found
+
+
+def host_device_imports(package):
+    """``{module: lines}`` of every module of ``package`` outside agents/ and scenarios/ that imports device code."""
+    found = {}
+    for path in sorted(Path(package).rglob('*.py')):
+        module = path.relative_to(package)
+        if module.parts[0] in ('agents', 'scenarios'):
+            continue
+        lines = device_imports(ast.parse(path.read_text(encoding='utf-8')))
+        if lines:
+            found[module.as_posix()] = lines
+    return found
+
+
+def test_host_code_imports_no_device_code():
+    # The host sends device code as files and reads only its replies (STAGE-03).
+    assert host_device_imports(PACKAGE_ROOT) == {}
+
+
+# Each way a host module could import device code; appended to execution/qualification.py, each must be found.
+DEVICE_IMPORT_FORMS = {
+    'import': 'import fone_testing.agents.linux.inventory\n',
+    'from agents': 'from fone_testing.agents.linux import inventory\n',
+    'from package root': 'from fone_testing import scenarios\n',
+    'from scenarios': 'from fone_testing.scenarios import health\n',
+    'import_module': "importlib.import_module('fone_testing.agents.linux.inventory')\n",
+    'patch string': "mock.patch('fone_testing.scenarios.storage.SYS')\n",
+}
+
+
+@pytest.mark.parametrize('form', sorted(DEVICE_IMPORT_FORMS))
+def test_the_device_import_rule_finds_each_form(tmp_path, form):
+    package = tmp_path / 'fone_testing'
+    shutil.copytree(PACKAGE_ROOT, package, ignore=shutil.ignore_patterns('__pycache__'))
+    assert host_device_imports(package) == {}
+    module = package / 'execution/qualification.py'
+    source = module.read_text(encoding='utf-8')
+    module.write_text(source + '\n\n' + DEVICE_IMPORT_FORMS[form], encoding='utf-8')
+    # Found once, at the appended line, and nowhere else.
+    assert host_device_imports(package) == {'execution/qualification.py': [len(source.splitlines()) + 3]}
