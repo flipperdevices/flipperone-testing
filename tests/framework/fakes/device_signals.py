@@ -15,12 +15,16 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
+import sys
+import threading
 
 from fone_testing.platforms.linux.tools import StressNg
 from fone_testing.platforms.linux.workloads import command_plan
 from tests.framework.fakes.device_root import FakeRoot, device_closure, write_interpreter
-from tests.framework.fakes.frozen.signal_tools import START_TIMEOUT, kill_recorded, wait_for_line, write_signal_tools
+from tests.framework.fakes.frozen.signal_tools import (BIN_NAME, MARKER, START_TIMEOUT, TOOL_PRELUDE, kill_recorded,
+                                                       wait_for_line, write_signal_tools)
 
 
 # adapter: may change in Phases 4-7
@@ -40,6 +44,8 @@ class Running:
         self.document = document
         self.family = family
         self.events_file = self.work / 'events.txt'
+        # The stalling panel of a split product scenario (start_split_scenario); the caller closes it.
+        self.listener = None
         self.stdout_file = self.work / 'stdout.txt'
         self.stderr_file = self.work / 'stderr.txt'
 
@@ -170,3 +176,119 @@ def start_family_scenario(work, family):
     tools = write_signal_tools(work, tools)
     return _start(work, root, interpreter, tools, name, argv, stdin=json.dumps(request).encode(), ready=ready,
                   family=family)
+
+
+# adapter: may change in Phases 4-7
+class StallingPanel:
+    """A remote panel on 127.0.0.1 that accepts one connection and never answers it.
+
+    It appends ``accepted`` to the events file once the scenario has connected and
+    ``closed`` once the scenario has closed that connection, then calls ``on_close`` (a
+    test sets it to send its next signal the moment the first one took effect).
+    """
+
+    def __init__(self, events_file):
+        self.events_file = Path(events_file)
+        self.on_close = None
+        self.finished = threading.Event()
+        self._stopping = threading.Event()
+        self._server = socket.create_server(('127.0.0.1', 0))
+        self._server.settimeout(0.1)
+        self.port = self._server.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _event(self, word):
+        with self.events_file.open('a') as stream:
+            stream.write(word + '\n')
+
+    def _serve(self):
+        try:
+            while not self._stopping.is_set():
+                try:
+                    connection, _ = self._server.accept()
+                    break
+                except TimeoutError:
+                    continue
+            else:
+                return
+            with connection:
+                connection.settimeout(0.1)
+                self._event('accepted')
+                while not self._stopping.is_set():
+                    try:
+                        if not connection.recv(65536):
+                            break
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        break  # a reset closes it too
+                else:
+                    return
+                self._event('closed')
+                if self.on_close is not None:
+                    self.on_close()
+        finally:
+            self.finished.set()
+
+    def close(self):
+        self._stopping.set()
+        self._thread.join(timeout=10)
+        self._server.close()
+
+
+# adapter: may change in Phases 4-7
+# The main pid of flipctl.service in the fake root of apps_remove, and the HOME in its environment.
+FLIPCTL_MAIN_PID = 4242
+FLIPCTL_HOME = '/var/tmp/flipctl-service-home'
+MAIN_PID_QUESTION = "['show', 'flipctl.service', '--property=MainPID', '--value']"
+# systemctl asked for flipctl.service's main pid: never answers.
+SYSTEMCTL_BLOCKED = (f'\nif argv != {MAIN_PID_QUESTION}:\n    unexpected()\n'
+                     "event('blocked')\nsleep_forever()\n")
+SYSTEMCTL_MAIN_PID = f'\nif argv != {MAIN_PID_QUESTION}:\n    unexpected()\nprint({FLIPCTL_MAIN_PID})\n'
+# name -> (fake systemctl or None, a stalling panel, the ready word): where each split product file is signalled.
+SPLIT_SCENARIOS = {
+    'flipctl_ipc': (SYSTEMCTL_BLOCKED, False, 'blocked'),
+    'apps_lifecycle': (SYSTEMCTL_BLOCKED, False, 'blocked'),
+    'flipctl_frame': (None, True, 'accepted'),
+    'apps_unknown': (None, True, 'accepted'),
+    'apps_remove': (SYSTEMCTL_MAIN_PID, True, 'accepted'),
+}
+
+
+# adapter: may change in Phases 4-7
+def start_split_scenario(work, name):
+    """Split product file ``name`` started from an empty directory with ``_panel.py``, at its signalled point.
+
+    flipctl_ipc and apps_lifecycle wait for a ``systemctl show`` that never answers (before
+    apps_lifecycle owns a private home); flipctl_frame, apps_unknown and apps_remove wait for
+    a panel that never answers its first request (apps_remove once its app fixture exists in
+    the HOME of the fake flipctl.service). The fake systemctl is written with the frozen
+    prelude, so it records its pid and carries the marker.
+    """
+    work = Path(work).resolve()
+    systemctl, stalls, ready = SPLIT_SCENARIOS[name]
+    root = FakeRoot(work / 'root')
+    if name == 'apps_remove':
+        proc = root.path(f'/proc/{FLIPCTL_MAIN_PID}')
+        proc.mkdir(parents=True)
+        (proc / 'environ').write_bytes(b'HOME=' + FLIPCTL_HOME.encode() + b'\0')
+        root.path(FLIPCTL_HOME).mkdir()
+    interpreter = write_interpreter(work / 'interpreter', root)
+    tools = work / BIN_NAME
+    tools.mkdir()
+    if systemctl is not None:
+        tool = tools / 'systemctl'
+        tool.write_text('#!' + sys.executable + ' -I\n' + 'WORK_TEXT = ' + repr(str(work)) + '\n'
+                        + 'MARKER_TEXT = ' + repr(MARKER) + '\n' + TOOL_PRELUDE + systemctl)
+        tool.chmod(0o755)
+    listener = StallingPanel(work / 'events.txt') if stalls else None
+    try:
+        running = _start(work, root, interpreter, tools, name + '.py', [name + '.py', 'run'],
+                         stdin=json.dumps({'port': listener.port} if stalls else {}).encode(), ready=(ready,))
+    except BaseException:
+        if listener is not None:
+            listener.close()
+        raise
+    running.listener = listener
+    return running
