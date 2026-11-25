@@ -93,9 +93,11 @@ def terminate_group(process, grace=2.0):
         while time.monotonic() < deadline:
             process.poll()
             if not send(0):
+                # Gone: once reaped, its pid may name another group, which must not get the SIGKILL.
                 break
             time.sleep(0.05)
-        send(signal.SIGKILL)
+        else:
+            send(signal.SIGKILL)
     try:
         process.wait(timeout=2)
     except subprocess.TimeoutExpired as exc:

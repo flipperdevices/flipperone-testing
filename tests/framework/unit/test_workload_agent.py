@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -190,6 +191,35 @@ class DutRunnerTests(unittest.TestCase):
                         mock.patch.object(watchdog.os, 'killpg', side_effect=PermissionError('denied')):
                     with self.assertRaises(PermissionError):
                         watchdog.terminate_group(process)
+
+    def test_a_group_that_ends_within_the_grace_gets_no_sigkill(self):
+        # The group's pid may belong to a new group once this one is gone: no SIGKILL may follow.
+        calls = []
+
+        def killpg(pgid, sig):
+            calls.append(sig)
+            if sig == 0 and signal.SIGTERM in calls:
+                raise ProcessLookupError()
+
+        process = mock.Mock(pid=12345)
+        process.poll.return_value = 0
+        with mock.patch.object(watchdog.os, 'killpg', side_effect=killpg):
+            watchdog.terminate_group(process)
+        self.assertEqual(calls, [signal.SIGTERM, 0])
+        self.assertNotIn(signal.SIGKILL, calls)
+        process.wait.assert_called_once_with(timeout=2)
+
+    def test_a_group_alive_at_the_deadline_gets_one_sigkill(self):
+        calls = []
+        process = mock.Mock(pid=12345)
+        process.poll.return_value = None
+        with mock.patch.object(watchdog.os, 'killpg', side_effect=lambda pgid, sig: calls.append((pgid, sig))):
+            watchdog.terminate_group(process, grace=0.2)
+        self.assertEqual(calls[0], (12345, signal.SIGTERM))
+        self.assertEqual(calls[-1], (12345, signal.SIGKILL))
+        self.assertEqual([sig for _, sig in calls].count(signal.SIGKILL), 1)
+        self.assertEqual({sig for _, sig in calls[1:-1]}, {0})
+        process.wait.assert_called_once_with(timeout=2)
 
     def test_workload_never_starts_after_unintended_reboot(self):
         watchdog.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "old"})
