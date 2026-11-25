@@ -13,6 +13,7 @@ import pytest
 from tests.framework.fakes.scenario_shell import ScenarioShell
 from tests.framework.fakes.wifi import FakeBroker
 from tests.framework.fakes.workload_bundle import fake_bundle
+from tests.framework.unit.test_tools import printed
 from fone_testing.runtime.context import RunContext as Suite
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.sanitize import Sanitizer
@@ -75,7 +76,8 @@ def test_workload_guard_failure_is_distinct_from_a_product_failure(tmp_path, sta
     fake_bundle(tmp_path / 'tools')
     suite.args.tools_dir = str(tmp_path / 'tools')
     value = {'status': status, 'error': 'computation failed', 'telemetry': {'error': monitor_error}}
-    response = SimpleNamespace(returncode=returncode, stdout=json.dumps(value).encode())
+    # The launcher's envelope of that stage reply; a failed one at exit 0 is a protocol error.
+    response = SimpleNamespace(returncode=returncode, stdout=printed(value))
     with patch.object(suite.shell, 'run', return_value=response) as invoked:
         if error_type:
             with pytest.raises(error_type) as caught:

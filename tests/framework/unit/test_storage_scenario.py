@@ -10,6 +10,7 @@ from unittest import mock
 
 import pytest
 
+from fone_testing.platforms.linux.scenarios import scenario_reply
 from tests.framework.fakes import scenario_loader
 
 storage = scenario_loader.load('storage')
@@ -71,7 +72,7 @@ def started(output, argv, request):
     with mock.patch('sys.stdin', io.StringIO(json.dumps({**request, 'output': str(output)}))), \
             contextlib.redirect_stdout(stdout):
         code = storage.main(argv)
-    return code, json.loads(stdout.getvalue().splitlines()[-1])
+    return code, scenario_reply(stdout.getvalue().encode(), code, 'dut-stage')
 
 
 @pytest.fixture
@@ -91,7 +92,7 @@ def test_storage_requests_keep_the_old_command_line_bounds(output, argv, body):
             mock.patch.object(storage, 'storage_after_reboot') as after_reboot:
         code, reply = started(output, argv, body)
     assert code == 2
-    assert reply['status'] == 'refused', reply
+    assert reply['value']['status'] == 'refused', reply
     workload.assert_not_called()
     after_reboot.assert_not_called()
     assert listing(output.parent) == before
@@ -113,7 +114,7 @@ def test_reference_name_is_one_dot_name(output, action, name):
     request = {**(UFS if action == 'ufs' else AFTER_REBOOT), 'reference_name': name}
     before = listing(output.parent)
     code, reply = started(output, [action], request)
-    assert (code, reply['status']) == (2, 'refused'), reply
+    assert (code, reply['value']['status']) == (2, 'refused'), reply
     assert listing(output.parent) == before
     # The host's name is accepted, and the DUT joins it directly under results/.
     args = storage.parse_request(action, {**request, 'reference_name': REFERENCE, 'output': str(output)})

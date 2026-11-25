@@ -428,6 +428,9 @@ from fone_testing.infrastructure.transports import commands
 from fone_testing.runtime.context import RunContext
 
 REPLY = b'{"status": "pass", "devices": {}, "diagnostics": {}}\\n'
+# The baseline stage answers with its reply envelope.
+STAGE = (b'{"status": "passed", "value": {"stage": "baseline", "status": "pass"}, "error": null, '
+         b'"diagnostics": {}, "steps": []}\\n')
 
 @pytest.fixture
 def ctx(tmp_path, reporting, monkeypatch):
@@ -438,7 +441,7 @@ def ctx(tmp_path, reporting, monkeypatch):
     context.argv = []
     def run(argv, **options):
         context.argv.append(argv)
-        return SimpleNamespace(returncode=0, stdout=REPLY)
+        return SimpleNamespace(returncode=0, stdout=STAGE if 'health.py' in argv[-1] else REPLY)
     monkeypatch.setattr(commands.subprocess, 'run', run)
     return context
 

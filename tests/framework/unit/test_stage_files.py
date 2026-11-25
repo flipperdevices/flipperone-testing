@@ -17,6 +17,7 @@ from unittest import mock
 import pytest
 
 from fone_testing.domains.storage.operations import STORAGE_REFERENCE
+from fone_testing.platforms.linux.scenarios import scenario_reply
 from fone_testing.platforms.linux.workloads import command_plan
 from tests.framework.fakes import scenario_loader
 from tests.framework.unit.test_golden_results import GOLDEN_RESULTS
@@ -71,7 +72,7 @@ def launch(results, stage, plan):
     with mock.patch.object(sys, 'stdin', io.StringIO(json.dumps({**plan, 'output': str(results)}))), \
             contextlib.redirect_stdout(printed):
         code = launcher.main(['launch', stage])
-    return code, json.loads(printed.getvalue().strip().splitlines()[-1])
+    return code, scenario_reply(printed.getvalue().encode(), code, 'dut-stage')
 
 
 def files(directory):
@@ -140,7 +141,7 @@ def test_launch_plan_names_must_be_owned_by_the_stage(dut, stage, commands, reas
     plan = command_plan([{'argv': [sys.executable, '-c', f'open({str(marker)!r}, "w").close()'],
                           'timeout_seconds': 5, **command} for command in commands])
     code, reply = launch(dut.results, stage, plan)
-    assert (code, reply['status']) == (2, 'refused'), reply
+    assert (code, reply['value']['status']) == (2, 'refused'), reply
     assert reason in reply['error']
     assert not marker.exists()
     assert files(dut.results) == ['baseline.json']
@@ -197,15 +198,18 @@ def test_a_stop_after_the_last_sample_is_checked_before_publish(dut, stop):
     finally:
         watchdog.STOP.clear()
         watchdog.STOP_SIGNALS.clear()
-    reply = json.loads(printed.getvalue().strip().splitlines()[-1])
+    reply = scenario_reply(printed.getvalue().encode(), code, 'dut-storage')
     document = json.loads((dut.results / 'storage.json').read_text())
     assert document['telemetry']['samples'] == 2
     if stop:
-        assert (code, reply['status'], document['status']) == (1, 'interrupted', 'interrupted'), reply
+        assert (code, reply['status'], reply['value']['status'], document['status']) == (
+            1, 'failed', 'interrupted', 'interrupted'), reply
+        assert reply['error_code'] == 'interrupted'
         assert document['error'].startswith('Runner interrupted by signal ')
         assert not publish.called
     else:
-        assert (code, reply['status'], document['status']) == (0, 'pass', 'pass'), reply
+        assert (code, reply['status'], reply['value']['status'], document['status']) == (
+            0, 'passed', 'pass', 'pass'), reply
         assert publish.call_count == 1
 
 
@@ -222,7 +226,7 @@ def test_repeated_stage_moves_its_owned_files_into_history(dut):
     # The second attempt fails at the baseline gate, before its command could write cpu.log.
     watchdog.write_json(dut.results / 'baseline.json', {'stage': 'baseline', 'status': 'fail'})
     code, reply = run_cpu(dut.results, 'second run')
-    assert (code, reply['status']) == (1, 'error'), reply
+    assert (code, reply['value']['status']) == (1, 'error'), reply
     assert 'baseline' in reply['error']
     rotated, = (dut.results / 'history').iterdir()
     assert rotated.name.startswith('cpu-') and rotated.name[len('cpu-'):].isdigit()
@@ -244,7 +248,7 @@ def test_a_rotation_error_is_an_error_reply(dut):
     plan = command_plan([{'argv': [sys.executable, '-c', f'open({str(marker)!r}, "w").close()'],
                           'timeout_seconds': 5}])
     code, reply = launch(dut.results, 'cpu', plan)
-    assert (code, reply['status']) == (1, 'error'), reply
+    assert (code, reply['value']['status']) == (1, 'error'), reply
     assert reply['error'].startswith('FileExistsError: ')
     assert not marker.exists()
     document = json.loads((dut.results / 'cpu.json').read_text())
@@ -261,7 +265,7 @@ def started(module, argv, request):
     printed = io.StringIO()
     with mock.patch.object(sys, 'stdin', io.StringIO(json.dumps(request))), contextlib.redirect_stdout(printed):
         code = module.main(argv)
-    return code, json.loads(printed.getvalue().strip().splitlines()[-1])
+    return code, scenario_reply(printed.getvalue().encode(), code, 'dut-stage')
 
 
 # One writing stage of each scenario file, by its request without the output.
@@ -284,7 +288,7 @@ def test_a_symlinked_results_directory_is_refused_and_its_target_untouched(dut, 
     module, argv, request = WRITERS[writer]
     with mock.patch.object(watchdog, 'run_command') as invoked:
         code, reply = started(module, argv, {**request, 'output': str(dut.results)})
-    assert (code, reply['status']) == (1, 'error'), reply
+    assert (code, reply['value']['status']) == (1, 'error'), reply
     assert reply['error'] == f'Output directory is not a directory (a symbolic link is refused): {dut.results}'
     assert not invoked.called
     assert listing(target) == before and listing(dut.tmp / 'dut') == outside
@@ -301,7 +305,7 @@ def test_an_output_not_named_results_is_refused_before_anything_is_written(dut, 
     module, argv, request = WRITERS[writer]
     with mock.patch.object(watchdog, 'run_command') as invoked:
         code, reply = started(module, argv, {**request, 'output': str(output)})
-    assert (code, reply['status'], reply['error']) == (2, 'refused',
+    assert (code, reply['value']['status'], reply['error']) == (2, 'refused',
                                                        'Request output must be a directory named results'), reply
     assert not invoked.called and listing(dut.tmp) == before
 
@@ -336,7 +340,7 @@ def test_an_unsafe_workspace_is_refused(dut, kind):
     with mock.patch.object(watchdog.os, 'getuid', return_value=uid), mock.patch.dict(os.environ):
         os.environ.pop('SUDO_UID', None)
         code, reply = launch(workspace / 'results', 'cpu', plan)
-    assert (code, reply['status']) == (1, 'error'), reply
+    assert (code, reply['value']['status']) == (1, 'error'), reply
     assert reply['error'].startswith('Output workspace ') and str(workspace) in reply['error']
     assert not marker.exists()
     assert listing(dut.tmp) == before
@@ -348,7 +352,7 @@ def test_results_is_created_without_parents(dut, monkeypatch):
     os.umask(umask)
     # Absent under a good workspace: created by this stage, at most rwxr-xr-x.
     code, reply = run_cpu(dut.results, 'run')
-    assert (code, reply['status']) == (1, 'error') and 'baseline' in reply['error'], reply
+    assert (code, reply['value']['status']) == (1, 'error') and 'baseline' in reply['error'], reply
     assert dut.results.is_dir() and not dut.results.is_symlink()
     assert dut.results.stat().st_mode & 0o777 == 0o755 & ~umask
     assert files(dut.results) == ['cpu.json']

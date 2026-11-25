@@ -164,13 +164,13 @@ def parse_request(request):
 def run(argv, lease):
     """Stage ``selftests`` for ``argv == ['run']`` under the armed lease; its exit code."""
     if argv != ["run"]:
-        _watchdog.print_reply({"status": "refused", "error": "usage: kselftest.py run", "lease": lease})
+        _watchdog.print_reply({"status": "refused", "error": "usage: kselftest.py run"}, lease)
         return 2
     try:
         args = parse_request(_watchdog.read_request(MAX_REQUEST_BYTES))
     except _watchdog.StageFailure as exc:
         # Refused, or interrupted while the request was read: nothing written.
-        _watchdog.print_reply({"stage": "selftests", "status": exc.status, "error": str(exc), "lease": lease})
+        _watchdog.print_reply({"stage": "selftests", "status": exc.status, "error": str(exc)}, lease)
         return 2 if isinstance(exc, _watchdog.Refused) else 1
     # One binary's attempt joins the aggregate; a run of all four writes selftests.json itself.
     args.previous = {}

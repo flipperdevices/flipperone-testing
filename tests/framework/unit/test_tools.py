@@ -1,6 +1,7 @@
 """The host side of a tool run: limits before SSH, the bundle guard, the plan on stdin, replay before judging."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import hashlib
+import io
 import json
 from pathlib import Path, PurePosixPath
 import shlex
@@ -17,6 +18,7 @@ from fone_testing.platforms.linux.tools import BUNDLE_CHECK, LAUNCH_GUARD
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.errors import ConnectionLost, Failure, LoadMonitoringFailed, NotLaunched
+from tests.framework.fakes import scenario_loader
 from tests.framework.fakes.local_dut import RecordingReporting
 from tests.framework.fakes.scenario_shell import split_guarded
 from tests.framework.fakes.workload_agent import MEMTESTER_OUTPUT
@@ -30,6 +32,20 @@ MEMTESTER = next(['memtester', *args] for tool, args in GOLDEN_TOOL_ARGV if tool
 HOST_VERDICT_STEP = 'Verify the complete memtester pass on the host'
 REMOTE = '/var/tmp/fone-run'
 LAUNCHER = ['/usr/bin/python3', '-B', REMOTE + '/scenarios/launcher.py', 'launch']
+watchdog = scenario_loader.load('_watchdog')
+
+
+def printed(reply, lease=None):
+    """The envelope line the stage scenario prints for its stage ``reply``, by the device's own printer."""
+    output = io.StringIO()
+    with redirect_stdout(output):
+        watchdog.print_reply(reply, lease)
+    return output.getvalue().encode()
+
+
+def value(reply):
+    """What the host returns for a passed stage ``reply``: the envelope's value, without the launch steps."""
+    return {key: item for key, item in reply.items() if key != 'steps'}
 
 
 class OutcomeReporting(RecordingReporting):
@@ -51,16 +67,15 @@ class OutcomeReporting(RecordingReporting):
             raise
 
 
-def tool_context(tmp_path, reply, *, returncode=0, reporting=None):
-    """A run context whose DUT shell answers every call with ``reply`` and runs nothing."""
+def tool_context(tmp_path, reply, *, returncode=0, reporting=None, lease=None):
+    """A run context whose DUT shell answers every call with the envelope of ``reply`` and runs nothing."""
     tools = tmp_path / 'tools'
     fake_bundle(tools)
     ctx = RunContext(SimpleNamespace(output=tmp_path / 'run', started_at=None, timeout_seconds=300,
                                      tools_dir=tools))
     ctx.remote = '/var/tmp/fone-run'
     ctx.reporting = reporting
-    ctx.shell.run = Mock(return_value=SimpleNamespace(returncode=returncode,
-                                                      stdout=(json.dumps(reply) + '\n').encode()))
+    ctx.shell.run = Mock(return_value=SimpleNamespace(returncode=returncode, stdout=printed(reply, lease)))
     return ctx
 
 
@@ -83,7 +98,7 @@ def test_cpu_seconds_out_of_bounds_raise_before_any_ssh_call(tmp_path, seconds):
 def test_cpu_sends_the_tool_plan_on_stdin_and_shows_the_tool_command(tmp_path):
     reply = {'stage': 'cpu', 'status': 'pass', 'steps': [passed(STRESS_NG_CPU)]}
     ctx = tool_context(tmp_path, reply)
-    assert ctx.dut.compute.cpu() == reply
+    assert ctx.dut.compute.cpu() == value(reply)
     ctx.shell.run.assert_called_once()
     (argv, label), kwargs = ctx.shell.run.call_args
     plan = json.loads(kwargs['input'])
@@ -112,12 +127,14 @@ def test_stage_replays_each_command_as_a_step_and_attaches_no_output(tmp_path):
     reply = {'stage': 'cpu', 'status': 'pass', 'steps': [passed(command['argv']) for command in TWO_COMMANDS],
              'output': {'cpu.log': 'returned tool output'}}
     ctx = tool_context(tmp_path, reply, reporting=reporting)
-    assert ctx.dut.workloads._stage('cpu', commands=TWO_COMMANDS) == reply
+    assert ctx.dut.workloads._stage('cpu', commands=TWO_COMMANDS) == value(reply)
     first, second = (recorded(reporting, row['title']) for row in reply['steps'])
     attached = recorded(reporting, 'DUT workload result')
     assert first < second < attached
-    assert json.loads(reporting.recorded[attached + 1]) == {'stage': 'cpu', 'status': 'pass',
-                                                            'steps': reply['steps']}
+    # The envelope is attached once, without the returned tool output.
+    assert json.loads(reporting.recorded[attached + 1]) == {
+        'status': 'passed', 'value': {'stage': 'cpu', 'status': 'pass'}, 'error': None,
+        'diagnostics': {'lease': None}, 'steps': reply['steps']}
     assert not any('returned tool output' in text for text in reporting.recorded)
 
 
@@ -148,7 +165,7 @@ def test_a_plan_run_keeps_the_monitoring_and_failure_mapping(tmp_path, outcome):
         returncode = 1
     ctx = tool_context(tmp_path, reply, returncode=returncode)
     if outcome == 'pass':
-        assert ctx.dut.compute.cpu() == reply
+        assert ctx.dut.compute.cpu() == value(reply)
         return
     with pytest.raises(Failure) as caught:
         ctx.dut.compute.cpu()
@@ -158,26 +175,25 @@ def test_a_plan_run_keeps_the_monitoring_and_failure_mapping(tmp_path, outcome):
 
 @pytest.mark.parametrize('returncode', [1, 2])
 def test_passing_reply_with_a_failing_exit_code_fails(tmp_path, returncode):
-    # The exit code and the reply disagree: either one failing fails the stage.
+    # The exit code and the envelope disagree: a protocol error of the parser, exactly Failure.
     reply = {'stage': 'cpu', 'status': 'pass', 'steps': [passed(STRESS_NG_CPU)]}
     ctx = tool_context(tmp_path, reply, returncode=returncode)
-    with pytest.raises(Failure, match='^Workload cpu failed: DUT runner failed$'):
+    with pytest.raises(Failure, match=f'^dut-cpu: exit {returncode} contradicts the reply status passed$') as caught:
         ctx.dut.compute.cpu()
+    assert type(caught.value) is Failure
 
 
 @pytest.mark.parametrize('lease', [{'state': 'armed', 'stdout': 'fifo'}, None], ids=['armed', 'no-lease'])
 def test_lease_state_becomes_a_parameter_of_the_command_step(tmp_path, lease):
     reporting = RecordingReporting(Sanitizer())
     reply = {'stage': 'cpu', 'status': 'pass', 'steps': [passed(STRESS_NG_CPU)]}
-    if lease is not None:
-        reply['lease'] = lease
-    ctx = tool_context(tmp_path, reply, reporting=reporting)
+    ctx = tool_context(tmp_path, reply, reporting=reporting, lease=lease)
     # The real SSH transport records the Command step; only the ssh process is replaced.
     del ctx.shell.run
     ctx.network = {'address': '192.0.2.10', 'username': 'user'}
-    completed = SimpleNamespace(returncode=0, stdout=b'Welcome to Flipper One\n' + json.dumps(reply).encode() + b'\n')
+    completed = SimpleNamespace(returncode=0, stdout=b'Welcome to Flipper One\n' + printed(reply, lease))
     with patch('fone_testing.infrastructure.transports.commands.subprocess.run', return_value=completed):
-        assert ctx.dut.compute.cpu() == reply
+        assert ctx.dut.compute.cpu() == value(reply)
     step = recorded(reporting, 'Command dut-cpu')
     attached = recorded(reporting, 'DUT workload result')
     facts = [json.loads(text) for text in reporting.recorded[step + 2:attached] if text.startswith('{"')]
@@ -186,7 +202,7 @@ def test_lease_state_becomes_a_parameter_of_the_command_step(tmp_path, lease):
         assert not any('lease' in fact for fact in facts)
     else:
         assert {'lease': 'armed (fifo)'} in facts
-        assert json.loads(reporting.recorded[attached + 1])['lease'] == lease
+        assert json.loads(reporting.recorded[attached + 1])['diagnostics']['lease'] == lease
 
 
 def memory_reply(**changes):
@@ -256,7 +272,7 @@ def test_memory_returns_the_host_integrity_result(tmp_path):
     assert result['host_verdict'] == 'memtester'
 
 
-CPU_PASS = (0, (json.dumps({'stage': 'cpu', 'status': 'pass', 'steps': [passed(STRESS_NG_CPU)]}) + '\n').encode())
+CPU_PASS = (0, printed({'stage': 'cpu', 'status': 'pass', 'steps': [passed(STRESS_NG_CPU)]}))
 
 
 class BundleShell:
@@ -397,7 +413,7 @@ def test_tool_stages_start_the_launcher_without_an_outer_timeout(tmp_path):
     reply = {'stage': 'cpu', 'status': 'pass', 'steps': [passed(command['argv']) for command in TWO_COMMANDS]}
     ctx = tool_context(tmp_path, reply)
     with patch.object(ctx.dut.scenarios, 'run', wraps=ctx.dut.scenarios.run) as run:
-        assert ctx.dut.workloads._stage('cpu', commands=TWO_COMMANDS, budget=60, timeout=90) == reply
+        assert ctx.dut.workloads._stage('cpu', commands=TWO_COMMANDS, budget=60, timeout=90) == value(reply)
     run.assert_called_once()
     (name, action, request), kwargs = run.call_args
     assert (name, action, kwargs['args'], kwargs['label']) == ('launcher', 'launch', ('cpu',), 'dut-cpu')

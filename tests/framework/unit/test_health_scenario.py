@@ -12,6 +12,7 @@ from unittest import mock
 
 import pytest
 
+from fone_testing.platforms.linux.scenarios import scenario_reply
 from tests.framework.fakes import scenario_loader
 
 health = scenario_loader.load('health')
@@ -59,7 +60,7 @@ def run_health(argv, request, proc, sysfs):
             mock.patch.object(watchdog, 'run_command', side_effect=dmesg), \
             mock.patch('sys.stdin', io.StringIO(text)), contextlib.redirect_stdout(stdout):
         code = health.main(argv)
-    return code, json.loads(stdout.getvalue().strip().splitlines()[-1])
+    return code, scenario_reply(stdout.getvalue().encode(), code, 'dut-stage')
 
 
 # Accepted values of every option the action takes, so the sample runs under the full request.
@@ -74,16 +75,16 @@ def test_health_takes_one_telemetry_sample_under_its_stage_label(tmp_path, actio
     if action == 'final-check':
         passed_baseline(results)
     code, reply = run_health([action], {'output': str(results), **ACCEPTED[action]}, proc, sysfs)
-    assert code == 0 and reply['status'] == 'pass', reply
+    assert code == 0 and reply['value']['status'] == 'pass', reply
     with (results / 'telemetry.csv').open(newline='') as stream:
         rows = list(csv.DictReader(stream))
     # One sample: one row per sensor (the thermal zone and the CPU policy), all under the stage's label.
     assert [(row['stage'], row['kind'], row['sensor']) for row in rows] == [
         (action, 'temperature', 'thermal_zone0:soc'), (action, 'cpu_frequency', 'policy0')]
     document = json.loads((results / (action + '.json')).read_text())
-    assert document['temperature_max_mc'] == reply['temperature_max_mc'] == 42000
+    assert document['temperature_max_mc'] == reply['value']['temperature_max_mc'] == 42000
     # No monitor thread ran: neither the reply nor the stage file carries a telemetry summary.
-    assert 'telemetry' not in reply and 'telemetry' not in document
+    assert 'telemetry' not in reply['value'] and 'telemetry' not in document
 
 
 @pytest.mark.parametrize('action', ['baseline', 'final-check'])
@@ -94,7 +95,7 @@ def test_health_without_thermal_sensors_is_missing_dependency(tmp_path, action):
         passed_baseline(results)
     code, reply = run_health([action], {'output': str(results)}, proc, sysfs)
     assert code == 1, reply
-    assert reply['status'] == 'missing_dependency' and 'No thermal sensors' in reply['error'], reply
+    assert reply['value']['status'] == 'missing_dependency' and 'No thermal sensors' in reply['error'], reply
     assert json.loads((results / (action + '.json')).read_text())['status'] == 'missing_dependency'
 
 
@@ -146,5 +147,5 @@ def test_health_requests_are_refused_without_writing(tmp_path, case):
     before = listing(results)
     code, reply = run_health(argv, build(str(results)), proc, sysfs)
     assert code == 2, reply
-    assert reply['status'] == 'refused', reply
+    assert reply['value']['status'] == 'refused', reply
     assert listing(results) == before

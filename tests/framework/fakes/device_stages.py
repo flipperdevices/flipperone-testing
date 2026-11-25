@@ -41,6 +41,7 @@ from fone_testing.domains.compute.selftests import SELFTESTS
 from fone_testing.execution.profiles import REQUIRED_PHASES
 from fone_testing.execution.qualification import Suite
 from fone_testing.infrastructure.transports import commands as commands_module
+from fone_testing.platforms.linux.scenarios import Scenarios, scenario_reply
 from fone_testing.platforms.linux.workloads import Workloads
 from tests.framework.fakes import scenario_loader
 from tests.framework.fakes.frozen.nightly import (BOOT_BEFORE, CPU_FREQUENCY_KHZ, DMESG_BOOT, NETWORK_COUNTERS,
@@ -52,17 +53,20 @@ from tests.framework.fakes.local_dut import local_context
 
 
 # adapter: may change in Phases 4-7
-# How a device condition reaches the host today: the runner's exit code and the reply line it
-# prints. The Phase 7 envelope changes only this table and stage_outcome below.
+# How a device condition reaches the host: the stage's exit code and the reply envelope it
+# prints. The Phase 7 envelope changed only this table and stage_outcome below.
 ABSENT_SD = {'status': 'missing_removable', 'error': 'No SD card is visible to the DUT'}
+ABSENT_SD_ENVELOPE = {'status': 'failed', 'value': ABSENT_SD, 'error': ABSENT_SD['error'],
+                      'error_code': 'missing_removable', 'diagnostics': {}, 'steps': []}
 STAGE_CONDITIONS = {
     # The reply of a stage that found no removable card (on the removable stage this comes
-    # from the real runner in the pins; here it is sent by another stage).
-    'absent-sd': (1, ABSENT_SD),
-    # The same reply, but the runner itself ended with an error of its own (exit 2).
-    'absent-sd-with-runner-error': (2, ABSENT_SD),
-    # The runner ended normally without completing the stage.
-    'incomplete': (0, {'status': 'incomplete'}),
+    # from the real stage scenario in the pins; here it is sent by another stage).
+    'absent-sd': (1, ABSENT_SD_ENVELOPE),
+    # The same reply, but the stage itself ended with an exit code of its own (exit 2).
+    'absent-sd-with-runner-error': (2, ABSENT_SD_ENVELOPE),
+    # The stage ended normally without completing: a failed envelope at exit 0.
+    'incomplete': (0, {'status': 'failed', 'value': {'status': 'incomplete'}, 'error': 'Selftests incomplete',
+                       'diagnostics': {}, 'steps': []}),
 }
 # The stages the host starts as a launch of their tool commands.
 LAUNCH_STAGES = ('cpu', 'memory', 'network-server')
@@ -71,18 +75,25 @@ LAUNCH_STAGES = ('cpu', 'memory', 'network-server')
 def stage_outcome(stage, condition, document=None):
     """What the host does with one stage on a device condition, through today's ``Workloads._stage``.
 
-    ``condition`` is ``'pass'`` (the runner completed the stage and wrote ``document`` as its
-    stage document) or a key of ``STAGE_CONDITIONS``. Returns what the host returns, or
-    raises what it raises.
+    ``condition`` is ``'pass'`` (the stage completed and wrote ``document`` as its stage
+    document) or a key of ``STAGE_CONDITIONS``. The envelope goes through the real
+    ``Scenarios.reply`` with the options ``_stage`` gives. Returns what the host returns,
+    or raises what it raises.
     """
     if condition == 'pass':
-        returncode, reply = 0, document
+        returncode, reply = 0, {'status': 'passed', 'value': document, 'error': None, 'diagnostics': {}, 'steps': []}
     else:
         returncode, reply = STAGE_CONDITIONS[condition]
-    # Every stage replies through dut.scenarios.run.
-    context = SimpleNamespace(remote='/var/tmp/fone-nightly-outcome', reporting=None,
-                              dut=SimpleNamespace(scenarios=SimpleNamespace(
-                                  run=lambda *args, **kwargs: (returncode, reply))))
+    context = SimpleNamespace(remote='/var/tmp/fone-nightly-outcome', reporting=None)
+
+    def run(*_args, label, envelope, check=None, attach=None, failure=None, errors=None, budget=None, **_options):
+        # Every stage replies through dut.scenarios.run as an envelope.
+        assert envelope is True
+        return Scenarios(context).reply(json.dumps(reply).encode(), returncode, label, budget=budget,
+                                        check=True if check is None else check, attach=attach, failure=failure,
+                                        errors=errors)
+
+    context.dut = SimpleNamespace(scenarios=SimpleNamespace(run=run))
     if stage in LAUNCH_STAGES:
         return Workloads(context)._stage(stage, commands=[{'argv': ['true'], 'timeout_seconds': 1}])
     return Workloads(context)._stage(stage)
@@ -364,15 +375,18 @@ class StageRoot:
         return self._in_process(module.main, args, stdin, [*applied, *patches])
 
     def run(self, name, words, request=None, patches=()):
-        """Scenario ``name`` with ``words`` and ``request`` (output: results/ unless given) on stdin; (exit code, reply)."""
+        """Scenario ``name`` with ``words`` and ``request`` (output: results/ unless given) on stdin; (exit code, reply).
+
+        The reply is the stage's envelope, checked against the exit code by the host's one parser.
+        """
         stdin = json.dumps({'output': str(self.results), **(request or {})}).encode()
         code, text = self.execute(name, words, stdin, patches)
-        return code, json.loads(text.strip().splitlines()[-1])
+        return code, scenario_reply(text.encode(), code, 'dut-' + name)
 
     def baseline(self):
         """Record a passed baseline of the current boot with the real ``health.py baseline``; its reply."""
         code, reply = self.run('health', ['baseline'])
-        assert (code, reply['status']) == (0, 'pass'), reply
+        assert (code, reply['value']['status']) == (0, 'pass'), reply
         return reply
 
     def tool(self, name, source):
@@ -502,8 +516,8 @@ class GoldenRun:
         """Run scenario ``name`` in-process through the StageRoot, recording its reply; (exit code, stdout bytes)."""
         returncode, text = self.stages.execute(name, args, stdin)
         reply = json.loads(text.strip().splitlines()[-1])
-        self.stage_sequence.append(reply['stage'])
-        self.replies[reply['stage']] = reply
+        self.stage_sequence.append(reply['value']['stage'])
+        self.replies[reply['value']['stage']] = reply
         return returncode, text.encode()
 
     # Reading the collected run.

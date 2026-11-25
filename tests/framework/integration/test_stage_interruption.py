@@ -97,14 +97,14 @@ def test_interrupted_storage_scenario_leaves_no_load_scratch_or_reference(tmp_pa
         assert fired['gone'] - fired['at'] <= LOAD_GONE_SECONDS, fired
         assert [pid for pid in recorded(pids) if alive(pid)] == [] and group_gone(fired['pids'][0])
         assert returned - fired['at'] < STAGE_EXIT_SECONDS
-        assert (code, reply['status'], reply['error']) == (1, 'interrupted', ERRORS[trigger]), reply
+        assert (code, reply['value']['status'], reply['error']) == (1, 'interrupted', ERRORS[trigger]), reply
         # No scratch directory under the storage root (the results filesystem), no pending
         # directory and no reference file; the stage file records the interruption without one.
         names = sorted(path.name for path in stages.results.iterdir())
         assert not [name for name in names if name.startswith(('fone-nightly-fio-', '.storage-reference'))], names
         document = json.loads((stages.results / 'storage.json').read_text())
         assert (document['status'], document['error']) == ('interrupted', ERRORS[trigger])
-        assert 'reference' not in document and 'reference' not in reply
+        assert 'reference' not in document and 'reference' not in reply['value']
     finally:
         lost.set()
         thread.join(timeout=60)
@@ -153,8 +153,8 @@ def test_interrupted_kselftest_kills_a_forking_term_ignoring_binary(tmp_path, tr
         assert exited - at < STAGE_EXIT_SECONDS, exited - at
         assert code == 1, running.output()
         if trigger == 'sigterm':
-            reply = last_line((work / 'stdout.txt').read_text())
-            assert (reply['status'], reply['error']) == ('interrupted', ERRORS[trigger]), reply
+            reply = last_line((work / 'stdout.txt').read_text(), code)
+            assert (reply['value']['status'], reply['error']) == ('interrupted', ERRORS[trigger]), reply
         attempt = json.loads((results / 'selftest-attempts' / (SELFTEST.replace('/', '-') + '.json')).read_text())
         assert (attempt['stage'], attempt['status'], attempt['error']) == ('selftests', 'interrupted', ERRORS[trigger])
     finally:

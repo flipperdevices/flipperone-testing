@@ -17,6 +17,7 @@ from fone_testing.infrastructure.transports import commands as transport
 import tarfile
 from fone_testing.reporting.allure.workload_metrics import collect_measurements
 from tests.framework.fakes.workload_bundle import fake_bundle
+from tests.framework.unit.test_tools import printed
 
 
 class RunContracts(unittest.TestCase):
@@ -314,7 +315,7 @@ class RunContracts(unittest.TestCase):
 
             def start(argv, **kwargs):
                 # The launcher's ready line, then its reply, as the background ssh writes them.
-                kwargs['stdout'].write(b'{"event": "ready", "port": 5207}\n' + json.dumps(reply).encode() + b'\n')
+                kwargs['stdout'].write(b'{"event": "ready", "port": 5207}\n' + printed(reply))
                 kwargs['stdout'].flush()
                 servers.append(SimpleNamespace(poll=lambda: None, wait=lambda **kwargs: 0,
                                                terminate=lambda: None, stdin=Mock()))

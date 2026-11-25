@@ -9,6 +9,7 @@ from unittest import mock
 import pytest
 
 import fone_testing.execution.qualification as run
+from fone_testing.platforms.linux.scenarios import scenario_reply
 from tests.framework.fakes import scenario_loader
 
 # The kselftest stage and the stage services it shares, loaded the DUT way.
@@ -22,7 +23,7 @@ def _start(request):
     stdout = io.StringIO()
     with mock.patch('sys.stdin', io.StringIO(json.dumps(request))), contextlib.redirect_stdout(stdout):
         code = kselftest.main(['run'])
-    return code, json.loads(stdout.getvalue().splitlines()[-1])
+    return code, scenario_reply(stdout.getvalue().encode(), code, 'dut-stage')
 
 
 class NativeNightly(unittest.TestCase):
@@ -126,7 +127,7 @@ def test_aggregate_completes_across_four_attempts_with_moved_history(tmp_path):
         assert len(list((output / 'selftest-attempts').glob('*.json'))) == 4
         # A repeated attempt is refused before its binary runs.
         code, reply = _start(request)
-        assert (code, reply['status']) == (1, 'error'), reply
+        assert (code, reply['value']['status']) == (1, 'error'), reply
         assert 'already attempted' in reply['error']
         assert invoked.call_count == 4
         assert json.loads((output / 'selftests.json').read_text())['status'] == 'fail'
@@ -145,7 +146,7 @@ def test_an_unreadable_aggregate_is_kept_and_the_attempt_fails(tmp_path, aggrega
             mock.patch.object(watchdog, 'run_command') as invoked:
         code, reply = _start({'output': str(output), 'selftest_dir': str(binaries), 'test': name})
     assert (output / 'selftests.json').read_bytes() == aggregate
-    assert (code, reply['stage'], reply['status']) == (1, 'selftests', 'error'), reply
+    assert (code, reply['value']['stage'], reply['value']['status']) == (1, 'selftests', 'error'), reply
     assert 'selftests.json' in reply['error'] and 'kept' in reply['error']
     assert not (output / 'history').exists() and not invoked.called
     attempt, = (output / 'selftest-attempts').iterdir()
@@ -176,7 +177,7 @@ def test_kselftest_requests_are_refused_without_writing(tmp_path, case):
     output = tmp_path / 'results'
     with mock.patch.object(watchdog, 'run_command') as invoked:
         code, reply = _start({**REFUSED[case], 'output': str(output)})
-    assert (code, reply['stage'], reply['status']) == (2, 'selftests', 'refused')
+    assert (code, reply['value']['stage'], reply['value']['status']) == (2, 'selftests', 'refused')
     assert not output.exists() and not invoked.called
 
 
@@ -187,7 +188,8 @@ def test_kselftest_takes_exactly_the_run_action(tmp_path, argv):
     with mock.patch('sys.stdin', io.StringIO(json.dumps({**VALID, 'output': str(output)}))), \
             contextlib.redirect_stdout(stdout):
         code = kselftest.main(argv)
-    assert (code, json.loads(stdout.getvalue())['status']) == (2, 'refused')
+    reply = scenario_reply(stdout.getvalue().encode(), code, 'dut-selftests')
+    assert (code, reply['value']['status'], reply['error_code']) == (2, 'refused', 'refused')
     assert not output.exists()
 
 

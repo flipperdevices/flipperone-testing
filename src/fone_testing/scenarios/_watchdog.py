@@ -317,10 +317,31 @@ def rotate(output, stage):
             os.replace(path, history / path.name)
 
 
-def print_reply(value):
-    """Print the reply line; a reader gone meanwhile must not change the stage's exit code."""
+# The stage statuses that are their envelope's error_code; "error" and "fail" carry none.
+ERROR_CODES = ("refused", "interrupted", "timeout", "missing_dependency", "missing_removable")
+
+
+def print_reply(reply, lease):
+    """Print the stage's reply envelope; a reader gone meanwhile must not change the stage's exit code.
+
+    ``reply`` is what the host reads of the stage (its document; a launch adds ``steps``,
+    ``output`` and ``truncated``): its ``steps`` become the envelope's, the rest its value,
+    and ``lease`` its diagnostics. Only a ``pass`` passes. A failed load monitor is the
+    code and the error whatever status it led to, as the host gates on it first.
+    """
+    value = {key: item for key, item in reply.items() if key != "steps"}
+    envelope = {"status": "passed", "value": value, "error": None, "diagnostics": {"lease": lease},
+                "steps": reply.get("steps", [])}
+    status = value.get("status")
+    if status != "pass":
+        monitoring = value.get("telemetry", {}).get("error")
+        envelope.update(status="failed",
+                        error=monitoring or value.get("error") or f"Stage ended with status {status}")
+        code = "load_monitoring_failed" if monitoring else status
+        if code == "load_monitoring_failed" or code in ERROR_CODES:
+            envelope["error_code"] = code
     try:
-        print(json.dumps(value, sort_keys=True), flush=True)
+        print(json.dumps(envelope, sort_keys=True), flush=True)
     except BrokenPipeError:
         # Interpreter shutdown flushes stdout once more: give it a descriptor that cannot fail.
         devnull = os.open(os.devnull, os.O_WRONLY)
@@ -446,10 +467,10 @@ def run_stage(stage, output, body, *, lease, monitored, rotate, writes=True, max
     With ``writes`` the stage first verifies ``output`` (prepare_output); a refused
     directory gets an error reply and no stage file. ``previous()`` runs right before the
     rotation, so a stage reads there what the rotation moves away. ``write(result)``
-    replaces the default stage file, ``reply(result)`` the reply value; ``lease`` joins the
-    reply, never a stage document. A monitored stage may also give ``prepare()``, a context
-    manager held around the monitor, and ``publish(result)``, called inside it once the
-    monitor's last sample passed.
+    replaces the default stage file, ``reply(result)`` the reply value; ``lease`` goes to the
+    reply envelope's diagnostics, never a stage document. A monitored stage may also give
+    ``prepare()``, a context manager held around the monitor, and ``publish(result)``,
+    called inside it once the monitor's last sample passed.
     """
     output = Path(output)
     started_at = timestamp()
@@ -505,5 +526,6 @@ def run_stage(stage, output, body, *, lease, monitored, rotate, writes=True, max
                 write_json(output / (stage + ".json"), result)
             else:
                 write(result)
-        print_reply({**(result if reply is None else reply(result)), "lease": lease})
+        print_reply(result if reply is None else reply(result), lease)
+    # The exit code of the envelope's status: passed exactly when the stage passed.
     return 0 if result["status"] == "pass" else 1

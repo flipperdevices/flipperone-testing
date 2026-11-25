@@ -388,15 +388,14 @@ def parse_request(action, request):
 def run(argv, lease):
     """Stage ``argv`` (``ufs``, ``removable`` or ``after-reboot``) under the armed lease; its exit code."""
     if len(argv) != 1 or argv[0] not in STAGES:
-        _watchdog.print_reply({"status": "refused", "error": "usage: storage.py ufs|removable|after-reboot",
-                               "lease": lease})
+        _watchdog.print_reply({"status": "refused", "error": "usage: storage.py ufs|removable|after-reboot"}, lease)
         return 2
     action = argv[0]
     try:
         args = parse_request(action, _watchdog.read_request(MAX_REQUEST_BYTES))
     except _watchdog.StageFailure as exc:
         # Refused, or interrupted while the request was read: nothing written.
-        _watchdog.print_reply({"stage": STAGES[action], "status": exc.status, "error": str(exc), "lease": lease})
+        _watchdog.print_reply({"stage": STAGES[action], "status": exc.status, "error": str(exc)}, lease)
         return 2 if isinstance(exc, _watchdog.Refused) else 1
     if action == "after-reboot":
         # No baseline gate and no monitor: the stage runs after the planned reboot.

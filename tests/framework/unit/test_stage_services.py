@@ -23,7 +23,8 @@ import pytest
 
 from fone_testing.domains.storage.operations import STORAGE_REFERENCE
 from fone_testing.platforms.linux.tools import LAUNCH_GUARD, Iperf3, Memtester, StressNg
-from fone_testing.platforms.linux.workloads import STAGES, Workloads, command_plan
+from fone_testing.platforms.linux.scenarios import Scenarios
+from fone_testing.platforms.linux.workloads import STAGES, Workloads, _reply_options, command_plan
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, RemovableStorageUnavailable
 from tests.framework.fakes import device_stages, scenario_loader
@@ -161,9 +162,14 @@ def run(stages, stage, request=None, patches=()):
 
 
 def judged(stage, code, reply):
-    """The exception type the host raises for this reply (None when it raises nothing)."""
+    """The exception type the host raises for this envelope at exit ``code`` (None when it raises nothing).
+
+    The envelope goes through the real parser with the options ``Workloads._stage`` gives it.
+    """
+    context = SimpleNamespace(reporting=None)
     try:
-        Workloads(SimpleNamespace(reporting=None))._judge(stage, code, reply)
+        Workloads(context)._replied(stage, lambda: Scenarios(context).reply(
+            json.dumps(reply).encode(), code, 'dut-' + stage, **_reply_options(stage)))
     except Failure as exc:
         return type(exc)
     return None
@@ -217,6 +223,10 @@ def test_the_table_is_the_code(stage):
                                                 else Failure)
 
 
+# The envelope of a stage that passed.
+PASSED = {'status': 'passed', 'value': {'status': 'pass'}, 'error': None, 'diagnostics': {}, 'steps': []}
+
+
 @pytest.mark.parametrize('stage', ROWS)
 def test_stage_scenarios_run_without_an_outer_timeout(stage):
     """D-04: no budget/kill_after around a stage: it would kill the process that owns the cleanup."""
@@ -227,7 +237,7 @@ def test_stage_scenarios_run_without_an_outer_timeout(stage):
 
     def scenarios_run(*args, **options):
         calls.append(options)
-        return 0, {'status': 'pass'}
+        return PASSED
 
     def command(*args, **options):
         calls.append(options)
@@ -267,7 +277,7 @@ def test_each_stage_scenario_starts_behind_its_launch_options(tmp_path, stage):
     ctx = RunContext(SimpleNamespace(output=tmp_path / 'run', started_at=None, timeout_seconds=300,
                                      tools_dir=str(tools)))
     ctx.remote = SERVICES_REMOTE
-    ctx.shell.run = Mock(return_value=SimpleNamespace(returncode=0, stdout=b'{"status": "pass"}\n'))
+    ctx.shell.run = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(PASSED).encode() + b'\n'))
     ctx.dut.workloads._stage(stage)
     (argv, label), _ = ctx.shell.run.call_args
     guarded = split_guarded(argv)
@@ -292,14 +302,15 @@ def test_the_gate_refuses_before_any_program_starts(tmp_path, stage):
     boot = stages.dut_root / 'proc/sys/kernel/random/boot_id'
     if row.gate == PASSED_BASELINE:
         code, reply = run(stages, stage)
-        assert (code, reply['status'], reply['error']) == (1, 'error', 'A successful baseline stage is required')
+        assert (code, reply['value']['status'], reply['error']) == (
+            1, 'error', 'A successful baseline stage is required')
         assert stages.events() == []
         # A passed baseline of the boot before an unplanned reboot.
         stages.baseline()
         before = stages.events()
         boot.write_text('another-boot\n')
         code, reply = run(stages, stage)
-        assert (code, reply['status']) == (1, 'error'), reply
+        assert (code, reply['value']['status']) == (1, 'error'), reply
         assert reply['error'] in ('DUT boot_id changed during the stage',
                                   f'Unexpected reboot: expected {BOOT_BEFORE}, found another-boot'), reply
         assert stages.events() == before
@@ -307,7 +318,7 @@ def test_the_gate_refuses_before_any_program_starts(tmp_path, stage):
         stages.baseline()
         saved, before = (stages.results / 'baseline.json').read_bytes(), stages.events()
         code, reply = run(stages, stage)
-        assert (code, reply['status'], reply['error']) == (
+        assert (code, reply['value']['status'], reply['error']) == (
             1, 'error', 'Baseline already exists; request replace: true after an intentional reboot')
         assert stages.events() == before
         # The passed baseline stays; the refused attempt has its own file.
@@ -317,7 +328,7 @@ def test_the_gate_refuses_before_any_program_starts(tmp_path, stage):
         assert row.gate == EXPECTED_BOOT
         request = {**row.request(stages), 'expected_boot_id': 'another-boot'}
         code, reply = run(stages, stage, request)
-        assert (code, reply['status'], reply['error']) == (1, 'error',
+        assert (code, reply['value']['status'], reply['error']) == (1, 'error',
                                                            f'Expected boot another-boot, found {BOOT_BEFORE}')
         assert stages.events() == []
         # No baseline gate: on the expected boot it runs without any baseline.
@@ -345,13 +356,13 @@ def test_telemetry_rows_carry_the_stage_label(tmp_path, stage):
     if row.monitor == THREAD:
         # More than the samples at the monitor's start and end: the thread sampled during the load.
         assert len(samples) > 2, samples
-        assert reply['telemetry'] == {'samples': len(samples), 'maximum_temperature_mc': THERMAL_ZONE[1],
+        assert reply['value']['telemetry'] == {'samples': len(samples), 'maximum_temperature_mc': THERMAL_ZONE[1],
                                       'error': None}
     elif row.monitor == ONE_SAMPLE:
-        assert len(samples) == 1 and 'telemetry' not in reply, (samples, reply)
+        assert len(samples) == 1 and 'telemetry' not in reply['value'], (samples, reply)
     else:
         assert row.monitor == NO_MONITOR
-        assert samples == [] and 'telemetry' not in reply, (samples, reply)
+        assert samples == [] and 'telemetry' not in reply['value'], (samples, reply)
 
 
 @pytest.mark.parametrize('stage', ROWS)
@@ -423,7 +434,7 @@ def test_a_stop_kills_the_whole_load_group(tmp_path, stage):
         assert [pid for pid in recorded(pids) if alive(pid)] == []
         assert fired['gone'] - fired['at'] <= LOAD_GONE_SECONDS, fired
         assert returned - fired['at'] < STAGE_EXIT_SECONDS
-        assert (code, reply['status'], reply['error']) == (1, 'interrupted',
+        assert (code, reply['value']['status'], reply['error']) == (1, 'interrupted',
                                                            f'Runner interrupted by signal {int(signal.SIGTERM)}')
     finally:
         thread.join(timeout=60)
@@ -439,10 +450,10 @@ def test_the_stage_file_has_its_name_and_status(tmp_path, stage, outcome):
     patches = [(watchdog, 'reader_gone', lambda: True)] if outcome == 'interrupted' else []
     code, reply = run(stages, stage, patches=patches)
     if outcome == 'pass':
-        assert (code, reply['status']) == (0, 'pass'), reply
+        assert (code, reply['value']['status']) == (0, 'pass'), reply
         assert judged(stage, code, reply) is None
     else:
-        assert (code, reply['status'], reply['error']) == (
+        assert (code, reply['value']['status'], reply['error']) == (
             1, 'interrupted', 'Controller connection lost: the stdout reader is gone')
         assert judged(stage, code, reply) is Failure
     for name, statuses in row.stage_files.items():
@@ -458,14 +469,14 @@ def test_a_special_status_reaches_the_host_as_its_exception(tmp_path, stage):
     request = {**row.request(stages), 'unknown': 1}
     before, events = top(stages.results), stages.events()
     code, reply = run(stages, stage, request)
-    assert (code, reply['status']) == (2, 'refused'), reply
+    assert (code, reply['value']['status']) == (2, 'refused'), reply
     assert top(stages.results) == before and stages.events() == events
     assert judged(stage, code, reply) is row.special['refused']
     # The removable stage's own reply when no card is visible (the frozen lsblk shows none).
     card = StageRoot(tmp_path / 'no-card')
     card.baseline()
     code, absent = card.run('storage', ['removable'])
-    assert (code, absent['status']) == (1, 'missing_removable'), absent
+    assert (code, absent['value']['status']) == (1, 'missing_removable'), absent
     assert judged(stage, code, absent) is row.special['missing_removable']
     # Only exit 1 with that reply is the skip; a stage that ended otherwise failed.
     assert judged(stage, 2, absent) is Failure
@@ -475,5 +486,5 @@ def test_a_special_status_reaches_the_host_as_its_exception(tmp_path, stage):
     expected = row.special['missing_dependency']
     assert judged(stage, code, reply) is expected, reply
     if expected is not None:
-        assert (code, reply['status']) == (1, 'missing_dependency'), reply
+        assert (code, reply['value']['status']) == (1, 'missing_dependency'), reply
         assert reply['error'] == 'No thermal sensors are available for load monitoring'

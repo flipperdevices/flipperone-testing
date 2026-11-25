@@ -229,14 +229,14 @@ def launch(stage, plan, monitor, output):
 def run(argv, lease):
     """The launch of ``argv`` (``launch <stage>``) under the armed lease; the stage's exit code."""
     if len(argv) != 2 or argv[0] != "launch":
-        _watchdog.print_reply({"status": "refused", "error": "usage: launcher.py launch <stage>", "lease": lease})
+        _watchdog.print_reply({"status": "refused", "error": "usage: launcher.py launch <stage>"}, lease)
         return 2
     stage = argv[1]
     try:
         plan = read_plan(stage)
     except _watchdog.StageFailure as exc:
         # Refused, or interrupted while the plan was read: nothing written, nothing started.
-        _watchdog.print_reply({"stage": stage, "status": exc.status, "error": str(exc), "lease": lease})
+        _watchdog.print_reply({"stage": stage, "status": exc.status, "error": str(exc)}, lease)
         return 2 if isinstance(exc, _watchdog.Refused) else 1
     launched = [({}, [], {}, False)]
 

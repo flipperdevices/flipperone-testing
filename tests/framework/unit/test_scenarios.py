@@ -317,11 +317,12 @@ def tools_path_context(tmp_path, shell, ensured):
 
 def test_shown_launch_names_the_scenario_last_in_via(tmp_path):
     # The report shows the tool command; the launcher, its action and its words end via.
-    shell = FixedShell((0, b'{"status": "pass"}\n'))
+    envelope = {'status': 'passed', 'value': {'stage': 'cpu', 'status': 'pass'}, 'error': None, 'diagnostics': {},
+                'steps': []}
+    shell = FixedShell((0, json.dumps(envelope).encode() + b'\n'))
     ctx = tools_path_context(tmp_path, shell, [])
     assert Scenarios(ctx).run('launcher', 'launch', {'output': REMOTE + '/results'}, args=('cpu',), label='dut-cpu',
-                              timeout=60, tools_path=True, shown=['stress-ng', '--cpu', '0']) == (
-        0, {'status': 'pass'})
+                              timeout=60, tools_path=True, shown=['stress-ng', '--cpu', '0'], envelope=True) == envelope
     (call,) = shell.runs()
     assert call.options == {'shown': ['stress-ng', '--cpu', '0'],
                             'via': ['delivery check', 'bundle check', 'env PATH', 'python3', 'launcher.py launch cpu']}

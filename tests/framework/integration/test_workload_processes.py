@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 
+from fone_testing.platforms.linux.scenarios import scenario_reply
 from fone_testing.platforms.linux.tools import StressNg
 from fone_testing.platforms.linux.workloads import command_plan
 from tests.framework.fakes import scenario_loader
@@ -147,9 +148,9 @@ def start_scenario(work, root, name, args, **options):
     return _start(work, root, {path.name: path for path in device_closure(name + '.py')}, args, **options)
 
 
-def last_line(text):
-    lines = [line for line in text.splitlines() if line.strip()]
-    return json.loads(lines[-1]) if lines else None
+def last_line(text, code):
+    """The reply envelope a stage printed last, checked against its exit ``code`` by the host's one parser."""
+    return scenario_reply(text.encode(), code, 'dut-stage')
 
 
 def stdout_channel(kind):
@@ -256,9 +257,9 @@ def test_non_launch_stage_completes_normally_with_a_pipe_as_stdout(tmp_path):
         code = running.process.wait(timeout=60)
         reader.join(timeout=10)
         assert code == 0, (work / 'stderr.txt').read_text()
-        reply = last_line(b''.join(chunks).decode())
-        assert reply['status'] == 'pass', reply
-        assert reply['lease'] == {'state': 'armed', 'stdout': 'fifo'}
+        reply = last_line(b''.join(chunks).decode(), code)
+        assert reply['value']['status'] == 'pass', reply
+        assert reply['diagnostics']['lease'] == {'state': 'armed', 'stdout': 'fifo'}
         document = json.loads((results / 'baseline.json').read_text())
         assert document['status'] == 'pass' and 'lease' not in document, document
     finally:
@@ -283,9 +284,10 @@ def test_lease_never_trips_on_a_regular_file_stdout(tmp_path):
         code = running.process.wait(timeout=60)
     finally:
         kill_recorded(running)
-    reply = last_line((work / 'stdout.txt').read_text())
     assert code == 0, running.output()
-    assert reply['status'] == 'pass' and reply['lease'] == {'state': 'off', 'stdout': 'file'}, reply
+    reply = last_line((work / 'stdout.txt').read_text(), code)
+    assert reply['value']['status'] == 'pass', reply
+    assert reply['diagnostics']['lease'] == {'state': 'off', 'stdout': 'file'}, reply
     document = json.loads((results / 'cpu.json').read_text())
     # The lease is reported in the reply only; the stage document is the report contract.
     assert document['status'] == 'pass' and 'lease' not in document, document
@@ -392,8 +394,8 @@ def test_a_sigterm_while_the_request_stream_stays_open_ends_within_a_second(tmp_
         except subprocess.TimeoutExpired:
             pytest.fail('a SIGTERM during the request read did not end the launcher within 1.0 s')
         assert code == 1, running.output()
-        reply = last_line((work / 'stdout.txt').read_text())
-        assert reply['status'] == 'interrupted' and reply['stage'] == 'cpu', reply
+        reply = last_line((work / 'stdout.txt').read_text(), code)
+        assert reply['value']['status'] == 'interrupted' and reply['value']['stage'] == 'cpu', reply
         assert sorted(path.name for path in results.iterdir()) == ['baseline.json']
     finally:
         os.close(read_end)
@@ -433,8 +435,8 @@ def test_a_request_that_never_ends_is_refused_after_its_deadline(monkeypatch, tm
             elapsed = time.monotonic() - started
         assert code == 2
         assert elapsed < 2, elapsed
-        value = last_line(reply.getvalue())
-        assert value['status'] == 'refused' and '0.3 seconds' in value['error'], value
+        envelope = last_line(reply.getvalue(), code)
+        assert envelope['value']['status'] == 'refused' and '0.3 seconds' in envelope['error'], envelope
         assert not results.exists()
     finally:
         guard.cancel()
@@ -485,7 +487,7 @@ def test_runner_exit_codes_are_only_0_1_or_2(tmp_path, case):
     assert code in (0, 1, 2) and code == expected, running.output()
     text = (work / 'stdout.txt').read_text()
     if text.strip():
-        assert isinstance(last_line(text), dict), text
+        assert isinstance(last_line(text, code), dict), text
     if expected == 2:
         # A refused plan or argv always gets its reply.
-        assert last_line(text)['status'] == 'refused', text
+        assert last_line(text, code)['value']['status'] == 'refused', text

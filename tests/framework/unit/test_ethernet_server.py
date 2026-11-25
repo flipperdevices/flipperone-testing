@@ -18,7 +18,7 @@ from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, NotLaunch
 from tests.framework.fakes.frozen.stage_tools import host_iperf
 from tests.framework.fakes.scenario_shell import split_guarded
 from tests.framework.fakes.workload_bundle import fake_bundle
-from tests.framework.unit.test_tools import OutcomeReporting
+from tests.framework.unit.test_tools import OutcomeReporting, printed
 
 
 ADDRESS = '192.0.2.10'
@@ -27,6 +27,7 @@ SERVER_DOCUMENT = {'start': {'test_start': {'duration': 60}},
                    'end': {'sum_received': {'seconds': 60.0, 'bytes': 7050000000, 'bits_per_second': 940000000}}}
 BANNER = b'Welcome to Flipper One (serial 0123456789abcdef)\n'
 READY = b'{"event": "ready", "port": 5207}\n'
+LEASE = {'state': 'armed', 'stdout': 'socket'}
 LEASE_STEP = 'Launcher lease: armed (socket)'
 LAUNCHER = ['/usr/bin/python3', '-B', '/var/tmp/fone-run/scenarios/launcher.py', 'launch', 'network-server']
 VIA = ['delivery check', 'bundle check', 'env PATH', 'python3', 'launcher.py launch network-server']
@@ -34,11 +35,16 @@ WAIT_STEP = 'Wait for the iperf3 server on the DUT to finish successfully'
 
 
 def server_reply(document=SERVER_DOCUMENT, **changes):
-    """The launcher's reply line for a server stage that returned ``document`` as its log."""
+    """The launcher's stage reply for a server stage that returned ``document`` as its log."""
     text = document if isinstance(document, str) else json.dumps(document)
     return {'stage': 'network-server', 'status': 'pass', 'host_verdict': 'iperf3-server',
             'steps': [{'title': shlex.join(SERVER_ARGV), 'status': 'passed'}],
-            'output': {'network-server.log': text}, 'lease': {'state': 'armed', 'stdout': 'socket'}, **changes}
+            'output': {'network-server.log': text}, **changes}
+
+
+def line(reply):
+    """The envelope line the launcher prints for ``reply`` under an armed lease."""
+    return printed(reply, LEASE)
 
 
 class Server:
@@ -87,7 +93,7 @@ class ServerShell:
 
 def started(reply, returncode=0):
     """A start whose launcher printed the ready line and, at the end, ``reply``."""
-    return BANNER + READY + json.dumps(reply).encode() + b'\n', Server(returncode=returncode)
+    return BANNER + READY + line(reply), Server(returncode=returncode)
 
 
 def server_context(tmp_path, starts=(), reporting=None):
@@ -223,7 +229,7 @@ def test_server_exit_before_readiness_fails_with_the_launcher_error_without_runn
     error = 'TCP port 5207 already listens before iperf3 starts'
     reply = {'stage': 'network-server', 'status': 'error', 'error': error,
              'steps': [{'title': shlex.join(SERVER_ARGV), 'status': 'failed', 'error': error}]}
-    ctx = server_context(tmp_path, [(BANNER + json.dumps(reply).encode() + b'\n', Server(status=1, returncode=1))],
+    ctx = server_context(tmp_path, [(BANNER + line(reply), Server(status=1, returncode=1))],
                          reporting=reporting)
     with pytest.raises(Failure) as caught:
         ctx.dut.ethernet.transfer('forward')
@@ -242,13 +248,13 @@ def test_monitoring_failure_before_readiness_marks_the_workloads_unsafe(tmp_path
     reply = {'stage': 'network-server', 'status': 'error', 'error': 'DUT boot_id changed during the stage',
              'steps': [], 'telemetry': {'samples': 0, 'maximum_temperature_mc': None,
                                         'error': 'DUT boot_id changed during the stage'}}
-    ctx = server_context(tmp_path, [(BANNER + json.dumps(reply).encode() + b'\n', Server(status=1, returncode=1))])
+    ctx = server_context(tmp_path, [(BANNER + line(reply), Server(status=1, returncode=1))])
     with pytest.raises(LoadMonitoringFailed, match='Workload monitoring failed: DUT boot_id changed'):
         ctx.dut.ethernet.transfer('forward')
     ctx.commands.run.assert_not_called()
 
 
-@pytest.mark.parametrize('log', [BANNER, BANNER + json.dumps(server_reply()).encode() + b'\n'],
+@pytest.mark.parametrize('log', [BANNER, BANNER + line(server_reply())],
                          ids=['no-reply', 'passing-reply'])
 def test_server_exit_before_readiness_without_a_launcher_error_says_so(tmp_path, log):
     # No reply at all (the connection's own failure), or a stage that passed without ever listening.

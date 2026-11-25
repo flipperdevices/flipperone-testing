@@ -213,14 +213,14 @@ def read_request(stage):
 def run(argv, lease):
     """Stage ``argv`` (``baseline`` or ``final-check``) under the armed lease; its exit code."""
     if len(argv) != 1 or argv[0] not in ACTIONS:
-        _watchdog.print_reply({"status": "refused", "error": "usage: health.py baseline|final-check", "lease": lease})
+        _watchdog.print_reply({"status": "refused", "error": "usage: health.py baseline|final-check"}, lease)
         return 2
     stage = argv[0]
     try:
         args = read_request(stage)
     except _watchdog.StageFailure as exc:
         # Refused, or interrupted while the request was read: nothing written.
-        _watchdog.print_reply({"stage": stage, "status": exc.status, "error": str(exc), "lease": lease})
+        _watchdog.print_reply({"stage": stage, "status": exc.status, "error": str(exc)}, lease)
         return 2 if isinstance(exc, _watchdog.Refused) else 1
 
     def write(result):

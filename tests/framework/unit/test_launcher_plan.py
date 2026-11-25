@@ -22,6 +22,7 @@ from unittest import mock
 
 import pytest
 
+from fone_testing.platforms.linux.scenarios import ENVELOPE_KEYS, scenario_reply
 from fone_testing.platforms.linux.workloads import command_plan
 from fone_testing.reporting.evidence.redaction import SENSITIVE_KEY
 from tests.framework.fakes import scenario_loader
@@ -71,10 +72,15 @@ def launch_lines(results, stage, plan):
     return code, printed.getvalue().strip().splitlines()
 
 
+def envelope(code, line):
+    """The reply envelope ``line``, checked against the exit code by the host's one parser."""
+    return scenario_reply(line.encode(), code, 'dut-launch')
+
+
 def launch(results, stage, plan):
-    """Like ``launch_lines``; (exit code, reply)."""
+    """Like ``launch_lines``; (exit code, reply envelope)."""
     code, lines = launch_lines(results, stage, plan)
-    return code, json.loads(lines[-1])
+    return code, envelope(code, lines[-1])
 
 
 def files(directory):
@@ -91,7 +97,7 @@ def test_plan_above_the_hard_ceiling_is_refused_before_anything_runs(dut):
     plan = command_plan([{'argv': marker_program(marker), 'timeout_seconds': 36000}])
     code, reply = launch(dut.results, 'cpu', plan)
     assert code == 2
-    assert reply['status'] == 'refused'
+    assert reply['value']['status'] == 'refused'
     assert 'ceiling' in reply['error']
     assert files(dut.results) == ['baseline.json']
     assert not marker.exists()
@@ -192,7 +198,7 @@ def test_invalid_plans_are_refused(dut, case):
     passed_baseline(dut.results)
     code, reply = launch(dut.results, 'cpu', build(str(dut.results)))
     assert code == 2
-    assert reply['status'] == 'refused'
+    assert reply['value']['status'] == 'refused'
     assert reason in reply['error']
     assert files(dut.results) == ['baseline.json']
 
@@ -208,7 +214,7 @@ def test_plan_that_is_not_utf8_is_refused(dut, errors):
         code = launcher.main(['launch', 'cpu'])
     reply = json.loads(printed.getvalue().strip().splitlines()[-1])
     assert code == 2
-    assert reply['status'] == 'refused' and 'not valid JSON' in reply['error'], reply
+    assert reply['value']['status'] == 'refused' and 'not valid JSON' in reply['error'], reply
     assert files(dut.results) == ['baseline.json']
 
 
@@ -226,7 +232,7 @@ def test_reserved_stage_names_are_refused(dut, stage):
     marker = dut.tmp / 'started'
     code, reply = launch(dut.results, stage, command_plan([{'argv': marker_program(marker), 'timeout_seconds': 5}]))
     assert code == 2
-    assert reply['status'] == 'refused'
+    assert reply['value']['status'] == 'refused'
     assert existing.read_text() == before
     assert not (dut.results / 'history').exists()
     assert not marker.exists()
@@ -237,14 +243,14 @@ def test_monitored_stage_requires_a_passed_baseline_with_the_same_boot_id(dut):
     plan = command_plan([{'argv': marker_program(marker), 'timeout_seconds': 5}])
     code, reply = launch(dut.results, 'cpu', plan)
     assert code == 1
-    assert reply['status'] == 'error'
+    assert reply['value']['status'] == 'error'
     assert 'baseline' in reply['error']
     assert not marker.exists()
 
     passed_baseline(dut.results, boot='boot-before-a-reboot')
     code, reply = launch(dut.results, 'cpu', plan)
     assert code == 1
-    assert 'boot_id' in reply['telemetry']['error']
+    assert 'boot_id' in reply['value']['telemetry']['error']
     assert not marker.exists()
 
 
@@ -275,7 +281,7 @@ def test_each_command_is_bounded_by_its_own_wall_clock(dut):
         elapsed = time.monotonic() - started
         pid = int(pidfile.read_text())
         assert code == 1
-        assert reply['status'] == 'timeout'
+        assert reply['value']['status'] == 'timeout'
         assert elapsed < 5
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
@@ -300,9 +306,9 @@ def test_shared_budget_bounds_the_commands_together_and_is_recorded(dut):
     plan = command_plan([{'argv': program('import time; time.sleep(1)'), 'timeout_seconds': 2}], budget=0.5)
     code, reply = launch(dut.results, 'cpu', plan)
     assert code == 1
-    assert reply['status'] == 'timeout'
+    assert reply['value']['status'] == 'timeout'
     # Stopped at the budget, not after the command's own 1 s run.
-    assert reply['duration_seconds'] < 1
+    assert reply['value']['duration_seconds'] < 1
 
 
 def test_budget_overrun_after_the_last_command_times_the_stage_out(dut):
@@ -318,7 +324,7 @@ def test_budget_overrun_after_the_last_command_times_the_stage_out(dut):
     with mock.patch.object(watchdog, 'terminate_group', slow_cleanup):
         code, reply = launch(dut.results, 'cpu', plan)
     assert code == 1
-    assert reply['status'] == 'timeout'
+    assert reply['value']['status'] == 'timeout'
     assert reply['error'] == 'Stage cpu exceeded its 1 s budget'
     assert [row['status'] for row in reply['steps']] == ['passed']
 
@@ -345,7 +351,7 @@ def test_stop_requested_during_the_final_sample_interrupts_the_stage(dut, stop_c
     with mock.patch.object(watchdog.Monitor, '__exit__', final_sample_then_signal):
         code, reply = launch(dut.results, 'cpu', command_plan([{'argv': program('pass'), 'timeout_seconds': 5}]))
     assert code == 1
-    assert reply['status'] == 'interrupted'
+    assert reply['value']['status'] == 'interrupted'
     assert reply['error'] == f'Runner interrupted by signal {int(signal.SIGTERM)}'
     assert [row['status'] for row in reply['steps']] == ['passed']
     assert document(dut.results)['status'] == 'interrupted'
@@ -357,7 +363,7 @@ def test_a_stop_left_by_an_earlier_in_process_call_does_not_interrupt_the_next(d
     watchdog.stop_requested(signal.SIGTERM, None)
     code, reply = launch(dut.results, 'cpu', command_plan([{'argv': program('pass'), 'timeout_seconds': 5}]))
     assert code == 0, reply
-    assert reply['status'] == 'pass'
+    assert reply['value']['status'] == 'pass'
 
 
 def test_stage_document_carries_the_last_command_argv_and_whole_stage_duration(dut):
@@ -377,7 +383,7 @@ def test_stage_document_carries_the_last_command_argv_and_whole_stage_duration(d
     assert earlier['argv'] == first
     assert stage['duration_seconds'] >= earlier['duration_seconds']
     assert not {'steps', 'output', 'truncated'} & set(stage)
-    assert reply['output'] and reply['truncated'] is True
+    assert reply['value']['output'] and reply['value']['truncated'] is True
     assert reply['steps'] == [{'title': shlex.join(first), 'status': 'passed'},
                               {'title': shlex.join(second), 'status': 'passed'}]
 
@@ -389,7 +395,7 @@ def test_failing_second_command_is_a_failed_step_after_a_passed_one(dut):
                          {'argv': second, 'timeout_seconds': 5}])
     code, reply = launch(dut.results, 'memory', plan)
     assert code == 1
-    assert reply['status'] == 'error'
+    assert reply['value']['status'] == 'error'
     assert [row['status'] for row in reply['steps']] == ['passed', 'failed']
     assert [row['title'] for row in reply['steps']] == [shlex.join(first), shlex.join(second)]
     assert 'exited 3' in reply['steps'][1]['error']
@@ -405,9 +411,9 @@ def test_unset_env_removes_a_variable_from_the_command_environment(dut):
         _, removed = launch(dut.results, 'cpu', command_plan([
             {'argv': probe, 'timeout_seconds': 5, 'return_output': True, 'env': {'FONE_OTHER': '1'},
              'unset_env': ['FONE_PLAN_PROBE']}]))
-    assert kept['output']['cpu.log'].strip() == 'present'
-    assert removed['status'] == 'pass', removed
-    assert removed['output']['cpu.log'].strip() == 'None'
+    assert kept['value']['output']['cpu.log'].strip() == 'present'
+    assert removed['value']['status'] == 'pass', removed
+    assert removed['value']['output']['cpu.log'].strip() == 'None'
 
 
 def test_returned_output_is_capped_and_flagged_truncated(dut):
@@ -417,13 +423,13 @@ def test_returned_output_is_capped_and_flagged_truncated(dut):
     with mock.patch.object(launcher, 'OUTPUT_LIMIT_BYTES', 16):
         code, reply = launch(dut.results, 'cpu', plan)
     assert code == 0, reply
-    assert len(reply['output']['cpu.log']) == 16
-    assert reply['truncated'] is True
+    assert len(reply['value']['output']['cpu.log']) == 16
+    assert reply['value']['truncated'] is True
 
     code, reply = launch(dut.results, 'cpu', plan)
     assert code == 0, reply
-    assert reply['output']['cpu.log'] == 'y' * 64
-    assert 'truncated' not in reply
+    assert reply['value']['output']['cpu.log'] == 'y' * 64
+    assert 'truncated' not in reply['value']
 
 
 def test_max_temp_mc_is_a_plan_field_that_stops_the_load(dut):
@@ -432,12 +438,12 @@ def test_max_temp_mc_is_a_plan_field_that_stops_the_load(dut):
     command = {'argv': marker_program(marker), 'timeout_seconds': 5}
     code, reply = launch(dut.results, 'cpu', command_plan([command], max_temp_mc=1000))
     assert code == 1
-    assert 'Thermal limit' in reply['telemetry']['error']
+    assert 'Thermal limit' in reply['value']['telemetry']['error']
     assert not marker.exists()
 
     code, reply = launch(dut.results, 'cpu', command_plan([command]))
     assert code == 0, reply
-    assert reply['telemetry']['error'] is None
+    assert reply['value']['telemetry']['error'] is None
     assert marker.exists()
 
 
@@ -453,7 +459,7 @@ def test_launch_takes_exactly_one_stage_word(dut, argv):
         code = launcher.main(argv)
     reply = json.loads(printed.getvalue().strip().splitlines()[-1])
     assert code == 2
-    assert reply['status'] == 'refused' and reply['error'] == 'usage: launcher.py launch <stage>'
+    assert reply['value']['status'] == 'refused' and reply['error'] == 'usage: launcher.py launch <stage>'
     assert not marker.exists()
     assert files(dut.results) == ['baseline.json']
 
@@ -472,7 +478,8 @@ def test_output_must_be_an_absolute_normalised_path(dut, monkeypatch, output):
         plan['output'] = output.format(results=dut.results) if isinstance(output, str) else output
     code, reply = launch(dut.results, 'cpu', json.dumps(plan))
     assert code == 2
-    assert reply['status'] == 'refused' and reply['error'] == 'Request output must be an absolute normalised path'
+    assert reply['value']['status'] == 'refused'
+    assert reply['error'] == 'Request output must be an absolute normalised path'
     assert not marker.exists()
     assert files(dut.tmp) == before
 
@@ -492,10 +499,10 @@ def test_plain_run_needs_no_baseline_and_writes_nothing_into_results(dut):
     code, reply = launch(dut.results, 'cpu', plan)
     assert code == 0, reply
     assert files(dut.results) == []
-    assert reply['argv'] == argv
-    assert reply['returncode'] == 0
-    assert reply['output']['cpu.log'].strip() == 'plain output'
-    assert 'telemetry' not in reply
+    assert reply['value']['argv'] == argv
+    assert reply['value']['returncode'] == 0
+    assert reply['value']['output']['cpu.log'].strip() == 'plain output'
+    assert 'telemetry' not in reply['value']
 
 
 def test_repeated_stage_rotates_its_earlier_files_into_history(dut):
@@ -524,8 +531,10 @@ def test_plan_field_names_do_not_match_the_redaction_key(dut):
     assert code == 0, reply
     assert set(command) == launcher.COMMAND_KEYS
     assert set(plan) == launcher.PLAN_KEYS
-    assert {'steps', 'output', 'truncated', 'host_verdict', 'budget_seconds'} <= set(reply)
-    keys = {*plan, *command, *reply, *(key for row in reply['steps'] for key in row), *reply['output']}
+    assert {'output', 'truncated', 'host_verdict', 'budget_seconds'} <= set(reply['value'])
+    assert set(reply) == {*ENVELOPE_KEYS} and reply['steps']
+    keys = {*plan, *command, *reply, *reply['value'], *reply['diagnostics'], *reply['diagnostics']['lease'],
+            *(key for row in reply['steps'] for key in row), *reply['value']['output']}
     assert [key for key in keys if SENSITIVE_KEY.search(key)] == []
 
 
@@ -566,8 +575,8 @@ def test_ready_line_is_printed_once_the_port_listens(dut):
     code, lines = launch_lines(dut.results, 'cpu', ready_plan(listener))
     assert code == 0, lines
     assert lines[:-1] == [READY]
-    reply = json.loads(lines[-1])
-    assert reply['stage'] == 'cpu' and reply['status'] == 'pass'
+    reply = envelope(code, lines[-1])
+    assert reply['value']['stage'] == 'cpu' and reply['value']['status'] == 'pass'
 
 
 def test_ready_line_is_also_found_in_tcp6(dut):
@@ -590,8 +599,8 @@ def test_a_port_that_already_listens_is_refused_before_the_command_starts(dut, t
     code, lines = launch_lines(dut.results, 'cpu', ready_plan(marker_program(marker)))
     assert code == 1, lines
     assert len(lines) == 1
-    reply = json.loads(lines[0])
-    assert reply['status'] == 'error'
+    reply = envelope(code, lines[0])
+    assert reply['value']['status'] == 'error'
     assert reply['error'] == 'TCP port 5207 already listens before ' + sys.executable + ' starts'
     assert reply['steps'] == [{'title': shlex.join(marker_program(marker)), 'status': 'failed',
                                'error': reply['error']}]
@@ -611,9 +620,9 @@ def test_no_ready_line_without_a_listener(dut):
     code, lines = launch_lines(dut.results, 'cpu', plan)
     assert code == 0, lines
     assert len(lines) == 1
-    reply = json.loads(lines[0])
-    assert reply['status'] == 'pass' and reply['returncode'] == 0
-    assert reply['output']['cpu.log'].strip() == 'own result'
+    reply = envelope(code, lines[0])
+    assert reply['value']['status'] == 'pass' and reply['value']['returncode'] == 0
+    assert reply['value']['output']['cpu.log'].strip() == 'own result'
 
 
 @pytest.mark.parametrize('port', [0, 65536, -1, True, '5207', 5207.0])
@@ -622,8 +631,8 @@ def test_ready_tcp_port_out_of_range_is_refused(dut, port):
     marker = dut.tmp / 'started'
     code, lines = launch_lines(dut.results, 'cpu', ready_plan(marker_program(marker), port))
     assert code == 2
-    reply = json.loads(lines[-1])
-    assert reply['status'] == 'refused' and 'ready_tcp_port' in reply['error']
+    reply = envelope(code, lines[-1])
+    assert reply['value']['status'] == 'refused' and 'ready_tcp_port' in reply['error']
     assert len(lines) == 1
     assert not marker.exists()
 
@@ -646,7 +655,7 @@ def test_no_ready_line_for_a_port_seen_only_after_the_command_ended(dut):
     assert launcher.listening(5207)
     assert code == 0, lines
     assert len(lines) == 1
-    assert json.loads(lines[0])['status'] == 'pass'
+    assert envelope(code, lines[0])['value']['status'] == 'pass'
 
 
 def test_ready_line_is_seen_while_the_command_runs(dut):

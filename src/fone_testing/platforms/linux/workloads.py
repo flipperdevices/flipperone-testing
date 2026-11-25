@@ -30,17 +30,21 @@ def command_plan(commands, *, budget=None, monitored=True, max_temp_mc=None, hos
             'host_verdict': host_verdict, 'commands': [dict(command) for command in commands]}
 
 
-def lease_text(reply):
-    """The launcher's stdout lease as the report shows it, or None when the reply has none.
+def lease_text(envelope):
+    """The stage's stdout lease (its envelope's ``diagnostics.lease``) as the report shows it, or None.
 
     A lease that is "off" leaves the load bounded only by its wall clock, so the report shows it.
     """
-    lease = reply.get('lease')
+    diagnostics = envelope.get('diagnostics')
+    lease = diagnostics.get('lease') if isinstance(diagnostics, dict) else None
     return f"{lease.get('state')} ({lease.get('stdout')})" if isinstance(lease, dict) else None
 
 
 def lease_fact(stdout):
-    """``lease_text`` of the reply in ``stdout`` as a Command step parameter; {} without one."""
+    """``lease_text`` of the reply in ``stdout`` as a Command step parameter; {} without one.
+
+    Read before the parser judges the reply, so any JSON object will do: it never decides a verdict.
+    """
     try:
         lease = lease_text(json_reply(stdout, 'lease'))
     except Failure:
@@ -52,6 +56,19 @@ def _shown(commands):
     """The report's command of a launch: the tools that run (the launcher is the last wrapper)."""
     return (commands[0]['argv'] if len(commands) == 1
             else '\n'.join(shlex.join(command['argv']) for command in commands))
+
+
+def _reply_options(name):
+    """How the parser judges stage ``name``'s envelope: today's messages, typed only where the host acts on it.
+
+    A failed load monitor gates every stage; a missing card skips only the removable
+    stage, and only at exit 1 (the parser's rule), so any other failure is exactly Failure.
+    """
+    errors = {'load_monitoring_failed': lambda error: LoadMonitoringFailed('Workload monitoring failed: ' + error)}
+    if name == 'storage-removable':
+        errors['missing_removable'] = RemovableStorageUnavailable
+    # The attachment leaves out the launcher's tool output, which is for host parsers.
+    return {'attach': 'DUT workload result', 'failure': 'Workload ' + name + ' failed: {error}', 'errors': errors}
 
 
 # How long a background server may take to listen, seen from the host. Bench B15: 0.69-0.82 s
@@ -92,21 +109,15 @@ class ServerStage:
         self.workloads, self.name, self.label, self.process, self.log = workloads, name, label, process, log
 
     def result(self, timeout):
+        """The launcher's stage value (with ``output`` and ``truncated`` for the host's parser)."""
         try:
             returncode = self.process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             raise Failure(f'{self.label}: no result within {timeout:g} s') from None
         # The reply is the last line; the ready line and the ssh banner before it are never attached.
-        value = json_reply(self.log.read_bytes(), self.label)
-        # Each attempted command is its own step with its outcome, also when the stage fails.
-        self.workloads.replay(value.get('steps'))
-        lease = lease_text(value)
-        if lease:
-            # The start step closed before the reply existed, so the lease is a step of its own.
-            with self.workloads.step('Launcher lease: ' + lease):
-                pass
-        self.workloads._judge(self.name, returncode, value)
-        return value
+        scenarios = self.workloads.context.dut.scenarios
+        return self.workloads._replied(self.name, lambda: scenarios.reply(
+            self.log.read_bytes(), returncode, self.label, **_reply_options(self.name)), lease_step=True)
 
 
 class Workloads(Component):
@@ -130,33 +141,54 @@ class Workloads(Component):
 
     def _stage(self, name, *, request=None, timeout=650, commands=None, budget=None, monitored=True,
                max_temp_mc=None, host_verdict=None):
-        """One SSH call for stage ``name``: its STAGES scenario, or the launcher running ``commands``."""
+        """One SSH call for stage ``name``: its STAGES scenario, or the launcher running ``commands``; its value."""
         ctx = self.context
         label = 'dut-' + name
         if name in STAGES:
             scenario, action, options = STAGES[name]
             request = {**(request or {}), 'output': ctx.remote + '/results'}
-            code, value = ctx.dut.scenarios.run(scenario, action, request, label=label, timeout=timeout,
-                                                facts=lease_fact, **options)
-            # Only the scenario its guard let run prints a reply.
-            ctx.remote_created = True
-            self.replay(value.get('steps'))
-            self._judge(name, code, value)
-            return value
+            return self._replied(name, lambda: ctx.dut.scenarios.run(
+                scenario, action, request, label=label, timeout=timeout, facts=lease_fact, envelope=True,
+                **_reply_options(name), **options))
         if commands is None:
             raise ValueError(f'unknown stage {name!r}: neither a stage scenario nor a launch of commands')
         request = {**command_plan(commands, budget=budget, monitored=monitored, max_temp_mc=max_temp_mc,
                                   host_verdict=host_verdict), 'output': ctx.remote + '/results'}
         # Never an outer timeout: it would kill the launcher, which owns its commands' groups and their cleanup.
-        code, value = ctx.dut.scenarios.run('launcher', 'launch', request, args=(name,), label=label,
-                                            timeout=timeout, tools_path=True, shown=_shown(commands),
-                                            facts=lease_fact)
-        # Only the launcher both guards let run prints a reply.
+        # Each attempted command is a step of the envelope, replayed with its outcome also when the stage fails.
+        return self._replied(name, lambda: ctx.dut.scenarios.run(
+            'launcher', 'launch', request, args=(name,), label=label, timeout=timeout, tools_path=True,
+            shown=_shown(commands), facts=lease_fact, envelope=True, **_reply_options(name)))
+
+    def _replied(self, name, call, *, lease_step=False):
+        """The stage value of the envelope ``call()`` returns; what the parser raised for it, re-raised.
+
+        Only a stage its guards let run prints a reply, so a reply marks the workspace as
+        created, also when it failed. ``lease_step`` shows a background stage's lease as a
+        step of its own: its start step closed before the reply existed.
+        """
+        ctx = self.context
+        try:
+            envelope = call()
+        except Failure as error:
+            if getattr(error, 'reply', None) is not None:
+                ctx.remote_created = True
+                self._lease_step(error.reply, lease_step)
+            raise
         ctx.remote_created = True
-        # Each attempted command is its own step with its outcome, also when the stage fails.
-        self.replay(value.get('steps'))
-        self._judge(name, code, value)
+        self._lease_step(envelope, lease_step)
+        value = envelope['value']
+        status = value.get('status') if isinstance(value, dict) else None
+        if status != 'pass':
+            # A device bug: the envelope passed a stage that did not.
+            raise Failure(f'Workload {name} failed: the reply passed a stage with status {status!r}')
         return value
+
+    def _lease_step(self, envelope, shown):
+        lease = lease_text(envelope) if shown else None
+        if lease:
+            with self.step('Launcher lease: ' + lease):
+                pass
 
     @contextmanager
     def _background(self, name, commands, *, label, timeout, host_verdict=None):
@@ -188,31 +220,14 @@ class Workloads(Component):
             if not ctx.dut.scenarios.recover('launcher', status, label, tried, tools_path=True):
                 break
         try:
-            value = json_reply(log.read_bytes(), label)
-        except Failure:
-            raise Failure(label + ': the server exited before it was ready') from None
-        # Only the launcher both guards let run prints a reply; judge it like a foreground stage.
-        ctx.remote_created = True
-        self.replay(value.get('steps'))
-        self._judge(name, status, value)
+            # Judged like a foreground stage: its failure is the stage's own.
+            self._replied(name, lambda: ctx.dut.scenarios.reply(log.read_bytes(), status, label,
+                                                                **_reply_options(name)))
+        except Failure as error:
+            if getattr(error, 'reply', None) is None:
+                raise Failure(label + ': the server exited before it was ready') from None
+            raise
         raise Failure(label + ': the server exited before it was ready')
-
-    def _judge(self, name, returncode, value):
-        """Raise what a stage reply means for the host; a passing stage raises nothing."""
-        ctx = self.context
-        if ctx.reporting is not None:
-            # Only the structured reply of the stage scenario is attached.
-            # fo prepare/state and UART responses are deliberately excluded, and so is
-            # the bulky tool output a plan returns for host parsers.
-            ctx.reporting.attach_json('DUT workload result',
-                                      {key: item for key, item in value.items() if key != 'output'})
-        if value.get('telemetry', {}).get('error'):
-            raise LoadMonitoringFailed('Workload monitoring failed: ' + value['telemetry']['error'])
-        if (name == 'storage-removable' and returncode == 1
-                and value.get('status') == 'missing_removable'):
-            raise RemovableStorageUnavailable(value['error'])
-        if returncode or value.get('status') != 'pass':
-            raise Failure('Workload ' + name + ' failed: ' + value.get('error', 'DUT runner failed'))
 
     @step('Record the workload baseline')
     def baseline(self):
