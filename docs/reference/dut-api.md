@@ -359,19 +359,31 @@ Every stage scenario:
 A monitored stage (`storage`, `storage-removable`, `selftests` and every
 monitored launch) requires a passed `baseline` with the same boot id and samples
 temperature and CPU frequency into `telemetry.csv` every 5 s. Every stage but
-`baseline` copies its previous attempt into `history/<stage>-<ns>/` before it
-writes. A refused request exits 2 with `status: refused`, writes nothing and
-starts nothing. Otherwise the stage exits 0 when it passed and 1 for any other
+`baseline` moves its previous attempt's files into `history/<stage>-<ns>/`
+before it runs ([History rotation](#history-rotation)). A refused request exits
+2 with `status: refused`, writes nothing and starts nothing. Otherwise the stage exits 0 when it passed and 1 for any other
 status, `missing_removable` included, which the host reports as a skipped
 removable case. A stage never exits 255, which the host reads as a lost SSH
 connection, or a guard's code 95, 96 or 97.
 
 `selftests` keeps one attempt file per binary under `selftest-attempts/`; the
 aggregate `selftests.json` passes only once every binary passed, so a binary
-that was not run keeps it incomplete. `storage-removable` runs in a private
-mount namespace: a card it mounts itself is unmounted on every path, an
-interrupted one included, and the scratch directory is never removed across a
-mount point.
+that was not run keeps it incomplete.
+
+`storage-removable` runs in a private mount namespace. Without a `storage_root`
+it looks for one unambiguous SD filesystem; one that is not mounted it mounts
+itself (`rw,nosuid,nodev,noexec`) on a fresh `fone-nightly-sd-*` directory. That
+mount is unmounted on every path, a stop or a lost lease included: the `umount`
+ignores the stop flag and is bounded only by its own 15 s. Its scratch directory
+lives on the card and is removed before the `umount`. The mountpoint is removed
+only after the `umount` succeeded, with `rmdir`, never recursively, so a card
+still mounted there is never descended into; when the `umount` fails the stage
+ends with an error naming the mountpoint, which stays in place with the card's
+files.
+
+`tests/framework/unit/test_stage_services.py` holds the per-stage table of
+these services (baseline gate, monitor, history rotation, group kill, stage
+file and the statuses the host maps) and checks every row on the scenario files.
 
 ### Shared stage services
 
@@ -385,11 +397,70 @@ of `lease_armed` or `SAMPLE_SECONDS` would miss the module's own updates and a
 test's patches, and a disarmed lease would leave a load running after its SSH
 session is gone. `tests/framework/unit/test_architecture.py` checks this rule.
 
+### File ownership
+
+`_watchdog.STAGE_FILES` names, by exact name, the files each stage owns at the
+top of `results/`; `<i>` stands for a decimal index:
+
+| Stage | Owned files |
+| --- | --- |
+| `final-check` | `final-check.json`, `final-dmesg.log`, `new-dmesg.log`, `kernel-events.json`, `network-counters-final.json` |
+| `storage` | `storage.json`, `storage.log`, `storage-fio.json`, `storage-findmnt.log`, `storage-lsblk-<i>.log`, `storage-sha256.log` |
+| `storage-removable` | `storage-removable.json`, `storage-removable.log`, `storage-removable-fio.json`, `storage-removable-findmnt.log`, `storage-removable-lsblk-<i>.log`, `storage-removable-mount.log`, `storage-removable-unmount.log` |
+| `storage-after-reboot` | `storage-after-reboot.json`, `storage-after-reboot-findmnt.log`, `storage-after-reboot-sha256.log`, `storage-after-reboot-checksum.json` |
+| `selftests` | `selftests.json` |
+| `cpu` | `cpu.json`, `cpu.log` |
+| `memory` | `memory.json`, `memory.log`, `memory-stress.log`, `memory-stress.json` |
+| `network-server` | `network-server.json`, `network-server.log` |
+
+No stage owns `baseline*` (baseline keeps its own history), `telemetry.csv`
+(every monitored stage appends to it), `selftest-<name>.log` and
+`selftest-attempts/` (kept across attempts), `history/` or the retained
+`.storage-reference.bin`. The three storage stages share the prefix `storage`
+and still own disjoint files. History rotation moves exactly these files, and a
+launch plan may write no others.
+`tests/framework/unit/test_stage_files.py::test_stage_file_table_owns_each_name_once`
+checks that every name has one owner.
+
+### History rotation
+
+A stage that finds its `<stage>.json` from an earlier attempt first creates
+`history/<stage>-<ns>/` and moves its own files of that attempt there (a rename
+inside `results/`, never a copy), then runs. A new attempt that fails early
+therefore leaves only its own stage file at the top, never a stale log of the
+last one. The rotation runs inside the stage, so a rotation that fails (a file
+named `history`, say) is the stage's `error` reply with its stage file.
+`selftests` reads the previous aggregate `selftests.json` before the rotation
+moves it, so an attempt still joins the earlier ones. `baseline` does not
+rotate: `replace` copies the last baseline into `history/<ns>/` and a failed
+re-baseline writes `baseline-attempt.json`.
+
+### Output directory
+
+Every stage that writes first checks its output with `prepare_output`. The
+workspace (the parent of `results/`) and `results/` must be real directories (by
+`lstat`, so a symbolic link is refused), not writable by others and owned by
+root, the invoking user or `SUDO_UID`; a group-writable workspace is accepted,
+because the lab user creates it under the lab umask. `results/` is created with
+`mkdir` mode 0755, never with its parents, and an existing one is accepted. A
+refused directory ends the stage with an `error` reply naming the broken rule
+(`does not exist`, `is not a directory (a symbolic link is refused)`, `is
+writable by others`, `belongs to uid N`) and exit 1, and nothing is written, no
+stage file either. A plain launch (`monitored: false`) writes nothing under
+`results/` and skips the check.
+
 ### Stop flag and lease
 
 In every stage scenario SIGTERM, SIGINT and SIGHUP only set a stop flag. The
-running command's process group is then stopped (TERM, 2 s grace, KILL) within
-0.1 s and the stage ends `interrupted` with `Runner interrupted by signal <n>`.
+running command's process group is then sent TERM within 0.1 s; a group still
+present after the 2 s grace gets KILL, one already gone gets nothing (its pid
+may name another group by then). The stage ends `interrupted` with `Runner
+interrupted by signal <n>`.
+
+The request is read from stdin in 0.1 s slices, so a stop is not deferred while
+the stream stays open: a stop during the read ends the stage `interrupted`
+(exit 1, nothing written), and a request whose stream is still open after 10 s
+(`REQUEST_SECONDS`) is refused (exit 2).
 When stdout is a pipe or socket, as under SSH, the lease is armed: once its
 reader is gone, the group is stopped the same way and the stage ends
 `interrupted` with `Controller connection lost: the stdout reader is gone`. The
@@ -544,13 +615,16 @@ The stage name of a plan names its stage file `results/<stage>.json`, its
 history rotation and its telemetry rows, so the launcher runs only the stages of
 its allow-list `LAUNCH_STAGES`: `cpu`, `memory` and `network-server`; any other
 name is refused. A new tool that reuses one of these stages needs no launcher
-change. A new stage is the extension point: add its name to `LAUNCH_STAGES` in
-`scenarios/launcher.py`. The name must not share a prefix with another stage or
-with a file another stage scenario writes (`baseline*`, `final-*`,
-`new-dmesg.log`, `kernel-events.json`, `network-counters-final.json`,
-`storage*`, `selftest*`, `telemetry.csv`, `history/`, `.storage-reference.bin`),
-because history rotation takes every file that starts with the stage name;
-`test_launch_stages_own_their_file_names` checks the list.
+change as long as its files fit the stage's entry in `_watchdog.STAGE_FILES`. A
+new launch stage, or a new file of an existing one, is the extension point: an
+entry in `LAUNCH_STAGES` in `scenarios/launcher.py` and its exact file names in
+`_watchdog.STAGE_FILES` ([File ownership](#file-ownership));
+`test_stage_file_table_owns_each_name_once` checks that no name has two owners,
+and `test_stage_services.py` fails until the new stage has its row. Every
+command writes its own log, and every `log`/`result` name must be one the stage
+owns, so the table bounds a plan below `MAX_COMMANDS` (8): `cpu` and
+`network-server` take one command, `memory` two (`memory.log` and
+`memory-stress.log`, with `memory-stress.json` as a result).
 
 ### Command plan
 
@@ -570,8 +644,8 @@ on the stdin of `launcher.py launch <stage>`:
 | --- | --- |
 | `argv` | Non-empty list of strings, each at most 4096 characters without NUL; resolved through the bundle's `PATH` |
 | `timeout_seconds` | The command's bound; null only inside a `budget_seconds` |
-| `log` | Output file, default `<stage>.log`; exactly `<stage>.log` or `<stage>-<suffix>.log`/`.json`, where the suffix matches `[a-z0-9][a-z0-9_-]{0,31}` (no separator, no dot) |
-| `result` | Optional file for the command's own result document, same naming rule. No two `log`/`result` names of one plan may be equal, so two commands that both write the default log are refused |
+| `log` | Output file, default `<stage>.log`; a `.log` file the stage owns in `_watchdog.STAGE_FILES` |
+| `result` | Optional file for the command's own result document; a `.json` file the stage owns in `_watchdog.STAGE_FILES`, never `<stage>.json`, which is the launcher's stage file. No two `log`/`result` names of one plan may be equal, so two commands that both write the default log are refused |
 | `env`, `unset_env`, `cwd` | Environment additions, variables to remove (names matching `[A-Za-z_][A-Za-z0-9_]*`, values without NUL), an absolute working directory |
 | `return_output` | Return the log in the reply's `output`. All returned logs together are capped at 262144 bytes; a cut reply carries `truncated: true`, and the host fails the case |
 | `ready_tcp_port` | Once a listening socket on this local port appears while the command runs, print `{"event": "ready", "port": N}` on stdout before the reply. A port that already listens before the command starts fails the stage with `error` (`TCP port N already listens before <argv[0]> starts`) and nothing starts; a port seen only after the command ended announces nothing |
