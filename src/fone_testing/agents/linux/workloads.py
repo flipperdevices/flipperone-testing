@@ -12,7 +12,6 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import select
 import shutil
 import signal
@@ -25,12 +24,6 @@ import time
 
 PROC = Path("/proc")
 SYS = Path("/sys")
-SELFTESTS = (
-    "pidfd/pidfd_open_test",
-    "membarrier/membarrier_test_single_thread",
-    "membarrier/membarrier_test_multi_thread",
-    "rseq/basic_test",
-)
 # Telemetry period of a monitored stage; a module constant so tests can shorten it.
 SAMPLE_SECONDS = 5
 # Set by the signal handlers, turned into an interrupted stage by run_command's loop. A
@@ -265,74 +258,6 @@ def load_baseline(output):
         raise StageFailure("A successful baseline stage is required") from exc
 
 
-def workload(args, monitor):
-    output = args.output
-    if args.stage == "selftests":
-        root = args.selftest_dir.resolve(strict=True)
-        selected = getattr(args, "test", None)
-        tests = (selected,) if selected else SELFTESTS
-        if selected:
-            previous_path = output / "selftests.json"
-            if previous_path.exists():
-                previous = json.loads(previous_path.read_text())
-                if any(value.get("test") == selected for value in previous.get("tests", [])):
-                    raise StageFailure(f"Selftest already attempted in this workspace: {selected}")
-        results = []
-        env = dict(os.environ)
-        env["LD_LIBRARY_PATH"] = str(root / "rseq") + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
-        for relative in tests:
-            binary = root / relative
-            if not binary.is_file() or not os.access(binary, os.X_OK):
-                raise StageFailure(f"Prepared selftest is missing or not executable: {relative}", "missing_dependency")
-        for relative in tests:
-            binary = root / relative
-            test_log = output / ("selftest-" + relative.replace("/", "-") + ".log")
-            result = run_command([str(binary)], args.timeout, test_log,
-                                 monitor, env=env, cwd=binary.parent)
-            result["test"] = relative
-            tap = [line for line in test_log.read_text().splitlines()
-                   if re.match(r"^\s*(?:ok|not ok)\b", line)]
-            skipped = [line for line in tap if re.search(r"#\s*SKIP\b", line, re.I)]
-            failed = [line for line in tap if re.match(r"^\s*not ok\b", line) and line not in skipped]
-            result["tap"] = {"cases": len(tap), "skipped": len(skipped), "failed": len(failed)}
-            if failed:
-                raise StageFailure(f"Selftest reported failing TAP cases: {relative}")
-            if tap and len(skipped) == len(tap):
-                raise StageFailure(f"Selftest executed no cases (all skipped): {relative}")
-            results.append(result)
-        return {"tests": results}
-    raise StageFailure("Unknown workload")
-
-
-def merge_selftest_result(previous, result, selected):
-    """Keep individual attempts and declare aggregate success only after all four."""
-    tests = list(previous.get("tests", []))
-    current = result.get("tests", [])
-    if not current:
-        current = [{"test": selected, "status": result["status"],
-                    "error": result.get("error", "Selftest did not complete"),
-                    "started_at": result["started_at"], "finished_at": result["finished_at"]}]
-    tests.extend(current)
-    names = [value.get("test") for value in tests]
-    failed = (previous.get("status") not in (None, "pass", "incomplete")
-              or result["status"] != "pass" or len(names) != len(set(names)))
-    complete = set(names) == set(SELFTESTS) and len(names) == len(SELFTESTS)
-    telemetry = [item.get("telemetry", {}) for item in (previous, result)]
-    maxima = [item.get("maximum_temperature_mc") for item in telemetry
-              if isinstance(item.get("maximum_temperature_mc"), (int, float))]
-    merged = {"stage": "selftests", "status": "fail" if failed else "pass" if complete else "incomplete",
-              "started_at": previous.get("started_at", result["started_at"]),
-              "finished_at": result["finished_at"],
-              "duration_seconds": round(previous.get("duration_seconds", 0) + result["duration_seconds"], 3),
-              "required_tests": list(SELFTESTS), "tests": tests,
-              "telemetry": {"samples": sum(item.get("samples", 0) for item in telemetry),
-                            "maximum_temperature_mc": max(maxima) if maxima else None,
-                            "error": next((item.get("error") for item in telemetry if item.get("error")), None)}}
-    if failed:
-        merged["error"] = previous.get("error") or result.get("error") or "Duplicate selftest attempt"
-    return merged
-
-
 def collect(args):
     files = [{"path": str(path.relative_to(args.output)), "size_bytes": path.stat().st_size}
              for path in sorted(args.output.rglob("*")) if path.is_file() and not path.is_symlink()]
@@ -352,17 +277,8 @@ def parse_args(argv=None):
     parser.add_argument("--max-temp-mc", type=positive_int, default=None,
                         help="optional explicit thermal failure threshold in millidegrees C")
     commands = parser.add_subparsers(dest="stage", required=True)
-    command = commands.add_parser("selftests")
-    command.add_argument("--selftest-dir", required=True, type=Path)
-    command.add_argument("--test", choices=SELFTESTS,
-                         help="run one native pytest case and retain the aggregate evidence")
-    command.add_argument("--timeout", type=positive_int, default=120,
-                         help="timeout in seconds per individual binary")
     commands.add_parser("collect")
-    args = parser.parse_args(argv)
-    if args.stage == "selftests" and args.timeout > 300:
-        parser.error("Selftest timeout cannot exceed 300 seconds per binary")
-    return args
+    return parser.parse_args(argv)
 
 
 def print_reply(value):
@@ -408,17 +324,8 @@ def run_stage(args, lease):
                 shutil.copy2(path, history / path.name)
     result = {"stage": args.stage, "status": "error", "started_at": timestamp()}
     started = time.monotonic()
-    monitor = None
     try:
-        if args.stage == "collect":
-            result.update(collect(args))
-        else:
-            base = load_baseline(args.output)
-            monitor = Monitor(args.output, args.stage, base["boot_id"], args.max_temp_mc)
-            with monitor:
-                result.update(workload(args, monitor))
-            if monitor.error:
-                raise StageFailure(monitor.error)
+        result.update(collect(args))
         # A stop request that arrived outside a command (while sampling, between steps)
         # still makes the stage interrupted, never a pass.
         check_stop(lease=False)
@@ -429,21 +336,7 @@ def run_stage(args, lease):
         result.update(status="error", error=f"{type(exc).__name__}: {exc}")
     finally:
         result.update(finished_at=timestamp(), duration_seconds=round(time.monotonic() - started, 3))
-        if monitor is not None:
-            result["telemetry"] = {"samples": monitor.samples, "maximum_temperature_mc": monitor.maximum_mc,
-                                   "error": monitor.error}
-        result_path = args.output / (args.stage + ".json")
-        if args.stage == "selftests" and args.test:
-            previous = json.loads(result_path.read_text()) if result_path.exists() else {}
-            merged = merge_selftest_result(previous, result, args.test)
-            attempt = args.output / "selftest-attempts" / (args.test.replace("/", "-") + ".json")
-            attempt.parent.mkdir(exist_ok=True)
-            if attempt.exists():
-                attempt = attempt.with_name(attempt.stem + "-" + str(time.time_ns()) + ".json")
-            write_json(attempt, result)
-            write_json(result_path, merged)
-        else:
-            write_json(result_path, result)
+        write_json(args.output / (args.stage + ".json"), result)
         print_reply({**result, "lease": lease})
     return 0 if result["status"] == "pass" else 1
 

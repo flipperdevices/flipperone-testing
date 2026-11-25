@@ -14,12 +14,12 @@ from fone_testing.platforms.linux.tools import Memtester, StressNg
 from fone_testing.domains.storage.operations import STORAGE_REFERENCE
 from fone_testing.platforms.linux.workloads import command_plan
 from tests.framework.fakes import scenario_loader
-from tests.framework.fakes.workload_agent import runner
 
-# The launcher, the health and storage stages and the stage services they share, loaded the DUT way.
+# The launcher, the health, storage and kselftest stages and the stage services they share, loaded the DUT way.
 launcher = scenario_loader.load('launcher')
 health = scenario_loader.load('health')
 storage = scenario_loader.load('storage')
+kselftest = scenario_loader.load('kselftest')
 watchdog = scenario_loader.load('_watchdog')
 
 
@@ -475,7 +475,7 @@ class DutRunnerTests(unittest.TestCase):
                 storage.verify_ufs_storage(self.root, self.root)
 
     def test_selftest_cannot_pass_by_skipping_every_case(self):
-        for relative in runner.SELFTESTS:
+        for relative in kselftest.SELFTESTS:
             binary = self.root / relative
             binary.parent.mkdir(parents=True, exist_ok=True)
             binary.write_text("placeholder")
@@ -484,9 +484,9 @@ class DutRunnerTests(unittest.TestCase):
         def command(argv, timeout, logfile, monitor, **kwargs):
             Path(logfile).write_text("TAP version 13\n1..1\nok 1 feature # SKIP absent\n")
             return {"returncode": 0}
-        with mock.patch.object(runner, "run_command", side_effect=command):
-            with self.assertRaisesRegex(runner.StageFailure, "all skipped"):
-                runner.workload(args, None)
+        with mock.patch.object(watchdog, "run_command", side_effect=command):
+            with self.assertRaisesRegex(watchdog.StageFailure, "all skipped"):
+                kselftest.workload(args, None)
 
     def test_storage_uses_own_file_and_cleans_it_after_failure(self):
         args = SimpleNamespace(stage="storage", output=self.root, storage_root=self.root,
