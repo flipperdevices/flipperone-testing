@@ -14,8 +14,9 @@ from fone_testing.platforms.linux.workloads import command_plan
 from tests.framework.fakes import scenario_loader
 from tests.framework.fakes.workload_agent import runner
 
-# The launcher and the stage services it shares, loaded the DUT way.
+# The launcher, the health stages and the stage services they share, loaded the DUT way.
 launcher = scenario_loader.load('launcher')
+health = scenario_loader.load('health')
 watchdog = scenario_loader.load('_watchdog')
 
 
@@ -28,11 +29,11 @@ class DutRunnerTests(unittest.TestCase):
     def test_dmesg_only_new_lines_and_ring_buffer_loss(self):
         old = "[1] old BUG: already present\n[2] ready"
         new = old + "\n[3] ordinary device warning"
-        delta = runner.new_dmesg_lines(old, new)
+        delta = health.new_dmesg_lines(old, new)
         self.assertEqual(delta, "[3] ordinary device warning")
-        self.assertEqual(runner.kernel_events(delta), [])
-        with self.assertRaisesRegex(runner.StageFailure, "continuity lost"):
-            runner.new_dmesg_lines(old, "[50] different boot or log wrapped")
+        self.assertEqual(health.kernel_events(delta), [])
+        with self.assertRaisesRegex(watchdog.StageFailure, "continuity lost"):
+            health.new_dmesg_lines(old, "[50] different boot or log wrapped")
 
     def test_baseline_and_final_use_compatible_raw_dmesg_options(self):
         proc = self.root / "proc"
@@ -53,12 +54,12 @@ class DutRunnerTests(unittest.TestCase):
                              "util-linux rejects --raw together with --color")
             Path(logfile).write_text("[1.0] boot completed\n")
         args = SimpleNamespace(output=self.root, replace=False, max_temp_mc=None, expected_boot_id=None)
-        with mock.patch.object(runner, "PROC", proc), mock.patch.object(runner, "SYS", sysfs), \
-                mock.patch.object(runner, "boot_id", return_value="boot"), \
-                mock.patch.object(runner, "run_command", side_effect=checked_dmesg):
-            baseline = runner.baseline(args)
-            runner.write_json(self.root / "baseline.json", {"status": "pass", **baseline})
-            result = runner.final_check(args)
+        with mock.patch.object(watchdog, "PROC", proc), mock.patch.object(watchdog, "SYS", sysfs), \
+                mock.patch.object(watchdog, "boot_id", return_value="boot"), \
+                mock.patch.object(watchdog, "run_command", side_effect=checked_dmesg):
+            baseline = health.baseline(args)
+            watchdog.write_json(self.root / "baseline.json", {"status": "pass", **baseline})
+            result = health.final_check(args)
         self.assertEqual(len(calls), 2)
         self.assertEqual(result["new_kernel_events"], [])
 
@@ -74,12 +75,13 @@ class DutRunnerTests(unittest.TestCase):
                 output = self.root / f"fatal-{index}"
                 def fatal_dmesg(argv, timeout, logfile):
                     Path(logfile).write_text(f"[0.1] {fault}\n")
-                with mock.patch.object(runner, "PROC", proc), \
-                        mock.patch.object(runner, "SYS", self.root / "missing-sys"), \
-                        mock.patch.object(runner, "boot_id", return_value="candidate-boot"), \
-                        mock.patch.object(runner, "run_command", side_effect=fatal_dmesg), \
+                with mock.patch.object(watchdog, "PROC", proc), \
+                        mock.patch.object(watchdog, "SYS", self.root / "missing-sys"), \
+                        mock.patch.object(watchdog, "boot_id", return_value="candidate-boot"), \
+                        mock.patch.object(watchdog, "run_command", side_effect=fatal_dmesg), \
+                        mock.patch("sys.stdin", io.StringIO(json.dumps({"output": str(output)}))), \
                         contextlib.redirect_stdout(io.StringIO()):
-                    code = runner.main(["--output", str(output), "baseline"])
+                    code = health.main(["baseline"])
                 self.assertEqual(code, 1)
                 result = json.loads((output / "baseline.json").read_text())
                 self.assertEqual(result["status"], "error")
@@ -92,9 +94,9 @@ class DutRunnerTests(unittest.TestCase):
 
     def test_fault_patterns_are_specific(self):
         benign = "driver: optional firmware failed\nusb: error -2, optional device\nrandom: warning"
-        self.assertEqual(runner.kernel_events(benign), [])
+        self.assertEqual(health.kernel_events(benign), [])
         text = "Kernel panic - not syncing\nOut of memory: Killed process 20\nBTRFS error (device sda4): checksum mismatch\nNETDEV WATCHDOG: eth0"
-        self.assertEqual({event["kind"] for event in runner.kernel_events(text)},
+        self.assertEqual({event["kind"] for event in health.kernel_events(text)},
                          {"panic", "oom", "storage_io", "network_watchdog"})
 
     def test_hot_sample_is_saved_before_monitor_aborts(self):
@@ -123,12 +125,12 @@ class DutRunnerTests(unittest.TestCase):
         (statistics / "rx_bytes").write_text("150")
         (statistics / "rx_errors").write_text("2")
         (statistics / "tx_dropped").write_text("1")
-        with mock.patch.object(runner, "SYS", sysfs):
-            current = runner.network_counters()
+        with mock.patch.object(watchdog, "SYS", sysfs):
+            current = health.network_counters()
         self.assertEqual(current["end0"]["rx_bytes"], 150)
         self.assertIsNone(current["end0"]["tx_packets"])
         previous = {"end0": {"rx_bytes": 100, "rx_errors": 2, "tx_dropped": 5}}
-        report = runner.network_counter_report(previous, current, same_boot=True)
+        report = health.network_counter_report(previous, current, same_boot=True)
         self.assertEqual(report["delta"]["end0"]["rx_bytes"], 50)
         self.assertEqual(report["delta"]["end0"]["rx_errors"], 0)
         self.assertIsNone(report["delta"]["end0"]["tx_dropped"])
@@ -137,7 +139,7 @@ class DutRunnerTests(unittest.TestCase):
     def test_network_counters_are_not_subtracted_across_planned_reboot(self):
         previous = {"end0": {"rx_bytes": 9000, "rx_errors": 2}}
         current = {"end0": {"rx_bytes": 100, "rx_errors": 0}}
-        report = runner.network_counter_report(previous, current, same_boot=False)
+        report = health.network_counter_report(previous, current, same_boot=False)
         self.assertEqual(report["snapshot"], current)
         self.assertIsNone(report["delta"])
         self.assertEqual(report["scope"], "whole_expected_boot")
@@ -151,15 +153,15 @@ class DutRunnerTests(unittest.TestCase):
         (device / "idProduct").write_text("f131")
         (device / "busnum").write_text("1")
         (device.parent / "1-2:1.0").mkdir()
-        with mock.patch.object(runner, "SYS", sysfs):
-            inventory = runner.usb_inventory()
+        with mock.patch.object(watchdog, "SYS", sysfs):
+            inventory = health.usb_inventory()
         self.assertTrue(inventory["available"])
         self.assertEqual(len(inventory["devices"]), 1)
         self.assertEqual(inventory["devices"][0]["sysfs_name"], "1-2")
         self.assertEqual(inventory["devices"][0]["idVendor"], "37c1")
         self.assertIsNone(inventory["devices"][0]["product"])
-        with mock.patch.object(runner, "SYS", self.root / "missing-sys"):
-            self.assertEqual(runner.usb_inventory(), {"available": False, "devices": []})
+        with mock.patch.object(watchdog, "SYS", self.root / "missing-sys"):
+            self.assertEqual(health.usb_inventory(), {"available": False, "devices": []})
 
     def test_cleanup_reaps_darwin_zombie_before_retrying_group_signal(self):
         for at_probe in (False, True):
@@ -468,34 +470,35 @@ class DutRunnerTests(unittest.TestCase):
 
     def test_failed_baseline_attempt_preserves_successful_baseline(self):
         original = {"status": "pass", "boot_id": "old"}
-        runner.write_json(self.root / "baseline.json", original)
-        with mock.patch.object(runner, "baseline", side_effect=runner.StageFailure("already exists")), \
+        watchdog.write_json(self.root / "baseline.json", original)
+        with mock.patch.object(health, "baseline", side_effect=watchdog.StageFailure("already exists")), \
+                mock.patch("sys.stdin", io.StringIO(json.dumps({"output": str(self.root)}))), \
                 contextlib.redirect_stdout(io.StringIO()):
-            code = runner.main(["--output", str(self.root), "baseline"])
+            code = health.main(["baseline"])
         self.assertEqual(code, 1)
         self.assertEqual(json.loads((self.root / "baseline.json").read_text()), original)
         self.assertEqual(json.loads((self.root / "baseline-attempt.json").read_text())["status"], "error")
 
     def test_planned_reboot_checks_early_boot_errors(self):
-        runner.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "old"})
+        watchdog.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "old"})
         (self.root / "baseline-dmesg.log").write_text("old successful boot")
         args = SimpleNamespace(output=self.root, expected_boot_id="new", max_temp_mc=None)
         def dmesg(argv, timeout, logfile):
             Path(logfile).write_text("[0.1] BTRFS error (device sda4): I/O error")
-        with mock.patch.object(runner, "boot_id", return_value="new"), \
-                mock.patch.object(runner, "run_command", side_effect=dmesg):
-            with self.assertRaisesRegex(runner.StageFailure, "new kernel fault"):
-                runner.final_check(args)
+        with mock.patch.object(watchdog, "boot_id", return_value="new"), \
+                mock.patch.object(watchdog, "run_command", side_effect=dmesg):
+            with self.assertRaisesRegex(watchdog.StageFailure, "new kernel fault"):
+                health.final_check(args)
         events = json.loads((self.root / "kernel-events.json").read_text())
         self.assertEqual(events[0]["kind"], "storage_io")
 
     def test_unplanned_reboot_never_reads_logs_as_a_pass(self):
-        runner.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "old"})
+        watchdog.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "old"})
         args = SimpleNamespace(output=self.root, expected_boot_id=None)
-        with mock.patch.object(runner, "boot_id", return_value="new"), \
-                mock.patch.object(runner, "run_command") as command:
-            with self.assertRaisesRegex(runner.StageFailure, "Unexpected reboot"):
-                runner.final_check(args)
+        with mock.patch.object(watchdog, "boot_id", return_value="new"), \
+                mock.patch.object(watchdog, "run_command") as command:
+            with self.assertRaisesRegex(watchdog.StageFailure, "Unexpected reboot"):
+                health.final_check(args)
             command.assert_not_called()
 
     def test_resource_limits_are_enforced_at_cli(self):

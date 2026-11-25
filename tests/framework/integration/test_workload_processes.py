@@ -18,7 +18,6 @@ import pytest
 
 from fone_testing.platforms.linux.tools import StressNg
 from fone_testing.platforms.linux.workloads import command_plan
-from fone_testing.runtime.paths import AGENTS_ROOT
 from tests.framework.fakes import scenario_loader
 from tests.framework.fakes.device_root import FakeRoot, device_closure, write_interpreter
 from tests.framework.fakes.device_signals import Running
@@ -140,11 +139,6 @@ def start_scenario(work, root, name, args, **options):
     return _start(work, root, {path.name: path for path in device_closure(name + '.py')}, args, **options)
 
 
-def start_runner(work, root, args, **options):
-    """The runner file (agents/linux/workloads.py) copied alone into ``work`` as dut_runner.py and started."""
-    return _start(work, root, {'dut_runner.py': AGENTS_ROOT / 'workloads.py'}, args, **options)
-
-
 def last_line(text):
     lines = [line for line in text.splitlines() if line.strip()]
     return json.loads(lines[-1]) if lines else None
@@ -245,10 +239,11 @@ def test_non_launch_stage_completes_normally_with_a_pipe_as_stdout(tmp_path):
     reader = threading.Thread(target=lambda: chunks.extend(iter(lambda: os.read(read_end, 65536), b'')))
     running = None
     try:
-        running = start_runner(work, root, ['--output', str(results), 'baseline'], stdout=write_end, path=[tools])
+        running = start_scenario(work, root, 'health', ['baseline'], stdout=write_end,
+                                 stdin=json.dumps({'output': str(results)}).encode(), path=[tools])
         os.close(write_end)
         write_end = None
-        # The test keeps reading for as long as the runner writes: the lease stays satisfied.
+        # The test keeps reading for as long as the stage writes: the lease stays satisfied.
         reader.start()
         code = running.process.wait(timeout=60)
         reader.join(timeout=10)

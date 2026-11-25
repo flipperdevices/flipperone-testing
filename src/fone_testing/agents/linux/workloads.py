@@ -33,8 +33,6 @@ SELFTESTS = (
     "membarrier/membarrier_test_multi_thread",
     "rseq/basic_test",
 )
-NETWORK_COUNTERS = tuple(f"{direction}_{counter}" for direction in ("rx", "tx")
-                         for counter in ("bytes", "packets", "errors", "dropped"))
 STORAGE_REFERENCE = ".storage-reference.bin"
 # Telemetry period of a monitored stage; a module constant so tests can shorten it.
 SAMPLE_SECONDS = 5
@@ -45,19 +43,6 @@ STOP_SIGNALS = []
 # The SSH channel: the controller is gone when the reader of this descriptor is.
 LEASE_FD = 1
 lease_armed = False
-# Explicit kernel fault signatures; ordinary words such as error/failed/warning
-# are deliberately not a blanket failure rule.
-KERNEL_EVENTS = (
-    ("panic", re.compile(r"\bKernel panic\b", re.I)),
-    ("oops", re.compile(r"\b(?:Oops:|Internal error: Oops|BUG:|Unable to handle kernel (?:paging request|NULL pointer))", re.I)),
-    ("atomic_context", re.compile(r"\b(?:scheduling while atomic|sleeping function called from invalid context)\b", re.I)),
-    ("oom", re.compile(r"\b(?:Out of memory:|oom-kill:|Memory cgroup out of memory:|Killed process \d+ .*total-vm:)", re.I)),
-    ("lockup", re.compile(r"\b(?:watchdog: BUG: soft lockup|watchdog: Watchdog detected hard LOCKUP|rcu: .*stall)", re.I)),
-    ("storage_io", re.compile(r"\b(?:I/O error, dev |Buffer I/O error on dev |blk_update_request: I/O error|BTRFS (?:error|critical)|EXT4-fs error)", re.I)),
-    ("ufs", re.compile(r"\b(?:ufshcd|ufs(?:hci)?)[^\n]*(?:fatal error|device reset failed|host reset failed|UIC error|command timed out)", re.I)),
-    ("network_watchdog", re.compile(r"\bNETDEV WATCHDOG\b", re.I)),
-    ("usb_host", re.compile(r"\bxhci[^\n]*(?:host controller not responding|HC died|host controller died)", re.I)),
-)
 
 
 def timestamp():
@@ -70,62 +55,6 @@ def read_text(path):
 
 def boot_id():
     return read_text(PROC / "sys/kernel/random/boot_id")
-
-
-def network_counters():
-    """Read counters without resetting them or imposing link-quality thresholds."""
-    interfaces = {}
-    for interface in sorted((SYS / "class/net").glob("*")):
-        values = {}
-        for counter in NETWORK_COUNTERS:
-            try:
-                values[counter] = int(read_text(interface / "statistics" / counter))
-            except (OSError, ValueError):
-                values[counter] = None
-        interfaces[interface.name] = values
-    return interfaces
-
-
-def network_counter_report(before, after, same_boot):
-    report = {"snapshot": after, "delta": None, "reset_counters": [],
-              "scope": "since_baseline" if same_boot else "whole_expected_boot"}
-    if not same_boot:
-        return report
-    report["delta"] = {}
-    report["appeared_interfaces"] = sorted(set(after) - set(before))
-    report["disappeared_interfaces"] = sorted(set(before) - set(after))
-    for interface in sorted(set(before) | set(after)):
-        values = {}
-        for counter in NETWORK_COUNTERS:
-            old = before.get(interface, {}).get(counter)
-            new = after.get(interface, {}).get(counter)
-            values[counter] = None
-            if isinstance(old, int) and isinstance(new, int):
-                if new >= old:
-                    values[counter] = new - old
-                else:
-                    report["reset_counters"].append(f"{interface}:{counter}")
-        report["delta"][interface] = values
-    return report
-
-
-def usb_inventory():
-    """Enumerate sysfs USB devices, recording absent optional attributes."""
-    directory = SYS / "bus/usb/devices"
-    devices = []
-    for device in sorted(directory.glob("*")):
-        # Interfaces such as 1-1:1.0 have no vendor/product IDs; retain the
-        # parent USB device and root hubs, not duplicate interface records.
-        if ":" in device.name:
-            continue
-        item = {"sysfs_name": device.name}
-        for field in ("idVendor", "idProduct", "product", "busnum", "devnum", "speed"):
-            try:
-                item[field] = read_text(device / field)
-            except OSError:
-                item[field] = None
-        devices.append(item)
-    return {"available": directory.is_dir(), "devices": devices}
 
 
 def write_json(path, value):
@@ -327,25 +256,6 @@ def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, uns
     if result["returncode"] != 0:
         raise StageFailure(f"Command exited {result['returncode']}: {argv[0]}; see {Path(logfile).name}")
     return result
-
-
-def kernel_events(text):
-    return [{"kind": kind, "line": line}
-            for line in text.splitlines() for kind, pattern in KERNEL_EVENTS
-            if pattern.search(line)]
-
-
-def new_dmesg_lines(before, after):
-    """Require a complete baseline suffix; lost continuity must not pass silently."""
-    previous = before.splitlines()
-    current = after.splitlines()
-    if not previous:
-        return after
-    anchor = previous[-min(32, len(previous)):]
-    for index in range(len(current) - len(anchor), -1, -1):
-        if current[index:index + len(anchor)] == anchor:
-            return "\n".join(current[index + len(anchor):])
-    raise StageFailure("Kernel log continuity lost: baseline suffix is no longer in dmesg")
 
 
 def command_json(argv, logfile):
@@ -563,45 +473,6 @@ def validate_fio_result(path, expected_bytes):
     return {"written_bytes": written, "verified_bytes": verified, "job": job}
 
 
-def baseline(args):
-    output = args.output
-    saved = output / "baseline.json"
-    if saved.exists():
-        if not args.replace:
-            raise StageFailure("Baseline already exists; use baseline --replace after an intentional reboot")
-        history = output / "history" / str(time.time_ns())
-        history.mkdir(parents=True)
-        for name in ("baseline.json", "baseline-dmesg.log", "baseline-sysinfo.json", "baseline-kernel-events.json"):
-            if (output / name).exists():
-                shutil.copy2(output / name, history / name)
-    identity = boot_id()
-    pending_log = output / "baseline-dmesg.pending.log"
-    run_command(["dmesg", "--raw", "--time-format=raw"], 15, pending_log)
-    info = {"boot_id": identity, "captured_at": timestamp(), "uname": list(os.uname()),
-            "network_counters": network_counters(), "usb_inventory": usb_inventory()}
-    for name in ("meminfo", "cpuinfo", "mounts", "cmdline", "uptime"):
-        (output / f"baseline-{name}.log").write_text(read_text(PROC / name) + "\n")
-    for name, path in (("os_release", Path("/etc/os-release")),
-                       ("device_tree_model", SYS / "firmware/devicetree/base/model")):
-        info[name] = read_text(path).replace("\x00", " ") if path.exists() else None
-    info["existing_kernel_events"] = kernel_events(read_text(pending_log))
-    write_json(output / "baseline-kernel-events.json", info["existing_kernel_events"])
-    # The baseline is captured immediately after installing the candidate.
-    # A fault during that boot invalidates the candidate even if userspace
-    # recovered enough to run this collector. Keep the evidence before failing.
-    if info["existing_kernel_events"]:
-        write_json(output / "baseline-sysinfo.json", info)
-        pending_log.replace(output / "baseline-dmesg.log")
-        raise StageFailure(f"Baseline contains {len(info['existing_kernel_events'])} kernel fault signatures; "
-                           "see baseline-kernel-events.json")
-    monitor = Monitor(output, "baseline", identity, args.max_temp_mc)
-    monitor.sample()
-    info["temperature_max_mc"] = monitor.maximum_mc
-    write_json(output / "baseline-sysinfo.json", info)
-    pending_log.replace(output / "baseline-dmesg.log")
-    return info
-
-
 def load_baseline(output):
     try:
         value = json.loads((Path(output) / "baseline.json").read_text())
@@ -722,34 +593,6 @@ def merge_selftest_result(previous, result, selected):
     return merged
 
 
-def final_check(args):
-    base = load_baseline(args.output)
-    expected = args.expected_boot_id or base["boot_id"]
-    current = boot_id()
-    if current != expected:
-        raise StageFailure(f"Unexpected reboot: expected {expected}, found {current}")
-    log = args.output / "final-dmesg.log"
-    run_command(["dmesg", "--raw", "--time-format=raw"], 15, log)
-    new_expected_boot = expected != base["boot_id"]
-    # The controller explicitly authorizes the new identity after its planned
-    # reboot. Inspect that entire boot's log, including early driver failures.
-    delta = read_text(log) if new_expected_boot else new_dmesg_lines(
-        read_text(args.output / "baseline-dmesg.log"), read_text(log))
-    (args.output / "new-dmesg.log").write_text(delta + ("\n" if delta else ""))
-    events = kernel_events(delta)
-    write_json(args.output / "kernel-events.json", events)
-    network = network_counter_report(base.get("network_counters", {}), network_counters(), not new_expected_boot)
-    write_json(args.output / "network-counters-final.json", network)
-    if events:
-        raise StageFailure(f"Found {len(events)} new kernel fault signatures; see kernel-events.json")
-    monitor = Monitor(args.output, "final-check", expected, args.max_temp_mc)
-    monitor.sample()
-    return {"boot_id": current, "new_kernel_events": events, "new_dmesg_lines": len(delta.splitlines()),
-            "temperature_max_mc": monitor.maximum_mc,
-            "network_counters": network,
-            "dmesg_scope": "whole_expected_boot" if new_expected_boot else "since_baseline"}
-
-
 def collect(args):
     files = [{"path": str(path.relative_to(args.output)), "size_bytes": path.stat().st_size}
              for path in sorted(args.output.rglob("*")) if path.is_file() and not path.is_symlink()]
@@ -769,8 +612,6 @@ def parse_args(argv=None):
     parser.add_argument("--max-temp-mc", type=positive_int, default=None,
                         help="optional explicit thermal failure threshold in millidegrees C")
     commands = parser.add_subparsers(dest="stage", required=True)
-    command = commands.add_parser("baseline")
-    command.add_argument("--replace", action="store_true")
     command = commands.add_parser("storage")
     command.add_argument("--storage-root", type=Path)
     command.add_argument("--retain-reference", action="store_true")
@@ -793,8 +634,6 @@ def parse_args(argv=None):
                          help="run one native pytest case and retain the aggregate evidence")
     command.add_argument("--timeout", type=positive_int, default=120,
                          help="timeout in seconds per individual binary")
-    command = commands.add_parser("final-check")
-    command.add_argument("--expected-boot-id")
     commands.add_parser("collect")
     args = parser.parse_args(argv)
     if args.stage in {"storage", "storage-after-reboot"} and args.timeout > 60:
@@ -845,24 +684,17 @@ def run_stage(args, lease):
     """Run the stage and print its reply; ``lease`` joins the reply, never a stage document."""
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
-    if args.stage != "baseline" and (args.output / (args.stage + ".json")).exists():
+    if (args.output / (args.stage + ".json")).exists():
         history = args.output / "history" / (args.stage + "-" + str(time.time_ns()))
         history.mkdir(parents=True)
         for path in args.output.iterdir():
-            if path.is_file() and (path.name.startswith(args.stage) or
-                                  (args.stage == "final-check" and path.name in {
-                                      "final-dmesg.log", "new-dmesg.log", "kernel-events.json",
-                                      "network-counters-final.json"})):
+            if path.is_file() and path.name.startswith(args.stage):
                 shutil.copy2(path, history / path.name)
     result = {"stage": args.stage, "status": "error", "started_at": timestamp()}
     started = time.monotonic()
     monitor = None
     try:
-        if args.stage == "baseline":
-            result.update(baseline(args))
-        elif args.stage == "final-check":
-            result.update(final_check(args))
-        elif args.stage == "storage-after-reboot":
+        if args.stage == "storage-after-reboot":
             result.update(storage_after_reboot(args))
         elif args.stage == "collect":
             result.update(collect(args))
@@ -899,10 +731,6 @@ def run_stage(args, lease):
             result["telemetry"] = {"samples": monitor.samples, "maximum_temperature_mc": monitor.maximum_mc,
                                    "error": monitor.error}
         result_path = args.output / (args.stage + ".json")
-        # A failed attempt to capture a new baseline must not destroy the last
-        # successful baseline or make its kernel log comparison unavailable.
-        if args.stage == "baseline" and result["status"] != "pass" and result_path.exists():
-            result_path = args.output / "baseline-attempt.json"
         if args.stage == "selftests" and args.test:
             previous = json.loads(result_path.read_text()) if result_path.exists() else {}
             merged = merge_selftest_result(previous, result, args.test)
