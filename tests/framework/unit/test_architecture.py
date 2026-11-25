@@ -351,43 +351,178 @@ def test_no_device_file_is_named_like_a_standard_library_module():
     assert stdlib_named(AGENTS_ROOT) == []
 
 
-# The guards' exit codes: the delivery check (96, 97) execs the bundle check (95), which
-# execs the scenario, so the host cannot tell a scenario's own 95 or 97 from a guard's and
-# would deliver and run it a second time.
-GUARD_CODES = frozenset({95, 96, 97})
+# A scenario exits 0 (passed), 1 (failed) or 2 (refused), and the host's parser accepts no
+# other code with an envelope. This also keeps the guards' codes free: the delivery check
+# (96, 97) execs the bundle check (95), which execs the scenario, so the host could not tell a
+# scenario's own 95 or 97 from a guard's and would deliver and run it a second time.
+SCENARIO_EXITS = frozenset({0, 1, 2})
 EXITS = frozenset({'exit', '_exit', 'quit', 'SystemExit'})
+# The functions whose return value is the process status: a scenario's main and the helpers' serve.
+STATUS_FUNCTIONS = frozenset({'main', 'serve'})
 
 
-def guard_code_exits(directory):
-    """``file:line`` of every guard code a scenario file in ``directory`` exits with or returns (main's status)."""
+def _own_returns(function):
+    """The return statements of ``function`` itself, not of the functions defined inside it."""
+    stack = list(function.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Return):
+            yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def scenario_exits(directory):
+    """``file:line`` of every constant exit code outside SCENARIO_EXITS in the scenario files of ``directory``.
+
+    Arguments of exit, sys.exit, os._exit, quit and SystemExit anywhere, and the constant
+    returns of the functions named main or serve (the first item of a returned
+    ``(code, reply)`` pair).
+    """
     found = []
     for path in sorted(Path(directory).glob('*.py')):
+        values = []
         for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
-            if isinstance(node, ast.Return):
-                values = [node.value]
-            elif isinstance(node, ast.Call) and _called(node) in EXITS:
-                values = node.args[:1]
-            else:
-                continue
-            found += [f'{path.name}:{value.lineno}' for value in values if isinstance(value, ast.Constant)
-                      and type(value.value) is int and value.value in GUARD_CODES]
+            if isinstance(node, ast.Call) and _called(node) in EXITS:
+                values += node.args[:1]
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in STATUS_FUNCTIONS:
+                for returned in _own_returns(node):
+                    value = returned.value
+                    values.append(value.elts[0] if isinstance(value, ast.Tuple) and value.elts else value)
+        found += [f'{path.name}:{value.lineno}' for value in values if isinstance(value, ast.Constant)
+                  and type(value.value) is int and value.value not in SCENARIO_EXITS]
     return found
 
 
-def test_no_scenario_file_exits_with_a_delivery_check_code():
-    assert guard_code_exits(SCENARIOS_ROOT) == []
+def test_scenario_files_exit_only_0_1_or_2():
+    assert scenario_exits(SCENARIOS_ROOT) == []
 
 
 @pytest.mark.parametrize('source', ['raise SystemExit(97)', 'import sys\nsys.exit(96)', 'exit(97)',
                                     'import os\nos._exit(96)', 'def main():\n    return 97',
-                                    'import sys\nsys.exit(95)', 'def main():\n    return 95'])
-def test_the_guard_code_rule_finds_each_form(tmp_path, source):
+                                    'import sys\nsys.exit(95)', 'def main():\n    return 95',
+                                    'def main():\n    return 3', 'raise SystemExit(124)', 'import sys\nsys.exit(97)',
+                                    'import os\nos._exit(95)', 'def serve(argv):\n    return 3, "{}"'])
+def test_the_exit_rule_finds_each_form(tmp_path, source):
     for path in SCENARIOS_ROOT.glob('*.py'):
         shutil.copyfile(path, tmp_path / path.name)
     with (tmp_path / 'wifi.py').open('a') as stream:
         stream.write('\n\n' + source + '\n')
-    found = guard_code_exits(tmp_path)
+    found = scenario_exits(tmp_path)
     assert len(found) == 1 and found[0].startswith('wifi.py:')
+
+
+def test_the_exit_rule_reads_only_the_status_functions_own_returns(tmp_path):
+    # A helper's count, or a nested function's, is not a process status.
+    (tmp_path / 'probe.py').write_text('def count():\n    return 3\n\n\ndef main():\n    def inner():\n'
+                                       '        return 5\n    return 0\n', encoding='utf-8')
+    assert scenario_exits(tmp_path) == []
+
+
+# The only places a scenario's failed envelope may be collected instead of raised: the Wi-Fi
+# session writes every reply to wifi-*.json and attaches it before its verdict (D-08).
+COLLECTING_SITES = ['domains/networking/wifi/client.py:WifiClient._agent',
+                    'domains/networking/wifi/client.py:WifiClient._exchange',
+                    'domains/networking/wifi/client.py:WifiClient._scenario']
+# The runner forwards its caller's check to its own parser.
+RUNNER_PATH = 'platforms/linux/scenarios.py'
+
+
+def _ends_in_scenarios(receiver, aliases):
+    """True for ``….scenarios`` and for a local name bound to one (``scenarios = ctx.dut.scenarios``)."""
+    return (isinstance(receiver, ast.Attribute) and receiver.attr == 'scenarios'
+            or isinstance(receiver, ast.Name) and (receiver.id == 'scenarios' or receiver.id in aliases))
+
+
+def _collects(call, aliases):
+    """True when ``call`` is a scenario call whose check is anything but the default True."""
+    if not isinstance(call.func, ast.Attribute):
+        return False
+    scenario_call = (call.func.attr in ('run', 'reply') and _ends_in_scenarios(call.func.value, aliases)
+                     # Only Started.result takes a check.
+                     or call.func.attr == 'result')
+    return scenario_call and any(keyword.arg == 'check' and not (isinstance(keyword.value, ast.Constant)
+                                                                  and keyword.value.value is True)
+                                 for keyword in call.keywords)
+
+
+def collected_scenario_calls(package):
+    """``<module>:<Class>.<function>`` of every scenario call under ``package`` whose check is not True.
+
+    A scenario call is ``run`` or ``reply`` on the runner and ``result`` on a started scenario.
+    """
+    found = []
+    for path in sorted(Path(package).rglob('*.py')):
+        module = path.relative_to(package).as_posix()
+        if module == RUNNER_PATH:
+            continue
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        owners = [(None, node) for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        owners += [(cls.name, node) for cls in ast.walk(tree) if isinstance(cls, ast.ClassDef)
+                   for node in cls.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for owner, function in owners:
+            aliases = {target.id for node in ast.walk(function) if isinstance(node, ast.Assign)
+                       and _ends_in_scenarios(node.value, ()) for target in node.targets
+                       if isinstance(target, ast.Name)}
+            name = function.name if owner is None else f'{owner}.{function.name}'
+            found += [f'{module}:{name}' for node in ast.walk(function)
+                      if isinstance(node, ast.Call) and _collects(node, aliases)]
+    return sorted(found)
+
+
+def test_only_the_wifi_recording_sites_collect_a_failed_scenario_reply():
+    assert collected_scenario_calls(PACKAGE_ROOT) == COLLECTING_SITES
+
+
+@pytest.mark.parametrize(('module', 'before', 'after'), [
+    ('applications/mediabox.py', "sudo=False, attach='Kodi '", "sudo=False, check=False, attach='Kodi '"),
+    # Through a local alias of the runner, and with a check that is not the constant True.
+    ('profiles/user_update.py', 'private_mount=True, attach=title, failure',
+     'private_mount=True, check=0, attach=title, failure'),
+    ('networking/links/client.py', "server = listener.result(8)['value']",
+     "server = listener.result(8, check=False)['value']"),
+], ids=['run', 'alias', 'result'])
+def test_the_collecting_rule_finds_a_new_site(tmp_path, module, before, after):
+    package = tmp_path / 'fone_testing'
+    shutil.copytree(PACKAGE_ROOT, package, ignore=shutil.ignore_patterns('__pycache__'))
+    path = package / 'domains' / module
+    source = path.read_text(encoding='utf-8')
+    assert source.count(before) == 1
+    path.write_text(source.replace(before, after), encoding='utf-8')
+    added = sorted(set(collected_scenario_calls(package)) - set(COLLECTING_SITES))
+    assert len(added) == 1 and added[0].startswith('domains/' + module + ':')
+
+
+# One reply parser: the scenario runner, the agent readers (inventory and the user-update
+# drain, which are no scenarios) and the tolerant lease fact of a stage step (D-06).
+REPLY_READERS = ['domains/profiles/user_update.py', 'platforms/linux/client.py', 'platforms/linux/scenarios.py',
+                 'platforms/linux/workloads.py']
+
+
+def reply_readers(package):
+    """Modules under ``package`` that import ``json_reply`` or reach it as an attribute."""
+    readers = []
+    for path in sorted(Path(package).rglob('*.py')):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        if any(isinstance(node, ast.ImportFrom) and any(alias.name == 'json_reply' for alias in node.names)
+               or isinstance(node, ast.Attribute) and node.attr == 'json_reply' for node in ast.walk(tree)):
+            readers.append(path.relative_to(package).as_posix())
+    return readers
+
+
+def test_one_reply_parser_reads_scenario_replies():
+    assert reply_readers(PACKAGE_ROOT) == REPLY_READERS
+
+
+@pytest.mark.parametrize('source', ['from fone_testing.infrastructure.transports.commands import json_reply\n',
+                                    'from fone_testing.infrastructure.transports import commands\n'
+                                    'READ = commands.json_reply\n'], ids=['import', 'attribute'])
+def test_the_parser_rule_finds_a_second_reader(tmp_path, source):
+    package = tmp_path / 'fone_testing'
+    shutil.copytree(PACKAGE_ROOT, package, ignore=shutil.ignore_patterns('__pycache__'))
+    with (package / 'domains/applications/operations.py').open('a') as stream:
+        stream.write('\n\n' + source)
+    assert sorted(set(reply_readers(package)) - set(REPLY_READERS)) == ['domains/applications/operations.py']
 
 
 def helper_name_imports(directory):
