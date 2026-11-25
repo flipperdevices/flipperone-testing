@@ -76,7 +76,7 @@ current identity observation. Profile scenarios restore the original candidate
 before the next case; user-update targets are pinned to that candidate's rootfs.
 
 SD verification is always selected. An explicit `FONE_NIGHTLY_REMOVABLE_MOUNT`
-selects an existing removable mount; otherwise `storage.py removable` discovers one
+(an absolute path; a relative one is refused) selects an existing removable mount; otherwise `storage.py removable` discovers one
 unambiguous SD filesystem, reuses its mount or temporarily mounts it in a private
 namespace. No SD card visible to the DUT is an accepted resource skip, recorded
 as `skipped` with `unavailable_resource` and `skip_reason` in native checks and

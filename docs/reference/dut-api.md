@@ -316,9 +316,9 @@ DUT `results/` tree. Each stage has its label `dut-<stage>` and its stage file
 | Stage | Scenario and action | Request keys besides `output` | Launch |
 | --- | --- | --- | --- |
 | `baseline` | `health.py baseline` | `replace` (true or false), `max_temp_mc` | `python3` |
-| `final-check` | `health.py final-check` | `expected_boot_id` (a string without NUL, at most 128 characters), `max_temp_mc` | `python3` |
+| `final-check` | `health.py final-check` | `expected_boot_id` (a non-empty string without NUL, at most 128 characters), `max_temp_mc` | `python3` |
 | `storage` | `storage.py ufs` | `storage_root` (absolute), `retain_reference` (true or false; only on the output filesystem), `size_mib` (1-128, default 128), `timeout` (1-60 s, default 60), `reference_name` (`.<a-z0-9->.bin`, required with `retain_reference`), `max_temp_mc` | bundle check |
-| `storage-removable` | `storage.py removable` | `storage_root`, `max_temp_mc`; the stage writes 1 MiB within 60 s | bundle check, private mount |
+| `storage-removable` | `storage.py removable` | `storage_root` (absolute), `max_temp_mc`; the stage writes 1 MiB within 60 s | bundle check, private mount |
 | `storage-after-reboot` | `storage.py after-reboot` | required: `expected_boot_id`, `expected_uuid`, `expected_fsroot` (non-empty strings), `expected_sha256` (64 lowercase hex digits), `expected_inode` (a positive integer), `reference_name`; optional: `size_mib`, `timeout`, `max_temp_mc` | bundle check |
 | `selftests` | `kselftest.py run` | required: `selftest_dir` (absolute, normalised); optional: `test` (one of the four selftests; without it all four run), `timeout` (1-300 s per binary, default 120), `max_temp_mc` | bundle check |
 | `cpu`, `memory`, `network-server` | `launcher.py launch <stage>` | the [command plan](#command-plan) | bundle check |
@@ -358,9 +358,10 @@ Every stage scenario:
 
 A monitored stage (`storage`, `storage-removable`, `selftests` and every
 monitored launch) requires a passed `baseline` with the same boot id and samples
-temperature and CPU frequency into `telemetry.csv` every 5 s. Every stage but
-`baseline` moves its previous attempt's files into `history/<stage>-<ns>/`
-before it runs ([History rotation](#history-rotation)). A refused request exits
+temperature and CPU frequency into `telemetry.csv` every 5 s. Every stage that
+writes `results/`, `baseline` excepted, moves its previous attempt's files into
+`history/<stage>-<ns>/` before it runs ([History rotation](#history-rotation));
+a plain launch (`monitored: false`) writes nothing there and rotates nothing. A refused request exits
 2 with `status: refused`, writes nothing and starts nothing. Otherwise the stage exits 0 when it passed and 1 for any other
 status, `missing_removable` included, which the host reports as a skipped
 removable case. A stage never exits 255, which the host reads as a lost SSH
@@ -378,10 +379,10 @@ itself (`rw,nosuid,nodev,noexec`) on a fresh `fone-nightly-sd-*` directory. That
 mount is unmounted on every path, a stop or a lost lease included: the `umount`
 ignores the stop flag and is bounded only by its own 15 s. Its scratch directory
 lives on the card and is removed before the `umount`. The mountpoint is removed
-only after the `umount` succeeded, with `rmdir`, never recursively, so a card
-still mounted there is never descended into; when the `umount` fails the stage
-ends with an error naming the mountpoint, which stays in place with the card's
-files.
+only with `rmdir`, never recursively: `rmdir` fails on a directory that is still
+a mountpoint or not empty, so a card still mounted there is never descended
+into. When the `umount` fails, or leaves files behind, the stage ends with an
+error naming the mountpoint, which stays in place with the card's files.
 
 `tests/framework/unit/test_stage_services.py` holds the per-stage table of
 these services (baseline gate, monitor, history rotation, group kill, stage
