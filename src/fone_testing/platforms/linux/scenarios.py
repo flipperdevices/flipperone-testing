@@ -226,7 +226,8 @@ class Scenarios(Component):
             if response.returncode == 97:
                 raise NotLaunched(label + ': the scenario files are still not verified on the DUT')
         if unit is not None and response.returncode == 96:
-            raise NotLaunched(label + ': the request file already exists on the DUT')
+            # One code for both: an existing path, or a write that failed (no space, I/O error).
+            raise NotLaunched(label + ': the request file already exists or could not be written on the DUT')
         if check and response.returncode:
             tail = safe_output(response.stdout, ctx.secrets).decode(errors='replace')[-1200:]
             raise Failure(f'{label}: exit {response.returncode}: {tail}')

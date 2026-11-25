@@ -357,7 +357,8 @@ def test_unit_mode_maps_96_to_a_named_failure(tmp_path):
         Scenarios(unit_mode_context(tmp_path, shell)).run('user_update', 'create', WRITER_REQUEST,
                                                           label='user-update-create', timeout=1650, unit=UNIT,
                                                           runtime=1620, private_mount=True)
-    assert str(failure.value) == 'user-update-create: the request file already exists on the DUT'
+    assert str(failure.value) == ('user-update-create: the request file already exists or could not be written '
+                                  'on the DUT')
     assert type(failure.value) is NotLaunched
     assert [call.kind for call in shell.calls] == ['run']
 

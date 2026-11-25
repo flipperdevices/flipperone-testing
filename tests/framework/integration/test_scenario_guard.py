@@ -201,6 +201,19 @@ def test_guard_refuses_an_existing_request_path_with_96(tmp_path, shell, kind):
 
 
 @pytest.mark.parametrize('shell', SHELLS)
+def test_guard_answers_96_when_the_request_file_cannot_be_written(tmp_path, shell):
+    # No such path to create the file at stands in for a full or failing file system: the
+    # same 96 as an existing path, which is why the host's message names both.
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    request_path = directory / 'no such directory' / UNIT_REQUEST
+    proc = run_guard(shell, directory, command, marker, request_path=request_path, timeout=10)
+    assert proc.returncode == 96, proc.stderr
+    assert proc.stdout == b''
+    assert not marker.exists() and not request_path.parent.exists()
+
+
+@pytest.mark.parametrize('shell', SHELLS)
 def test_guard_writes_no_request_file_when_a_check_fails(tmp_path, shell):
     directory = dut_directory(tmp_path)
     command, marker = launch(tmp_path)

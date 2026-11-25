@@ -248,7 +248,8 @@ scenario and its siblings matches the host's sha256 and is not a symbolic link.
 Otherwise it exits 97 and runs nothing. The host then uploads every one of
 those files and runs the same call once more under the same label; a second 97
 fails with `<label>: the scenario files are still not verified on the DUT`.
-That failure, an upload that fails without losing the transport, and a 96 raise
+That failure, an upload that fails without losing the transport, and a 96 (the
+request file already exists or could not be written, one code for both) raise
 `NotLaunched` (a `Failure` from `runtime/errors.py`): the guard refused before
 anything started, so user-update drains its unit but has no root to restore.
 Nothing about deliveries is remembered on the host: each root of the DUT has its
