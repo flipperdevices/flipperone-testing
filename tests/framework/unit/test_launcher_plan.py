@@ -97,6 +97,37 @@ def test_plan_above_the_hard_ceiling_is_refused_before_anything_runs(dut):
     assert not marker.exists()
 
 
+def _ceiling_plan(timeouts, budget=None):
+    """A memory plan whose commands have ``timeouts`` (distinct owned logs) and ``budget``."""
+    logs = ('memory-stress.log', 'memory.log')
+    return command_plan([{'argv': program('pass'), 'timeout_seconds': timeout, 'log': log}
+                         for timeout, log in zip(timeouts, logs)], budget=budget)
+
+
+# The plan's bound at the 600 s ceiling: a command's timeout, the sum of two, or the budget.
+CEILING_PLANS = {
+    'one-command-600': (_ceiling_plan([600]), None),
+    'one-command-600.5': (_ceiling_plan([600.5]), 'Command plan bound 600.5 s exceeds the 600 s ceiling'),
+    'two-commands-600': (_ceiling_plan([300, 300]), None),
+    'two-commands-601': (_ceiling_plan([300, 301]), 'Command plan bound 601 s exceeds the 600 s ceiling'),
+    'budget-600': (_ceiling_plan([None, None], budget=600), None),
+    'budget-601': (_ceiling_plan([None, None], budget=601), 'Command plan bound 601 s exceeds the 600 s ceiling'),
+}
+
+
+@pytest.mark.parametrize('case', list(CEILING_PLANS))
+def test_the_hard_ceiling_holds_at_600_seconds(tmp_path, case):
+    plan, refusal = CEILING_PLANS[case]
+    request = json.dumps({**plan, 'output': str(tmp_path / 'results')})
+    with mock.patch.object(sys, 'stdin', io.StringIO(request)):
+        if refusal is None:
+            assert len(launcher.read_plan('memory')['commands']) == len(plan['commands'])
+        else:
+            with pytest.raises(watchdog.Refused) as error:
+                launcher.read_plan('memory')
+            assert str(error.value) == refusal
+
+
 def _valid_plan(output):
     return {**command_plan([{'argv': program('pass'), 'timeout_seconds': 5}]), 'output': output}
 
