@@ -4,12 +4,16 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import struct
 import subprocess
+import sys
+import time
 from types import SimpleNamespace
 
 import pytest
 
+from tests.framework.fakes.frozen.signal_tools import MARKER, START_TIMEOUT, alive
 from tests.framework.fakes.scenario_loader import load
 
 _panel = load('_panel')
@@ -571,3 +575,72 @@ def test_a_close_timeout_carries_its_code_only_when_the_cleanup_passed(monkeypat
         assert 'error_code' not in reply and reply['diagnostics'] == {'cleanup_error': 'RuntimeError: cleanup failed'}
     else:
         assert reply['error_code'] == 'hello_app_close_timeout' and reply['diagnostics'] == {}
+
+
+# The isolated FlipCTL: a session leader that ignores SIGTERM and forks a child that ignores it too
+# (SIG_IGN survives the fork); each records its pid. Only SIGKILL ends them.
+TERM_IGNORING_SESSION = (
+    'import os, signal, sys, time\n'
+    'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+    'os.fork()\n'
+    'with open(sys.argv[2], "a") as stream:\n'
+    '    stream.write(str(os.getpid()) + "\\n")\n'
+    'while True:\n'
+    '    time.sleep(1)\n'
+)
+
+
+def test_an_interrupted_app_lifecycle_stops_its_isolated_session_and_deletes_its_home(monkeypatch, capsys, tmp_path):
+    directory = tmp_path / 'fone-app-manager-qa-private'
+    directory.mkdir()
+    pids = tmp_path / 'pids.txt'
+    started = []
+    real_popen = subprocess.Popen
+
+    def recorded():
+        return [int(line) for line in pids.read_text().split()] if pids.exists() else []
+
+    def popen(argv, *args, **kwargs):
+        # Only the /usr/bin/flipctl launch is faked; every other start (ps included) is real.
+        if argv[0] != '/usr/bin/flipctl':
+            return real_popen(argv, *args, **kwargs)
+        assert kwargs['start_new_session'] is True and kwargs['env']['HOME'] == str(directory)
+        process = real_popen([sys.executable, '-I', '-c', TERM_IGNORING_SESSION, MARKER, str(pids)],
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        started.append(process)
+        deadline = time.monotonic() + START_TIMEOUT
+        while len(recorded()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return process
+
+    def interrupted(*args):
+        raise _panel.Interrupted('Application scenario interrupted; cleaning its owned resources')
+
+    monkeypatch.setattr(_panel, 'service_environment', lambda: (os.getuid(), tmp_path / 'service-home', {}))
+    monkeypatch.setattr(apps_lifecycle.tempfile, 'mkdtemp', lambda **kwargs: str(directory))
+    monkeypatch.setattr(apps_lifecycle.subprocess, 'Popen', popen)
+    monkeypatch.setattr(apps_lifecycle, 'verify_isolated_privileges', lambda *args: None)
+    monkeypatch.setattr(_panel.Panel, 'installed_apps', lambda self: [])
+    monkeypatch.setattr(apps_lifecycle, 'app_lifecycle_in', interrupted)
+    if not Path('/proc').is_dir():
+        # No /proc to scan for the session (macOS): the recorded fakes that still run are the session.
+        monkeypatch.setattr(apps_lifecycle, 'owned_session_processes',
+                            lambda session, uid, home: [pid for pid in recorded() if alive(pid)])
+    monkeypatch.setattr(_panel.sys, 'stdin', io.StringIO('{}'))
+    try:
+        code = _panel.serve(['run'], apps_lifecycle.scenario, ())
+        reply = json.loads(capsys.readouterr().out)
+        assert code == 1 and reply['error_code'] == 'interrupted', reply
+        assert [row['status'] for row in reply['steps']
+                if row['title'] == 'Stop the isolated FlipCTL session and delete its private home'] == ['passed']
+        assert len(started) == 1 and len(recorded()) == 2, reply
+        assert not directory.exists()
+        assert [pid for pid in recorded() if alive(pid)] == []
+    finally:
+        for pid in recorded():
+            if alive(pid):
+                os.kill(pid, signal.SIGKILL)
+        for process in started:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=30)
