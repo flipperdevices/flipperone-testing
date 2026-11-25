@@ -76,14 +76,14 @@ current identity observation. Profile scenarios restore the original candidate
 before the next case; user-update targets are pinned to that candidate's rootfs.
 
 SD verification is always selected. An explicit `FONE_NIGHTLY_REMOVABLE_MOUNT`
-selects an existing removable mount; otherwise the agent discovers one
+selects an existing removable mount; otherwise `storage.py removable` discovers one
 unambiguous SD filesystem, reuses its mount or temporarily mounts it in a private
 namespace. No SD card visible to the DUT is an accepted resource skip, recorded
 as `skipped` with `unavailable_resource` and `skip_reason` in native checks and
 `skipped_checks` in its phase summary. This is the only accepted ordinary skip;
 it does not count as a passed storage check. Present but unusable/ambiguous media,
 an invalid explicit mount, CRC, transport and cleanup failures still fail the gate.
-The agent never formats or repartitions storage.
+No stage formats or repartitions storage.
 
 Profile selections declare `requires` and `provides`; the adapter attaches
 `nightly_requires(*names)` and `nightly_provides(*names)` to the selected items.
@@ -101,21 +101,16 @@ firmware or resets workload baselines.
 Each workload requires its own successful on-device baseline, matching boot ID,
 and readable thermal sensors. A previous monitoring failure does not itself veto
 another stage; unavailable monitoring fails that stage before load starts.
-The workload agent enforces an upper temperature only when an explicit limit is
-supplied: for a tool launch it is the `max_temp_mc` field of the command plan
-(the option is a usage error there), for the runner's other stages the
-`--max-temp-mc` option. The qualification
-profile leaves both unset (`WORKLOAD_PARAMETERS` has no such key). Temperature
-measurements alone are not a thermal safety verdict.
-The runner stops the load when its controller is gone: for every stage it runs
-(the tool launches and also `baseline`, `storage`, `storage-removable`,
-`storage-after-reboot`, `selftests`, `final-check` and `collect`), SIGTERM,
-SIGINT and SIGHUP set a stop flag, and a stdout reader that vanished (the
-SSH client died) trips its lease. Either ends the running process group and
-leaves the stage `interrupted`. This is intended for the stages that otherwise
-stay as they are until the runner is replaced. `lease` is a field of the reply
-only and never appears in a file under `results/`; see
-[DUT API](dut-api.md#stop-flag-and-lease).
+The stage scenarios enforce an upper temperature only when an explicit limit is
+supplied: the `max_temp_mc` field of the command plan for a tool launch, of the
+request for the other stages. The qualification profile leaves both unset
+(`WORKLOAD_PARAMETERS` has no such key). Temperature measurements alone are not
+a thermal safety verdict.
+Every stage scenario stops the load when its controller is gone: SIGTERM,
+SIGINT and SIGHUP set a stop flag, and a stdout reader that vanished (the SSH
+client died) trips its lease. Either ends the running process group and leaves
+the stage `interrupted`. `lease` is a field of the reply only and never appears
+in a file under `results/`; see [DUT API](dut-api.md#stop-flag-and-lease).
 Cancellation and the overall deadline prohibit further
 operations; deadline exhaustion is a setup failure, not a skip. Evidence collection has its own grace
 period. Planned reboot records the current boot ID immediately before restart
@@ -198,8 +193,9 @@ recorded separately. Local rendering accepts `--history`.
 
 ## Measurements
 
-The [workload agent](../../src/fone_testing/agents/linux/workloads.py) saves stage
-JSON/logs, fio/iperf JSON and sampled temperature/frequency CSV. Integrity
+The [stage scenarios](../../src/fone_testing/scenarios/) (`health.py`,
+`storage.py`, `kselftest.py` and `launcher.py`) save stage JSON/logs, fio/iperf
+JSON and sampled temperature/frequency CSV. Integrity
 mismatches, incomplete required work, unexpected reboot and critical kernel
 signatures fail checks. The selftest parser rejects TAP failures and all-skipped
 output; full general KTAP nesting/plan validation is outside its implementation.

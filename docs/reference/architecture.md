@@ -33,10 +33,10 @@ src/fone_testing/
   reporting/        Allure, TestOps export and sanitized evidence
   pytest_plugin/    pytest hooks, fixtures and metadata validation
   scenarios/        scenario files, delivered and started by platforms/linux/scenarios.py,
-                    never imported by the host
-  agents/linux/     programs sent to the DUT another way: inventory.py and
-                    user_update_control.py as python3 -c source, workloads.py as
-                    dut_runner.py in the tool bundle
+                    never imported by the host; the stage scenarios health.py,
+                    storage.py, kselftest.py and launcher.py share _watchdog.py
+  agents/linux/     programs sent to the DUT as python3 -c source: inventory.py and
+                    user_update_control.py
 tests/
   framework/
     unit/           isolated parser, adapter and policy tests
@@ -104,9 +104,12 @@ scenario files only through `dut.scenarios`; see
 
 The host builds tool argv and checks limits; the DUT launcher runs a plan and
 knows no tool. `platforms/linux/tools.py` builds every workload tool command,
-`agents/linux/workloads.py` (delivered as `dut_runner.py`) runs a command plan
-as one of the stages of its allow-list `LAUNCH_STAGES`, and domains reach the
-device runner only through `dut.workloads`.
+`scenarios/launcher.py` runs a command plan as one of the stages of its
+allow-list `LAUNCH_STAGES`, and the baseline, final-check, storage and selftest
+stages are scenario files of their own. Domains reach every stage only through
+`dut.workloads`, which names the stage; its `STAGES` table names the scenario.
+The tool tar carries only the bundle's `tools/`; see
+[stage scenarios](dut-api.md#stage-scenarios).
 
 ## Helper ownership
 
@@ -126,8 +129,13 @@ it hides ownership and makes unrelated code depend on one module.
 | NetworkManager profile generation | `scenarios/wifi.py` |
 | Scenario delivery and launch: the delivery check, launch options, listeners and removal (`dut.scenarios`) | `platforms/linux/scenarios.py` |
 | Workload tool argv and limits, the by-hash bundle guard and bundle delivery (`dut.tools`) | `platforms/linux/tools.py` |
-| Command plan shape, tool launches, background readiness and stage judgement | `platforms/linux/workloads.py` |
-| Launcher of command plans for the stages in `LAUNCH_STAGES` (it names no tool), plus the baseline, storage, selftest, final-check and collect stages that stay until Phase 6 | `agents/linux/workloads.py` |
+| Stage table `STAGES`, command plan shape, tool launches, background readiness and stage judgement | `platforms/linux/workloads.py` |
+| Services every stage scenario shares: stop flag, lease, telemetry monitor, process-group commands, baseline gate, history rotation, request read and the stage scaffold | `scenarios/_watchdog.py` |
+| Launcher of command plans for the stages in `LAUNCH_STAGES` (it names no tool) | `scenarios/launcher.py` |
+| Baseline and final kernel health check | `scenarios/health.py` |
+| UFS, removable and after-reboot storage stages | `scenarios/storage.py` |
+| Kernel selftests | `scenarios/kselftest.py` |
+| Name of the retained storage reference (`STORAGE_REFERENCE`) | `domains/storage/operations.py` |
 | Temporary AP lifecycle and router scripts | `infrastructure/equipment/mikrotik/` |
 | SSH execution, helper replies and command timeouts | `infrastructure/transports/commands.py` |
 | Lease file access and SSH connection validation | `infrastructure/lab/lease.py` |

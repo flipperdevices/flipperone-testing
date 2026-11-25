@@ -141,15 +141,19 @@ A scenario file is one session on the DUT with its own state and cleanup; its
 actions are verbs of that session, for example `wifi.py join`, `wait-down`,
 `wait-up` and `release`. The files live in `src/fone_testing/scenarios/`
 (`wifi.py`, `network_link.py`, `profiles.py`, `user_update.py`,
-`profile_features.py`, `product_features.py`, `media_playback.py`). The host
-never imports them: `platforms/linux/scenarios.py` is the only module that reads
-that directory, and domains start the files only through `dut.scenarios`.
+`profile_features.py`, `product_features.py`, `media_playback.py`, and the
+[stage scenarios](#stage-scenarios) `health.py`, `storage.py`, `kselftest.py`
+and `launcher.py` with the module they share, `_watchdog.py`). The host never
+imports them: `platforms/linux/scenarios.py` is the only module that reads that
+directory, domains start the files only through `dut.scenarios`, and no host
+module imports `fone_testing.scenarios` or `fone_testing.agents`.
 
 A scenario file runs under the DUT's Python and under the host's interpreter in
 tests, so it is one file that imports only the standard library and the
 siblings declared for it in `SIBLINGS` of `platforms/linux/scenarios.py`; the
-siblings are delivered with it. Only `user_update.py` declares siblings
-(`profiles.py`, `profile_features.py`). `wifi.py` and `network_link.py` belong to
+siblings are delivered with it. `user_update.py` declares `profiles.py` and
+`profile_features.py`; each stage scenario declares `_watchdog.py`, which is
+never started itself. `wifi.py` and `network_link.py` belong to
 the self-contained set with `inventory.py` and `user_update_control.py` and
 import no sibling: the Wi-Fi rollback timer runs a copy of `wifi.py` alone, and
 `network_link.py` is also sent as source to the network peer. No file stem may
@@ -200,7 +204,7 @@ five options add wrappers in the table's order, outermost first, each named in
 | `unit`, `runtime` | The lease opt-out, for work that must outlive SSH: a transient unit `systemd-run --wait --pipe --collect --unit=<unit>` with `Type=exec`, `KillMode=control-group`, `SendSIGKILL=yes`, `TimeoutStopSec=10s`, `RuntimeMaxSec=<runtime>` and the cancel fence `ExecCondition=/usr/bin/test ! -e /run/<unit>.cancelled`. The delivery check writes the request to `<remote>/scenarios/<unit>.json` (root's, 0600, never over an existing path) and the scenario gets that path as its last argument. The caller drains the unit after the call. Refused with `budget`, without a request or a runtime, and for a secret request: `secret=True`, a string of the request (key or value, decoded) equal to a registered secret, or one containing a registered secret of at least 8 characters; a value equal to the SSH user or address is exempt. `refuse_request_file(request, label, secret=False)` gives the same `ValueError` without a DUT call, so a caller that records the unit (user-update) asks it first and a refusal leaves nothing to drain or restore |
 | `private_mount` | `unshare --mount --propagation private`: a mount the scenario leaves behind dies with it |
 | `budget`, `kill_after` | `timeout --kill-after=<kill_after> <budget>` on the DUT, which bounds the scenario whatever happens to SSH. Both positive whole seconds, given together |
-| `tools_path` | `env PATH=<remote>/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin` directly before `/usr/bin/python3`, named by path so `env` never finds a `python3` in the bundle. No caller yet |
+| `tools_path` | The [bundle check](#bundle-guard-and-delivery), then `env PATH=<remote>/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin` directly before `/usr/bin/python3`, named by path so `env` never finds a `python3` in the bundle. The storage and selftest stages and every launch use it. Refused with `unit`, whose request file would be written before the bundle check, and with `budget`, which would make `python3` no longer sudo's direct child |
 | `args` | Extra argv words after the action |
 | `check` | A non-zero exit raises `<label>: exit N: <tail>`, the tail scrubbed of the run's secrets |
 
@@ -229,7 +233,7 @@ the request files of the named units under `sudo -n` in the step
 `Remove the delivered scenario files from the DUT`. User-update, which owns its
 profile roots, is its only caller.
 
-The runner never logs, attaches or stores a request. A component that sends a
+`dut.scenarios` never logs, attaches or stores a request. A component that sends a
 credential in a request registers it in `ctx.secrets` before its first DUT
 call, as the Wi-Fi client does with every passphrase, so output that echoes it
 is masked in the command log.
@@ -257,10 +261,11 @@ Nothing about deliveries is remembered on the host: each root of the DUT has its
 own `/var/tmp`, so the first call in a root, or the first after a file changed,
 delivers again. An upload writes a temporary file under `umask 077`, checks its
 sha256 and renames it over the target; it refuses a linked directory or a
-directory at the target. A scenario file must not exit 96 or 97, the guard's
-codes: the guard execs the scenario, so a scenario's own 97 would be delivered
-and run a second time. `test_architecture.py` rejects a 96 or 97 passed to
-`exit`, `sys.exit`, `os._exit` or `SystemExit`, or returned, in a scenario file.
+directory at the target. A scenario file must not exit 95, 96 or 97, the
+guards' codes: the guards exec the scenario, so a scenario's own 97 would be
+delivered and run a second time, and its own 95 would deliver the tool bundle.
+`test_architecture.py` rejects a 95, 96 or 97 passed to `exit`, `sys.exit`,
+`os._exit` or `SystemExit`, or returned, in a scenario file.
 
 ### Step shape
 
@@ -302,6 +307,205 @@ case that failed before that read stays in the run's workspace, which the host
 never removes, until `/var/tmp` aging on the DUT removes it. The directory is
 excluded from the collected `dut-evidence.tar.gz`.
 
+## Stage scenarios
+
+The workload stages of a qualification run are scenario files that write the
+DUT `results/` tree. Each stage has its label `dut-<stage>` and its stage file
+`results/<stage>.json`:
+
+| Stage | Scenario and action | Request keys besides `output` | Launch |
+| --- | --- | --- | --- |
+| `baseline` | `health.py baseline` | `replace` (true or false), `max_temp_mc` | `python3` |
+| `final-check` | `health.py final-check` | `expected_boot_id` (a string without NUL, at most 128 characters), `max_temp_mc` | `python3` |
+| `storage` | `storage.py ufs` | `storage_root` (absolute), `retain_reference` (true or false; only on the output filesystem), `size_mib` (1-128, default 128), `timeout` (1-60 s, default 60), `reference_name` (`.<a-z0-9->.bin`, required with `retain_reference`), `max_temp_mc` | bundle check |
+| `storage-removable` | `storage.py removable` | `storage_root`, `max_temp_mc`; the stage writes 1 MiB within 60 s | bundle check, private mount |
+| `storage-after-reboot` | `storage.py after-reboot` | required: `expected_boot_id`, `expected_uuid`, `expected_fsroot` (non-empty strings), `expected_sha256` (64 lowercase hex digits), `expected_inode` (a positive integer), `reference_name`; optional: `size_mib`, `timeout`, `max_temp_mc` | bundle check |
+| `selftests` | `kselftest.py run` | required: `selftest_dir` (absolute, normalised); optional: `test` (one of the four selftests; without it all four run), `timeout` (1-300 s per binary, default 120), `max_temp_mc` | bundle check |
+| `cpu`, `memory`, `network-server` | `launcher.py launch <stage>` | the [command plan](#command-plan) | bundle check |
+
+`output` is the absolute, normalised `results/` directory; the host always sends
+`<remote>/results`. `max_temp_mc` is a positive integer or null; no host request
+sets it. A request that breaks any rule, or any key a stage does not name, is
+refused whole.
+
+`STAGES` in `platforms/linux/workloads.py` maps a stage name to its scenario,
+action and launch options; any other stage name is a launch of tool commands.
+`Workloads._stage(name, request=…)` is the one host seam: a domain passes the
+stage name and its request, never a scenario name, and `_stage` adds `output`
+and calls `dut.scenarios.run` under the stage's label. `Compute.selftest`, for
+example, sends `{'selftest_dir': '<remote>/tools/selftests', 'test': <binary>}`
+to `selftests`; `domains/storage/operations.py` owns `STORAGE_REFERENCE`
+(`.storage-reference.bin`) and sends it as `reference_name`, and the device
+checks only its form. No stage runs behind an outer `timeout`: it would kill the
+process that owns the stage's cleanup. Each stage bounds its own commands, and
+the host's SSH timeout bounds only its wait.
+
+### Request and reply
+
+Every stage scenario:
+
+- reads its request on stdin, one JSON object of at most 4096 bytes (65536 for
+  a command plan) that must end within 10 s; a stop signal is honoured while it
+  waits;
+- runs as the direct child of `sudo`, with the stop handlers installed and the
+  stdout lease armed;
+- starts every command in a process group of its own and stops that group
+  (TERM, 2 s grace, KILL) on a stop, a lost lease or a timeout;
+- writes its stage file (a failed `baseline` over an existing one writes
+  `baseline-attempt.json`, so the last baseline stays) and prints its reply as
+  the last stdout line: the stage file's fields plus `lease`, and for a launch
+  its `steps`.
+
+A monitored stage (`storage`, `storage-removable`, `selftests` and every
+monitored launch) requires a passed `baseline` with the same boot id and samples
+temperature and CPU frequency into `telemetry.csv` every 5 s. Every stage but
+`baseline` copies its previous attempt into `history/<stage>-<ns>/` before it
+writes. A refused request exits 2 with `status: refused`, writes nothing and
+starts nothing. Otherwise the stage exits 0 when it passed and 1 for any other
+status, `missing_removable` included, which the host reports as a skipped
+removable case. A stage never exits 255, which the host reads as a lost SSH
+connection, or a guard's code 95, 96 or 97.
+
+`selftests` keeps one attempt file per binary under `selftest-attempts/`; the
+aggregate `selftests.json` passes only once every binary passed, so a binary
+that was not run keeps it incomplete. `storage-removable` runs in a private
+mount namespace: a card it mounts itself is unmounted on every path, an
+interrupted one included, and the scratch directory is never removed across a
+mount point.
+
+### Shared stage services
+
+`scenarios/_watchdog.py` holds what the stages share: the stop flag and its
+signal handlers, the stdout lease, the telemetry `Monitor`, `run_command` and
+the group kill, the baseline gate, history rotation, the bounded request read
+and `run_stage`, which runs a stage body and writes its stage file. It is
+delivered with every stage scenario and never started itself. A stage reaches it
+only as `_watchdog.<name>`, never with `from _watchdog import …`: a bound copy
+of `lease_armed` or `SAMPLE_SECONDS` would miss the module's own updates and a
+test's patches, and a disarmed lease would leave a load running after its SSH
+session is gone. `tests/framework/unit/test_architecture.py` checks this rule.
+
+### Stop flag and lease
+
+In every stage scenario SIGTERM, SIGINT and SIGHUP only set a stop flag. The
+running command's process group is then stopped (TERM, 2 s grace, KILL) within
+0.1 s and the stage ends `interrupted` with `Runner interrupted by signal <n>`.
+When stdout is a pipe or socket, as under SSH, the lease is armed: once its
+reader is gone, the group is stopped the same way and the stage ends
+`interrupted` with `Controller connection lost: the stdout reader is gone`. The
+stage file is still written. Every reply, a refusal included, carries
+`lease: {state: armed|off, stdout: fifo|socket|file|tty|other}`; it never
+appears in a file under `results/`. A lease that is `off` leaves the load
+bounded only by its wall clock.
+
+### Bundle guard and delivery
+
+A stage on the tool bundle is one SSH call with two guards:
+
+```text
+sudo -n sh -c '<scenario guard>' fone-scenario-check <remote>/scenarios '<sha256>  <name>.py …' '' \
+  [unshare --mount --propagation private] \
+  sh -c '<bundle check>' fone-bundle-check <remote> <sha256 of host tools/SHA256SUMS> \
+  env PATH=<remote>/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/python3 -B <remote>/scenarios/<name>.py <action> [<stage>]
+```
+
+The [delivery check](#delivery-check) answers first: exit 97 when the scenario
+file or `_watchdog.py` is absent or stale. It execs the bundle check, which runs
+before the bundle's `bin/` is on `PATH`: it compares `tools/SHA256SUMS` with the
+host digest, checks every file the list names and checks that `tools/bin/` holds
+no entry the list does not name (hidden entries and links included), since
+`bin/` comes first on the stage's `PATH`. When the bundle is absent or differs it
+exits 95 and runs nothing. Otherwise it execs `env`, which execs the system
+interpreter `/usr/bin/python3`, named by path so `env` never looks `python3` up
+in the bundle's `bin/`. Every link is an `exec`, so `python3` stays sudo's direct
+child, and neither check reads stdin, so the stage gets its request on the same
+stdin.
+
+The host recovers each code at most once per call, under the same label: after a
+97 it uploads the scenario file and its siblings, after a 95 it calls
+`dut.tools.ensure()`, then it runs the same call once more. A stage in a root
+that has neither its scenario files nor the bundle therefore answers 97, then
+95, then runs. A second 97 or 95 raises
+`NotLaunched` with `<label>: the scenario files are still not verified on the
+DUT` or `<label>: the workload bundle is still not verified on the DUT`: the
+guards refused before anything started. The codes 95, 96 and 97 are reserved
+for the guards. The whole bundle is hashed on every call. `baseline` and
+`final-check` use no tool and run `python3 -B` behind the delivery check alone.
+
+`ensure()` checks by hash on every call and uploads nothing when the bundle
+verifies. Otherwise it packs the host's `tools/` directory, extracts it on the
+DUT, checks `sudo -n`, the checksums and the tool versions, including the
+`memtester version` line, and checks the hash again. The tool tar carries only
+`tools/`; the scenario files are uploaded on their own after a 97.
+`dut.workloads.install()` is the explicit preparation step and calls it. A run
+without a workload bundle (`--nightly-tools-dir`) fails before any SSH call.
+
+What remains: the guards check the files once, before `exec`, and the owner of
+the remote directory (who has passwordless sudo) could change them in between.
+
+### Step shape
+
+A stage step shows the scenario's action; a launch shows the tool commands, and
+the launcher ends `via`:
+
+```text
+Command dut-baseline
+  command: health.py baseline
+  via: ssh user@192.0.2.10, sudo, delivery check, python3
+  timeout_seconds: 90
+  exit_code: 0
+  lease: armed (fifo)
+
+Command dut-storage-removable
+  command: storage.py removable
+  via: ssh user@192.0.2.10, sudo, delivery check, unshare --mount, bundle check, env PATH, python3
+  timeout_seconds: 105
+  exit_code: 0
+  lease: armed (fifo)
+
+Command dut-cpu
+  command: stress-ng --cpu 0 --cpu-method all --verify --timeout 120s --metrics-brief
+  via: ssh user@192.0.2.10, sudo, delivery check, bundle check, env PATH, python3, launcher.py launch cpu
+  timeout_seconds: 160
+  exit_code: 0
+  lease: armed (fifo)
+stress-ng --cpu 0 --cpu-method all --verify --timeout 120s --metrics-brief    passed
+
+Command dut-memory
+  command: stress-ng --vm 2 --vm-bytes 512M --vm-keep --vm-method all --verify --abort --timeout 45s --metrics-brief
+           memtester 16M 1
+  via: ssh user@192.0.2.10, sudo, delivery check, bundle check, env PATH, python3, launcher.py launch memory
+  timeout_seconds: 90
+  exit_code: 0
+  lease: armed (fifo)
+stress-ng --vm 2 --vm-bytes 512M --vm-keep --vm-method all --verify --abort --timeout 45s --metrics-brief    passed
+memtester 16M 1    passed
+Verify the complete memtester pass on the host
+
+Start the iperf3 server on the DUT
+  Start background command network-server-forward
+    command: iperf3 --server --one-off --bind 192.0.2.10 --port 5207 --json
+    via: ssh user@192.0.2.10, sudo, delivery check, bundle check, env PATH, python3, launcher.py launch network-server
+    timeout_seconds: 100
+...
+Wait for the iperf3 server on the DUT to finish successfully
+  iperf3 --server --one-off --bind 192.0.2.10 --port 5207 --json    passed
+  Launcher lease: armed (fifo)
+```
+
+The first stage in a root records the refused runs and the deliveries under the
+same `Command dut-<stage>` label first. Each replayed command step follows its
+`Command` step and carries the outcome the launcher recorded, also when the
+stage fails. The `lease` parameter (`armed (<stdout>)` or `off (<stdout>)`) is
+on every `Command dut-<stage>` step. A background stage's start step closes
+before the reply exists, so its lease is the separate step `Launcher lease: …`.
+The `DUT workload result` attachment is the reply without `output`. A bundle
+check outside a stage is the step `Command dut-tools-preflight` with
+`command: sha256sum --check SHA256SUMS` and `via: ssh …, bundle check`; the
+delivery of the bundle is `Pack the workload tools`, `Upload and extract the
+tools on the DUT`, `Verify passwordless sudo on the DUT` and `Verify tool
+checksums and versions on the DUT`.
+
 ## Workload tools
 
 The host builds every workload tool command and checks its limits; the DUT
@@ -319,7 +523,7 @@ A value outside these limits raises `ValueError` before any SSH call. The
 builders return command dictionaries; they are not components and report no
 step. `tests/framework/unit/test_architecture.py` checks that no other module
 names `stress-ng`, `memtester` or `--one-off` (the bundle builder lists the
-tools it copies) and that no domain starts `dut_runner.py` itself.
+tools it copies).
 
 ### Adding a tool
 
@@ -341,24 +545,24 @@ history rotation and its telemetry rows, so the launcher runs only the stages of
 its allow-list `LAUNCH_STAGES`: `cpu`, `memory` and `network-server`; any other
 name is refused. A new tool that reuses one of these stages needs no launcher
 change. A new stage is the extension point: add its name to `LAUNCH_STAGES` in
-`agents/linux/workloads.py`. The name must not share a prefix with another stage
-or with a file the runner writes itself (`baseline*`, `final-*`, `new-dmesg.log`,
-`kernel-events.json`, `network-counters-final.json`, `storage*`, `selftest*`,
-`collect.json`, `telemetry.csv`, `history/`, `.storage-reference.bin`), because
-history rotation takes every file that starts with the stage name;
+`scenarios/launcher.py`. The name must not share a prefix with another stage or
+with a file another stage scenario writes (`baseline*`, `final-*`,
+`new-dmesg.log`, `kernel-events.json`, `network-counters-final.json`,
+`storage*`, `selftest*`, `telemetry.csv`, `history/`, `.storage-reference.bin`),
+because history rotation takes every file that starts with the stage name;
 `test_launch_stages_own_their_file_names` checks the list.
 
 ### Command plan
 
 `command_plan()` in `platforms/linux/workloads.py` is the one place the plan is
-built. The host sends it as one JSON object on the stdin of
-`dut_runner.py --output <remote>/results launch <stage>`:
+built. The host sends it with `output` (`<remote>/results`) as one JSON object
+on the stdin of `launcher.py launch <stage>`:
 
 | Plan field | Meaning |
 | --- | --- |
 | `monitored` | `true` (all tools of this milestone): baseline gate, telemetry, history rotation and the stage file. `false` is a plain run that writes nothing under `results/` |
 | `budget_seconds` | One budget shared by all commands; a command whose `timeout_seconds` is null gets the remainder. Written to the stage file |
-| `max_temp_mc` | Thermal limit for the monitor in millidegrees C, or null. No profile sets it. It is the only thermal limit of `launch`: the runner's `--max-temp-mc` flag with `launch` is a usage error (exit 2) |
+| `max_temp_mc` | Thermal limit for the monitor in millidegrees C, or null. No profile sets it. It is the only thermal limit of a launch |
 | `host_verdict` | Name of the host-side verdict (`memtester`, `iperf3-server`), copied into the stage file |
 | `commands` | 1-8 commands, run in order; the first failure ends the stage |
 
@@ -375,121 +579,25 @@ built. The host sends it as one JSON object on the stdin of
 The launcher refuses the whole plan when any key or value breaks these rules,
 when the plan exceeds 65536 bytes, when it is not one UTF-8 JSON object (too
 deep a nesting and over-long integers included) or when its total bound
-exceeds 600 s: the
-reply has `status: refused`, the exit code is 2, no file is written and nothing
-starts. Each command runs in its own process group. The reply is the last
-stdout line: the stage-file fields plus `steps` (one per attempted command,
-titled by its command line, with its outcome), `output`, `truncated` and
-`lease`.
+exceeds 600 s: the reply has `status: refused`, the exit code is 2, no file is
+written and nothing starts. Each command runs in its own process group. The
+reply is the last stdout line: the stage-file fields plus `steps` (one per
+attempted command, titled by its command line, with its outcome), `output`,
+`truncated` and `lease`.
 
-The runner exits 0 when the stage passed, 1 for any other stage status and 2
-for a refusal or a usage error, including the removed `cpu`, `memory` and
-`network-server` subcommands. It never exits 255, which the host reads as a
-lost SSH connection, or 97, which is the bundle guard's code; a tool that exits
-255 or 97 fails the stage with exit 1.
-
-### Stop flag and lease
-
-For every stage the runner runs, the tool launches and also `baseline`,
-`storage`, `storage-removable`, `storage-after-reboot`, `selftests`,
-`final-check` and `collect`, SIGTERM, SIGINT and SIGHUP only set a stop flag.
-The running command's process group is then stopped (TERM, 2 s grace, KILL)
-within 0.1 s and the stage ends `interrupted` with
-`Runner interrupted by signal <n>`. When stdout is a pipe or socket, as under
-SSH, the lease is armed: once its reader is gone, the group is stopped the same
-way and the stage ends `interrupted` with
-`Controller connection lost: the stdout reader is gone`. The stage file is still
-written. Every reply, a refusal included, carries
-`lease: {state: armed|off, stdout: fifo|socket|file|tty|other}`; it never
-appears in a file under `results/`. A lease that is `off` leaves the load
-bounded only by its wall clock.
-
-### Bundle guard and delivery
-
-A tool launch is one SSH call:
-
-```text
-sudo -n sh -c '<guard>' fone-bundle-check <remote> <sha256 of host tools/SHA256SUMS> <sha256 of host dut_runner.py> \
-  env PATH=<remote>/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/python3 <remote>/dut_runner.py --output <remote>/results launch <stage>
-```
-
-Before the bundle's `bin/` is on `PATH`, the guard compares `tools/SHA256SUMS`
-and `dut_runner.py` with the host digests, checks every file the list names and
-checks that `tools/bin/` holds no entry the list does not name (hidden entries
-and links included), since `bin/` comes first on the launcher's `PATH`. When the
-bundle is absent or differs it exits 97 and runs nothing. The host then
-calls `dut.tools.ensure()` and repeats the launch once under the same label; a
-second 97 fails with `<label>: the workload bundle is still not verified on the
-DUT`. The whole bundle is hashed on every launch.
-
-`ensure()` checks by hash on every call and uploads nothing when the bundle
-verifies. Otherwise it packs the host bundle and runner, extracts them on the
-DUT, checks `sudo -n`, the checksums and the tool versions, including the
-`memtester version` line, and checks the hash again. `dut.workloads.install()`
-is the explicit preparation step and calls it. A run without a workload bundle
-(`--nightly-tools-dir`) fails before any SSH call.
-
-The launcher itself runs under the system interpreter `/usr/bin/python3`, named
-by path, so `env` never looks `python3` up in the bundle's `bin/`. What remains:
-the guard checks the files once, before `exec`, and the owner of the remote
-directory (who has passwordless sudo) could change them in between; the runner
-stages (`baseline`, `final-check`, `storage*`, `selftests`, `collect`) still run
-`python3` through the same `PATH` without the guard until Phase 6.
-
-### Step shape
-
-The report shows the tool command, not the runner; `via` names
-`dut_runner.py launch <stage>` until the runner is replaced in Phase 6:
-
-```text
-Command dut-cpu
-  command: stress-ng --cpu 0 --cpu-method all --verify --timeout 120s --metrics-brief
-  via: ssh user@192.0.2.10, sudo, bundle check, env PATH, python3, dut_runner.py launch cpu
-  timeout_seconds: 160
-  exit_code: 0
-  lease: armed (fifo)
-stress-ng --cpu 0 --cpu-method all --verify --timeout 120s --metrics-brief    passed
-
-Command dut-memory
-  command: stress-ng --vm 2 --vm-bytes 512M --vm-keep --vm-method all --verify --abort --timeout 45s --metrics-brief
-           memtester 16M 1
-  via: ssh user@192.0.2.10, sudo, bundle check, env PATH, python3, dut_runner.py launch memory
-  timeout_seconds: 90
-  exit_code: 0
-  lease: armed (fifo)
-stress-ng --vm 2 --vm-bytes 512M --vm-keep --vm-method all --verify --abort --timeout 45s --metrics-brief    passed
-memtester 16M 1    passed
-Verify the complete memtester pass on the host
-
-Start the iperf3 server on the DUT
-  Start background command network-server-forward
-    command: iperf3 --server --one-off --bind 192.0.2.10 --port 5207 --json
-    via: ssh user@192.0.2.10, sudo, bundle check, env PATH, python3, dut_runner.py launch network-server
-    timeout_seconds: 100
-...
-Wait for the iperf3 server on the DUT to finish successfully
-  iperf3 --server --one-off --bind 192.0.2.10 --port 5207 --json    passed
-  Launcher lease: armed (fifo)
-```
-
-Each replayed command step follows its `Command` step and carries the outcome
-the launcher recorded, also when the stage fails. The `lease` parameter
-(`armed (<stdout>)` or `off (<stdout>)`) is on every `Command dut-<stage>` step,
-the runner stages included. A background stage's start step closes before the
-reply exists, so its lease is the separate step `Launcher lease: …`. The
-`DUT workload result` attachment is the reply without `output`. A bundle check
-outside a launch is the step `Command dut-tools-preflight` with
-`command: sha256sum --check SHA256SUMS` and `via: ssh …, bundle check`.
+The launcher exits 0 when the stage passed, 1 for any other stage status and 2
+for a refusal or a usage error (anything but `launch <stage>`). A tool that
+exits 255 or a guard's code fails the stage with exit 1.
 
 A background server is ready when its launcher prints the ready line, which it
 does only while the server command runs; a launcher that printed it and has
 already ended still counts as ready. The host polls `<label>.log` every 0.1 s
-for at most 10 s (`READY_SECONDS`), the bundle check included. A launcher that
-ends before the line is judged like a foreground stage: its reply's steps are
+for at most 10 s (`READY_SECONDS`), both guards included. A launcher that ends
+before the line is judged like a foreground stage: its reply's steps are
 replayed, a monitoring failure raises `LoadMonitoringFailed` (so the
 `workloads-safe` prerequisite fails), and a failed stage raises
 `Workload <stage> failed: <error>`. Without a reply, or with a passing one, it
-fails with `<label>: the server exited before it was ready`. An exit 97 delivers
-the bundle and starts the server once more. Leaving the operation ends the local
-`ssh`, and the lease stops the server on the DUT; the plan's 100 s bound covers
-a silent link.
+fails with `<label>: the server exited before it was ready`. A guard's 97 or 95
+is recovered as for a foreground stage and the server is started once more.
+Leaving the operation ends the local `ssh`, and the lease stops the server on
+the DUT; the plan's 100 s bound covers a silent link.
