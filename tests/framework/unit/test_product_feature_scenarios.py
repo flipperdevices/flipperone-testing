@@ -11,6 +11,7 @@ import pytest
 from tests.framework.fakes.scenario_loader import load
 
 apps = load('product_features')
+_panel = load('_panel')
 profiles = load('profile_features')
 
 
@@ -36,8 +37,8 @@ class Connection:
 def test_real_frame_protocol_ignores_heartbeat_but_requires_complete_panel(monkeypatch):
     pixels = bytes(range(256)) * 144
     connection = Connection(FrameResponse(b'\0' * 8 + struct.pack('<4H', 0, 0, 256, 144) + pixels))
-    monkeypatch.setattr(apps.http.client, 'HTTPConnection', lambda *args, **kwargs: connection)
-    observed = apps.Panel().frame()
+    monkeypatch.setattr(_panel.http.client, 'HTTPConnection', lambda *args, **kwargs: connection)
+    observed = _panel.Panel().frame()
     assert observed['bytes'] == 36864 and observed['distinct_greys'] == 256
     assert connection.closed
 
@@ -49,18 +50,18 @@ def test_real_frame_protocol_ignores_heartbeat_but_requires_complete_panel(monke
 ])
 def test_corrupt_or_oversized_stream_cannot_pass_as_a_rendered_frame(monkeypatch, payload, reason):
     connection = Connection(FrameResponse(payload))
-    monkeypatch.setattr(apps.http.client, 'HTTPConnection', lambda *args, **kwargs: connection)
+    monkeypatch.setattr(_panel.http.client, 'HTTPConnection', lambda *args, **kwargs: connection)
     with pytest.raises(RuntimeError, match=reason):
-        apps.Panel().frame()
+        _panel.Panel().frame()
     assert connection.closed
 
 
 def test_app_fixture_removed_when_discovery_api_fails(monkeypatch, tmp_path):
-    monkeypatch.setattr(apps, 'service_environment', lambda: (os.getuid(), tmp_path, {}))
+    monkeypatch.setattr(_panel, 'service_environment', lambda: (os.getuid(), tmp_path, {}))
     neighbor = tmp_path / 'Apps' / 'unrelated.py'
     neighbor.parent.mkdir()
     neighbor.write_text('keep me')
-    class BrokenPanel(apps.Panel):
+    class BrokenPanel(_panel.Panel):
         def request(self, *args):
             raise RuntimeError('discovery unavailable')
     with pytest.raises(RuntimeError, match='discovery unavailable'):
@@ -73,7 +74,7 @@ def test_app_fixture_removed_when_discovery_api_fails(monkeypatch, tmp_path):
 
 
 def test_unknown_app_failures_do_not_require_a_previous_install_case():
-    class Panel(apps.Panel):
+    class Panel(_panel.Panel):
         def request(self, path, body=None):
             if path == '/apps.json':
                 return {'installed': [{'key': 'existing'}]}
@@ -86,7 +87,7 @@ def test_unknown_app_failures_do_not_require_a_previous_install_case():
 
 @pytest.mark.parametrize('down_fails', [False, True])
 def test_panel_sends_one_key_down_and_up_without_waiting(monkeypatch, down_fails):
-    panel = apps.Panel()
+    panel = _panel.Panel()
     events = []
 
     def request(path, body, *, json_response):
@@ -99,7 +100,7 @@ def test_panel_sends_one_key_down_and_up_without_waiting(monkeypatch, down_fails
         pytest.fail(f'Key tap waited {seconds} seconds before release')
 
     monkeypatch.setattr(panel, 'request', request)
-    monkeypatch.setattr(apps.time, 'sleep', unexpected_sleep)
+    monkeypatch.setattr(_panel.time, 'sleep', unexpected_sleep)
     if down_fails:
         with pytest.raises(RuntimeError, match='key down response lost'):
             panel.press_key('esc')
@@ -223,10 +224,10 @@ def test_cleanup_failure_is_the_verdict_only_without_a_scenario_failure():
     def cleanup():
         raise RuntimeError('cleanup left files')
     with pytest.raises(RuntimeError, match='cleanup left files'):
-        apps.finish_cleanup(None, cleanup)
+        _panel.finish_cleanup(None, cleanup)
     pending = RuntimeError('scenario failed')
     pending.fone_diagnostics = {'owned_hosted_pids': [7]}
-    apps.finish_cleanup(pending, cleanup)
+    _panel.finish_cleanup(pending, cleanup)
     assert pending.fone_diagnostics == {'owned_hosted_pids': [7],
                                         'cleanup_error': 'RuntimeError: cleanup left files'}
 
@@ -318,7 +319,7 @@ def test_hello_catalogue_without_pinned_size_is_rejected_before_install(monkeypa
     def request(path, body=None):
         calls.append(path)
         return {'installed': []}
-    panel = apps.Panel()
+    panel = _panel.Panel()
     monkeypatch.setattr(panel, 'request', request)
     with pytest.raises(RuntimeError, match='size-pinned'):
         apps.app_lifecycle_in(panel, os.getuid(), tmp_path, {})
@@ -330,7 +331,7 @@ def isolated_panel(monkeypatch, tmp_path):
     directory.mkdir()
     monkeypatch.setattr(apps.tempfile, 'mkdtemp', lambda **kwargs: str(directory))
     uid = os.getuid() or 1000
-    monkeypatch.setattr(apps, 'service_environment', lambda: (uid, tmp_path, {}))
+    monkeypatch.setattr(_panel, 'service_environment', lambda: (uid, tmp_path, {}))
     monkeypatch.setattr(apps.pwd, 'getpwuid', lambda selected: SimpleNamespace(pw_gid=os.getgid(), pw_name='fixture'))
     monkeypatch.setattr(apps.os, 'getgrouplist', lambda *args: [os.getgid()])
     monkeypatch.setattr(apps.os, 'chown', lambda *args: None)
@@ -353,7 +354,7 @@ def isolated_panel(monkeypatch, tmp_path):
         return process
     monkeypatch.setattr(apps.subprocess, 'Popen', start)
     monkeypatch.setattr(apps, 'verify_isolated_privileges', lambda *args: None)
-    monkeypatch.setattr(apps, 'Panel', lambda port: SimpleNamespace(installed_apps=lambda: []))
+    monkeypatch.setattr(_panel, 'Panel', lambda port: SimpleNamespace(installed_apps=lambda: []))
     return directory, process
 
 

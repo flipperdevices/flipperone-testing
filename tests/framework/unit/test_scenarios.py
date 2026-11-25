@@ -535,8 +535,9 @@ def observed(launch, input, label):
 def test_applications_start_product_features_under_sudo_and_an_outer_timeout(tmp_path, action):
     shell = ScenarioShell(reply=observed)
     assert Applications(scenario_context(tmp_path, shell)).observe(action) == {'seen': True}
-    # Delivered by the first call; the only upload is the scenario file into the scenario directory.
-    assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/product_features.py']
+    # Delivered by the first call: the scenario file, then its panel helper, into the scenario directory.
+    assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/product_features.py',
+                                                                  REMOTE + '/scenarios/_panel.py']
     assert len(shell.runs()) == 2
     for call in shell.runs():
         assert call.argv[:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]

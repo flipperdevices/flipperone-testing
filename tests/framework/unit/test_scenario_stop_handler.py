@@ -22,6 +22,8 @@ FAMILIES = {
     'profile': (load('profile_features'), 'profile_lifecycle', {'action': 'profile-lifecycle'},
                 'Profile scenario interrupted; restoring owned mounts and loop device'),
 }
+# family -> the module whose ``step`` records the scenario's journal
+JOURNALS = {'product': load('_panel'), 'profile': FAMILIES['profile'][0]}
 FIRST_STEP = 'Stop what the scenario owns'
 
 
@@ -51,10 +53,10 @@ def interrupted_body(module, family, signals_in_cleanup):
     """A scenario that is stopped in its first step and gets ``signals_in_cleanup`` more SIGTERMs while cleaning."""
     def body():
         try:
-            with module.step(FIRST_STEP):
+            with JOURNALS[family].step(FIRST_STEP):
                 signal.raise_signal(signal.SIGTERM)
         finally:
-            with module.step(CLEANUP_STEPS[family]):
+            with JOURNALS[family].step(CLEANUP_STEPS[family]):
                 for _ in range(signals_in_cleanup):
                     signal.raise_signal(signal.SIGTERM)
     return body

@@ -13,6 +13,7 @@ from fone_testing.runtime.steps import step
 from tests.framework.fakes.scenario_loader import load
 
 product_features = load('product_features')
+_panel = load('_panel')
 profile_features = load('profile_features')
 
 
@@ -118,7 +119,7 @@ def test_replay_without_reporting_is_silent():
     Component(SimpleNamespace(reporting=None)).replay([{'title': 'Launch', 'status': 'failed'}])
 
 
-@pytest.mark.parametrize('agent', [product_features, profile_features])
+@pytest.mark.parametrize('agent', [_panel, profile_features])
 def test_dut_helper_journal_records_outcome_and_keeps_the_scenario_error(agent):
     agent.JOURNAL.clear()
     with agent.step('Create the fixture'):
@@ -134,11 +135,11 @@ def test_dut_helper_journal_records_outcome_and_keeps_the_scenario_error(agent):
 
 
 def test_application_helper_returns_the_journal_of_the_requested_scenario(monkeypatch, capsys):
-    product_features.JOURNAL.append({'title': 'A previous scenario', 'status': 'passed'})
+    _panel.JOURNAL.append({'title': 'A previous scenario', 'status': 'passed'})
     monkeypatch.setattr(product_features.sys, 'stdin', io.StringIO(json.dumps({'action': 'apps-unknown'})))
     answers = iter([{'installed': []}, {'ok': False, 'said': 'no such app'},
                     {'ok': False, 'said': 'no such app'}, {'installed': []}])
-    monkeypatch.setattr(product_features.Panel, 'request', lambda self, path, body=None, **_: next(answers))
+    monkeypatch.setattr(_panel.Panel, 'request', lambda self, path, body=None, **_: next(answers))
     assert product_features.main() == 0
     reply = json.loads(capsys.readouterr().out)
     assert reply['observation']['inventory_unchanged'] is True
@@ -198,7 +199,7 @@ def test_hello_close_timeout_retains_cleanup_failures(monkeypatch, capsys, clean
 
     def scenario():
         failure = product_features.HelloAppCloseTimeout('Close input did not terminate the hosted Hello World app')
-        product_features.finish_cleanup(failure, cleanup)
+        _panel.finish_cleanup(failure, cleanup)
         raise failure
 
     monkeypatch.setattr(product_features, 'app_lifecycle', scenario)
