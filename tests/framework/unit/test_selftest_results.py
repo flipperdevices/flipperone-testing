@@ -82,6 +82,56 @@ class NativeNightly(unittest.TestCase):
                 self.assertEqual(len(list((output / 'selftest-attempts').glob('*.json'))), 5)
 
 
+def test_aggregate_completes_across_four_attempts_with_moved_history(tmp_path):
+    # Each attempt reads the aggregate before its rotation moves it into history/selftests-<n>/.
+    binaries, output = tmp_path / 'binaries', tmp_path / 'results'
+    for name in kselftest.SELFTESTS:
+        binary = binaries / name
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text('fake executable')
+        binary.chmod(0o700)
+
+    def command(argv, timeout, log, *args, **kwargs):
+        Path(log).write_text('TAP version 13\n1..1\nok 1 assertion\n')
+        return {'argv': argv, 'returncode': 0, 'duration_seconds': 0.01,
+                'started_at': '2026-10-15T00:00:00Z', 'timeout_seconds': timeout}
+
+    class Monitor:
+        samples, maximum_mc, error = 1, 50000, None
+
+        def __init__(self, *args):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    with mock.patch.object(watchdog, 'Monitor', Monitor), \
+            mock.patch.object(watchdog, 'load_baseline', return_value={'boot_id': 'fake'}), \
+            mock.patch.object(watchdog, 'run_command', side_effect=command) as invoked:
+        for name in kselftest.SELFTESTS:
+            request = {'output': str(output), 'selftest_dir': str(binaries), 'test': name}
+            assert _start(request)[0] == 0
+        aggregate = json.loads((output / 'selftests.json').read_text())
+        assert aggregate['status'] == 'pass'
+        assert [value['test'] for value in aggregate['tests']] == list(kselftest.SELFTESTS)
+        history = sorted((output / 'history').iterdir())
+        assert [path.name.rpartition('-')[0] for path in history] == ['selftests'] * 3
+        assert [sorted(child.name for child in path.iterdir()) for path in history] == [['selftests.json']] * 3
+        assert [len(json.loads((path / 'selftests.json').read_text())['tests']) for path in history] == [1, 2, 3]
+        # Logs and attempt files stay at the top, one per binary.
+        assert len(list(output.glob('selftest-*.log'))) == 4
+        assert len(list((output / 'selftest-attempts').glob('*.json'))) == 4
+        # A repeated attempt is refused before its binary runs.
+        code, reply = _start(request)
+        assert (code, reply['status']) == (1, 'error'), reply
+        assert 'already attempted' in reply['error']
+        assert invoked.call_count == 4
+        assert json.loads((output / 'selftests.json').read_text())['status'] == 'fail'
+
+
 VALID = {'selftest_dir': '/var/tmp/fone-nightly/tools/selftests', 'test': 'pidfd/pidfd_open_test'}
 # Each case is a valid request that breaks one rule of the runner's selftests command line.
 REFUSED = {

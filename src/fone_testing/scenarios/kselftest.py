@@ -36,12 +36,8 @@ def workload(args, monitor):
     root = args.selftest_dir.resolve(strict=True)
     selected = getattr(args, "test", None)
     tests = (selected,) if selected else SELFTESTS
-    if selected:
-        previous_path = output / "selftests.json"
-        if previous_path.exists():
-            previous = json.loads(previous_path.read_text())
-            if any(value.get("test") == selected for value in previous.get("tests", [])):
-                raise _watchdog.StageFailure(f"Selftest already attempted in this workspace: {selected}")
+    if selected and any(value.get("test") == selected for value in args.previous.get("tests", [])):
+        raise _watchdog.StageFailure(f"Selftest already attempted in this workspace: {selected}")
     results = []
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = str(root / "rseq") + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
@@ -98,11 +94,16 @@ def merge_selftest_result(previous, result, selected):
     return merged
 
 
+def read_previous(args):
+    """The aggregate of the earlier attempts, read before the rotation moves it into history/."""
+    path = args.output / "selftests.json"
+    args.previous = json.loads(path.read_text()) if path.exists() else {}
+
+
 def write_attempt(args, result):
-    """The stage file of a ``test`` request: its attempt file, then the aggregate with it merged in."""
+    """The stage file of a ``test`` request: its attempt file, then the earlier aggregate with it merged in."""
     result_path = args.output / "selftests.json"
-    previous = json.loads(result_path.read_text()) if result_path.exists() else {}
-    merged = merge_selftest_result(previous, result, args.test)
+    merged = merge_selftest_result(args.previous, result, args.test)
     attempt = args.output / "selftest-attempts" / (args.test.replace("/", "-") + ".json")
     attempt.parent.mkdir(exist_ok=True)
     if attempt.exists():
@@ -155,8 +156,10 @@ def run(argv, lease):
         _watchdog.print_reply({"stage": "selftests", "status": exc.status, "error": str(exc), "lease": lease})
         return 2 if isinstance(exc, _watchdog.Refused) else 1
     # One binary's attempt joins the aggregate; a run of all four writes selftests.json itself.
+    args.previous = {}
     return _watchdog.run_stage(args.stage, args.output, lambda monitor, _directory: workload(args, monitor),
                                lease=lease, monitored=True, rotate=True, writes=True, max_temp_mc=args.max_temp_mc,
+                               previous=(lambda: read_previous(args)) if args.test else None,
                                write=(lambda result: write_attempt(args, result)) if args.test else None)
 
 

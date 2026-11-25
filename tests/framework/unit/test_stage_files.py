@@ -149,3 +149,45 @@ def test_owned_plan_names_are_accepted(dut):
     code, reply = launch(dut.results, 'memory', plan)
     assert code == 0, reply
     assert {'memory.json', 'memory.log', 'memory-stress.log', 'memory-stress.json'} <= set(files(dut.results))
+
+
+def run_cpu(results, text):
+    plan = command_plan([{'argv': [sys.executable, '-c', f'print({text!r})'], 'timeout_seconds': 5}])
+    return launch(results, 'cpu', plan)
+
+
+def test_repeated_stage_moves_its_owned_files_into_history(dut):
+    passed_baseline(dut.results)
+    assert run_cpu(dut.results, 'first run')[0] == 0
+    # Another stage's file and a shared one are not the cpu stage's to move.
+    (dut.results / 'memory.log').write_text('memory\n')
+    # The second attempt fails at the baseline gate, before its command could write cpu.log.
+    watchdog.write_json(dut.results / 'baseline.json', {'stage': 'baseline', 'status': 'fail'})
+    code, reply = run_cpu(dut.results, 'second run')
+    assert (code, reply['status']) == (1, 'error'), reply
+    assert 'baseline' in reply['error']
+    rotated, = (dut.results / 'history').iterdir()
+    assert rotated.name.startswith('cpu-') and rotated.name[len('cpu-'):].isdigit()
+    assert sorted(path.name for path in rotated.iterdir()) == ['cpu.json', 'cpu.log']
+    assert (rotated / 'cpu.log').read_text().strip() == 'first run'
+    assert json.loads((rotated / 'cpu.json').read_text())['status'] == 'pass'
+    # No stale top-level log beside the failed attempt's stage file.
+    assert not (dut.results / 'cpu.log').exists()
+    assert json.loads((dut.results / 'cpu.json').read_text())['status'] == 'error'
+    assert {'memory.log', 'telemetry.csv', 'baseline.json'} <= set(files(dut.results))
+
+
+def test_a_rotation_error_is_an_error_reply(dut):
+    passed_baseline(dut.results)
+    assert run_cpu(dut.results, 'first run')[0] == 0
+    # A file where the history directory belongs: the rotation cannot create it.
+    (dut.results / 'history').write_text('not a directory\n')
+    marker = dut.tmp / 'started'
+    plan = command_plan([{'argv': [sys.executable, '-c', f'open({str(marker)!r}, "w").close()'],
+                          'timeout_seconds': 5}])
+    code, reply = launch(dut.results, 'cpu', plan)
+    assert (code, reply['status']) == (1, 'error'), reply
+    assert reply['error'].startswith('FileExistsError: ')
+    assert not marker.exists()
+    document = json.loads((dut.results / 'cpu.json').read_text())
+    assert (document['status'], document['error']) == ('error', reply['error'])

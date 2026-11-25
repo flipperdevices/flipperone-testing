@@ -303,12 +303,18 @@ def owned(stage, name):
 
 
 def rotate(output, stage):
-    """Copy the stage's own files of its last attempt into history/<stage>-<ns>/ before this one overwrites them."""
-    history = output / "history" / (stage + "-" + str(time.time_ns()))
-    history.mkdir(parents=True)
-    for path in output.iterdir():
+    """Move the stage's own files of its last attempt into history/<stage>-<ns>/.
+
+    Moved, not copied: a new attempt that fails early leaves none of the last one's files
+    beside its own stage file.
+    """
+    history = output / "history"
+    history.mkdir(exist_ok=True)
+    history = history / (stage + "-" + str(time.time_ns()))
+    history.mkdir()
+    for path in sorted(output.iterdir()):
         if path.is_file() and owned(stage, path.name):
-            shutil.copy2(path, history / path.name)
+            os.replace(path, history / path.name)
 
 
 def print_reply(value):
@@ -395,28 +401,33 @@ def serve(argv, prepare):
 
 
 def run_stage(stage, output, body, *, lease, monitored, rotate, writes=True, max_temp_mc=None, extra=None,
-              reply=None, write=None, prepare=None, publish=None):
+              reply=None, write=None, prepare=None, publish=None, previous=None):
     """Run ``body(monitor, directory)`` as stage ``stage``, write its stage file and print its reply; 0 or 1.
 
-    ``monitored`` adds the baseline gate and the telemetry Monitor, ``rotate`` keeps the
-    last attempt's files in history/ when <stage>.json exists, and without ``writes``
+    ``monitored`` adds the baseline gate and the telemetry Monitor, ``rotate`` moves the
+    last attempt's own files into history/ when <stage>.json exists, and without ``writes``
     nothing is written under ``output``: the body's logs go to a temporary directory.
-    ``write(result)`` replaces the default stage file, ``reply(result)`` the reply value;
-    ``lease`` joins the reply, never a stage document. A monitored stage may also give
-    ``prepare()``, a context manager held around the monitor, and ``publish(result)``,
-    called inside it once the monitor's last sample passed.
+    ``previous()`` runs right before the rotation, so a stage reads there what the
+    rotation moves away. ``write(result)`` replaces the default stage file,
+    ``reply(result)`` the reply value; ``lease`` joins the reply, never a stage document.
+    A monitored stage may also give ``prepare()``, a context manager held around the
+    monitor, and ``publish(result)``, called inside it once the monitor's last sample passed.
     """
     output = Path(output)
     if writes:
         output.mkdir(parents=True, exist_ok=True)
-        if rotate and (output / (stage + ".json")).exists():
-            # The flag shadows the module's function of the same name.
-            globals()["rotate"](output, stage)
     result = {"stage": stage, "status": "error", "started_at": timestamp(), **(extra or {})}
-    # The stage clock starts after everything above, so its duration is the body's.
     started = time.monotonic()
     monitor = None
     try:
+        if writes:
+            if previous is not None:
+                previous()
+            if rotate and (output / (stage + ".json")).exists():
+                # The flag shadows the module's function of the same name.
+                globals()["rotate"](output, stage)
+            # The stage clock starts after the rotation, so its duration is the body's.
+            started = time.monotonic()
         if not writes:
             with tempfile.TemporaryDirectory(prefix="fone-plain-") as logs:
                 result.update(body(None, logs))
