@@ -572,6 +572,10 @@ same `Command dut-<stage>` label first. Each replayed command step follows its
 stage fails. The `lease` parameter (`armed (<stdout>)` or `off (<stdout>)`) is
 on every `Command dut-<stage>` step. A background stage's start step closes
 before the reply exists, so its lease is the separate step `Launcher lease: …`.
+A background stage the guards refused delivers under its own label too, and
+its second start rewrites `<label>.log`: the log keeps only that start, while
+the refused start and the uploads stay as report steps. A separate delivery
+label would add a command label and a log file.
 The `DUT workload result` attachment is the reply without `output`. A bundle
 check outside a stage is the step `Command dut-tools-preflight` with
 `command: sha256sum --check SHA256SUMS` and `via: ssh …, bundle check`; the

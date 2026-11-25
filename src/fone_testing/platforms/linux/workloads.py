@@ -182,7 +182,9 @@ class Workloads(Component):
                     yield ServerStage(self, name, label, process, log)
                     return
             # A guard's refusal before the launcher started: deliver under the stage's label, then
-            # the same start once more (it rewrites <label>.log).
+            # the same start once more. That start rewrites <label>.log, so the refused start's and
+            # the uploads' lines are only report steps; a delivery label of its own would add a
+            # command label and a log file.
             if not ctx.dut.scenarios.recover('launcher', status, label, tried, tools_path=True):
                 break
         try:
