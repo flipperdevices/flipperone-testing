@@ -110,10 +110,12 @@ def stop_cleared():
     watchdog.STOP_SIGNALS.clear()
 
 
-def card_tools(monkeypatch, tmp_path, *, umount_fails=False, mount_waits=False):
+def card_tools(monkeypatch, tmp_path, *, umount_fails=False, mount_waits=False, umount_keeps_files=False):
     """Discovery of one unmounted SD filesystem with the fake mount and umount first on PATH; the events file.
 
     run_command stays the real one, so both commands run in their own groups under their bounds.
+    ``umount_keeps_files``: umount exits 0 and the card's file stays, as when a second mount is
+    stacked on the target or a wrapper umount reports success.
     """
     kind = tmp_path / 'sys/class/block/mmcblk0/device/type'
     kind.parent.mkdir(parents=True)
@@ -129,9 +131,9 @@ def card_tools(monkeypatch, tmp_path, *, umount_fails=False, mount_waits=False):
     tools.mkdir()
     events = tmp_path / 'events.txt'
     # The sleep is the script's child, so a survivor still names this tmp_path in its parent's argv.
+    after = 'exit 1' if umount_fails else 'exit 0' if umount_keeps_files else f'rm -f -- "$2/{CARD_FILE}"'
     scripts = {'mount': MOUNT.format(card=CARD_FILE, events=events, after='sleep 30' if mount_waits else ''),
-               'umount': UMOUNT.format(events=events,
-                                       after='exit 1' if umount_fails else f'rm -f -- "$2/{CARD_FILE}"')}
+               'umount': UMOUNT.format(events=events, after=after)}
     for name, text in scripts.items():
         (tools / name).write_text(text)
         (tools / name).chmod(0o755)
@@ -177,6 +179,21 @@ def test_a_failed_umount_leaves_the_mountpoint_and_the_card_files(monkeypatch, t
     assert error.value.status == 'error'
     assert str(root) in str(error.value)
     assert isinstance(error.value.__cause__, watchdog.StageFailure)
+
+
+def test_a_mountpoint_that_is_not_empty_after_a_passed_umount_is_never_removed_recursively(monkeypatch, tmp_path,
+                                                                                         stop_cleared):
+    # The umount exits 0, yet the card's file is still under the mountpoint: only rmdir may remove
+    # it, and rmdir refuses a directory that is not empty, so the stage fails and the file stays.
+    events = card_tools(monkeypatch, tmp_path, umount_keeps_files=True)
+    with pytest.raises((OSError, watchdog.StageFailure)) as error:
+        with storage.removable_storage_root(None, tmp_path / 'results') as root:
+            pass
+    assert events.read_text().splitlines() == [f'mount {root}', f'umount -- {root}']
+    assert (root / CARD_FILE).read_text() == 'kept\n'
+    # run_stage turns either exception into the stage's error naming the mountpoint.
+    assert getattr(error.value, 'status', 'error') == 'error'
+    assert str(root) in str(error.value)
 
 
 @pytest.mark.parametrize('umount_fails', [False, True], ids=['umount-passes', 'umount-fails'])
