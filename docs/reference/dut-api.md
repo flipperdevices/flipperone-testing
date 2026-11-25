@@ -189,7 +189,8 @@ argv too, so the report step names it.
 ### Launch options
 
 `run(name, action, request=None, *, label, timeout, …)` returns
-`(returncode, reply)`. `timeout` bounds the SSH call on the host. The first
+`(returncode, reply)`. `timeout` bounds the SSH call on the host. Without a
+request the local `ssh` gets an empty stdin, never the controller's. The first
 five options add wrappers in the table's order, outermost first, each named in
 `via`:
 

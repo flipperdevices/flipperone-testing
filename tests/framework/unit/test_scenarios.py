@@ -519,7 +519,7 @@ def test_catalog_and_live_probes_launch_under_sudo_and_a_private_mount(tmp_path)
                                                    REMOTE + '/scenarios/profiles.py', *launch_words]
         assert call.options['via'] == ['delivery check', 'unshare --mount', 'python3']
 
-    # The catalog: no request, the bare value as today.
+    # The catalog: no request, so an empty stdin rather than the controller's; the bare value as today.
     shell = ScenarioShell(reply=lambda launch, input, label: (0, (json.dumps(CATALOG) + '\n').encode()))
     value = Profiles(scenario_context(tmp_path, shell)).snapshot()
     assert value['profiles'] == [{'name': '@Desktop', 'booted': True, 'id': '300'}]
@@ -527,7 +527,7 @@ def test_catalog_and_live_probes_launch_under_sudo_and_a_private_mount(tmp_path)
     assert len(shell.runs()) == 2
     for call in shell.runs():
         assert_guarded(call, 'catalog')
-        assert (call.label, call.timeout, call.input) == ('product-profiles', 60, None)
+        assert (call.label, call.timeout, call.input) == ('product-profiles', 60, b'')
 
     # A live probe: its action in argv, its request (with the scenario token) only on stdin.
     shell = ScenarioShell(reply=lambda launch, input, label: (0, b'{"status": "passed", "value": {"seen": true}}\n'))
@@ -889,7 +889,8 @@ def test_kodi_actions_run_as_the_ssh_user_through_the_runner(tmp_path, action):
         guarded = split_guarded(call.argv)
         assert guarded.sudo is False and set(guarded.checks) == {'media_playback.py'}
         assert guarded.launch == ['python3', '-B', SCENARIOS_DIR + '/media_playback.py', action]
-        assert (call.label, call.timeout, call.input) == ('mediabox-kodi-' + action, 35, None)
+        # No request: an empty stdin, so the local ssh never reads the controller's.
+        assert (call.label, call.timeout, call.input) == ('mediabox-kodi-' + action, 35, b'')
         assert call.options == {'shown': ['media_playback.py', action], 'via': ['delivery check', 'python3']}
         assert source not in json.dumps(call.argv)
     recorded = reported_text(ctx)

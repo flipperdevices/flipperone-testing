@@ -169,7 +169,8 @@ class Scenarios(Component):
         for word in (name, action, *args):
             if not isinstance(word, str) or not _WORD.fullmatch(word):
                 raise ValueError(f'invalid scenario word {word!r}')
-        payload = None if request is None else json.dumps(request).encode()
+        # Without a request the scenario still gets an empty stdin, never the controller's.
+        payload = b'' if request is None else json.dumps(request).encode()
         if not sudo and (unit is not None or private_mount):
             # A system unit and a mount namespace need root; the request file is root's.
             raise ValueError('unit and private_mount run under sudo; sudo=False refuses them')
@@ -248,7 +249,7 @@ class Scenarios(Component):
             # The label also names the result file on the DUT.
             if not isinstance(word, str) or not _WORD.fullmatch(word):
                 raise ValueError(f'invalid scenario word {word!r}')
-        payload = None if request is None else json.dumps(request).encode()
+        payload = b'' if request is None else json.dumps(request).encode()
         files = closure(name)
         directory = ctx.remote + '/scenarios'
         guarded = _guarded(files, directory, '', ['python3', '-B', f'{directory}/{name}.py', action], sudo)
