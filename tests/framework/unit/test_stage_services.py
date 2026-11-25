@@ -17,16 +17,21 @@ import threading
 import time
 from types import SimpleNamespace
 
+from unittest.mock import Mock
+
 import pytest
 
 from fone_testing.domains.storage.operations import STORAGE_REFERENCE
-from fone_testing.platforms.linux.tools import Iperf3, Memtester, StressNg
+from fone_testing.platforms.linux.tools import LAUNCH_GUARD, Iperf3, Memtester, StressNg
 from fone_testing.platforms.linux.workloads import STAGES, Workloads, command_plan
+from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, RemovableStorageUnavailable
 from tests.framework.fakes import device_stages, scenario_loader
 from tests.framework.fakes.device_stages import StageRoot, reap, recorded, stubborn_load
 from tests.framework.fakes.frozen.nightly import BOOT_BEFORE, THERMAL_ZONE
 from tests.framework.fakes.frozen.signal_tools import alive
+from tests.framework.fakes.scenario_shell import split_guarded
+from tests.framework.fakes.workload_bundle import fake_bundle
 
 watchdog = scenario_loader.load('_watchdog')
 launcher = scenario_loader.load('launcher')
@@ -242,6 +247,42 @@ def test_stage_scenarios_run_without_an_outer_timeout(stage):
                                                                       timeout=100):
             pass
     assert calls and all(options.get('budget') is None and options.get('kill_after') is None for options in calls)
+
+
+# The launch options of each stage scenario: the bundle guard and the system interpreter for
+# every stage that starts a bundle tool (P-01), and the private namespace that ends a mount the
+# removable stage made itself (D-15). The golden adapter runs scenarios in-process and skips both.
+STAGE_OPTIONS = {'baseline': {}, 'final-check': {}, 'storage': {'tools_path': True},
+                 'storage-removable': {'tools_path': True, 'private_mount': True},
+                 'storage-after-reboot': {'tools_path': True}, 'selftests': {'tools_path': True}}
+SERVICES_REMOTE = '/var/tmp/fone-nightly-services'
+
+
+@pytest.mark.parametrize('stage', sorted(STAGE_OPTIONS))
+def test_each_stage_scenario_starts_behind_its_launch_options(tmp_path, stage):
+    assert set(STAGE_OPTIONS) == set(STAGES)
+    assert STAGES[stage][2] == STAGE_OPTIONS[stage]
+    tools = tmp_path / 'tools'
+    fake_bundle(tools)
+    ctx = RunContext(SimpleNamespace(output=tmp_path / 'run', started_at=None, timeout_seconds=300,
+                                     tools_dir=str(tools)))
+    ctx.remote = SERVICES_REMOTE
+    ctx.shell.run = Mock(return_value=SimpleNamespace(returncode=0, stdout=b'{"status": "pass"}\n'))
+    ctx.dut.workloads._stage(stage)
+    (argv, label), _ = ctx.shell.run.call_args
+    guarded = split_guarded(argv)
+    scenario, action, _options = STAGES[stage]
+    expected = STAGE_OPTIONS[stage]
+    namespace = ['unshare', '--mount', '--propagation', 'private'] if expected.get('private_mount') else []
+    if expected.get('tools_path'):
+        digest = hashlib.sha256((tools / 'SHA256SUMS').read_bytes()).hexdigest()
+        interpreter = ['sh', '-c', LAUNCH_GUARD, 'fone-bundle-check', SERVICES_REMOTE, digest, 'env',
+                       f'PATH={SERVICES_REMOTE}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin', '/usr/bin/python3']
+    else:
+        # Health starts only dmesg, from sudo's secure_path.
+        interpreter = ['python3']
+    assert (label, guarded.sudo) == ('dut-' + stage, True)
+    assert guarded.launch == [*namespace, *interpreter, '-B', f'{SERVICES_REMOTE}/scenarios/{scenario}.py', action]
 
 
 @pytest.mark.parametrize('stage', ROWS)
