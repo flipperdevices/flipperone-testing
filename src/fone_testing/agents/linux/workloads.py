@@ -6,7 +6,6 @@ No installation, firmware changes, reboot, or device configuration is performed.
 """
 
 import argparse
-from contextlib import ExitStack, contextmanager
 import csv
 import datetime as dt
 import fcntl
@@ -20,7 +19,6 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -33,7 +31,6 @@ SELFTESTS = (
     "membarrier/membarrier_test_multi_thread",
     "rseq/basic_test",
 )
-STORAGE_REFERENCE = ".storage-reference.bin"
 # Telemetry period of a monitored stage; a module constant so tests can shorten it.
 SAMPLE_SECONDS = 5
 # Set by the signal handlers, turned into an interrupted stage by run_command's loop. A
@@ -258,221 +255,6 @@ def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, uns
     return result
 
 
-def command_json(argv, logfile):
-    run_command(argv, 15, logfile)
-    try:
-        return json.loads(Path(logfile).read_text())
-    except (ValueError, OSError) as exc:
-        raise StageFailure(f"Invalid JSON from {argv[0]}") from exc
-
-
-def is_ufs_driver(block_name):
-    block = SYS / "class/block" / block_name / "device"
-    if not block.exists():
-        return False
-    device = block.resolve()
-    for ancestor in (device, *device.parents):
-        driver = ancestor / "driver"
-        if driver.is_symlink() and "ufshcd" in driver.resolve().name.lower():
-            return True
-    return False
-
-
-@contextmanager
-def removable_storage_root(selected, output):
-    """Use the explicit mount or one unambiguous SD filesystem, without formatting."""
-    if selected is not None:
-        yield selected
-        return
-    with tempfile.TemporaryDirectory(prefix='fone-sd-discovery-') as temporary:
-        data = command_json(['lsblk', '--json', '--paths', '--output', 'NAME,TYPE,FSTYPE,MOUNTPOINTS'],
-                            Path(temporary) / 'discovery.log')
-    filesystems = []
-    cards = 0
-    def visit(node):
-        if node.get('fstype') in {'vfat', 'exfat', 'ext4', 'xfs', 'btrfs'}:
-            filesystems.append(node)
-        for child in node.get('children', []):
-            visit(child)
-    for disk in data.get('blockdevices', []):
-        card = SYS / 'class/block' / Path(disk.get('name', '')).name / 'device/type'
-        if disk.get('type') == 'disk' and card.is_file() and read_text(card) == 'SD':
-            cards += 1
-            visit(disk)
-    if not cards:
-        raise StageFailure('No SD card is visible to the DUT; removable storage verification is unavailable',
-                           'missing_removable')
-    if len(filesystems) != 1:
-        raise StageFailure('Expected one SD-card filesystem; found ' + str(len(filesystems))
-                           + '. Connect a prepared SD card or set FONE_NIGHTLY_REMOVABLE_MOUNT')
-    selected = filesystems[0]
-    mounts = [name for name in selected.get('mountpoints', []) if name]
-    if len(mounts) == 1:
-        if Path(mounts[0]) == Path('/'):
-            raise StageFailure('The running root filesystem cannot be selected as removable test storage')
-        yield Path(mounts[0])
-        return
-    if mounts:
-        raise StageFailure('SD filesystem has ambiguous mounts; select FONE_NIGHTLY_REMOVABLE_MOUNT')
-    # The caller uses a private mount namespace. This mount is never published to the DUT desktop.
-    if os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt'):
-        raise StageFailure('Automatic SD mounting requires a private mount namespace')
-    with tempfile.TemporaryDirectory(prefix='fone-nightly-sd-') as temporary:
-        target = Path(temporary)
-        run_command(['mount', '-o', 'rw,nosuid,nodev,noexec', '--', selected['name'], str(target)],
-                    15, Path(output) / 'storage-removable-mount.log')
-        try:
-            yield target
-        finally:
-            run_command(['umount', '--', str(target)], 15, Path(output) / 'storage-removable-unmount.log')
-
-
-def verify_ufs_storage(storage_root, output):
-    return verify_storage(storage_root, output)
-
-
-def storage_mount(path, output, stage):
-    data = command_json(
-        ["findmnt", "--json", "--target", str(path), "--output", "SOURCE,FSTYPE,TARGET,UUID,ID,FSROOT"],
-        Path(output) / f"{stage}-findmnt.log")
-    mounts = data.get("filesystems", [])
-    if len(mounts) != 1:
-        raise StageFailure("Cannot determine an unambiguous storage filesystem")
-    return mounts[0]
-
-
-def verify_storage(storage_root, output, *, removable=False):
-    storage_root = Path(storage_root).resolve(strict=True)
-    if not storage_root.is_dir():
-        raise StageFailure("Storage test root must be an existing directory")
-    prefix = "storage-removable" if removable else "storage"
-    mount = storage_mount(storage_root, output, prefix)
-    supported = {"ext4", "xfs", "btrfs"}
-    if removable:
-        if mount.get("target") != str(storage_root):
-            raise StageFailure("Selected removable storage must be a mounted filesystem")
-        supported.update(("vfat", "exfat"))
-    if mount.get("fstype") not in supported:
-        raise StageFailure(f"Unsupported storage filesystem: {mount.get('fstype')}")
-    sources = [str(mount.get("source", "")).split("[", 1)[0]]
-    if mount["fstype"] == "btrfs":
-        uuid = str(mount.get("uuid", ""))
-        if not re.fullmatch(r"[0-9a-fA-F-]{36}", uuid):
-            raise StageFailure("Cannot verify btrfs filesystem UUID")
-        devices = SYS / "fs/btrfs" / uuid / "devices"
-        if not devices.is_dir():
-            raise StageFailure("Cannot verify all btrfs backing devices through sysfs")
-        sources = ["/dev/" + entry.resolve().name for entry in devices.iterdir()]
-        if not sources:
-            raise StageFailure("btrfs backing device list is empty")
-        for missing in (devices.parent / "devinfo").glob("*/missing"):
-            if read_text(missing) != "0":
-                raise StageFailure("Refusing fio on a degraded btrfs filesystem with missing devices")
-    verified = []
-    for index, source in enumerate(sources):
-        if not source.startswith("/dev/") or not stat.S_ISBLK(os.stat(source).st_mode):
-            raise StageFailure(f"Storage source is not a block device: {source}")
-        columns = "NAME,TYPE,TRAN,RM" if removable else "NAME,TYPE,TRAN"
-        data = command_json(["lsblk", "--json", "--inverse", "--paths", "--output", columns, source],
-                            Path(output) / f"{prefix}-lsblk-{index}.log")
-        disks = []
-        pending = list(data.get("blockdevices", []))
-        while pending:
-            block = pending.pop()
-            pending.extend(block.get("children", []))
-            if block.get("type") == "disk":
-                disks.append(block)
-        if not disks:
-            raise StageFailure(f"No physical backing disk found for {source}")
-        for disk in disks:
-            name = Path(disk.get("name", "")).name
-            if removable:
-                card_type = SYS / "class/block" / name / "device/type"
-                is_sd = name.startswith("mmcblk") and card_type.is_file() and read_text(card_type) == "SD"
-                if disk.get("rm") not in (True, "1") and disk.get("tran") != "usb" and not is_sd:
-                    raise StageFailure(f"Storage is not verified removable: {disk.get('name')}")
-            elif disk.get("tran") != "ufs" and not is_ufs_driver(name):
-                raise StageFailure(f"Storage is not verified UFS: {disk.get('name')}")
-            verified.append(disk["name"])
-    key = "removable_disks" if removable else "ufs_disks"
-    return {"root": str(storage_root), "mount": mount, key: sorted(set(verified))}
-
-
-@contextmanager
-def pin_removable_mount(verified):
-    fd = os.open(verified["root"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        proc = PROC / str(os.getpid())
-        info = read_text(proc / "fdinfo" / str(fd))
-        mount_id = re.search(r"^mnt_id:\s*(\d+)$", info, re.M)
-        if not mount_id or mount_id[1] != str(verified["mount"].get("id")):
-            raise StageFailure("Selected removable mount changed before the write/read check")
-        # Keep the verified mount open for scratch creation, fio and cleanup.
-        yield proc / "fd" / str(fd)
-    finally:
-        os.close(fd)
-
-
-def storage_checksum(path, output, stage, timeout, monitor=None):
-    if not stat.S_ISREG(path.lstat().st_mode):
-        raise StageFailure("Storage reference must be a regular file")
-    log = output / f"{stage}-sha256.log"
-    run_command(["sha256sum", "--", str(path)], timeout, log, monitor)
-    digest = read_text(log).partition(" ")[0]
-    if not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise StageFailure("sha256sum did not report a SHA-256 checksum")
-    return digest
-
-
-def storage_file_identity(mount, inode):
-    uuid, fsroot = mount.get("uuid"), mount.get("fsroot")
-    if not uuid or not fsroot:
-        raise StageFailure("Cannot identify the storage reference filesystem and its mounted root")
-    return {"filesystem_uuid": uuid, "filesystem_root": fsroot, "inode": inode}
-
-
-def storage_after_reboot(args):
-    current_boot = boot_id()
-    if current_boot != args.expected_boot_id:
-        raise StageFailure(f"Expected boot {args.expected_boot_id}, found {current_boot}")
-    reference = args.output / STORAGE_REFERENCE
-    reference_stat = reference.lstat()
-    if reference_stat.st_size != args.size_mib * 1024 * 1024:
-        raise StageFailure("Storage reference size changed after reboot")
-    mount = storage_mount(reference, args.output, args.stage)
-    identity = storage_file_identity(mount, reference_stat.st_ino)
-    expected = {"filesystem_uuid": args.expected_uuid, "filesystem_root": args.expected_fsroot,
-                "inode": args.expected_inode}
-    if identity != expected:
-        raise StageFailure(f"Storage reference identity changed after reboot: expected {expected}, found {identity}")
-    actual = storage_checksum(reference, args.output, args.stage, args.timeout)
-    evidence = {"path": str(reference), "boot_id": current_boot,
-                "expected_sha256": args.expected_sha256, "sha256": actual, **identity}
-    write_json(args.output / "storage-after-reboot-checksum.json", evidence)
-    if actual != args.expected_sha256:
-        raise StageFailure(f"Storage reference SHA-256 changed after reboot: "
-                           f"expected {args.expected_sha256}, found {actual}")
-    return evidence
-
-
-def validate_fio_result(path, expected_bytes):
-    try:
-        data = json.loads(Path(path).read_text())
-    except (ValueError, OSError) as exc:
-        raise StageFailure("fio did not produce valid JSON") from exc
-    jobs = data.get("jobs", [])
-    if len(jobs) != 1:
-        raise StageFailure("fio must report exactly one completed verification job")
-    job = jobs[0]
-    if job.get("error") != 0:
-        raise StageFailure(f"fio verification reported error {job.get('error')}")
-    written = job.get("write", {}).get("io_bytes", 0)
-    verified = job.get("read", {}).get("io_bytes", 0)
-    if written < expected_bytes or verified < expected_bytes:
-        raise StageFailure(f"fio verification incomplete: wrote {written}, read {verified}, expected {expected_bytes}")
-    return {"written_bytes": written, "verified_bytes": verified, "job": job}
-
-
 def load_baseline(output):
     try:
         value = json.loads((Path(output) / "baseline.json").read_text())
@@ -483,50 +265,8 @@ def load_baseline(output):
         raise StageFailure("A successful baseline stage is required") from exc
 
 
-def workload(args, monitor, *, reference_path=None):
+def workload(args, monitor):
     output = args.output
-    log = output / (args.stage + ".log")
-    if args.stage in {"storage", "storage-removable"}:
-        removable = args.stage == "storage-removable"
-        reference = None
-        with ExitStack() as resources:
-            if removable:
-                selected = resources.enter_context(removable_storage_root(args.storage_root, output))
-                verified = verify_storage(selected, output, removable=True)
-            else:
-                verified = verify_ufs_storage(args.storage_root or output, output)
-            root = resources.enter_context(pin_removable_mount(verified)) if removable else verified["root"]
-            size = args.size_mib * 1024 * 1024
-            free = shutil.disk_usage(root).free
-            reserve_mib = 1 if removable else 512
-            if free < size + reserve_mib * 1024 * 1024:
-                raise StageFailure(f"Insufficient free space for bounded fio file and {reserve_mib} MiB reserve")
-            deadline = time.monotonic() + args.timeout
-            scratch = resources.enter_context(tempfile.TemporaryDirectory(prefix="fone-nightly-fio-", dir=root))
-            path = Path(scratch) / "data.bin"
-            result_path = output / f"{args.stage}-fio.json"
-            command = ["fio", "--name=nightly-verify", "--filename=" + path.name,
-                       "--size=" + str(size), "--rw=write", "--bs=1M", "--ioengine=psync",
-                       "--direct=" + ("0" if removable else "1"), "--iodepth=1", "--numjobs=1", "--verify=crc32c",
-                       "--do_verify=1", "--verify_fatal=1", "--verify_dump=0", "--end_fsync=1",
-                       "--output-format=json", "--output=" + str(result_path)]
-            command_result = run_command(command, args.timeout, log, monitor, cwd=scratch)
-            checked = validate_fio_result(result_path, size)
-            if getattr(args, "retain_reference", False):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise StageFailure("Storage stage exceeded its verification budget", "timeout")
-                identity = storage_file_identity(verified["mount"], path.lstat().st_ino)
-                digest = storage_checksum(path, output, args.stage, remaining, monitor)
-                retained = reference_path if reference_path is not None else output / STORAGE_REFERENCE
-                # Publish the verified inode atomically, including on a retry.
-                path.replace(retained)
-                reference = {"path": str(retained), "boot_id": boot_id(), "sha256": digest,
-                             "size_mib": args.size_mib, **identity}
-        result = {"storage": verified, "command": command_result, "verification": checked}
-        if reference:
-            result["reference"] = reference
-        return result
     if args.stage == "selftests":
         root = args.selftest_dir.resolve(strict=True)
         selected = getattr(args, "test", None)
@@ -612,22 +352,6 @@ def parse_args(argv=None):
     parser.add_argument("--max-temp-mc", type=positive_int, default=None,
                         help="optional explicit thermal failure threshold in millidegrees C")
     commands = parser.add_subparsers(dest="stage", required=True)
-    command = commands.add_parser("storage")
-    command.add_argument("--storage-root", type=Path)
-    command.add_argument("--retain-reference", action="store_true")
-    command.add_argument("--size-mib", type=positive_int, default=128)
-    command.add_argument("--timeout", type=positive_int, default=60)
-    command = commands.add_parser("storage-removable")
-    command.add_argument("--storage-root", type=Path)
-    command.set_defaults(size_mib=1, timeout=60)
-    command = commands.add_parser("storage-after-reboot")
-    command.add_argument("--expected-boot-id", required=True)
-    command.add_argument("--expected-sha256", required=True)
-    command.add_argument("--expected-uuid", required=True)
-    command.add_argument("--expected-fsroot", required=True)
-    command.add_argument("--expected-inode", type=positive_int, required=True)
-    command.add_argument("--size-mib", type=positive_int, default=128)
-    command.add_argument("--timeout", type=positive_int, default=60)
     command = commands.add_parser("selftests")
     command.add_argument("--selftest-dir", required=True, type=Path)
     command.add_argument("--test", choices=SELFTESTS,
@@ -636,14 +360,6 @@ def parse_args(argv=None):
                          help="timeout in seconds per individual binary")
     commands.add_parser("collect")
     args = parser.parse_args(argv)
-    if args.stage in {"storage", "storage-after-reboot"} and args.timeout > 60:
-        parser.error("Storage stage timeout cannot exceed 60 seconds")
-    if args.stage in {"storage", "storage-after-reboot"} and args.size_mib > 128:
-        parser.error("Storage test cannot exceed 128 MiB")
-    if args.stage == "storage" and args.retain_reference and args.storage_root is not None:
-        parser.error("Retained storage reference requires the workload output filesystem")
-    if args.stage == "storage-after-reboot" and not re.fullmatch(r"[0-9a-f]{64}", args.expected_sha256):
-        parser.error("Expected SHA-256 must contain 64 lowercase hexadecimal digits")
     if args.stage == "selftests" and args.timeout > 300:
         parser.error("Selftest timeout cannot exceed 300 seconds per binary")
     return args
@@ -694,27 +410,15 @@ def run_stage(args, lease):
     started = time.monotonic()
     monitor = None
     try:
-        if args.stage == "storage-after-reboot":
-            result.update(storage_after_reboot(args))
-        elif args.stage == "collect":
+        if args.stage == "collect":
             result.update(collect(args))
         else:
             base = load_baseline(args.output)
             monitor = Monitor(args.output, args.stage, base["boot_id"], args.max_temp_mc)
-            with ExitStack() as resources:
-                reference_path = None
-                if getattr(args, "retain_reference", False):
-                    pending = resources.enter_context(tempfile.TemporaryDirectory(
-                        prefix=".storage-reference-", dir=args.output))
-                    reference_path = Path(pending) / "data.bin"
-                with monitor:
-                    result.update(workload(args, monitor, reference_path=reference_path))
-                if monitor.error:
-                    raise StageFailure(monitor.error)
-                if reference_path is not None:
-                    retained = args.output / STORAGE_REFERENCE
-                    reference_path.replace(retained)
-                    result["reference"]["path"] = str(retained)
+            with monitor:
+                result.update(workload(args, monitor))
+            if monitor.error:
+                raise StageFailure(monitor.error)
         # A stop request that arrived outside a command (while sampling, between steps)
         # still makes the stage interrupted, never a pass.
         check_stop(lease=False)
@@ -724,8 +428,6 @@ def run_stage(args, lease):
     except (OSError, ValueError, KeyError) as exc:
         result.update(status="error", error=f"{type(exc).__name__}: {exc}")
     finally:
-        if result["status"] != "pass":
-            result.pop("reference", None)
         result.update(finished_at=timestamp(), duration_seconds=round(time.monotonic() - started, 3))
         if monitor is not None:
             result["telemetry"] = {"samples": monitor.samples, "maximum_temperature_mc": monitor.maximum_mc,

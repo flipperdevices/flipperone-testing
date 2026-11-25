@@ -10,13 +10,15 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 from fone_testing.platforms.linux.tools import Memtester, StressNg
+from fone_testing.domains.storage.operations import STORAGE_REFERENCE
 from fone_testing.platforms.linux.workloads import command_plan
 from tests.framework.fakes import scenario_loader
 from tests.framework.fakes.workload_agent import runner
 
-# The launcher, the health stages and the stage services they share, loaded the DUT way.
+# The launcher, the health and storage stages and the stage services they share, loaded the DUT way.
 launcher = scenario_loader.load('launcher')
 health = scenario_loader.load('health')
+storage = scenario_loader.load('storage')
 watchdog = scenario_loader.load('_watchdog')
 
 
@@ -208,16 +210,16 @@ class DutRunnerTests(unittest.TestCase):
     def test_fio_requires_complete_write_and_verify(self):
         path = self.root / "fio.json"
         path.write_text(json.dumps({"jobs": [{"error": 0, "write": {"io_bytes": 1024}, "read": {"io_bytes": 512}}]}))
-        with self.assertRaisesRegex(runner.StageFailure, "incomplete"):
-            runner.validate_fio_result(path, 1024)
+        with self.assertRaisesRegex(watchdog.StageFailure, "incomplete"):
+            storage.validate_fio_result(path, 1024)
         path.write_text(json.dumps({"jobs": [{"error": 0, "write": {"io_bytes": 1024}, "read": {"io_bytes": 1024}}]}))
-        self.assertEqual(runner.validate_fio_result(path, 1024)["verified_bytes"], 1024)
+        self.assertEqual(storage.validate_fio_result(path, 1024)["verified_bytes"], 1024)
         path.write_text(json.dumps({"jobs": [{"error": 84}]}))
-        with self.assertRaisesRegex(runner.StageFailure, "error 84"):
-            runner.validate_fio_result(path, 1024)
+        with self.assertRaisesRegex(watchdog.StageFailure, "error 84"):
+            storage.validate_fio_result(path, 1024)
 
     def test_storage_completes_verification_within_cap_without_time_based_cutoff(self):
-        args = runner.parse_args(["--output", str(self.root), "storage"])
+        args = storage.parse_request("ufs", {"output": str(self.root)})
         paths = []
         def command(argv, timeout, logfile, monitor, **kwargs):
             self.assertEqual(timeout, 60)
@@ -228,35 +230,36 @@ class DutRunnerTests(unittest.TestCase):
             path = Path(kwargs["cwd"]) / "data.bin"
             paths.append(path)
             path.write_bytes(b"fake data")
-            runner.write_json(self.root / "storage-fio.json", {"jobs": [{"error": 0,
+            watchdog.write_json(self.root / "storage-fio.json", {"jobs": [{"error": 0,
                 "write": {"io_bytes": 134217728}, "read": {"io_bytes": 134217728}}]})
             return {"returncode": 0}
-        with mock.patch.object(runner, "verify_ufs_storage", return_value={"root": str(self.root)}), \
-                mock.patch.object(runner, "run_command", side_effect=command):
-            result = runner.workload(args, None)
+        with mock.patch.object(storage, "verify_ufs_storage", return_value={"root": str(self.root)}), \
+                mock.patch.object(watchdog, "run_command", side_effect=command):
+            result = storage.workload(args, None)
         self.assertEqual(result["verification"]["verified_bytes"], 134217728)
         self.assertFalse(paths[0].parent.exists())
 
     def test_storage_rejects_overlay_and_non_ufs(self):
-        with mock.patch.object(runner, "command_json", return_value={"filesystems": [{"fstype": "overlay"}]}):
-            with self.assertRaisesRegex(runner.StageFailure, "Unsupported storage"):
-                runner.verify_ufs_storage(self.root, self.root)
+        with mock.patch.object(storage, "command_json", return_value={"filesystems": [{"fstype": "overlay"}]}):
+            with self.assertRaisesRegex(watchdog.StageFailure, "Unsupported storage"):
+                storage.verify_ufs_storage(self.root, self.root)
         values = [
             {"filesystems": [{"fstype": "ext4", "source": "/dev/sda1", "target": "/"}]},
             {"blockdevices": [{"name": "/dev/sda1", "type": "part", "children": [
                 {"name": "/dev/sda", "type": "disk", "tran": "sata"}]}]},
         ]
         original_stat = os.stat
-        with mock.patch.object(runner, "command_json", side_effect=values), \
-                mock.patch.object(runner.stat, "S_ISBLK", return_value=True), \
-                mock.patch.object(runner.os, "stat", wraps=os.stat) as mocked_stat, \
-                mock.patch.object(runner, "is_ufs_driver", return_value=False):
+        with mock.patch.object(storage, "command_json", side_effect=values), \
+                mock.patch.object(storage.stat, "S_ISBLK", return_value=True), \
+                mock.patch.object(storage.os, "stat", wraps=os.stat) as mocked_stat, \
+                mock.patch.object(storage, "is_ufs_driver", return_value=False):
             mocked_stat.side_effect = lambda path, *a, **k: SimpleNamespace(st_mode=0) if str(path) == "/dev/sda1" else original_stat(path, *a, **k)
-            with self.assertRaisesRegex(runner.StageFailure, "not verified UFS"):
-                runner.verify_ufs_storage(self.root, self.root)
+            with self.assertRaisesRegex(watchdog.StageFailure, "not verified UFS"):
+                storage.verify_ufs_storage(self.root, self.root)
 
     def test_storage_rechecks_the_same_file_and_detects_corruption_after_reboot(self):
-        args = runner.parse_args(["--output", str(self.root), "storage", "--retain-reference", "--size-mib", "1"])
+        args = storage.parse_request("ufs", {"output": str(self.root), "retain_reference": True, "size_mib": 1,
+                                             "reference_name": STORAGE_REFERENCE})
         payload = b"x" * 1024 * 1024
         digest = hashlib.sha256(payload).hexdigest()
         fio_inode = None
@@ -268,7 +271,7 @@ class DutRunnerTests(unittest.TestCase):
                 path = Path(kwargs["cwd"]) / "data.bin"
                 path.write_bytes(payload)
                 fio_inode = path.stat().st_ino
-                runner.write_json(self.root / "storage-fio.json", {"jobs": [{"error": 0,
+                watchdog.write_json(self.root / "storage-fio.json", {"jobs": [{"error": 0,
                     "write": {"io_bytes": len(payload)}, "read": {"io_bytes": len(payload)}}]})
             else:
                 self.assertEqual(argv[0], "sha256sum")
@@ -276,76 +279,81 @@ class DutRunnerTests(unittest.TestCase):
                 Path(logfile).write_text(f"{checksum}  {argv[-1]}\n")
             return {"returncode": 0}
 
-        with mock.patch.object(runner, "verify_ufs_storage", return_value={"root": str(self.root), "mount": mount}), \
-                mock.patch.object(runner, "storage_mount", return_value=mount) as current_mount, \
-                mock.patch.object(runner, "run_command", side_effect=command) as execute, \
-                mock.patch.object(runner, "boot_id", return_value="before") as boot:
-            reference = runner.workload(args, None)["reference"]
+        with mock.patch.object(storage, "verify_ufs_storage", return_value={"root": str(self.root), "mount": mount}), \
+                mock.patch.object(storage, "storage_mount", return_value=mount) as current_mount, \
+                mock.patch.object(watchdog, "run_command", side_effect=command) as execute, \
+                mock.patch.object(watchdog, "boot_id", return_value="before") as boot:
+            reference = storage.workload(args, None)["reference"]
             path = Path(reference["path"])
             self.assertEqual(path.stat().st_ino, fio_inode)
             self.assertEqual((reference["boot_id"], reference["sha256"]), ("before", digest))
             first_inode = fio_inode
-            with mock.patch.object(runner, "run_command", side_effect=runner.StageFailure("fio failed")):
-                with self.assertRaisesRegex(runner.StageFailure, "fio failed"):
-                    runner.workload(args, None)
+            with mock.patch.object(watchdog, "run_command", side_effect=watchdog.StageFailure("fio failed")):
+                with self.assertRaisesRegex(watchdog.StageFailure, "fio failed"):
+                    storage.workload(args, None)
             self.assertEqual(path.stat().st_ino, first_inode)
-            reference = runner.workload(args, None)["reference"]
+            reference = storage.workload(args, None)["reference"]
             self.assertEqual(path.stat().st_ino, fio_inode)
             self.assertNotEqual(fio_inode, first_inode)
 
-            after = runner.parse_args(["--output", str(self.root), "storage-after-reboot",
-                "--expected-boot-id", "after", "--expected-sha256", digest, "--size-mib", "1",
-                "--expected-uuid", mount["uuid"], "--expected-fsroot", mount["fsroot"],
-                "--expected-inode", str(fio_inode)])
-            with self.assertRaisesRegex(runner.StageFailure, "Expected boot after"):
-                runner.storage_after_reboot(after)
+            after = storage.parse_request("after-reboot", {"output": str(self.root),
+                "expected_boot_id": "after", "expected_sha256": digest, "size_mib": 1,
+                "expected_uuid": mount["uuid"], "expected_fsroot": mount["fsroot"],
+                "expected_inode": fio_inode, "reference_name": STORAGE_REFERENCE})
+            with self.assertRaisesRegex(watchdog.StageFailure, "Expected boot after"):
+                storage.storage_after_reboot(after)
             self.assertEqual(execute.call_count, 4)
             boot.return_value = "after"
-            self.assertEqual(runner.storage_after_reboot(after)["sha256"], digest)
+            self.assertEqual(storage.storage_after_reboot(after)["sha256"], digest)
             self.assertEqual(path.stat().st_ino, fio_inode)
             current_mount.return_value = {**mount, "fsroot": "/@other"}
-            with self.assertRaisesRegex(runner.StageFailure, "reference identity changed"):
-                runner.storage_after_reboot(after)
+            with self.assertRaisesRegex(watchdog.StageFailure, "reference identity changed"):
+                storage.storage_after_reboot(after)
             current_mount.return_value = mount
             with path.open("r+b") as stream:
                 stream.write(b"y")
-            with self.assertRaisesRegex(runner.StageFailure, "SHA-256 changed"):
-                runner.storage_after_reboot(after)
+            with self.assertRaisesRegex(watchdog.StageFailure, "SHA-256 changed"):
+                storage.storage_after_reboot(after)
             copy = path.with_name("copy.bin")
             copy.write_bytes(payload)
             copy.replace(path)
             self.assertNotEqual(path.stat().st_ino, fio_inode)
-            with self.assertRaisesRegex(runner.StageFailure, "reference identity changed"):
-                runner.storage_after_reboot(after)
+            with self.assertRaisesRegex(watchdog.StageFailure, "reference identity changed"):
+                storage.storage_after_reboot(after)
             path.unlink()
             with self.assertRaises(FileNotFoundError):
-                runner.storage_after_reboot(after)
+                storage.storage_after_reboot(after)
             self.assertFalse(path.exists())
 
     def test_removable_storage_rejects_mount_fallback_and_fixed_disk(self):
         filesystem = {"filesystems": [{"fstype": "vfat", "source": "/dev/sda1", "target": "/"}]}
         disk = {"blockdevices": [{"name": "/dev/sda", "type": "disk", "tran": "sata", "rm": False}]}
         original_stat = os.stat
-        with mock.patch.object(runner, "command_json", return_value=filesystem) as command, \
-                mock.patch.object(runner.stat, "S_ISBLK", return_value=True), \
-                mock.patch.object(runner.os, "stat", wraps=os.stat) as mocked_stat:
-            with self.assertRaisesRegex(runner.StageFailure, "must be a mounted filesystem"):
-                runner.verify_storage(self.root, self.root, removable=True)
+        with mock.patch.object(storage, "command_json", return_value=filesystem) as command, \
+                mock.patch.object(storage.stat, "S_ISBLK", return_value=True), \
+                mock.patch.object(storage.os, "stat", wraps=os.stat) as mocked_stat:
+            with self.assertRaisesRegex(watchdog.StageFailure, "must be a mounted filesystem"):
+                storage.verify_storage(self.root, self.root, removable=True)
             filesystem["filesystems"][0]["target"] = str(self.root.resolve())
             mocked_stat.side_effect = lambda path, *a, **kw: (
                 SimpleNamespace(st_mode=0) if str(path) == "/dev/sda1" else original_stat(path, *a, **kw))
             command.side_effect = [filesystem, disk, filesystem, disk]
-            with self.assertRaisesRegex(runner.StageFailure, "not verified removable"):
-                runner.verify_storage(self.root, self.root, removable=True)
+            with self.assertRaisesRegex(watchdog.StageFailure, "not verified removable"):
+                storage.verify_storage(self.root, self.root, removable=True)
             disk["blockdevices"][0]["tran"] = "usb"
-            result = runner.verify_storage(self.root, self.root, removable=True)
+            result = storage.verify_storage(self.root, self.root, removable=True)
             self.assertEqual(result["removable_disks"], ["/dev/sda"])
 
     def test_storage_retry_preserves_reference_when_final_monitor_sample_fails(self):
-        args = ["--output", str(self.root), "storage", "--retain-reference", "--size-mib", "1"]
-        runner.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "before"})
+        request = json.dumps({"output": str(self.root), "retain_reference": True, "size_mib": 1,
+                              "reference_name": STORAGE_REFERENCE})
+
+        def stage():
+            with mock.patch("sys.stdin", io.StringIO(request)):
+                return storage.main(["ufs"])
+        watchdog.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "before"})
         mount = {"uuid": "11111111-1111-1111-1111-111111111111", "fsroot": "/@linux"}
-        real_command = runner.run_command
+        real_command = watchdog.run_command
         attempt = 0
 
         def command(argv, *positional, **kwargs):
@@ -355,20 +363,20 @@ class DutRunnerTests(unittest.TestCase):
             attempt += 1
             path = Path(kwargs["cwd"]) / "data.bin"
             path.write_bytes(bytes([attempt]) * 1048576)
-            runner.write_json(self.root / "storage-fio.json", {"jobs": [
+            watchdog.write_json(self.root / "storage-fio.json", {"jobs": [
                 {"error": 0, "write": {"io_bytes": 1048576}, "read": {"io_bytes": 1048576}}]})
             return {"returncode": 0}
 
-        with mock.patch.object(runner, "boot_id", return_value="before"), \
-                mock.patch.object(runner, "verify_ufs_storage", return_value={"root": str(self.root), "mount": mount}), \
-                mock.patch.object(runner, "run_command", side_effect=command), \
-                mock.patch.object(runner.Monitor, "sample") as sample, \
+        with mock.patch.object(watchdog, "boot_id", return_value="before"), \
+                mock.patch.object(storage, "verify_ufs_storage", return_value={"root": str(self.root), "mount": mount}), \
+                mock.patch.object(watchdog, "run_command", side_effect=command), \
+                mock.patch.object(watchdog.Monitor, "sample") as sample, \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(runner.main(args), 0)
-            retained = self.root / runner.STORAGE_REFERENCE
+            self.assertEqual(stage(), 0)
+            retained = self.root / STORAGE_REFERENCE
             original = json.loads((self.root / "storage.json").read_text())["reference"]
-            sample.side_effect = [None, runner.StageFailure("Final thermal sample failed")]
-            self.assertEqual(runner.main(args), 1)
+            sample.side_effect = [None, watchdog.StageFailure("Final thermal sample failed")]
+            self.assertEqual(stage(), 1)
             failed = json.loads((self.root / "storage.json").read_text())
             self.assertIn("Final thermal sample failed", failed["error"])
             self.assertNotIn("reference", failed)
@@ -376,7 +384,7 @@ class DutRunnerTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(retained.read_bytes()).hexdigest(), original["sha256"])
             self.assertEqual(list(self.root.glob(".storage-reference-*")), [])
             sample.side_effect = None
-            self.assertEqual(runner.main(args), 0)
+            self.assertEqual(stage(), 0)
             replacement = json.loads((self.root / "storage.json").read_text())["reference"]
             self.assertEqual(replacement["path"], str(retained.resolve()))
             self.assertEqual(replacement["inode"], retained.stat().st_ino)
@@ -384,14 +392,13 @@ class DutRunnerTests(unittest.TestCase):
             self.assertEqual(list(self.root.glob(".storage-reference-*")), [])
 
     def test_removable_storage_refuses_replaced_mount_before_creating_scratch(self):
-        args = runner.parse_args(["--output", str(self.root), "storage-removable",
-                                 "--storage-root", str(self.root)])
+        args = storage.parse_request("removable", {"output": str(self.root), "storage_root": str(self.root)})
         verified = {"root": str(self.root), "mount": {"id": 42}}
-        with mock.patch.object(runner, "verify_storage", return_value=verified), \
-                mock.patch.object(runner, "read_text", return_value="pos:\t0\nmnt_id:\t24\n"), \
-                mock.patch.object(runner, "run_command") as command:
-            with self.assertRaisesRegex(runner.StageFailure, "Selected removable mount changed"):
-                runner.workload(args, None)
+        with mock.patch.object(storage, "verify_storage", return_value=verified), \
+                mock.patch.object(watchdog, "read_text", return_value="pos:\t0\nmnt_id:\t24\n"), \
+                mock.patch.object(watchdog, "run_command") as command:
+            with self.assertRaisesRegex(watchdog.StageFailure, "Selected removable mount changed"):
+                storage.workload(args, None)
         command.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
 
@@ -406,9 +413,9 @@ class DutRunnerTests(unittest.TestCase):
         block = sysfs / "class/block/sda"
         block.mkdir(parents=True)
         (block / "device").symlink_to(scsi_device)
-        with mock.patch.object(runner, "SYS", sysfs):
-            self.assertTrue(runner.is_ufs_driver("sda"))
-            self.assertFalse(runner.is_ufs_driver("missing"))
+        with mock.patch.object(watchdog, "SYS", sysfs):
+            self.assertTrue(storage.is_ufs_driver("sda"))
+            self.assertFalse(storage.is_ufs_driver("missing"))
 
     def test_btrfs_checks_every_backing_device(self):
         uuid = "11111111-1111-1111-1111-111111111111"
@@ -429,13 +436,13 @@ class DutRunnerTests(unittest.TestCase):
             if str(path) in {"/dev/sda4", "/dev/sdb1"}:
                 return SimpleNamespace(st_mode=0)
             return original_stat(path, *args, **kwargs)
-        with mock.patch.object(runner, "SYS", sysfs), \
-                mock.patch.object(runner, "command_json", side_effect=values), \
-                mock.patch.object(runner.stat, "S_ISBLK", return_value=True), \
-                mock.patch.object(runner.os, "stat", side_effect=fake_stat), \
-                mock.patch.object(runner, "is_ufs_driver", return_value=False):
-            with self.assertRaisesRegex(runner.StageFailure, "not verified UFS"):
-                runner.verify_ufs_storage(self.root, self.root)
+        with mock.patch.object(watchdog, "SYS", sysfs), \
+                mock.patch.object(storage, "command_json", side_effect=values), \
+                mock.patch.object(storage.stat, "S_ISBLK", return_value=True), \
+                mock.patch.object(storage.os, "stat", side_effect=fake_stat), \
+                mock.patch.object(storage, "is_ufs_driver", return_value=False):
+            with self.assertRaisesRegex(watchdog.StageFailure, "not verified UFS"):
+                storage.verify_ufs_storage(self.root, self.root)
 
     def test_selftest_cannot_pass_by_skipping_every_case(self):
         for relative in runner.SELFTESTS:
@@ -459,11 +466,11 @@ class DutRunnerTests(unittest.TestCase):
             path = Path(kwargs["cwd"]) / "data.bin"
             seen.append(path)
             path.write_bytes(b"partial")
-            raise runner.StageFailure("fake fio failure")
-        with mock.patch.object(runner, "verify_ufs_storage", return_value={"root": str(self.root)}), \
-                mock.patch.object(runner, "run_command", side_effect=failed_command):
-            with self.assertRaisesRegex(runner.StageFailure, "fake fio failure"):
-                runner.workload(args, None)
+            raise watchdog.StageFailure("fake fio failure")
+        with mock.patch.object(storage, "verify_ufs_storage", return_value={"root": str(self.root)}), \
+                mock.patch.object(watchdog, "run_command", side_effect=failed_command):
+            with self.assertRaisesRegex(watchdog.StageFailure, "fake fio failure"):
+                storage.workload(args, None)
         self.assertEqual(len(seen), 1)
         self.assertTrue(seen[0].parent.name.startswith("fone-nightly-fio-"))
         self.assertFalse(seen[0].parent.exists())
@@ -500,15 +507,3 @@ class DutRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(watchdog.StageFailure, "Unexpected reboot"):
                 health.final_check(args)
             command.assert_not_called()
-
-    def test_resource_limits_are_enforced_at_cli(self):
-        invalid = [
-            ["storage", "--size-mib", "129"],
-            ["storage", "--timeout", "61"],
-            # The iperf3 server is a host-built command now (tests/framework/unit/test_ethernet_server.py).
-            ["network-server", "--bind", "127.0.0.1"],
-        ]
-        for args in invalid:
-            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit):
-                    runner.parse_args(["--output", str(self.root), *args])

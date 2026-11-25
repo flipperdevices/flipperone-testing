@@ -321,7 +321,7 @@ def _device_imports_only():
 
 
 class _AmpleDisk:
-    """The ``shutil`` module as the in-process runner sees it: at least 64 GiB free anywhere.
+    """The ``shutil`` module as the in-process storage scenario sees it: at least 64 GiB free anywhere.
 
     The DUT has the space the storage stages check for; the fake fio file is sparse, so
     this machine's free space is not under test and cannot fail a pin.
@@ -384,7 +384,6 @@ class GoldenRun:
         """
         return self._in_process(runner.main, args, stdin, [
             (runner, 'PROC', self.dut_root / 'proc'), (runner, 'SYS', self.dut_root / 'sys'),
-            (runner, 'pin_removable_mount', _pinned), (runner, 'shutil', _AmpleDisk()),
             (runner, 'subprocess', _ListeningServers(self.dut_root / 'proc/net/tcp'))])
 
     def run_scenario(self, name, args, stdin=None):
