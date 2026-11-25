@@ -1,8 +1,8 @@
 """The launch guard run by a real ``sh`` and ``sha256sum`` against a DUT-like remote directory.
 
 The guard checks the bundle the DUT holds against this host's files before the
-launcher starts: tools/SHA256SUMS and dut_runner.py against the host digests, then
-every bundle file against that list, and nothing in bin/ that the list does not name.
+scenario starts: tools/SHA256SUMS against the host digest, then every bundle file
+against that list, and nothing in bin/ that the list does not name.
 Anything else ends with exit 95 and runs nothing. In a launch the check runs after the
 scenario guard's exec, so its code differs from the guard's 97; the nested chain the host
 builds for a launch is run as a whole too.
@@ -22,7 +22,6 @@ import pytest
 
 from fone_testing.platforms.linux.scenarios import Scenarios, closure
 from fone_testing.platforms.linux.tools import LAUNCH_GUARD, bundle_guard
-from fone_testing.runtime.paths import AGENTS_ROOT
 from tests.framework.fakes.workload_bundle import fake_bundle
 
 PLAN = b'{"commands": "the plan the launcher reads on stdin"}\n'
@@ -39,7 +38,6 @@ def remote_layout(tmp_path):
     remote = tmp_path / 'var tmp' / 'fone-nightly run'
     remote.mkdir(parents=True)
     shutil.copytree(host, remote / 'tools', symlinks=True)
-    shutil.copyfile(AGENTS_ROOT / 'workloads.py', remote / 'dut_runner.py')
     context = SimpleNamespace(remote=str(remote), args=SimpleNamespace(tools_dir=str(host)))
     return context, remote
 
@@ -49,19 +47,15 @@ def change_tool_file(remote):
     path.write_bytes(path.read_bytes() + b'changed')
 
 
+def remove_tool_file(remote):
+    (remote / 'tools/libexec/stress-ng').unlink()
+
+
 def change_checksum_list(remote):
     # A list that still describes the DUT's files, but is not the host's list.
     path = remote / 'tools/SHA256SUMS'
     lines = path.read_text().splitlines()
     path.write_text('\n'.join(reversed(lines)) + '\n')
-
-
-def remove_runner(remote):
-    (remote / 'dut_runner.py').unlink()
-
-
-def stale_runner(remote):
-    (remote / 'dut_runner.py').write_text('# the runner of an earlier delivery\n')
 
 
 def remove_remote(remote):
@@ -82,8 +76,8 @@ def unlisted_entry(name, *, link=False):
 
 # The guard's own argv names `sh`; the same text also runs under dash where it exists.
 SHELLS = ['sh', *(['dash'] if shutil.which('dash') else [])]
-STALE = {'changed-tool-file': change_tool_file, 'changed-SHA256SUMS': change_checksum_list,
-         'missing-runner': remove_runner, 'stale-runner': stale_runner, 'absent-remote': remove_remote,
+STALE = {'changed-tool-file': change_tool_file, 'missing-tool-file': remove_tool_file,
+         'changed-SHA256SUMS': change_checksum_list, 'absent-remote': remove_remote,
          'unlisted-bin-python3': unlisted_entry('python3'), 'unlisted-hidden-bin-entry': unlisted_entry('.python3'),
          'unlisted-dot-dot-bin-entry': unlisted_entry('..python3'),
          'unlisted-bin-link': unlisted_entry('env', link=True)}
@@ -124,7 +118,7 @@ def test_check_only_guard_returns_0_or_95(tmp_path, case, shell):
     if case != 'fresh':
         STALE[case](remote)
     marker = tmp_path / 'not run'
-    # Arguments after the three parameters are never run by the check.
+    # Arguments after the two parameters are never run by the check.
     proc = run_guard([*bundle_guard(context, launch=False), 'touch', str(marker)], shell)
     assert proc.returncode == (0 if case == 'fresh' else 95), proc.stderr
     assert proc.stdout == b''
@@ -135,8 +129,11 @@ def test_the_guard_text_carries_no_value(tmp_path):
     # Every value is a positional parameter: the script is the same for every run.
     context, remote = remote_layout(tmp_path)
     argv = bundle_guard(context, launch=True)
-    assert argv[:2] == ['sh', '-c'] and argv[3:5] == ['fone-bundle-check', str(remote)]
-    assert str(remote) not in argv[2] and argv[5] not in argv[2] and argv[6] not in argv[2]
+    # $1 the remote, $2 the digest of the host's tools/SHA256SUMS; `shift 2` leaves the launch.
+    assert argv[:2] == ['sh', '-c'] and argv[3:] == ['fone-bundle-check', str(remote),
+                                                     hashlib.sha256(Path(context.args.tools_dir, 'SHA256SUMS')
+                                                                    .read_bytes()).hexdigest()]
+    assert str(remote) not in argv[2] and argv[5] not in argv[2]
     assert argv[2] == bundle_guard(SimpleNamespace(remote='/var/tmp/other', args=context.args), launch=True)[2]
 
 

@@ -113,7 +113,7 @@ class Suite(RunContext):
             partial.unlink(missing_ok=True)
             if self.network and self.remote_created:
                 self.shell.download(['sudo', '-n', 'tar', '-czf', '-', '-C', self.remote,
-                                         '--exclude=tools', '--exclude=scenarios', '--exclude=dut_runner.py',
+                                         '--exclude=tools', '--exclude=scenarios',
                                          '--exclude=./results/' + STORAGE_REFERENCE, '.'],
                                          partial, 'collect', timeout=100)
                 partial.replace(destination)

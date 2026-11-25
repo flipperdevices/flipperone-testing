@@ -18,8 +18,8 @@ import _watchdog
 
 
 MAX_REQUEST_BYTES = 4096
-# The keys each action accepts. ``replace`` is the runner's re-baseline option (the host never
-# sends it); ``max_temp_mc`` its thermal limit, absent from every host request today.
+# The keys each action accepts. ``replace`` records a baseline over an existing one (the host
+# never sends it); ``max_temp_mc`` is the thermal limit, absent from every host request today.
 REQUEST_KEYS = {"baseline": {"output", "replace", "max_temp_mc"},
                 "final-check": {"output", "expected_boot_id", "max_temp_mc"}}
 MAX_BOOT_ID_CHARACTERS = 128
@@ -189,7 +189,7 @@ def read_request(stage):
     """The stage's options from the host's request on stdin, refused whole when it breaks any rule.
 
     The request reaches a process running under sudo, so every key and value is checked
-    here, as strictly as the runner's options were; a refusal writes nothing.
+    here; a refusal writes nothing.
     """
     request = _watchdog.read_request(MAX_REQUEST_BYTES)
     unknown = set(request) - REQUEST_KEYS[stage]

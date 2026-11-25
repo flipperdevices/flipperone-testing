@@ -13,26 +13,24 @@ import tarfile
 
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure
-from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
-# Exit 95 means the bundle under $1 is absent or is not the host's: tools/SHA256SUMS and
-# dut_runner.py must have the host digests $2 and $3, every bundle file the digest
-# SHA256SUMS lists, and tools/bin/ must hold nothing SHA256SUMS does not list (its
-# entries come first on the scenario's PATH). Every value is a positional parameter; the
-# text never changes. The checks run in a subshell so a launch keeps its working
-# directory, and the bundle check reads no stdin: the scenario reads its request from it.
-# In a launch the check runs after the delivery check's exec (exit 97), so the two
-# codes tell the host which delivery is missing.
+# Exit 95 means the bundle under $1 is absent or is not the host's: tools/SHA256SUMS must
+# have the host digest $2, every bundle file the digest SHA256SUMS lists, and tools/bin/
+# must hold nothing SHA256SUMS does not list (its entries come first on the scenario's
+# PATH). Every value is a positional parameter; the text never changes. The checks run in
+# a subshell so a launch keeps its working directory, and the bundle check reads no stdin:
+# the scenario reads its request from it. In a launch the check runs after the delivery
+# check's exec (exit 97), so the two codes tell the host which delivery is missing.
 # A SHA256SUMS line is 64 hex digits, two characters, then the name from column 67.
 BUNDLE_CHECK = ('(cd -- "$1"'
-                ' && printf "%s  %s\\n" "$2" tools/SHA256SUMS "$3" dut_runner.py'
+                ' && printf "%s  %s\\n" "$2" tools/SHA256SUMS'
                 ' | sha256sum --check --status --strict -'
                 ' && cd tools && sha256sum --check --status --strict SHA256SUMS </dev/null'
                 ' && for entry in bin/* bin/.[!.]* bin/..?*; do'
                 ' { [ -e "$entry" ] || [ -L "$entry" ]; } || continue;'
                 ' cut -c67- SHA256SUMS | grep -qxF -e "$entry" || exit 95; done) || exit 95')
-LAUNCH_GUARD = BUNDLE_CHECK + '; shift 3; exec "$@"'
+LAUNCH_GUARD = BUNDLE_CHECK + '; shift 2; exec "$@"'
 
 
 def _digest(path):
@@ -43,15 +41,14 @@ def _digest(path):
 def bundle_guard(context, *, launch):
     """The ``sh -c`` prefix that checks the DUT bundle against this host's files (and with ``launch`` runs the rest).
 
-    The digests are taken from the host files on every call: the host keeps no record of
+    The digest is taken from the host file on every call: the host keeps no record of
     what it delivered, since each root of the DUT has its own /var/tmp.
     """
     tools_dir = getattr(context.args, 'tools_dir', None)
     sums = Path(tools_dir).resolve() / 'SHA256SUMS' if tools_dir else None
     if sums is None or not sums.is_file():
         raise Failure('This run has no workload bundle (--nightly-tools-dir); dut.tools cannot run the workload tools')
-    return ['sh', '-c', LAUNCH_GUARD if launch else BUNDLE_CHECK, 'fone-bundle-check', context.remote,
-            _digest(sums), _digest(AGENTS_ROOT / 'workloads.py')]
+    return ['sh', '-c', LAUNCH_GUARD if launch else BUNDLE_CHECK, 'fone-bundle-check', context.remote, _digest(sums)]
 
 
 class StressNg:
@@ -124,7 +121,7 @@ class Tools(Component):
 
     @step('Verify the workload bundle on the DUT')
     def ensure(self):
-        """Check by hash on the DUT on every call; deliver the bundle and the runner when they differ."""
+        """Check by hash on the DUT on every call; deliver the bundle when it differs."""
         ctx = self.context
         if self._check() == 0:
             ctx.remote_created = True
@@ -132,10 +129,9 @@ class Tools(Component):
         tools_dir = Path(ctx.args.tools_dir).resolve()
         archive = Path(os.getenv('RUNNER_TEMP', '/tmp')) / ('nightly-tools-' + ctx.run_id + '.tar.gz')
         try:
-            with self.step('Pack the workload tools and the DUT runner'):
+            with self.step('Pack the workload tools'):
                 with tarfile.open(archive, 'w:gz') as tar:
                     tar.add(tools_dir, arcname='tools')
-                    tar.add(AGENTS_ROOT / 'workloads.py', arcname='dut_runner.py')
             ctx.remote_created = True
             with self.step('Upload and extract the tools on the DUT'):
                 ctx.shell.extract(archive, ctx.remote, 'upload-tools', timeout=240)

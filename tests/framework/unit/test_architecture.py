@@ -32,7 +32,7 @@ def test_delivered_agents_are_independent_of_the_host_package():
 
 
 def test_packaged_resource_locations_resolve_to_the_required_runtime_files():
-    for name in ('inventory.py', 'user_update_control.py', 'workloads.py'):
+    for name in ('inventory.py', 'user_update_control.py'):
         assert (AGENTS_ROOT / name).is_file()
     for name in ('wifi.py', 'network_link.py', 'profiles.py', 'user_update.py'):
         assert (SCENARIOS_ROOT / name).is_file()
@@ -252,7 +252,7 @@ def self_contained_files():
 
 def test_the_self_contained_set_imports_no_sibling():
     files = self_contained_files()
-    assert {'inventory.py', 'user_update_control.py', 'workloads.py'} <= {path.name for path in files}
+    assert {'inventory.py', 'user_update_control.py'} <= {path.name for path in files}
     for path in files:
         assert foreign_imports(path.read_text(encoding='utf-8')) == [], path
         assert path.stem not in SIBLINGS, path
@@ -383,12 +383,11 @@ def test_only_the_scenario_runner_reads_the_scenarios_root():
 
 
 def test_only_named_modules_read_the_agents_root():
-    # The programs still sent as source (D-03): inventory, the user-update control probe and,
-    # until Phase 6, the workload runner. A scenario is never read from there.
+    # The programs sent as source (D-03): inventory and the user-update control probe. A scenario
+    # is never read from there, and the tool bundle carries no device program.
     readers = sorted(path.relative_to(PACKAGE_ROOT).as_posix() for path in PACKAGE_ROOT.rglob('*.py')
                      if _reads_root(ast.parse(path.read_text(encoding='utf-8')), 'AGENTS_ROOT', 'agents'))
-    assert readers == ['domains/profiles/user_update.py', 'platforms/linux/client.py', 'platforms/linux/tools.py',
-                       'runtime/paths.py']
+    assert readers == ['domains/profiles/user_update.py', 'platforms/linux/client.py', 'runtime/paths.py']
 
 
 # The network peer is no DUT: links/client.py sends it network_link.py as source (D-03). The

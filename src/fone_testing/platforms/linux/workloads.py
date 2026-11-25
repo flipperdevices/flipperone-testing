@@ -199,7 +199,7 @@ class Workloads(Component):
         """Raise what a stage reply means for the host; a passing stage raises nothing."""
         ctx = self.context
         if ctx.reporting is not None:
-            # Only this locally authored runner's structured result is attached.
+            # Only the structured reply of the stage scenario is attached.
             # fo prepare/state and UART responses are deliberately excluded, and so is
             # the bulky tool output a plan returns for host parsers.
             ctx.reporting.attach_json('DUT workload result',

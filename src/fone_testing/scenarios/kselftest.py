@@ -119,8 +119,8 @@ def positive(value):
 def parse_request(request):
     """The stage's options from the host's request, refused whole when it breaks any rule.
 
-    The request reaches a process running under sudo, so every rule of the runner's
-    command line is checked here; the namespace has the names its argparse gave them.
+    The request reaches a process running under sudo, so every key and value is checked
+    here; the namespace carries the attribute names the stage code reads.
     """
     unknown = set(request) - REQUEST_KEYS
     if unknown:

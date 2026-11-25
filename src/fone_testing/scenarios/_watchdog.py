@@ -2,8 +2,8 @@
 
 A stage scenario imports this module and reaches every name as ``_watchdog.<name>``:
 the stop flag, the lease and the patched constants (PROC, SYS, SAMPLE_SECONDS) exist
-once, here, so a stage and its tests see the same values. The process tree is the one
-the runner had: the scenario is the direct child of sudo and owns its commands' groups.
+once, here, so a stage and its tests see the same values. The scenario is the direct
+child of sudo and owns its commands' groups.
 """
 import contextlib
 import csv

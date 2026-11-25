@@ -26,7 +26,7 @@ MAX_REQUEST_BYTES = 4096
 # Action word -> stage name, the stage's results/ prefix and label.
 STAGES = {"ufs": "storage", "removable": "storage-removable", "after-reboot": "storage-after-reboot"}
 EXPECTED_KEYS = ("expected_boot_id", "expected_uuid", "expected_fsroot", "expected_sha256", "expected_inode")
-# The keys each action accepts, as the runner's options were per subcommand.
+# The keys each action accepts.
 REQUEST_KEYS = {"ufs": {"output", "storage_root", "retain_reference", "size_mib", "timeout", "reference_name",
                         "max_temp_mc"},
                 "removable": {"output", "storage_root", "max_temp_mc"},
@@ -336,8 +336,8 @@ def text(value):
 def parse_request(action, request):
     """The stage's options from the host's request, refused whole when it breaks any rule.
 
-    The request reaches a process running under sudo, so every rule of the runner's
-    command line is checked here; the namespace has the names its argparse gave them.
+    The request reaches a process running under sudo, so every key and value is checked
+    here; the namespace carries the attribute names the stage code reads.
     """
     unknown = set(request) - REQUEST_KEYS[action]
     if unknown:

@@ -204,8 +204,8 @@ def test_reserved_stage_names_are_refused(dut, stage):
 
 # What the other stages write in results/ (names, or the prefix of a family of names), and the
 # prefixes they rotate into history; the last is the retained storage reference.
-RUNNER_FILES = ('baseline', 'final-check', 'final-dmesg.log', 'new-dmesg.log', 'kernel-events.json',
-                'network-counters-final.json', 'storage', 'selftest', 'collect.json', 'telemetry.csv', 'history',
+STAGE_FILES = ('baseline', 'final-check', 'final-dmesg.log', 'new-dmesg.log', 'kernel-events.json',
+                'network-counters-final.json', 'storage', 'selftest', 'telemetry.csv', 'history',
                 '.storage-reference.bin')
 
 
@@ -213,7 +213,7 @@ def test_launch_stages_own_their_file_names():
     # The extension point: a stage added to LAUNCH_STAGES must keep this namespace. History
     # rotation copies every file whose name starts with the stage, so no prefix may be shared.
     for stage in launcher.LAUNCH_STAGES:
-        for name in [*RUNNER_FILES, *(other for other in launcher.LAUNCH_STAGES if other != stage)]:
+        for name in [*STAGE_FILES, *(other for other in launcher.LAUNCH_STAGES if other != stage)]:
             assert not name.startswith(stage) and not stage.startswith(name), (stage, name)
 
 

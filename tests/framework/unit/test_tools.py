@@ -17,7 +17,6 @@ from fone_testing.platforms.linux.tools import BUNDLE_CHECK, LAUNCH_GUARD
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.errors import ConnectionLost, Failure, LoadMonitoringFailed, NotLaunched
-from fone_testing.runtime.paths import AGENTS_ROOT
 from tests.framework.fakes.local_dut import RecordingReporting
 from tests.framework.fakes.scenario_shell import split_guarded
 from tests.framework.fakes.workload_agent import MEMTESTER_OUTPUT
@@ -344,8 +343,9 @@ def test_ensure_checks_by_hash_on_the_dut_on_every_call(tmp_path, monkeypatch):
     ctx.dut.tools.ensure()
     # No memory of the first call: the second asks the DUT again, and nothing is delivered.
     assert shell.calls == [PREFLIGHT, PREFLIGHT]
+    # Two values: the remote and the digest of the host's tools/SHA256SUMS.
     assert shell.argvs[0] == ['sh', '-c', BUNDLE_CHECK, 'fone-bundle-check', '/var/tmp/fone-run',
-                              sha256(tmp_path / 'tools/SHA256SUMS'), sha256(AGENTS_ROOT / 'workloads.py')]
+                              sha256(tmp_path / 'tools/SHA256SUMS')]
     assert ctx.remote_created is True
 
 
@@ -356,7 +356,8 @@ def test_ensure_delivers_on_mismatch_and_checks_versions_including_memtester(tmp
     assert shell.calls == [PREFLIGHT, ('extract', 'upload-tools'), ('run', 'sudo-preflight'),
                            ('script', 'dut-tools-preflight'), PREFLIGHT]
     delivered, = shell.archives
-    assert delivered['dut_runner.py'] == (AGENTS_ROOT / 'workloads.py').read_bytes()
+    # The tar carries the tool bundle and nothing else.
+    assert delivered and all(name.startswith('tools/') for name in delivered), sorted(delivered)
     assert delivered['tools/SHA256SUMS'] == (tmp_path / 'tools/SHA256SUMS').read_bytes()
     assert 'tools/bin/stress-ng' in delivered
     version_check, = shell.scripts
@@ -461,8 +462,7 @@ def test_tool_stage_guard_precedes_the_tools_path(tmp_path, monkeypatch):
     assert launch[env + 1] == 'PATH=/var/tmp/fone-run/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin'
     # The system interpreter by path: env must not find a python3 in the bundle's bin/.
     assert launch[env + 2:] == [*LAUNCHER, 'cpu']
-    assert launch[3:6] == ['fone-bundle-check', '/var/tmp/fone-run', sha256(tmp_path / 'tools/SHA256SUMS')]
-    assert launch[6] == sha256(AGENTS_ROOT / 'workloads.py')
+    assert launch[3:env] == ['fone-bundle-check', '/var/tmp/fone-run', sha256(tmp_path / 'tools/SHA256SUMS')]
     kwargs = run.call_args.kwargs
     assert kwargs['via'] == ['delivery check', 'bundle check', 'env PATH', 'python3', 'launcher.py launch cpu']
     # The report step: the tool command, and the guards named only in via.
@@ -487,7 +487,9 @@ def test_collect_downloads_the_dut_archive_after_a_lazy_ensure(tmp_path, monkeyp
                            ('run', 'sudo-preflight'), ('script', 'dut-tools-preflight'), PREFLIGHT,
                            ('launch', 'dut-cpu'), ('download', 'collect')]
     download, = shell.downloads
-    assert download[:7] == ['sudo', '-n', 'tar', '-czf', '-', '-C', '/var/tmp/fone-run']
+    # Only results/ leaves the DUT: the tool bundle, the scenario files and the retained reference stay.
+    assert download == ['sudo', '-n', 'tar', '-czf', '-', '-C', '/var/tmp/fone-run', '--exclude=tools',
+                        '--exclude=scenarios', '--exclude=./results/.storage-reference.bin', '.']
     assert suite.remote_created is True
     assert (suite.output / 'dut-evidence.tar.gz').read_bytes() == b'collected results'
 

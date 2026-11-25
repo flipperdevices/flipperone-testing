@@ -154,7 +154,7 @@ def test_wifi_component_uses_owned_aps_and_sends_credentials_only_as_stdin(tmp_p
         assert launch == ['python3', '-B', suite.remote + '/scenarios/wifi.py', 'join']
 
 
-def test_workload_upload_contains_the_actual_dut_runner_and_removes_local_archive(tmp_path, monkeypatch):
+def test_workload_upload_contains_only_the_tool_bundle_and_removes_local_archive(tmp_path, monkeypatch):
     suite = controller(tmp_path / 'results')
     tools = tmp_path / 'tools'
     tools.mkdir()
@@ -166,9 +166,10 @@ def test_workload_upload_contains_the_actual_dut_runner_and_removes_local_archiv
     def extract(path, *args, **kwargs):
         archives.append(path)
         with tarfile.open(path) as archive:
-            assert 'dut_runner.py' in archive.getnames()
-            source = archive.extractfile('dut_runner.py').read()
-            assert b'def main(' in source
+            names = archive.getnames()
+        # The scenario files are delivered by the scenario runner; no device program rides in the tool tar.
+        assert sorted(names) == ['tools', 'tools/SHA256SUMS', 'tools/manifest.json']
+        assert not [name for name in names if name.endswith('.py') and not name.startswith('tools/')]
     # The bundle check finds no bundle, then the delivered one.
     checks = iter([SimpleNamespace(returncode=95), SimpleNamespace(returncode=0)])
     run = lambda argv, *args, **kwargs: next(checks) if argv[:2] == ['sh', '-c'] else SimpleNamespace(returncode=0)

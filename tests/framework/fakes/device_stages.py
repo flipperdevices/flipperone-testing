@@ -42,7 +42,7 @@ from fone_testing.execution.profiles import REQUIRED_PHASES
 from fone_testing.execution.qualification import Suite
 from fone_testing.infrastructure.transports import commands as commands_module
 from fone_testing.platforms.linux.workloads import Workloads
-from tests.framework.fakes import scenario_loader, workload_agent
+from tests.framework.fakes import scenario_loader
 from tests.framework.fakes.frozen.nightly import (BOOT_BEFORE, CPU_FREQUENCY_KHZ, DMESG_BOOT, NETWORK_COUNTERS,
                                                   THERMAL_ZONE)
 from tests.framework.fakes.frozen.stage_tools import TOOL_NAMES, TOOL_SOURCE, host_iperf
@@ -86,10 +86,6 @@ def stage_outcome(stage, condition, document=None):
         return Workloads(context)._stage(stage, commands=[{'argv': ['true'], 'timeout_seconds': 1}])
     return Workloads(context)._stage(stage)
 
-
-# adapter: may change in Phases 4-7
-# No stage starts the runner any more; the remote still holds its copy, as the tool tar does.
-RUNNER_FILE = Path(workload_agent.spec.origin)
 
 # adapter: may change in Phases 4-7
 # The launcher announces a server once its port listens while the command runs, and refuses a
@@ -143,7 +139,7 @@ def _write_tool(path, source):
 
 
 def _write_root(root):
-    """The fake DUT: dut-root (proc, sys, dmesg), remote (runner copy, tools), sd, output."""
+    """The fake DUT: dut-root (proc, sys, dmesg), remote (tools), sd, output."""
     dut = root / 'dut-root'
     files = {
         'proc/sys/kernel/random/boot_id': BOOT_BEFORE,
@@ -167,7 +163,6 @@ def _write_root(root):
         path.write_text(text if relative == 'dmesg.txt' else text + '\n')
     remote = root / 'remote'
     (remote / 'tools').mkdir(parents=True)
-    shutil.copyfile(RUNNER_FILE, remote / 'dut_runner.py')
     for name in TOOL_NAMES:
         _write_tool(remote / 'tools/bin' / name, TOOL_SOURCE)
     for relative in SELFTESTS:
