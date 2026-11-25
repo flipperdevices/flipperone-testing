@@ -278,14 +278,15 @@ def test_no_device_file_is_named_like_a_standard_library_module():
     assert stdlib_named(AGENTS_ROOT) == []
 
 
-# The delivery check's exit codes: the guard execs the scenario, so the host cannot tell a
-# scenario's own 97 from the guard's and would deliver and run it a second time.
-GUARD_CODES = frozenset({96, 97})
+# The guards' exit codes: the delivery check (96, 97) execs the bundle check (95), which
+# execs the scenario, so the host cannot tell a scenario's own 95 or 97 from a guard's and
+# would deliver and run it a second time.
+GUARD_CODES = frozenset({95, 96, 97})
 EXITS = frozenset({'exit', '_exit', 'quit', 'SystemExit'})
 
 
 def guard_code_exits(directory):
-    """``file:line`` of every 96 or 97 a scenario file in ``directory`` exits with or returns (main's status)."""
+    """``file:line`` of every guard code a scenario file in ``directory`` exits with or returns (main's status)."""
     found = []
     for path in sorted(Path(directory).glob('*.py')):
         for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
@@ -305,7 +306,8 @@ def test_no_scenario_file_exits_with_a_delivery_check_code():
 
 
 @pytest.mark.parametrize('source', ['raise SystemExit(97)', 'import sys\nsys.exit(96)', 'exit(97)',
-                                    'import os\nos._exit(96)', 'def main():\n    return 97'])
+                                    'import os\nos._exit(96)', 'def main():\n    return 97',
+                                    'import sys\nsys.exit(95)', 'def main():\n    return 95'])
 def test_the_guard_code_rule_finds_each_form(tmp_path, source):
     for path in SCENARIOS_ROOT.glob('*.py'):
         shutil.copyfile(path, tmp_path / path.name)
@@ -313,6 +315,31 @@ def test_the_guard_code_rule_finds_each_form(tmp_path, source):
         stream.write('\n\n' + source + '\n')
     found = guard_code_exits(tmp_path)
     assert len(found) == 1 and found[0].startswith('wifi.py:')
+
+
+def watchdog_name_imports(directory):
+    """``file:line`` of every ``from _watchdog import ...`` in ``directory``.
+
+    A stage file reaches _watchdog only as ``_watchdog.<name>``: a bound copy of
+    ``lease_armed`` or ``SAMPLE_SECONDS`` would miss the watchdog's own updates and patches,
+    and a disarmed lease would leave the load running after the SSH session is lost.
+    """
+    return [f'{path.name}:{node.lineno}' for path in sorted(Path(directory).glob('*.py'))
+            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8')))
+            if isinstance(node, ast.ImportFrom) and node.module == '_watchdog']
+
+
+def test_stage_files_reach_the_watchdog_by_attribute():
+    assert watchdog_name_imports(SCENARIOS_ROOT) == []
+
+
+def test_the_watchdog_rule_finds_a_name_import(tmp_path):
+    for path in SCENARIOS_ROOT.glob('*.py'):
+        shutil.copyfile(path, tmp_path / path.name)
+    with (tmp_path / 'launcher.py').open('a') as stream:
+        stream.write('\n\nfrom _watchdog import STOP\n')
+    found = watchdog_name_imports(tmp_path)
+    assert len(found) == 1 and found[0].startswith('launcher.py:')
 
 
 def _reads_root(tree, root, directory):

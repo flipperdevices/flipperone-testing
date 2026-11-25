@@ -280,6 +280,45 @@ def test_95_without_tools_path_is_the_scenarios_own_exit_code(tmp_path):
                                                         timeout=60) == (95, {'status': 'failed'})
     # The delivery of the first call, then one launch: nothing else is recovered.
     assert [call.kind for call in shell.calls] == ['run', 'upload', 'run']
+
+
+def tools_path_context(tmp_path, shell, ensured):
+    """A unit context with a host bundle; ``dut.tools.ensure`` records itself in ``ensured``."""
+    ctx = unit_context(tmp_path, shell)
+    fake_bundle(tmp_path / 'tools')
+    ctx.args = SimpleNamespace(tools_dir=str(tmp_path / 'tools'))
+    ctx.dut = SimpleNamespace(tools=SimpleNamespace(ensure=lambda: ensured.append('ensure')))
+    return ctx
+
+
+def test_shown_launch_names_the_scenario_last_in_via(tmp_path):
+    # The report shows the tool command; the launcher, its action and its words end via.
+    shell = FixedShell((0, b'{"status": "pass"}\n'))
+    ctx = tools_path_context(tmp_path, shell, [])
+    assert Scenarios(ctx).run('launcher', 'launch', {'output': REMOTE + '/results'}, args=('cpu',), label='dut-cpu',
+                              timeout=60, tools_path=True, shown=['stress-ng', '--cpu', '0']) == (
+        0, {'status': 'pass'})
+    (call,) = shell.runs()
+    assert call.options == {'shown': ['stress-ng', '--cpu', '0'],
+                            'via': ['delivery check', 'bundle check', 'env PATH', 'python3', 'launcher.py launch cpu']}
+
+
+@pytest.mark.parametrize('codes', [(97, 95, 97)], ids=['97-95-97'])
+def test_a_repeated_guard_refusal_is_not_launched(tmp_path, codes):
+    # A 95 in between does not reset the 97 already recovered: the second 97 is not delivered again.
+    shell = FixedShell(*((code, b'') for code in codes))
+    ensured = []
+    with pytest.raises(NotLaunched, match='^dut-cpu: the scenario files are still not verified on the DUT$'):
+        Scenarios(tools_path_context(tmp_path, shell, ensured)).run(
+            'launcher', 'launch', {'output': REMOTE + '/results'}, args=('cpu',), label='dut-cpu', timeout=60,
+            tools_path=True)
+    assert [call.kind for call in shell.calls] == ['run', 'upload', 'upload', 'run', 'run']
+    assert [call.options['path'] for call in shell.uploads()] == [
+        f'{REMOTE}/scenarios/{path.name}' for path in closure('launcher')]
+    assert ensured == ['ensure']
+    assert shell.answers == []
+
+
 SCENARIOS_DIR = REMOTE + '/scenarios'
 NETWORK = {'username': 'fone', 'address': '192.0.2.10'}
 # What a user-update writer sends: the SSH identity the transport shows anyway, and more.

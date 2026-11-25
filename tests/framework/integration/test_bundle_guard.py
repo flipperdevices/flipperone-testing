@@ -4,25 +4,29 @@ The guard checks the bundle the DUT holds against this host's files before the
 launcher starts: tools/SHA256SUMS and dut_runner.py against the host digests, then
 every bundle file against that list, and nothing in bin/ that the list does not name.
 Anything else ends with exit 95 and runs nothing. In a launch the check runs after the
-scenario guard's exec, so its code differs from the guard's 97.
+scenario guard's exec, so its code differs from the guard's 97; the nested chain the host
+builds for a launch is run as a whole too.
 Paths contain spaces so that a missing quote of a positional parameter shows. The DUT's
 ``sh`` is dash (Debian); where dash is installed the guard also runs under it.
 """
+import contextlib
 import hashlib
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 from types import SimpleNamespace
 
 import pytest
 
-from fone_testing.platforms.linux.tools import bundle_guard
+from fone_testing.platforms.linux.scenarios import Scenarios, closure
+from fone_testing.platforms.linux.tools import LAUNCH_GUARD, bundle_guard
 from fone_testing.runtime.paths import AGENTS_ROOT
 from tests.framework.fakes.workload_bundle import fake_bundle
 
 PLAN = b'{"commands": "the plan the launcher reads on stdin"}\n'
-# Stands in for `env PATH=... python3 dut_runner.py launch <stage>`: echoes its stdin,
+# Stands in for `env PATH=... /usr/bin/python3 launcher.py launch <stage>`: echoes its stdin,
 # marks that it ran and exits with a code of its own.
 COMMAND = '#!/bin/sh\ncat\n: > "$1"\nexit 7\n'
 
@@ -151,3 +155,77 @@ def test_the_bundle_check_leaves_the_plan_on_stdin(tmp_path, shell):
     command.chmod(0o755)
     proc = run_guard([*bundle_guard(context, launch=True), str(command), str(tmp_path / 'ran')], shell)
     assert (proc.returncode, proc.stdout) == (7, PLAN), proc.stderr
+
+
+# Stands in for `env PATH=... /usr/bin/python3 launcher.py launch <stage>` after both guards:
+# its pid, then the plan it read on stdin, then an exit code of its own.
+NESTED_COMMAND = '#!/bin/sh\necho "$$"\ncat\nexit 7\n'
+
+
+def nested_launch(tmp_path, shell, *, stale_files=False, stale_bundle=None):
+    """The argv ``Scenarios.command`` builds for a launch, run by ``shell`` with a stand-in for the interpreter.
+
+    The scenario files are placed after the bundle change, as the delivery after a 97 does,
+    so an absent remote is one that holds only the scenario files.
+    """
+    context, remote = remote_layout(tmp_path)
+    if stale_bundle is not None:
+        STALE[stale_bundle](remote)
+    directory = remote / 'scenarios'
+    directory.mkdir(parents=True)
+    for path in closure('launcher'):
+        shutil.copyfile(path, directory / path.name)
+    if stale_files:
+        with (directory / 'launcher.py').open('a') as stream:
+            stream.write('# the launcher of an earlier delivery\n')
+    command = tmp_path / 'tool dir' / 'python3 stand-in'
+    command.parent.mkdir()
+    command.write_text(NESTED_COMMAND)
+    command.chmod(0o755)
+    argv = Scenarios(context).command('launcher', 'launch', args=('cpu',), tools_path=True, shown=['x'])[0]
+    assert argv[:2] == ['sudo', '-n']
+    argv = argv[2:]
+    bundle = argv.index(LAUNCH_GUARD) - 2
+    assert argv[bundle:bundle + 2] == ['sh', '-c']
+    # Both links run under the shell of the test; everything from env on is the stand-in.
+    argv[bundle] = shell
+    return [*argv[:argv.index('env')], str(command)]
+
+
+def run_nested(argv, shell):
+    """``run_guard`` in a session of its own, so whatever the chain started is killed with its group."""
+    assert argv[0] == 'sh'
+    proc = subprocess.Popen([shell, *argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True,
+                            env={'PATH': os.environ.get('PATH', os.defpath)})
+    try:
+        stdout, stderr = proc.communicate(PLAN, timeout=60)
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr), proc.pid
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_nested_guards_refuse_stale_scenario_files_before_the_bundle(tmp_path, shell):
+    # The delivery check answers first: the host delivers the scenario files, and only the
+    # second run can tell it that the bundle is stale too.
+    proc, _ = run_nested(nested_launch(tmp_path, shell, stale_files=True, stale_bundle='changed-tool-file'), shell)
+    assert (proc.returncode, proc.stdout) == (97, b''), proc.stderr
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+@pytest.mark.parametrize('case', STALE)
+def test_nested_guards_refuse_a_stale_bundle_with_95(tmp_path, case, shell):
+    proc, _ = run_nested(nested_launch(tmp_path, shell, stale_bundle=case), shell)
+    assert (proc.returncode, proc.stdout) == (95, b''), proc.stderr
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_nested_guards_exec_the_launch_as_one_process(tmp_path, shell):
+    # Every link is an exec: the process the host started is the one that runs the launch,
+    # so python3 stays sudo's direct child and gets the plan on the same stdin.
+    proc, pid = run_nested(nested_launch(tmp_path, shell), shell)
+    assert proc.returncode == 7, proc.stderr
+    assert proc.stdout == f'{pid}\n'.encode() + PLAN
