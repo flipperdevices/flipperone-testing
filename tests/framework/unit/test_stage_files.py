@@ -6,6 +6,7 @@ DUT way with its sibling ``_watchdog``), ``_watchdog.PROC``/``SYS`` pointing at 
 """
 import contextlib
 import io
+import itertools
 import json
 import os
 import sys
@@ -153,6 +154,23 @@ def test_owned_plan_names_are_accepted(dut):
     code, reply = launch(dut.results, 'memory', plan)
     assert code == 0, reply
     assert {'memory.json', 'memory.log', 'memory-stress.log', 'memory-stress.json'} <= set(files(dut.results))
+
+
+def test_a_stage_file_keeps_the_stages_own_start_time(dut):
+    # P-03: the merged command result once replaced the stage's started_at with its last command's.
+    passed_baseline(dut.results)
+    ticks = itertools.count()
+    plan = command_plan([{'argv': [sys.executable, '-c', 'pass'], 'timeout_seconds': 5, 'log': 'memory-stress.log',
+                          'result': 'memory-stress.json'},
+                         {'argv': [sys.executable, '-c', 'pass'], 'timeout_seconds': 5}])
+    with mock.patch.object(watchdog, 'timestamp', side_effect=lambda: f'tick-{next(ticks):03d}'):
+        code, reply = launch(dut.results, 'memory', plan)
+    assert code == 0, reply
+    document = json.loads((dut.results / 'memory.json').read_text())
+    command = json.loads((dut.results / 'memory-stress.json').read_text())
+    # The first timestamp is the stage's; the command record keeps its own, later one.
+    assert document['started_at'] == 'tick-000'
+    assert document['started_at'] < command['started_at'] < document['finished_at']
 
 
 def run_cpu(results, text):

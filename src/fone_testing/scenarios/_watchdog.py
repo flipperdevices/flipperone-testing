@@ -452,7 +452,8 @@ def run_stage(stage, output, body, *, lease, monitored, rotate, writes=True, max
     monitor's last sample passed.
     """
     output = Path(output)
-    result = {"stage": stage, "status": "error", "started_at": timestamp(), **(extra or {})}
+    started_at = timestamp()
+    result = {"stage": stage, "status": "error", "started_at": started_at, **(extra or {})}
     started = time.monotonic()
     monitor = None
     verified = False
@@ -491,7 +492,9 @@ def run_stage(stage, output, body, *, lease, monitored, rotate, writes=True, max
     except (OSError, ValueError, KeyError) as exc:
         result.update(status="error", error=f"{type(exc).__name__}: {exc}")
     finally:
-        result.update(finished_at=timestamp(), duration_seconds=round(time.monotonic() - started, 3))
+        # The body's command result carries its own started_at; the stage file keeps the stage's.
+        result.update(started_at=started_at, finished_at=timestamp(),
+                      duration_seconds=round(time.monotonic() - started, 3))
         if monitor is not None:
             result["telemetry"] = {"samples": monitor.samples, "maximum_temperature_mc": monitor.maximum_mc,
                                    "error": monitor.error}
