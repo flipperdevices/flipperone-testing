@@ -48,9 +48,12 @@ def entry_profile(entry):
 
 
 # Both scenarios use the shipped tools on a disposable filesystem seeded with the real stock root.
+# One scenario file per action: (file, the title that names the scenario).
 SCENARIOS = {
-    'profile-lifecycle': 'Create, snapshot, rename, restore and delete a profile on a disposable filesystem',
-    'linux-update': 'Update a profile to the selected Linux build and roll it back on a disposable filesystem',
+    'profile-lifecycle': ('profile_tools_lifecycle',
+                          'Create, snapshot, rename, restore and delete a profile on a disposable filesystem'),
+    'linux-update': ('linux_update',
+                     'Update a profile to the selected Linux build and roll it back on a disposable filesystem'),
 }
 
 
@@ -59,12 +62,12 @@ class Profiles(Component):
         """Run one shipped profile-tool scenario on the DUT and return its observation."""
         if action not in SCENARIOS:
             raise ValueError('Unknown profile scenario')
-        with self.step(SCENARIOS[action]):
+        with self.step(SCENARIOS[action][1]):
             return self._observe(action)
 
     def _observe(self, action):
         ctx = self.context
-        request = {'action': action}
+        request = {}
         if action == 'linux-update':
             candidate = getattr(ctx, 'candidate', None)
             if isinstance(candidate, dict) and isinstance(candidate.get('linux'), dict):
@@ -83,16 +86,13 @@ class Profiles(Component):
             raise Failure(f'{action} needs {admission} seconds remaining; increase the test execution budget')
         token = uuid.uuid4().hex[:12]
         with self.step('Run the scenario on the DUT in a private mount namespace'):
-            # The file reads the scenario from the request; argv carries it too, so the report names it.
-            # Without a reply the helper's own cleanup on the DUT is unconfirmed.
-            code, result = ctx.dut.scenarios.run('profile_features', action, request, label='profiles-' + token,
-                                                 timeout=ssh_budget, private_mount=True, budget=remote_budget,
-                                                 kill_after=75)
-            self.attach('Profile scenario: ' + action, result)
-            self.replay(result.get('steps'))
-            if code or result.get('ok') is not True:
-                raise Failure('Profile scenario failed: ' + str(result.get('error', 'unknown error')))
-        return result['observation']
+            # The file is the scenario; the request carries only its inputs. Without a reply the
+            # scenario's own cleanup on the DUT is unconfirmed.
+            reply = ctx.dut.scenarios.run(SCENARIOS[action][0], 'run', request, label='profiles-' + token,
+                                          timeout=ssh_budget, private_mount=True, budget=remote_budget, kill_after=75,
+                                          envelope=True, attach='Profile scenario: ' + action,
+                                          failure='Profile scenario failed: {error}')
+        return reply['value']
 
     @step('Read the booted product profile, catalog and boot entries')
     def snapshot(self):

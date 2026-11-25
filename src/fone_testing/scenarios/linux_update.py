@@ -1,55 +1,16 @@
 #!/usr/bin/env python3
-"""Exercise shipped profile tools on a disposable filesystem with a real stock root.
+"""Update a profile to the selected Linux build with the shipped updater and roll it back (stdlib only).
 
-Run under ``unshare --mount --propagation private``. No synthetic kernel, initrd,
-rootfs, profiles or update payloads stand in for the shipped artifacts.
+Run under ``unshare --mount --propagation private`` on a disposable filesystem seeded with the
+real installed stock root; the updater's own downloads, digests and migrations stay authoritative.
 """
-import json
 import os
 import re
 import shutil
-import signal
 import sys
 import uuid
 
 import _profile_volume
-
-
-def profile_lifecycle():
-    with _profile_volume.volume() as (top, device, stock, root):
-        name = '@QA-' + uuid.uuid4().hex
-        renamed = name + '-renamed'
-        with _profile_volume.step('Create a profile from the golden stock with create-profile'):
-            _profile_volume.run('create-profile', '-d', device, '-y', '@stock-snapshots/' + stock, name)
-            created = _profile_volume.info(top / name)
-            boot_entries = _profile_volume.entries(top, name)
-        marker = 'etc/qa-profile-sentinel'
-        with _profile_volume.step('Write a marker file and save a restore point with create-snapshot'):
-            (top / name / marker).write_text('before snapshot\n')
-            _profile_volume.run('create-snapshot', '-d', device, '-p', name, 'qa-restore')
-            snapshots = list((top / '@snapshots').glob(name + '_*'))
-            if len(snapshots) != 1:
-                raise RuntimeError('create-snapshot did not create exactly one owned restore point')
-            snapshot = snapshots[0]
-            saved = _profile_volume.info(snapshot)
-        with _profile_volume.step('Rename the profile with rename-profile and read its boot entries'):
-            _profile_volume.run('rename-profile', '-d', device, name, renamed)
-            after_rename = _profile_volume.info(top / renamed)
-            renamed_entries = _profile_volume.entries(top, renamed)
-        with _profile_volume.step('Change the marker file, then restore the profile from the restore point'):
-            (top / renamed / marker).write_text('after snapshot\n')
-            _profile_volume.run('create-profile', '-d', device, '-y', '--no-keep', '@snapshots/' + snapshot.name, renamed)
-            restored = _profile_volume.info(top / renamed)
-            contents = (top / renamed / marker).read_text()
-        with _profile_volume.step('Delete the profile and its restore point, then look for leftovers'):
-            _profile_volume.run('delete-profile', '-d', device, '-y', renamed)
-            _profile_volume.run('delete-snapshot', '-d', device, '-y', '@snapshots/' + snapshot.name)
-            leftovers = [str(path.relative_to(top))
-                         for parent in (top, top / '@snapshots', top / 'boot/loader/entries')
-                         for path in parent.iterdir() if name.lstrip('@') in path.name]
-        return {'created': created, 'saved': saved, 'renamed': after_rename, 'restored': restored,
-                'restored_contents': contents, 'boot_entries': boot_entries,
-                'renamed_entries': renamed_entries, 'leftovers': leftovers}
 
 
 def older_published_build(device, profile, build, environment):
@@ -168,41 +129,9 @@ def linux_update(build, source_build=None):
                 'boot_entries': boot_entries, 'rollback_entries': rollback_entries}
 
 
-def main():
-    _profile_volume.JOURNAL.clear()
-    stopping = []
-
-    def terminate(signum, frame):
-        # Only the first SIGTERM interrupts: a second one must not abort the cleanup the first started.
-        if not stopping:
-            stopping.append(signum)
-            raise RuntimeError('Profile scenario interrupted; restoring owned mounts and loop device')
-
-    # Caught, never ignored: an ignored SIGTERM would survive exec into the cleanup's children.
-    previous = signal.signal(signal.SIGTERM, terminate)
-    try:
-        try:
-            try:
-                request = json.load(sys.stdin)
-                if request['action'] == 'profile-lifecycle':
-                    observation = profile_lifecycle()
-                elif request['action'] == 'linux-update':
-                    observation = linux_update(request.get('build'), request.get('source_build'))
-                else:
-                    raise ValueError('Unknown profile scenario')
-            finally:
-                # The scenario is over: no later signal may replace its reply.
-                stopping.append('done')
-            result = {'ok': True, 'observation': observation}
-        except Exception as error:
-            result = {'ok': False, 'error': str(error)}
-        result['steps'] = _profile_volume.JOURNAL
-        print(json.dumps(result))
-        return 0 if result['ok'] else 1
-    finally:
-        # In-process callers keep their own handler.
-        signal.signal(signal.SIGTERM, previous)
+def scenario(request):
+    return linux_update(request.get('build'), request.get('source_build'))
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(_profile_volume.serve(sys.argv[1:], scenario, ('build', 'source_build')))

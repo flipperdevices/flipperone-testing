@@ -31,8 +31,10 @@ from tests.framework.fakes.scenario_shell import split_guarded
 def device_file(name):
     """Where the device file ``name`` lives today: scenarios/, or agents/linux/ for a source-sent program."""
     # D-07: the pins' workloads.py is the logical name of the launcher closure (launcher.py, _watchdog.py);
-    # Phase 7 D-04: product_features.py names the mediabox scenario's closure (mediabox_service.py, _panel.py).
-    name = {'workloads.py': 'launcher.py', 'product_features.py': 'mediabox_service.py'}.get(name, name)
+    # Phase 7 D-04: product_features.py names the mediabox scenario's closure (mediabox_service.py, _panel.py),
+    # profile_features.py the profile lifecycle's (profile_tools_lifecycle.py, _profile_volume.py).
+    name = {'workloads.py': 'launcher.py', 'product_features.py': 'mediabox_service.py',
+            'profile_features.py': 'profile_tools_lifecycle.py'}.get(name, name)
     scenario = SCENARIOS_ROOT / name
     return scenario if scenario.exists() else AGENTS_ROOT / name
 
@@ -120,6 +122,7 @@ def delivered_files(name, work):
             # The logical name's scenario: the mediabox call delivers mediabox_service.py and _panel.py.
             Applications(ctx).observe('mediabox')
         elif name == 'profile_features.py':
+            # The logical name's scenario: profile-lifecycle delivers profile_tools_lifecycle.py and _profile_volume.py.
             Profiles(ctx).observe('profile-lifecycle')
         else:
             raise ValueError('no known delivery for ' + name)

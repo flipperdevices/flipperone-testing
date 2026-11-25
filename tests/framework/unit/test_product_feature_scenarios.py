@@ -24,7 +24,7 @@ apps_unknown = load('apps_unknown')
 apps_lifecycle = load('apps_lifecycle')
 mediabox_service = load('mediabox_service')
 _profile_volume = load('_profile_volume')
-profiles = load('profile_features')
+linux_update = load('linux_update')
 
 
 class FrameResponse(io.BytesIO):
@@ -214,7 +214,7 @@ def test_profile_scratch_admission_reports_required_physical_space_before_loop_a
 def test_update_requires_a_pinned_numeric_build_before_allocating_storage(monkeypatch):
     monkeypatch.setattr(_profile_volume, 'volume', lambda: pytest.fail('must validate input first'))
     with pytest.raises(RuntimeError, match='numeric real target'):
-        profiles.linux_update('latest')
+        linux_update.linux_update('latest')
 
 
 def test_isolated_panel_ownership_includes_other_process_groups_and_detached_home(monkeypatch, tmp_path):

@@ -12,7 +12,7 @@ from fone_testing.platforms.linux.scenarios import Scenarios
 from fone_testing.runtime.errors import Failure
 from tests.framework.fakes.scenario_loader import load
 
-agent = load('profile_features')
+agent = load('linux_update')
 _profile_volume = load('_profile_volume')
 
 
@@ -206,16 +206,21 @@ def test_source_build_is_strict_numeric_and_older_before_allocating_volume(monke
 
 
 def test_request_protocol_forwards_the_optional_real_source_build(monkeypatch, capsys):
-    request = {'action': 'linux-update', 'build': '1200', 'source_build': '1199'}
+    request = {'build': '1200', 'source_build': '1199'}
     monkeypatch.setattr(agent.sys, 'stdin', io.StringIO(json.dumps(request)))
     calls = []
     def update(build, source_build):
         calls.append((build, source_build))
         return {'updated_build': build, 'old_build': source_build}
     monkeypatch.setattr(agent, 'linux_update', update)
-    assert agent.main() == 0
+    assert _profile_volume.serve(['run'], agent.scenario, ('build', 'source_build')) == 0
     assert calls == [('1200', '1199')]
-    assert json.loads(capsys.readouterr().out)['observation'] == {'updated_build': '1200', 'old_build': '1199'}
+    reply = json.loads(capsys.readouterr().out)
+    assert reply['status'] == 'passed' and reply['value'] == {'updated_build': '1200', 'old_build': '1199'}
+
+
+# A passed reply envelope with the value given as JSON bytes.
+ENVELOPE = b'{"status":"passed","value":%s,"error":null,"diagnostics":{},"steps":[]}'
 
 
 @pytest.mark.parametrize('candidate,target', [({'linux': {'expect': {'BUILD_ID': '1200'}}}, '1200'),
@@ -226,15 +231,16 @@ def test_profile_adapter_selects_candidate_only_for_real_linux_candidate(monkeyp
     calls, admissions = [], []
     def run(argv, label, **kwargs):
         calls.append((argv, kwargs))
-        return SimpleNamespace(returncode=0, stdout=b'{"ok":true,"observation":{"updated":true}}')
+        return SimpleNamespace(returncode=0, stdout=ENVELOPE % b'{"updated":true}')
     context = SimpleNamespace(candidate=candidate, expected={'BUILD_ID': '1200'}, reporting=None,
                               remote='/var/tmp/qa', remaining=lambda cap: admissions.append(cap) or cap,
                               shell=SimpleNamespace(upload=lambda *args: None, run=run))
     context.dut = SimpleNamespace(scenarios=Scenarios(context))
     assert Profiles(context).observe('linux-update') == {'updated': True}
     argv, arguments = calls[0]
-    assert json.loads(arguments['input']) == {'action': 'linux-update', 'build': target, 'source_build': '1199'}
-    assert argv[argv.index('--kill-after=75') + 1] == '1700'
+    assert json.loads(arguments['input']) == {'build': target, 'source_build': '1199'}
+    assert argv[argv.index('--kill-after=75') + 1:] == ['1700', 'python3', '-B', '/var/tmp/qa/scenarios/linux_update.py',
+                                                      'run']
     assert arguments['timeout'] == 1800 and admissions == [1900]
 
 
@@ -242,15 +248,33 @@ def test_profile_lifecycle_keeps_its_original_execution_budget(monkeypatch):
     calls, admissions = [], []
     def run(argv, label, **kwargs):
         calls.append((argv, kwargs))
-        return SimpleNamespace(returncode=0, stdout=b'{"ok":true,"observation":{}}')
+        return SimpleNamespace(returncode=0, stdout=ENVELOPE % b'{}')
     context = SimpleNamespace(reporting=None, remote='/var/tmp/qa',
                               remaining=lambda cap: admissions.append(cap) or cap,
                               shell=SimpleNamespace(upload=lambda *args: None, run=run))
     context.dut = SimpleNamespace(scenarios=Scenarios(context))
     Profiles(context).observe('profile-lifecycle')
-    assert json.loads(calls[0][1]['input']) == {'action': 'profile-lifecycle'}
-    assert calls[0][0][calls[0][0].index('--kill-after=75') + 1] == '900'
+    assert json.loads(calls[0][1]['input']) == {}
+    assert calls[0][0][calls[0][0].index('--kill-after=75') + 1:] == [
+        '900', 'python3', '-B', '/var/tmp/qa/scenarios/profile_tools_lifecycle.py', 'run']
     assert calls[0][1]['timeout'] == 1000 and admissions == [1100]
+
+
+def test_a_scenario_the_outer_timeout_ended_fails_with_exactly_failure():
+    # GNU timeout exits 124 after the scenario handled its SIGTERM and printed a failed envelope.
+    interrupted = (b'{"status":"failed","value":null,"error":"Profile scenario interrupted; restoring owned mounts'
+                   b' and loop device","error_code":"interrupted","diagnostics":{},"steps":[]}')
+    context = SimpleNamespace(reporting=None, remote='/var/tmp/qa', remaining=lambda cap: cap,
+                              shell=SimpleNamespace(upload=lambda *args: None,
+                                                    run=lambda argv, label, **kwargs: SimpleNamespace(
+                                                        returncode=124, stdout=interrupted)))
+    context.dut = SimpleNamespace(scenarios=Scenarios(context))
+    with pytest.raises(Failure) as failure:
+        Profiles(context).observe('profile-lifecycle')
+    assert type(failure.value) is Failure
+    assert str(failure.value) == ('Profile scenario failed: timed out after 900 s on the DUT: '
+                                  'Profile scenario interrupted; restoring owned mounts and loop device')
+    assert failure.value.reply['error_code'] == 'interrupted'
 
 
 def test_linux_update_budget_failure_is_valid_for_nightly_and_standalone(monkeypatch):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The profile scenarios' shared code: journal, tool runner and the disposable Btrfs volume (stdlib only).
+"""The profile scenarios' shared code: journal, tool runner, disposable Btrfs volume and reply (stdlib only).
 
 Delivered beside every profile scenario and user-update, never started itself. A scenario
 reaches it only as ``_profile_volume.<name>``, so there is one module object and one patch target.
@@ -13,6 +13,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -253,3 +254,70 @@ def volume(*, image_gib=8, free_gib=4):
         # releases its mounts; leave scratch bytes available for explicit recovery.
         if cleanup_complete:
             shutil.rmtree(directory)
+
+
+class Interrupted(RuntimeError):
+    """The first SIGTERM; a RuntimeError, so the scenario's own except and finally blocks still clean up."""
+
+
+class Refused(ValueError):
+    """A start serve does not run: its argv or request is wrong, and nothing on the DUT has changed."""
+
+
+def read_request(argv, keys):
+    """The request on stdin for the argv ``['run']``: one JSON object whose keys are all in ``keys``."""
+    if argv != ['run']:
+        raise Refused('Expected the single argument run')
+    try:
+        request = json.load(sys.stdin)
+    except ValueError:
+        request = None
+    if not isinstance(request, dict):
+        raise Refused('The request is not one JSON object')
+    unknown = sorted(set(request) - set(keys))
+    if unknown:
+        raise Refused('Unknown request keys: ' + ', '.join(unknown))
+    return request
+
+
+def serve(argv, body, keys):
+    """Run ``body(request)`` and print its reply envelope as the last line; the exit code 0, 1 or 2.
+
+    A refused start (exit 2) runs nothing; an interrupted one carries ``error_code: interrupted``.
+    """
+    JOURNAL.clear()
+    stopping = []
+
+    def terminate(signum, frame):
+        # Only the first SIGTERM interrupts: a second one must not abort the cleanup the first started.
+        if not stopping:
+            stopping.append(signum)
+            raise Interrupted('Profile scenario interrupted; restoring owned mounts and loop device')
+
+    # Caught, never ignored: an ignored SIGTERM would survive exec into the cleanup's children.
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        reply = {'status': 'failed', 'value': None, 'error': None, 'diagnostics': {}, 'steps': JOURNAL}
+        try:
+            try:
+                value = body(read_request(argv, keys))
+            finally:
+                # The scenario is over: no later signal may replace its reply.
+                stopping.append('done')
+            reply.update(status='passed', value=value)
+            code = 0
+        except Refused as error:
+            reply.update(error=str(error), error_code='refused')
+            code = 2
+        except Exception as error:
+            # The envelope needs a non-empty error text.
+            reply.update(error=str(error) or type(error).__name__)
+            if isinstance(error, Interrupted):
+                reply['error_code'] = 'interrupted'
+            code = 1
+        # Flushed while the handler above still holds a late SIGTERM: the reply line is out before it is restored.
+        print(json.dumps(reply), flush=True)
+        return code
+    finally:
+        # In-process callers keep their own handler.
+        signal.signal(signal.SIGTERM, previous)

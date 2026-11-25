@@ -16,7 +16,7 @@ _panel = load('_panel')
 apps_unknown = load('apps_unknown')
 apps_lifecycle = load('apps_lifecycle')
 _profile_volume = load('_profile_volume')
-profile_features = load('profile_features')
+profile_tools_lifecycle = load('profile_tools_lifecycle')
 
 
 class Recorder:
@@ -157,11 +157,11 @@ def test_failed_profile_helper_still_returns_the_actions_it_completed(monkeypatc
             pass
         with _profile_volume.step('Rename the profile with rename-profile and read its boot entries'):
             raise RuntimeError('rename-profile failed (1)')
-    monkeypatch.setattr(profile_features, 'profile_lifecycle', scenario)
-    monkeypatch.setattr(profile_features.sys, 'stdin', io.StringIO(json.dumps({'action': 'profile-lifecycle'})))
-    assert profile_features.main() == 1
+    monkeypatch.setattr(profile_tools_lifecycle, 'profile_lifecycle', scenario)
+    monkeypatch.setattr(_profile_volume.sys, 'stdin', io.StringIO('{}'))
+    assert _profile_volume.serve(['run'], profile_tools_lifecycle.scenario, ()) == 1
     reply = json.loads(capsys.readouterr().out)
-    assert reply['ok'] is False and reply['error'] == 'rename-profile failed (1)'
+    assert reply['status'] == 'failed' and reply['error'] == 'rename-profile failed (1)'
     assert [row['status'] for row in reply['steps']] == ['passed', 'failed']
 
 

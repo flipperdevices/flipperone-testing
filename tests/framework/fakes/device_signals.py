@@ -71,10 +71,7 @@ class Running:
 
     def failed(self):
         """The finished family file reported its scenario as failed."""
-        # The product scenarios reply with the envelope; the profile family still with ``ok``.
-        if self.family == 'product':
-            return self.reply()['status'] == 'failed'
-        return self.reply()['ok'] is False
+        return self.reply()['status'] == 'failed'
 
     def cleanup_outcome(self):
         """'passed' or 'failed' for the family's cleanup step, None if the journal has none."""
@@ -152,8 +149,8 @@ def start_family_scenario(work, family):
 
     'product' runs mediabox_service.py (the pins' product_features.py) and returns once
     Kodi's stop was requested (the stop-wait loop then runs until a signal); 'profile'
-    runs profile-lifecycle and returns once the TERM-ignoring ``btrfs send`` and its
-    receiver are running.
+    runs profile_tools_lifecycle.py (the pins' profile_features.py) and returns once the
+    TERM-ignoring ``btrfs send`` and its receiver are running.
     """
     work = Path(work).resolve()
     root = FakeRoot(work / 'root')
@@ -166,8 +163,8 @@ def start_family_scenario(work, family):
         (display / 'status').write_text('connected\n')
         (work / 'kodi-state').write_text('active\n')
     elif family == 'profile':
-        name, request, tools = 'profile_features.py', {'action': 'profile-lifecycle'}, PROFILE_TOOLS
-        argv = [name]
+        name, request, tools = 'profile_features.py', {}, PROFILE_TOOLS
+        argv = ['profile_tools_lifecycle.py', 'run']
         ready = ('started', 'receiving')
         root.path('/etc/profile_origin').write_text('origin_stock_name=@Desktop_101_stock\n')
     else:

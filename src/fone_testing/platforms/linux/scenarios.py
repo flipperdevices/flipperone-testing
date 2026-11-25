@@ -25,7 +25,7 @@ SIBLINGS = {'user_update': ('profiles', '_profile_volume'), 'launcher': ('_watch
             'storage': ('_watchdog',), 'kselftest': ('_watchdog',), 'flipctl_ipc': ('_panel',),
             'flipctl_frame': ('_panel',), 'apps_remove': ('_panel',), 'apps_unknown': ('_panel',),
             'apps_lifecycle': ('_panel',), 'mediabox_service': ('_panel',),
-            'profile_features': ('_profile_volume',)}
+            'profile_tools_lifecycle': ('_profile_volume',), 'linux_update': ('_profile_volume',)}
 # The DUT's interpreter for a scenario on the tool bundle's PATH (Debian's python3, bench record: 3.13).
 SYSTEM_PYTHON = '/usr/bin/python3'
 

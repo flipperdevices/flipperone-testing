@@ -230,7 +230,7 @@ def test_tools_path_runs_the_system_interpreter_after_the_bundle_path(tmp_path, 
     ctx = unit_context(tmp_path, shell)
     fake_bundle(tmp_path / 'tools')
     ctx.args = SimpleNamespace(tools_dir=str(tmp_path / 'tools'))
-    Scenarios(ctx).run('profile_features', 'profile-lifecycle', {}, label='scenario-tools', timeout=1000, sudo=sudo,
+    Scenarios(ctx).run('profile_tools_lifecycle', 'run', {}, label='scenario-tools', timeout=1000, sudo=sudo,
                        private_mount=sudo, tools_path=tools_path,
                        **({} if tools_path else {'budget': 900, 'kill_after': 75}))
     assert len(shell.runs()) == 2
@@ -242,11 +242,11 @@ def test_tools_path_runs_the_system_interpreter_after_the_bundle_path(tmp_path, 
             bundle = bundle_guard(ctx, launch=True)
             assert bundle[:3] == ['sh', '-c', LAUNCH_GUARD]
             assert guarded.launch == [*mount, *bundle, 'env', f'PATH={REMOTE}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-                                      '/usr/bin/python3', '-B', SCENARIOS_DIR + '/profile_features.py',
-                                      'profile-lifecycle']
+                                      '/usr/bin/python3', '-B', SCENARIOS_DIR + '/profile_tools_lifecycle.py',
+                                      'run']
         else:
             assert guarded.launch == [*mount, 'timeout', '--kill-after=75', '900', 'python3', '-B',
-                                      SCENARIOS_DIR + '/profile_features.py', 'profile-lifecycle']
+                                      SCENARIOS_DIR + '/profile_tools_lifecycle.py', 'run']
             assert 'env' not in call.argv and not [word for word in call.argv if word.startswith('PATH=')]
         assert call.options['via'] == ['delivery check', *(['unshare --mount'] if sudo else []),
                                        *(['bundle check', 'env PATH'] if tools_path else ['timeout 900s']), 'python3']
@@ -543,10 +543,6 @@ def scenario_context(tmp_path, shell):
     return ctx
 
 
-def observed(launch, input, label):
-    return 0, b'{"ok": true, "observation": {"seen": true}, "steps": []}\n'
-
-
 def enveloped(launch, input, label):
     return 0, b'{"status": "passed", "value": {"seen": true}, "error": null, "diagnostics": {}, "steps": []}\n'
 
@@ -583,14 +579,16 @@ def test_applications_send_only_the_scenario_inputs_on_stdin(tmp_path, action):
         assert json.loads(call.input) == ({'port': 8123} if action in ('frame', 'apps-remove', 'apps-unknown') else {})
 
 
-@pytest.mark.parametrize(('action', 'budget', 'ssh_timeout'), [('profile-lifecycle', 900, 1000),
-                                                               ('linux-update', 1700, 1800)])
-def test_profile_tools_launch_under_sudo_a_private_mount_and_an_outer_timeout(tmp_path, monkeypatch, action, budget,
-                                                                               ssh_timeout):
+@pytest.mark.parametrize(('action', 'name', 'budget', 'ssh_timeout'),
+                         [('profile-lifecycle', 'profile_tools_lifecycle', 900, 1000),
+                          ('linux-update', 'linux_update', 1700, 1800)])
+def test_profile_tools_launch_under_sudo_a_private_mount_and_an_outer_timeout(tmp_path, monkeypatch, action, name,
+                                                                               budget, ssh_timeout):
     monkeypatch.setenv('FO_TEST_LINUX_UPDATE_BUILD', '1300')
-    shell = ScenarioShell(reply=observed)
+    monkeypatch.delenv('FO_TEST_LINUX_UPDATE_SOURCE_BUILD', raising=False)
+    shell = ScenarioShell(reply=enveloped)
     assert Profiles(scenario_context(tmp_path, shell)).observe(action) == {'seen': True}
-    assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/profile_features.py',
+    assert [call.options['path'] for call in shell.uploads()] == [REMOTE + '/scenarios/' + name + '.py',
                                                                   REMOTE + '/scenarios/_profile_volume.py']
     assert len(shell.runs()) == 2
     for call in shell.runs():
@@ -598,11 +596,13 @@ def test_profile_tools_launch_under_sudo_a_private_mount_and_an_outer_timeout(tm
         # Today's order: the namespace outermost, then the bound, then the interpreter.
         assert split_guarded(call.argv).launch == ['unshare', '--mount', '--propagation', 'private',
                                                    'timeout', '--kill-after=75', str(budget), 'python3', '-B',
-                                                   REMOTE + '/scenarios/profile_features.py', action]
+                                                   REMOTE + '/scenarios/' + name + '.py', 'run']
         assert call.timeout == ssh_timeout and re.fullmatch('profiles-[0-9a-f]{12}', call.label)
-        assert call.options == {'shown': ['profile_features.py', action],
+        assert call.options == {'shown': [name + '.py', 'run'],
                                 'via': ['delivery check', 'unshare --mount', f'timeout {budget}s', 'python3']}
-        assert json.loads(call.input)['action'] == action
+        # The file is the scenario: the request carries only its inputs.
+        assert json.loads(call.input) == ({} if action == 'profile-lifecycle'
+                                          else {'build': '1300', 'source_build': None})
 
 
 CATALOG = {'root': {'fsroot': '/@Desktop'}, 'entries': [],
