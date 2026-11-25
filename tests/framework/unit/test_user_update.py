@@ -1,6 +1,7 @@
 """Regressions in package corruption, profile identity and update finalization."""
 from contextlib import nullcontext
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -1482,6 +1483,69 @@ def test_a_failed_drain_is_chained_to_the_writer_error(tmp_path):
     assert 'Cannot confirm the user-update writer has stopped' in str(raised.value.__cause__)
     # Unconfirmed: the unit stays pending for the case drain.
     assert list(s.pending) == s.units and shell.events == [('launch', True), 'drain']
+
+
+def test_a_failed_create_writer_is_drained_and_keeps_its_ownership(tmp_path):
+    # The parser raises inside the writer's try, so the drain runs before the failure propagates.
+    shell = WriterShell([(1, BOOM)])
+    s = shell.owner = UserUpdateScenario(runner_context(tmp_path, shell), '1190', '1200')
+    s.last = {'boot_id': BOOT}
+    with pytest.raises(Failure) as raised:
+        s._probe('create')
+    assert type(raised.value) is Failure and str(raised.value) == 'User update create: boom'
+    assert raised.value.__cause__ is None and raised.value.reply['error'] == 'boom'
+    assert shell.events == [('launch', True), 'drain'] and not s.pending
+    # The scenario ran and failed: the clone may exist, so the case still restores it.
+    assert s.mutated is True and len(s.units) == 1
+
+
+def test_a_failed_writer_whose_drain_fails_keeps_its_own_error_chained_to_the_drain(tmp_path):
+    shell = WriterShell([(1, BOOM)], drain=b'{"status":"failed","error":"cgroup still populated"}')
+    s = shell.owner = UserUpdateScenario(runner_context(tmp_path, shell), '1190', '1200')
+    s.last = {'boot_id': BOOT}
+    with pytest.raises(Failure) as raised:
+        s._probe('create')
+    assert type(raised.value) is Failure and str(raised.value) == 'User update create: boom'
+    assert str(raised.value.__cause__).startswith('Cannot confirm the user-update writer has stopped')
+    assert list(s.pending) == s.units and s.mutated is True
+
+
+@pytest.mark.parametrize('answer', [
+    (0, b'{"status":"passed","value":{"seen":true}}\n'),
+    (0, BOOM),
+    (1, PASSED),
+], ids=['the reply before the envelope', 'failed with exit 0', 'passed with exit 1'])
+def test_a_writer_reply_that_breaks_the_envelope_is_drained_too(tmp_path, answer):
+    shell = WriterShell([answer])
+    s = shell.owner = UserUpdateScenario(runner_context(tmp_path, shell), '1190', '1200')
+    s.last = {'boot_id': BOOT}
+    with pytest.raises(Failure, match='^user-update-create: ') as raised:
+        s._probe('create')
+    assert type(raised.value) is Failure
+    assert shell.events == [('launch', True), 'drain'] and not s.pending and s.mutated is True
+
+
+@pytest.mark.parametrize(('argv', 'stdin', 'error'), [
+    (['user_update.py', 'preflight'], '', 'The request is not one JSON object'),
+    (['user_update.py', 'preflight'], '[]', 'The request is not one JSON object'),
+    (['user_update.py', 'preflight'], '{"token": ', 'The request is not one JSON object'),
+    (['user_update.py', 'bogus'], '{}', 'Unexpected user update arguments'),
+    (['user_update.py'], '{}', 'Unexpected user update arguments'),
+    (['user_update.py', 'create', 'unit.json', 'extra'], '{}', 'Unexpected user update arguments'),
+    (['user_update.py', 'create', 'missing.json'], '{}', 'The request file cannot be read'),
+    (['user_update.py', 'create', 'list.json'], '{}', 'The request is not one JSON object'),
+], ids=['empty stdin', 'a JSON list', 'broken JSON', 'unknown action', 'no action', 'extra word',
+        'missing request file', 'a list in the request file'])
+def test_a_wrong_user_update_start_is_refused_before_the_request_is_used(agent, monkeypatch, tmp_path, argv, stdin,
+                                                                         error):
+    (tmp_path / 'list.json').write_text('[1]')
+    argv = [str(tmp_path / word) if word.endswith('.json') else word for word in argv]
+    used = Mock(side_effect=AssertionError('the request was used'))
+    monkeypatch.setattr(agent.profile, 'clone_name', used)
+    code, reply = agent.main(argv, io.StringIO(stdin))
+    assert (code, reply) == (2, {'status': 'failed', 'value': None, 'error': error, 'diagnostics': {}, 'steps': [],
+                                 'error_code': 'refused'})
+    used.assert_not_called()
 
 
 @pytest.mark.parametrize(('answers', 'upload_error', 'events'), [

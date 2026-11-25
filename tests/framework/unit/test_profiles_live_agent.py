@@ -414,6 +414,17 @@ def test_catalog_word_in_argv_reads_the_same_catalog(dut):
     assert dut.modes == ['ro', 'ro'] and not dut.changes()
 
 
+@pytest.mark.parametrize(('argv', 'stdin', 'error'), [
+    (['-c', 'live', 'preflight'], '', 'The request is not one JSON object'),
+    (['-c', 'live', 'preflight'], '[]', 'The request is not one JSON object'),
+    (['-c', 'live', 'preflight'], '{"token": ', 'The request is not one JSON object'),
+    (['-c', 'live', 'bogus'], '{}', 'Unexpected profile probe arguments'),
+], ids=['empty stdin', 'a JSON list', 'broken JSON', 'unknown action'])
+def test_a_wrong_live_start_is_refused_before_anything_is_read_or_mounted(dut, argv, stdin, error):
+    assert reply_of(dut.agent.main(argv, io.StringIO(stdin))) == (2, failed(error, 'refused'))
+    assert dut.calls == [] and dut.modes == [] and not dut.changes()
+
+
 def refuse(action, sabotage, error, message, *, mode, writers=()):
     return pytest.param(action, sabotage, error, message, mode, set(writers),
                         id=action + ': ' + sabotage.__name__.replace('_', ' '))
