@@ -61,8 +61,17 @@ def launch(tmp_path):
 def run_guard(shell, directory, command, marker, request=REQUEST, request_path='', timeout=60):
     argv = [shell, '-c', SCENARIO_GUARD, 'fone-scenario-check', str(directory), check_list(closure(SCENARIO)),
             str(request_path), str(command), str(marker)]
-    return subprocess.run(argv, input=request, capture_output=True, timeout=timeout,
-                          env={'PATH': os.environ.get('PATH', os.defpath)})
+    # Its own process group, as in run_output: a guard blocked opening a FIFO has forked
+    # first, so a timeout that kills only the shell would leave that child behind.
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env={'PATH': os.environ.get('PATH', os.defpath)}, start_new_session=True)
+    try:
+        stdout, stderr = proc.communicate(request, timeout=timeout)
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
 def assert_refused(proc, marker):
