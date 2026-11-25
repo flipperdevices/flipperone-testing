@@ -16,13 +16,10 @@ paths. No device, root or network is needed, on macOS or Linux.
 """
 import hashlib
 import json
-import os
 from pathlib import Path, PurePosixPath
 import shlex
 import sys
-import tarfile
 from types import SimpleNamespace
-from unittest import mock
 
 from fone_testing.platforms.linux.scenarios import closure
 from fone_testing.runtime.paths import AGENTS_ROOT, SCENARIOS_ROOT
@@ -33,6 +30,8 @@ from tests.framework.fakes.scenario_shell import split_guarded
 # adapter: may change in Phases 4-7
 def device_file(name):
     """Where the device file ``name`` lives today: scenarios/, or agents/linux/ for a source-sent program."""
+    # D-07: the pins' workloads.py is the logical name of the launcher closure (launcher.py, _watchdog.py).
+    name = 'launcher.py' if name == 'workloads.py' else name
     scenario = SCENARIOS_ROOT / name
     return scenario if scenario.exists() else AGENTS_ROOT / name
 
@@ -56,19 +55,13 @@ class _Delivered(Exception):
 
 # adapter: may change in Phases 4-7
 class _DeliveryShell:
-    """A DUT transport that keeps every file the host uploads or extracts and runs nothing."""
+    """A DUT transport that keeps every file the host uploads and runs nothing."""
 
     def __init__(self):
         self.files = {}
 
     def upload(self, path, contents, label):
         self.files[PurePosixPath(path).name] = bytes(contents)
-
-    def extract(self, archive, destination, label, timeout=240):
-        with tarfile.open(archive) as bundle:
-            for member in bundle.getmembers():
-                if member.isfile():
-                    self.files[member.name.removeprefix('./')] = bundle.extractfile(member).read()
 
     def run(self, argv, label, timeout=60, input=None, check=True, **options):
         guarded = split_guarded(argv)
@@ -79,9 +72,6 @@ class _DeliveryShell:
             raise _Delivered(label)
         if list(argv[:2]) == ['rm', '-f']:
             return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
-        if list(argv[:2]) == ['sh', '-c']:
-            # The bundle check of Tools.ensure: nothing delivered yet, so the host delivers.
-            return SimpleNamespace(returncode=95, stdout=b'', stderr=b'')
         raise _Delivered(label)
 
     def script(self, source, label, timeout=60, input=None, check=True):
@@ -92,9 +82,9 @@ class _DeliveryShell:
 def delivered_files(name, work):
     """``{path: bytes}`` the real host code delivers to the DUT to run device file ``name``.
 
-    The host's own delivery runs (Workloads.install packing its bundle, the scenario runner
-    delivering the Wi-Fi, product or profile scenario) against a transport that keeps the
-    files and stops at the first command that would run them. The Wi-Fi client adds its
+    The host's own delivery runs (a cpu launch delivering the launcher closure, the scenario
+    runner delivering the Wi-Fi, product or profile scenario) against a transport that keeps
+    the files and stops at the first command that would run them. The Wi-Fi client adds its
     passphrase to the context's secrets, so they are a list.
     """
     from fone_testing.domains.applications.operations import Applications
@@ -102,7 +92,7 @@ def delivered_files(name, work):
     from fone_testing.domains.profiles.operations import Profiles
     from fone_testing.infrastructure.equipment.mikrotik import MikroTik
     from fone_testing.platforms.linux.scenarios import Scenarios
-    from fone_testing.platforms.linux.tools import Tools
+    from fone_testing.platforms.linux.tools import StressNg, Tools
     from fone_testing.platforms.linux.workloads import Workloads
     from tests.framework.fakes.wifi import FakeBroker
 
@@ -119,10 +109,8 @@ def delivered_files(name, work):
     ctx.dut = SimpleNamespace(tools=Tools(ctx), scenarios=Scenarios(ctx))
     try:
         if name == 'workloads.py':
-            workloads = Workloads(ctx)
-            workloads.validate_bundle = lambda revision: tools
-            with mock.patch.dict(os.environ, {'RUNNER_TEMP': str(work)}):
-                workloads.install('delivery-check')
+            # A launch stage: the delivery check answers 97 until the launcher closure is uploaded.
+            Workloads(ctx)._stage('cpu', commands=[StressNg().cpu(5)], timeout=45)
         elif name == 'wifi.py':
             with MikroTik(FakeBroker()) as router:
                 ap = router.create('DeliveryCheck', band='2ghz', security='wpa2', passphrase='DeliveryCheck1')

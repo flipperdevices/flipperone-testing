@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import re
 import select
-import shlex
 import shutil
 import signal
 import stat
@@ -37,28 +36,8 @@ SELFTESTS = (
 NETWORK_COUNTERS = tuple(f"{direction}_{counter}" for direction in ("rx", "tx")
                          for counter in ("bytes", "packets", "errors", "dropped"))
 STORAGE_REFERENCE = ".storage-reference.bin"
-# The launcher's own bound on any plan, whatever the host asks: four times the longest
-# plan of this phase (cpu, 150 s) and above the 300 s per-binary selftest bound, so a
-# mistaken ten-hour plan cannot run.
-HARD_CEILING_SECONDS = 600
-MAX_PLAN_BYTES = 65536
-MAX_COMMANDS = 8
-MAX_ARGUMENT_CHARACTERS = 4096
-# Across all logs returned in one reply (a 60 s two-stream iperf3 server log is 43.2 kB).
-OUTPUT_LIMIT_BYTES = 262144
 # Telemetry period of a monitored stage; a module constant so tests can shorten it.
 SAMPLE_SECONDS = 5
-# The only stages launch runs. A stage name is the prefix of every file its plan writes and
-# of its history rotation, so no entry may equal another stage or a file this runner writes
-# itself, nor be followed by "-" or "." at the start of one (base/baseline, t/telemetry.csv,
-# history). Extension point: a later stage is added here, and
-# test_launch_stages_own_their_file_names in tests/framework/unit/test_launcher_plan.py checks it.
-LAUNCH_STAGES = ("cpu", "memory", "network-server")
-# What follows "<stage>-" in a plan's log or result name: no separator, no dot, so no "..".
-FILE_SUFFIX = r"[a-z0-9][a-z0-9_-]{0,31}"
-HOST_VERDICT = re.compile(r"[a-z0-9-]{1,32}")
-ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-PLAN_KEYS = {"monitored", "budget_seconds", "max_temp_mc", "host_verdict", "commands"}
 # Set by the signal handlers, turned into an interrupted stage by run_command's loop. A
 # handler that raised could abort a group kill when a second signal arrived meanwhile.
 STOP = threading.Event()
@@ -66,10 +45,6 @@ STOP_SIGNALS = []
 # The SSH channel: the controller is gone when the reader of this descriptor is.
 LEASE_FD = 1
 lease_armed = False
-COMMAND_KEYS = {"argv", "log", "timeout_seconds", "result", "env", "unset_env", "cwd", "return_output",
-                "ready_tcp_port"}
-# The state column of /proc/net/tcp{,6} for a listening socket (TCP_LISTEN).
-TCP_LISTEN = "0A"
 # Explicit kernel fault signatures; ordinary words such as error/failed/warning
 # are deliberately not a blanket failure rule.
 KERNEL_EVENTS = (
@@ -164,13 +139,6 @@ class StageFailure(Exception):
     def __init__(self, message, status="error"):
         super().__init__(message)
         self.status = status
-
-
-class PlanRefused(StageFailure):
-    """A command plan the launcher will not run: nothing is written and nothing started."""
-
-    def __init__(self, message):
-        super().__init__(message, "refused")
 
 
 def terminate_group(process, grace=2.0):
@@ -319,42 +287,6 @@ class Monitor:
                 self.sample()
             except (OSError, ValueError, StageFailure) as exc:
                 self.error = str(exc)
-
-
-def listening(port):
-    """True when the kernel lists a TCP socket listening on ``port``, on any local address.
-
-    Read from /proc/net/tcp and tcp6, never by connecting: a probe connection would be
-    the one client of a one-off server. A missing or unreadable table lists nothing.
-    """
-    for name in ("tcp", "tcp6"):
-        try:
-            rows = (PROC / "net" / name).read_text().splitlines()[1:]
-        except OSError:
-            continue
-        for row in rows:
-            # sl, local_address (hex address:port), rem_address, st, ...
-            columns = row.split()
-            if len(columns) < 4 or columns[3] != TCP_LISTEN:
-                continue
-            try:
-                if int(columns[1].rpartition(":")[2], 16) == port:
-                    return True
-            except ValueError:
-                continue
-    return False
-
-
-def announce_ready(port):
-    """Print the ready line once ``port`` listens; True once printed (or nobody can read it)."""
-    if not listening(port):
-        return False
-    try:
-        print(json.dumps({"event": "ready", "port": port}), flush=True)
-    except BrokenPipeError:
-        # The lease check ends the stage; a ready line never fails it.
-        pass
-    return True
 
 
 def run_command(argv, timeout, logfile, monitor=None, env=None, cwd=None, *, unset_env=(), ready=None):
@@ -824,164 +756,6 @@ def collect(args):
     return {"artifacts": files, "boot_id": boot_id()}
 
 
-def is_positive(value, integer=False):
-    kinds = int if integer else (int, float)
-    return isinstance(value, kinds) and not isinstance(value, bool) and 0 < value < float("inf")
-
-
-def plan_command(stage, command, budget):
-    """One command of a plan with its defaults, or PlanRefused naming the broken rule."""
-    if not isinstance(command, dict):
-        raise PlanRefused("Every plan command must be a JSON object")
-    unknown = set(command) - COMMAND_KEYS
-    if unknown:
-        raise PlanRefused(f"Plan command has unknown keys: {sorted(unknown)}")
-    command = {"log": stage + ".log", "timeout_seconds": None, "result": None, "env": {}, "unset_env": [],
-               "cwd": None, "return_output": False, "ready_tcp_port": None, **command}
-    argv = command.get("argv")
-    if not (isinstance(argv, list) and argv and argv[0] and all(
-            isinstance(part, str) and len(part) <= MAX_ARGUMENT_CHARACTERS and "\x00" not in part
-            for part in argv)):
-        raise PlanRefused(f"Plan command argv must be a non-empty list of strings of at most "
-                          f"{MAX_ARGUMENT_CHARACTERS} characters without NUL")
-    # Names stay inside the output directory and in the stage's own namespace, so history
-    # rotation moves them with the stage file they belong to and no other file is touched.
-    names = re.compile(re.escape(stage) + r"(?:\.log|-" + FILE_SUFFIX + r"\.(?:log|json))")
-    for key in ("log", "result"):
-        name = command[key]
-        if key == "result" and name is None:
-            continue
-        if not (isinstance(name, str) and names.fullmatch(name)):
-            raise PlanRefused(f"Plan command {key} must be {stage}.log or {stage}-<suffix>.log/.json "
-                              f"with a suffix matching {FILE_SUFFIX}: {name!r}")
-    timeout = command["timeout_seconds"]
-    if timeout is None and budget is None:
-        raise PlanRefused("Plan command timeout_seconds may be null only within a budget_seconds")
-    if timeout is not None and not is_positive(timeout):
-        raise PlanRefused("Plan command timeout_seconds must be a positive number")
-    env = command["env"]
-    # Names and values execve can take; anything else would fail only when the command starts.
-    if not (isinstance(env, dict) and all(isinstance(key, str) and ENV_NAME.fullmatch(key) and isinstance(value, str)
-                                          and "\x00" not in value for key, value in env.items())):
-        raise PlanRefused(f"Plan command env must map names matching {ENV_NAME.pattern} to strings without NUL")
-    if not (isinstance(command["unset_env"], list) and all(isinstance(name, str) and ENV_NAME.fullmatch(name)
-                                                           for name in command["unset_env"])):
-        raise PlanRefused(f"Plan command unset_env must be a list of names matching {ENV_NAME.pattern}")
-    cwd = command["cwd"]
-    if cwd is not None and not (isinstance(cwd, str) and cwd.startswith("/") and "\x00" not in cwd):
-        raise PlanRefused("Plan command cwd must be an absolute path or null")
-    if not isinstance(command["return_output"], bool):
-        raise PlanRefused("Plan command return_output must be true or false")
-    port = command["ready_tcp_port"]
-    if port is not None and not (isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535):
-        raise PlanRefused("Plan command ready_tcp_port must be a TCP port 1-65535 or null")
-    return command
-
-
-def read_plan(stage):
-    """The host's command plan from stdin, refused whole when it breaks any rule.
-
-    The plan reaches a process running under sudo, so every key and value is checked
-    here rather than trusted; a refusal writes no file and starts no command.
-    """
-    if stage not in LAUNCH_STAGES:
-        raise PlanRefused(f"launch does not run stage {stage!r}; it runs {', '.join(LAUNCH_STAGES)}")
-    try:
-        text = sys.stdin.read(MAX_PLAN_BYTES + 1)
-        if len(text.encode()) > MAX_PLAN_BYTES:
-            raise PlanRefused(f"Command plan exceeds {MAX_PLAN_BYTES} bytes")
-        plan = json.loads(text)
-    except (ValueError, RecursionError) as exc:
-        # ValueError also covers bytes that are not UTF-8 and over-long integers;
-        # deep nesting raises RecursionError. Either is a refusal, never a traceback.
-        raise PlanRefused(f"Command plan is not valid JSON: {type(exc).__name__}: {exc}") from None
-    if not isinstance(plan, dict):
-        raise PlanRefused("Command plan must be a JSON object")
-    unknown = set(plan) - PLAN_KEYS
-    if unknown:
-        raise PlanRefused(f"Command plan has unknown keys: {sorted(unknown)}")
-    plan = {"monitored": True, "budget_seconds": None, "max_temp_mc": None, "host_verdict": None, **plan}
-    if not isinstance(plan["monitored"], bool):
-        raise PlanRefused("Command plan monitored must be true or false")
-    budget = plan["budget_seconds"]
-    if budget is not None and not is_positive(budget):
-        raise PlanRefused("Command plan budget_seconds must be a positive number or null")
-    if plan["max_temp_mc"] is not None and not is_positive(plan["max_temp_mc"], integer=True):
-        raise PlanRefused("Command plan max_temp_mc must be a positive integer or null")
-    verdict = plan["host_verdict"]
-    if verdict is not None and not (isinstance(verdict, str) and HOST_VERDICT.fullmatch(verdict)):
-        raise PlanRefused("Command plan host_verdict must match [a-z0-9-]{1,32} or be null")
-    commands = plan.get("commands")
-    if not isinstance(commands, list) or not 1 <= len(commands) <= MAX_COMMANDS:
-        raise PlanRefused(f"Command plan must carry 1-{MAX_COMMANDS} commands")
-    plan["commands"] = [plan_command(stage, command, budget) for command in commands]
-    written = [command[key] for command in plan["commands"] for key in ("log", "result") if command[key]]
-    if len(written) != len(set(written)):
-        # A second writer would overwrite the first command's log or result.
-        raise PlanRefused(f"Command plan names a log or result file twice: {sorted(written)}")
-    bound =budget if budget is not None else sum(command["timeout_seconds"] for command in plan["commands"])
-    if bound > HARD_CEILING_SECONDS:
-        raise PlanRefused(f"Command plan bound {bound:g} s exceeds the {HARD_CEILING_SECONDS} s ceiling")
-    return plan
-
-
-def launch(args, plan, monitor, output):
-    """Run the plan's commands in order under their bounds; no tool is known here.
-
-    Returns (last command result, steps, returned output, truncated). A failure leaves
-    the same tuple on the exception as ``launched``, so the reply still shows every
-    command that was attempted.
-    """
-    budget = plan["budget_seconds"]
-    started = time.monotonic()
-    result, steps, returned, truncated, used = {}, [], {}, False, 0
-    try:
-        for command in plan["commands"]:
-            argv = command["argv"]
-            timeout = command["timeout_seconds"]
-            if budget is not None:
-                remaining = budget - (time.monotonic() - started)
-                if remaining <= 0:
-                    raise StageFailure(f"Stage {args.stage} exhausted its {budget:g} s budget before {argv[0]}",
-                                       "timeout")
-                timeout = remaining if timeout is None else min(timeout, remaining)
-            log = Path(output) / command["log"]
-            env = {**os.environ, **command["env"]} if command["env"] else None
-            step = {"title": shlex.join(argv), "status": "failed"}
-            steps.append(step)
-            port = command["ready_tcp_port"]
-            if port is not None and listening(port):
-                # Readiness would then be another socket's: the host would run its client
-                # against whatever holds the port. Nothing is started.
-                step["error"] = f"TCP port {port} already listens before {argv[0]} starts"
-                raise StageFailure(step["error"])
-            # A port condition, not tool knowledge: the host polls stdout for this line.
-            ready = None if port is None else (lambda port=port: announce_ready(port))
-            try:
-                result = run_command(argv, timeout, log, monitor, env=env, cwd=command["cwd"],
-                                     unset_env=command["unset_env"], ready=ready)
-            except Exception as exc:
-                step["error"] = str(exc)
-                raise
-            finally:
-                if command["return_output"] and log.is_file():
-                    with log.open("rb") as handle:
-                        data = handle.read(OUTPUT_LIMIT_BYTES - used + 1)
-                    if used + len(data) > OUTPUT_LIMIT_BYTES:
-                        data, truncated = data[:OUTPUT_LIMIT_BYTES - used], True
-                    used += len(data)
-                    returned[command["log"]] = data.decode(errors="replace")
-            step["status"] = "passed"
-            if command["result"]:
-                write_json(Path(output) / command["result"], result)
-        if budget is not None and time.monotonic() - started > budget:
-            raise StageFailure(f"Stage {args.stage} exceeded its {budget:g} s budget", "timeout")
-    except Exception as exc:
-        exc.launched = (result, steps, returned, truncated)
-        raise
-    return result, steps, returned, truncated
-
-
 def positive_int(value):
     result = int(value)
     if result <= 0:
@@ -1022,8 +796,6 @@ def parse_args(argv=None):
     command = commands.add_parser("final-check")
     command.add_argument("--expected-boot-id")
     commands.add_parser("collect")
-    command = commands.add_parser("launch", help="run the command plan read from stdin as this stage")
-    command.add_argument("launch_stage", metavar="stage")
     args = parser.parse_args(argv)
     if args.stage in {"storage", "storage-after-reboot"} and args.timeout > 60:
         parser.error("Storage stage timeout cannot exceed 60 seconds")
@@ -1035,9 +807,6 @@ def parse_args(argv=None):
         parser.error("Expected SHA-256 must contain 64 lowercase hexadecimal digits")
     if args.stage == "selftests" and args.timeout > 300:
         parser.error("Selftest timeout cannot exceed 300 seconds per binary")
-    if args.stage == "launch" and args.max_temp_mc is not None:
-        # The plan's max_temp_mc is launch's only thermal limit; a flag it ignored would look applied.
-        parser.error("launch takes its thermal limit from the plan's max_temp_mc, not --max-temp-mc")
     return args
 
 
@@ -1075,20 +844,8 @@ def main(argv=None):
 def run_stage(args, lease):
     """Run the stage and print its reply; ``lease`` joins the reply, never a stage document."""
     args.output = args.output.resolve()
-    plan = launched = None
-    if args.stage == "launch":
-        # The plan's stage names the stage file, its history rotation and its telemetry rows.
-        args.stage = args.launch_stage
-        try:
-            plan = read_plan(args.stage)
-        except PlanRefused as exc:
-            print_reply({"stage": args.stage, "status": exc.status, "error": str(exc), "lease": lease})
-            return 2
-    # A plain run has no baseline gate and no monitor, and writes nothing under the output.
-    plain = plan is not None and not plan["monitored"]
-    if not plain:
-        args.output.mkdir(parents=True, exist_ok=True)
-    if not plain and args.stage != "baseline" and (args.output / (args.stage + ".json")).exists():
+    args.output.mkdir(parents=True, exist_ok=True)
+    if args.stage != "baseline" and (args.output / (args.stage + ".json")).exists():
         history = args.output / "history" / (args.stage + "-" + str(time.time_ns()))
         history.mkdir(parents=True)
         for path in args.output.iterdir():
@@ -1098,8 +855,6 @@ def run_stage(args, lease):
                                       "network-counters-final.json"})):
                 shutil.copy2(path, history / path.name)
     result = {"stage": args.stage, "status": "error", "started_at": timestamp()}
-    if plan is not None:
-        result.update({key: plan[key] for key in ("budget_seconds", "host_verdict") if plan[key] is not None})
     started = time.monotonic()
     monitor = None
     try:
@@ -1111,18 +866,6 @@ def run_stage(args, lease):
             result.update(storage_after_reboot(args))
         elif args.stage == "collect":
             result.update(collect(args))
-        elif plain:
-            with tempfile.TemporaryDirectory(prefix="fone-plain-") as logs:
-                launched = launch(args, plan, None, logs)
-            result.update(launched[0])
-        elif plan is not None:
-            base = load_baseline(args.output)
-            monitor = Monitor(args.output, args.stage, base["boot_id"], plan["max_temp_mc"])
-            with monitor:
-                launched = launch(args, plan, monitor, args.output)
-                result.update(launched[0])
-            if monitor.error:
-                raise StageFailure(monitor.error)
         else:
             base = load_baseline(args.output)
             monitor = Monitor(args.output, args.stage, base["boot_id"], args.max_temp_mc)
@@ -1145,10 +888,8 @@ def run_stage(args, lease):
         check_stop(lease=False)
         result["status"] = "pass"
     except StageFailure as exc:
-        launched = getattr(exc, "launched", launched)
         result.update(status=exc.status, error=str(exc))
     except (OSError, ValueError, KeyError) as exc:
-        launched = getattr(exc, "launched", launched)
         result.update(status="error", error=f"{type(exc).__name__}: {exc}")
     finally:
         if result["status"] != "pass":
@@ -1171,18 +912,9 @@ def run_stage(args, lease):
                 attempt = attempt.with_name(attempt.stem + "-" + str(time.time_ns()) + ".json")
             write_json(attempt, result)
             write_json(result_path, merged)
-        elif not plain:
+        else:
             write_json(result_path, result)
-        reply = result
-        if plan is not None:
-            # The reply adds what the host shows and parses; the stage file stays the document.
-            _, steps, returned, truncated = launched or ({}, [], {}, False)
-            reply = {**result, "steps": steps}
-            if returned:
-                reply["output"] = returned
-            if truncated:
-                reply["truncated"] = True
-        print_reply({**reply, "lease": lease})
+        print_reply({**result, "lease": lease})
     return 0 if result["status"] == "pass" else 1
 
 

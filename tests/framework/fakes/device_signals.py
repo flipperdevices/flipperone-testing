@@ -109,7 +109,11 @@ def _start(work, root, interpreter, tools, name, argv, *, stdin=None, document=N
 
 # adapter: may change in Phases 4-7
 def start_runner_load(work):
-    """The runner as a file, launching the host-built cpu plan with a TERM-ignoring load and grandchild."""
+    """The launcher closure as files, running the host-built cpu plan with a TERM-ignoring load and grandchild.
+
+    The plan carries ``results`` as its output, so the stage file is still ``results/cpu.json``
+    and the ready word is the load's ``started``.
+    """
     work = Path(work).resolve()
     root = FakeRoot(work / 'root')
     root.path('/proc/sys/kernel/random').mkdir(parents=True)
@@ -123,9 +127,8 @@ def start_runner_load(work):
     (results / 'baseline.json').write_text(json.dumps({'status': 'pass', 'boot_id': 'signal-boot'}))
     interpreter = write_interpreter(work / 'interpreter', root)
     tools = write_signal_tools(work, ['stress-ng'])
-    return _start(work, root, interpreter, tools, 'workloads.py',
-                  ['dut_runner.py', '--output', str(results), 'launch', 'cpu'],
-                  stdin=json.dumps(command_plan([StressNg().cpu(120)])).encode(),
+    return _start(work, root, interpreter, tools, 'workloads.py', ['launcher.py', 'launch', 'cpu'],
+                  stdin=json.dumps({**command_plan([StressNg().cpu(120)]), 'output': str(results)}).encode(),
                   document=results / 'cpu.json', ready=('started',))
 
 
