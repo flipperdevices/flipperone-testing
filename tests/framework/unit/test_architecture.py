@@ -323,6 +323,11 @@ def _reads_root(tree, root, directory):
         if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.right, ast.Constant)
                 and isinstance(node.right.value, str) and node.right.value.split('/')[0] == directory):
             return True
+        # root.joinpath('scenarios', …) is the same join.
+        if (isinstance(node, ast.Call) and _called(node) == 'joinpath' and node.args
+                and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
+                and node.args[0].value.split('/')[0] == directory):
+            return True
     return False
 
 
@@ -364,13 +369,15 @@ SOURCE_SENT = {PEER, 'profiles/user_update.py'}
 RUNNER_MODULE = 'fone_testing.platforms.linux.scenarios'
 
 
-def hand_built_launches(domains):
+def hand_built_launches(domains, *, launches=True, skip=frozenset()):
     """``module: problem`` for every way a module under ``domains`` starts or reads a scenario file itself.
 
     A launch prefix (``unshare``, an outer ``--kill-after`` timeout), an interpreter, a
     scenario file's name or a path into a scenario directory, an import of a scenario path
     from the runner or of the scenario package, or a read of the scenario root: each is
     the runner's (dut.scenarios.run/start), apart from the peer's source and the control probe.
+    Without ``launches`` only the scenario-file rules apply; ``skip`` names modules or
+    top-level directories under ``domains`` that are not scanned.
     """
     stems = '|'.join(sorted(path.stem for path in SCENARIOS_ROOT.glob('*.py') if path.name != '__init__.py'))
     scenario_name = re.compile(rf'(?<![\w.-])(?:{stems})\.py\b|scenarios/|/scenarios$')
@@ -378,13 +385,15 @@ def hand_built_launches(domains):
     found = []
     for path in sorted(Path(domains).rglob('*.py')):
         module = path.relative_to(domains).as_posix()
+        if module in skip or module.split('/')[0] in skip:
+            continue
         tree = ast.parse(path.read_text(encoding='utf-8'))
         for value in _string_constants(path):
-            if value == 'unshare' or value.startswith('--kill-after='):
+            if launches and (value == 'unshare' or value.startswith('--kill-after=')):
                 found.append(f'{module}: launch prefix {value!r}')
             if scenario_name.search(value) and module != PEER:
                 found.append(f'{module}: scenario file {value!r}')
-            if interpreter.search(value) and module not in SOURCE_SENT:
+            if launches and interpreter.search(value) and module not in SOURCE_SENT:
                 found.append(f'{module}: interpreter {value!r}')
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module == RUNNER_MODULE:
@@ -421,6 +430,8 @@ BYPASSES = {
     'scenario root': ('profiles/operations.py', 'from fone_testing.runtime.paths import SCENARIOS_ROOT\n'),
     'package join': ('profiles/operations.py',
                      "def source(root):\n    return (root / 'scenarios' / 'x').read_text()\n"),
+    'package joinpath': ('profiles/operations.py',
+                         "def source(root):\n    return root.joinpath('scenarios', 'x').read_text()\n"),
     'scenario package': ('applications/mediabox.py',
                          "from importlib.resources import files\nSOURCE = files('fone_testing.scenarios')\n"),
     # The peer may read only its own scenario.
@@ -437,6 +448,37 @@ def test_the_runner_rule_finds_each_hand_built_launch(tmp_path, bypass):
     with (domains / module).open('a') as stream:
         stream.write('\n\n' + source)
     found = hand_built_launches(domains)
+    assert found and all(problem.startswith(module + ': ') for problem in found)
+
+
+# Outside domains/ a launch prefix or an interpreter has other owners (the workload launcher,
+# the transport's report), so only the scenario-file rules apply there. Not scanned: domains/
+# (the rule above), the scenario files themselves, the runner and the path constant it reads.
+OUTSIDE_DOMAINS_SKIP = frozenset({'domains', 'scenarios', 'platforms/linux/scenarios.py', 'runtime/paths.py'})
+
+
+def test_no_module_outside_domains_names_or_reads_a_scenario_file():
+    assert hand_built_launches(PACKAGE_ROOT, launches=False, skip=OUTSIDE_DOMAINS_SKIP) == []
+
+
+OUTSIDE_BYPASSES = {
+    'runner import': ('execution/qualification.py', 'from fone_testing.platforms.linux.scenarios import closure\n'),
+    'scenario root': ('platforms/linux/workloads.py', 'from fone_testing.runtime.paths import SCENARIOS_ROOT\n'),
+    'package joinpath': ('infrastructure/transports/commands.py',
+                         "def source(root):\n    return root.joinpath('scenarios', 'x').read_text()\n"),
+    'scenario name': ('platforms/linux/client.py', "SHOWN = ['wifi.py', 'join']\n"),
+}
+
+
+@pytest.mark.parametrize('bypass', sorted(OUTSIDE_BYPASSES))
+def test_the_outside_rule_finds_each_scenario_read(tmp_path, bypass):
+    package = tmp_path / 'fone_testing'
+    shutil.copytree(PACKAGE_ROOT, package, ignore=shutil.ignore_patterns('__pycache__'))
+    assert hand_built_launches(package, launches=False, skip=OUTSIDE_DOMAINS_SKIP) == []
+    module, source = OUTSIDE_BYPASSES[bypass]
+    with (package / module).open('a') as stream:
+        stream.write('\n\n' + source)
+    found = hand_built_launches(package, launches=False, skip=OUTSIDE_DOMAINS_SKIP)
     assert found and all(problem.startswith(module + ': ') for problem in found)
 
 
