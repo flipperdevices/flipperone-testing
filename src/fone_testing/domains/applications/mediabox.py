@@ -102,7 +102,7 @@ class MediaBoxSmoke(Component):
     def kodi(self, action):
         # As the SSH user, as before the runner: Kodi's JSON-RPC listens on loopback and needs no root.
         return self.context.dut.scenarios.run('media_playback', action, label='mediabox-kodi-' + action, timeout=35,
-                                              sudo=False, envelope=True, attach='Kodi ' + action)['value']
+                                              sudo=False, attach='Kodi ' + action)['value']
 
     def exercise(self, analyzer, evidence):
         with self.step('Wait for Kodi Home and a picture at 1080p60'):

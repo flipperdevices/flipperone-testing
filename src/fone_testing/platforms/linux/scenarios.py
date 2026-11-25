@@ -12,7 +12,7 @@ import re
 import subprocess
 import time
 
-from fone_testing.infrastructure.transports.commands import json_reply, safe_output
+from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.platforms.linux.tools import bundle_guard
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, NotLaunched
@@ -197,15 +197,14 @@ class Scenarios(Component):
                          for found in self.context.secrets if found):
             raise ValueError(label + ': a secret request is never written to a request file on the DUT')
 
-    def run(self, name, action, request=None, *, label, timeout, args=(), sudo=True, check=None,
+    def run(self, name, action, request=None, *, label, timeout, args=(), sudo=True, check=True,
             budget=None, kill_after=None, private_mount=False, unit=None, runtime=None, secret=False,
-            tools_path=False, shown=None, facts=None, envelope=False, attach=None, failure=None, errors=None):
-        """Start scenario ``name`` on the DUT; ``(returncode, reply)``, reply the last stdout line as a JSON object.
+            tools_path=False, shown=None, facts=None, attach=None, failure=None, errors=None):
+        """Start scenario ``name`` on the DUT; its reply envelope, as ``reply`` judges it.
 
-        With ``envelope`` the reply is the scenario's envelope and ``run`` returns what
-        ``reply`` makes of it (``check``, ``attach``, ``failure`` and ``errors`` are its
-        options; raising is the default there). Without it, ``check`` raises on any
-        non-zero exit and the other three are refused.
+        One reply shape for every scenario: ``check``, ``attach``, ``failure`` and ``errors``
+        are ``reply``'s options, and a failed envelope raises by default. ``check=False`` is
+        only for a caller that records every reply before its verdict.
 
         The files are checked by hash in the same SSH call that starts them and delivered
         only when the check fails; the host remembers nothing of what it delivered, since
@@ -230,8 +229,6 @@ class Scenarios(Component):
         to the transport's report step.
         """
         ctx = self.context
-        if not envelope and (attach is not None or failure is not None or errors is not None):
-            raise ValueError('attach, failure and errors read a reply envelope; give envelope=True')
         # Without a request the scenario still gets an empty stdin, never the controller's.
         payload = b'' if request is None else json.dumps(request).encode()
         if tools_path and unit is not None:
@@ -266,13 +263,8 @@ class Scenarios(Component):
         if unit is not None and response.returncode == 96:
             # One code for both: an existing path, or a write that failed (no space, I/O error).
             raise NotLaunched(label + ': the request file already exists or could not be written on the DUT')
-        if envelope:
-            return self.reply(response.stdout, response.returncode, label, budget=budget,
-                              check=True if check is None else check, attach=attach, failure=failure, errors=errors)
-        if check and response.returncode:
-            tail = safe_output(response.stdout, ctx.secrets).decode(errors='replace')[-1200:]
-            raise Failure(f'{label}: exit {response.returncode}: {tail}')
-        return response.returncode, json_reply(response.stdout, label)
+        return self.reply(response.stdout, response.returncode, label, budget=budget, check=check, attach=attach,
+                          failure=failure, errors=errors)
 
     def reply(self, stdout, returncode, label, *, budget=None, check=True, attach=None, failure=None, errors=None):
         """The envelope of a finished scenario: its steps replayed, attached once, raised when failed.

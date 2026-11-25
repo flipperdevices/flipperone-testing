@@ -148,7 +148,7 @@ class Workloads(Component):
             scenario, action, options = STAGES[name]
             request = {**(request or {}), 'output': ctx.remote + '/results'}
             return self._replied(name, lambda: ctx.dut.scenarios.run(
-                scenario, action, request, label=label, timeout=timeout, facts=lease_fact, envelope=True,
+                scenario, action, request, label=label, timeout=timeout, facts=lease_fact,
                 **_reply_options(name), **options))
         if commands is None:
             raise ValueError(f'unknown stage {name!r}: neither a stage scenario nor a launch of commands')
@@ -158,7 +158,7 @@ class Workloads(Component):
         # Each attempted command is a step of the envelope, replayed with its outcome also when the stage fails.
         return self._replied(name, lambda: ctx.dut.scenarios.run(
             'launcher', 'launch', request, args=(name,), label=label, timeout=timeout, tools_path=True,
-            shown=_shown(commands), facts=lease_fact, envelope=True, **_reply_options(name)))
+            shown=_shown(commands), facts=lease_fact, **_reply_options(name)))
 
     def _replied(self, name, call, *, lease_step=False):
         """The stage value of the envelope ``call()`` returns; what the parser raised for it, re-raised.

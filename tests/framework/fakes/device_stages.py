@@ -86,12 +86,10 @@ def stage_outcome(stage, condition, document=None):
         returncode, reply = STAGE_CONDITIONS[condition]
     context = SimpleNamespace(remote='/var/tmp/fone-nightly-outcome', reporting=None)
 
-    def run(*_args, label, envelope, check=None, attach=None, failure=None, errors=None, budget=None, **_options):
-        # Every stage replies through dut.scenarios.run as an envelope.
-        assert envelope is True
-        return Scenarios(context).reply(json.dumps(reply).encode(), returncode, label, budget=budget,
-                                        check=True if check is None else check, attach=attach, failure=failure,
-                                        errors=errors)
+    def run(*_args, label, check=True, attach=None, failure=None, errors=None, budget=None, **_options):
+        # Every stage replies through dut.scenarios.run, which judges the envelope with reply.
+        return Scenarios(context).reply(json.dumps(reply).encode(), returncode, label, budget=budget, check=check,
+                                        attach=attach, failure=failure, errors=errors)
 
     context.dut = SimpleNamespace(scenarios=SimpleNamespace(run=run))
     if stage in LAUNCH_STAGES:

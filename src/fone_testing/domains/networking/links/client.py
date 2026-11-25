@@ -278,7 +278,7 @@ class NetworkLinks(Component):
     def associate_station(self, request):
         row = self.topology
         ap = self.context.dut.scenarios.run('network_link', 'ap-identity', request, label='network-link-ap-identity',
-                                            timeout=60, envelope=True)['value']
+                                            timeout=60)['value']
         if frequency_band(ap['frequency']) != row['band']:
             raise Failure('DUT AP is operating in another frequency band')
         settings = row['peer']
@@ -324,7 +324,7 @@ class NetworkLinks(Component):
             peer_request['remote_address'] = row['address']
         with self.step('Read the current link identity on the DUT'):
             dut = ctx.dut.scenarios.run('network_link', 'observe', dut_request, label='network-link-dut-' + token,
-                                        timeout=60, envelope=True)['value']
+                                        timeout=60)['value']
         if not self.router:
             peer = self.peer('observe', peer_request, 'network-link-peer-' + token)
         observations = [dut, peer]

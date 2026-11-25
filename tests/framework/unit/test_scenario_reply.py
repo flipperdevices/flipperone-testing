@@ -201,7 +201,7 @@ def test_without_attach_nothing_is_attached(tmp_path):
 def media_run(tmp_path, reply, code, **options):
     shell = ScenarioShell(reply=lambda launch, input, label: (code, line(reply)))
     ctx = context(tmp_path, shell)
-    return ctx, Scenarios(ctx).run('media_playback', 'state', label=LABEL, timeout=35, sudo=False, envelope=True,
+    return ctx, Scenarios(ctx).run('media_playback', 'state', label=LABEL, timeout=35, sudo=False,
                                    **options)
 
 
@@ -224,17 +224,17 @@ def test_run_hands_its_outer_budget_to_the_parser(tmp_path):
     shell = ScenarioShell(reply=lambda launch, input, label: (124, line(FAILED)))
     with pytest.raises(Failure, match=f'^{LABEL}: timed out after 30 s on the DUT: RuntimeError: it broke$'):
         Scenarios(context(tmp_path, shell)).run('mediabox_service', 'run', {}, label=LABEL,
-                                                timeout=60, budget=30, kill_after=5, envelope=True)
+                                                timeout=60, budget=30, kill_after=5)
 
 
-@pytest.mark.parametrize('options', [{'attach': 'Reply'}, {'failure': '{label}: {error}'}, {'errors': {}}],
-                         ids=['attach', 'failure', 'errors'])
-def test_legacy_run_refuses_the_envelope_options_before_any_shell_call(tmp_path, options):
-    shell = ScenarioShell()
-    with pytest.raises(ValueError):
-        Scenarios(context(tmp_path, shell)).run('media_playback', 'state', label=LABEL, timeout=35, sudo=False,
-                                                **options)
-    assert shell.calls == []
+@pytest.mark.parametrize('options', [{}, {'attach': 'Reply'}, {'failure': '{label}: {error}'},
+                                     {'errors': {'missing_card': Typed}}],
+                         ids=['plain', 'attach', 'failure', 'errors'])
+def test_run_returns_the_envelope_of_a_passed_reply(tmp_path, options):
+    # One reply shape: no (exit code, reply) pair, whatever options the caller gives.
+    ctx, reply = media_run(tmp_path, PASSED, 0, **options)
+    assert reply == PASSED
+    assert [call.kind for call in ctx.shell.calls] == ['run', 'upload', 'run']
 
 
 def test_no_envelope_or_plan_key_reads_as_a_credential():

@@ -106,8 +106,7 @@ class WifiClient(Component):
         with self.step('Join each requested network on the DUT, ping its gateway and restore the Wi-Fi settings'):
             # Without a reply the runner raises and the cleanup watchdogs on the DUT remain armed.
             # A failed envelope is collected: its file and attachment come before the verdict.
-            reply = ctx.dut.scenarios.run('wifi', 'join', request, label=label, timeout=240, envelope=True,
-                                          check=False)
+            reply = ctx.dut.scenarios.run('wifi', 'join', request, label=label, timeout=240, check=False)
             write_json(ctx.output / (label + '.json'), reply)
             self.attach('Wi-Fi connections and restoration', reply)
             if reply['status'] != 'passed':
@@ -227,8 +226,7 @@ class WifiClient(Component):
         Returns its envelope, failed or not: the reply file and attachment come before any verdict.
         """
         ctx = self.context
-        reply = ctx.dut.scenarios.run('wifi', mode, request, label=label, timeout=timeout, envelope=True,
-                                      check=False)
+        reply = ctx.dut.scenarios.run('wifi', mode, request, label=label, timeout=timeout, check=False)
         write_json(ctx.output / (label + '.json'), reply)
         self.attach('Wi-Fi agent reply: ' + ('begin' if mode == 'join' else mode), reply)
         return reply

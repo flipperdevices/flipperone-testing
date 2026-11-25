@@ -45,6 +45,12 @@ REMOTE = '/var/tmp/fone-unit'
 CANARY = 'canary-request-5d1f0b'
 REFUSED = {'status': 'failed', 'value': None, 'error': 'ValueError: Invalid profile scenario identity',
            'diagnostics': {}, 'steps': []}
+# A DUT whose scenario passes with an empty value.
+PASSING = {'status': 'passed', 'value': {}, 'error': None, 'diagnostics': {}, 'steps': []}
+
+
+def passing(launch, input, label):
+    return 0, json.dumps(PASSING).encode() + b'\n'
 
 
 def unit_context(tmp_path, shell, secrets=()):
@@ -164,8 +170,10 @@ def test_the_runner_never_logs_attaches_or_stores_the_request(tmp_path):
     request = {'token': CANARY, 'kind': 'Desktop'}
     # Delivered by the first call, verified by the second: both start the scenario.
     for _ in range(2):
-        assert ctx.dut.scenarios.run('profiles', 'live', request, args=('create',), label='scenario-canary',
-                                     timeout=60) == (1, REFUSED)
+        with pytest.raises(Failure) as failure:
+            ctx.dut.scenarios.run('profiles', 'live', request, args=('create',), label='scenario-canary', timeout=60)
+        assert str(failure.value) == 'scenario-canary: ValueError: Invalid profile scenario identity'
+        assert failure.value.reply == REFUSED
     assert CANARY not in ctx.secrets  # nothing is masked: the request is simply never written
     starts = [call for call in calls if call.options['shown'] == ['profiles.py', 'live', 'create']]
     assert len(starts) == 3 and len(calls) == 4
@@ -181,36 +189,38 @@ def test_the_runner_never_logs_attaches_or_stores_the_request(tmp_path):
 
 
 def test_delivery_reuses_the_call_label(tmp_path):
-    shell = ScenarioShell()
-    Scenarios(unit_context(tmp_path, shell)).run('user_update', 'preflight', {}, label='scenario-label', timeout=60)
+    shell = ScenarioShell(reply=passing)
+    assert Scenarios(unit_context(tmp_path, shell)).run('user_update', 'preflight', {}, label='scenario-label',
+                                                        timeout=60) == PASSING
     assert [call.kind for call in shell.calls] == ['run', 'upload', 'upload', 'upload', 'run']
     assert {call.label for call in shell.calls} == {'scenario-label'}
 
     # On a local DUT: every step is the call's, and its log is the only file.
     ctx = local_runner(tmp_path / 'local')
-    ctx.dut.scenarios.run('user_update', 'preflight', {'kind': 'Desktop'}, label='scenario-label', timeout=60)
+    # The real scenario refuses a request without a token.
+    with pytest.raises(Failure, match='^scenario-label: '):
+        ctx.dut.scenarios.run('user_update', 'preflight', {'kind': 'Desktop'}, label='scenario-label', timeout=60)
     titles = [json.loads(text) for text in reported_text(ctx)]
     titles = [title for title in titles if isinstance(title, str)]
     assert titles == ['Command scenario-label'] * 5
     assert sorted(path.name for path in ctx.output.rglob('*')) == ['scenario-label.log']
 
 
-def test_check_true_raises_with_the_label_exit_and_a_scrubbed_tail(tmp_path):
+@pytest.mark.parametrize('check', [True, False])
+def test_output_that_is_no_envelope_raises_without_its_text(tmp_path, check):
+    # Every reply goes through the parser, also for a caller that collects failures: the
+    # message names the label, never the output, so nothing the scenario printed reaches it.
     secret = 'hunter-secret-42'
     shell = ScenarioShell(reply=lambda launch, input, label: (3, f'progress\nthe password is {secret}\n'.encode()))
     with pytest.raises(Failure) as failure:
         Scenarios(unit_context(tmp_path, shell, [secret])).run('profiles', 'live', {}, args=('create',),
-                                                               label='scenario-check', timeout=60, check=True)
-    assert str(failure.value) == f'scenario-check: exit 3: progress\nthe password is {REDACTED}\n'
-    # Without check the same answer is returned, and its last line is not a reply.
-    with pytest.raises(Failure, match='^scenario-check: the last line of output is not a JSON object$'):
-        Scenarios(unit_context(tmp_path, shell, [secret])).run('profiles', 'live', {}, args=('create',),
-                                                               label='scenario-check', timeout=60)
+                                                               label='scenario-check', timeout=60, check=check)
+    assert str(failure.value) == 'scenario-check: the last line of output is not a JSON object'
 
 
 @pytest.mark.parametrize('sudo', [True, False])
 def test_the_report_step_names_scenario_action_and_wrappers(tmp_path, sudo):
-    shell = ScenarioShell()
+    shell = ScenarioShell(reply=passing)
     Scenarios(unit_context(tmp_path, shell)).run('user_update', 'preflight', {}, args=('first', 'second-word'),
                                                  label='scenario-step', timeout=60, sudo=sudo)
     assert len(shell.runs()) == 2
@@ -234,7 +244,7 @@ def test_tools_path_runs_the_system_interpreter_after_the_bundle_path(tmp_path, 
     # Under the bundle's PATH, env would find a python3 in tools/bin first; the system one is named by path,
     # after the bundle check. A private mount needs root, so only the sudo runs ask for one; an outer
     # timeout is refused with tools_path, so only the runs without it have one.
-    shell = ScenarioShell()
+    shell = ScenarioShell(reply=passing)
     ctx = unit_context(tmp_path, shell)
     fake_bundle(tmp_path / 'tools')
     ctx.args = SimpleNamespace(tools_dir=str(tmp_path / 'tools'))
@@ -299,9 +309,10 @@ def test_tools_path_is_refused_with_a_unit_or_an_outer_timeout(tmp_path, options
 
 def test_95_without_tools_path_is_the_scenarios_own_exit_code(tmp_path):
     # Only a tools_path launch has the bundle check; elsewhere 95 is what the scenario returned.
-    shell = ScenarioShell(reply=lambda launch, input, label: (95, b'{"status": "failed"}\n'))
-    assert Scenarios(unit_context(tmp_path, shell)).run('profiles', 'live', {}, args=('create',), label='scenario-95',
-                                                        timeout=60) == (95, {'status': 'failed'})
+    shell = ScenarioShell(reply=lambda launch, input, label: (95, json.dumps(REFUSED).encode() + b'\n'))
+    with pytest.raises(Failure, match='^scenario-95: exit 95 contradicts the reply status failed$'):
+        Scenarios(unit_context(tmp_path, shell)).run('profiles', 'live', {}, args=('create',), label='scenario-95',
+                                                     timeout=60)
     # The delivery of the first call, then one launch: nothing else is recovered.
     assert [call.kind for call in shell.calls] == ['run', 'upload', 'run']
 
@@ -322,7 +333,7 @@ def test_shown_launch_names_the_scenario_last_in_via(tmp_path):
     shell = FixedShell((0, json.dumps(envelope).encode() + b'\n'))
     ctx = tools_path_context(tmp_path, shell, [])
     assert Scenarios(ctx).run('launcher', 'launch', {'output': REMOTE + '/results'}, args=('cpu',), label='dut-cpu',
-                              timeout=60, tools_path=True, shown=['stress-ng', '--cpu', '0'], envelope=True) == envelope
+                              timeout=60, tools_path=True, shown=['stress-ng', '--cpu', '0']) == envelope
     (call,) = shell.runs()
     assert call.options == {'shown': ['stress-ng', '--cpu', '0'],
                             'via': ['delivery check', 'bundle check', 'env PATH', 'python3', 'launcher.py launch cpu']}
@@ -349,7 +360,7 @@ NETWORK = {'username': 'fone', 'address': '192.0.2.10'}
 # What a user-update writer sends: the SSH identity the transport shows anyway, and more.
 WRITER_REQUEST = {'token': 'c' * 32, 'username': 'fone', 'ssh_address': '192.0.2.10',
                   'original': {'name': '@Original', 'entries': ['a.conf', {'b.conf': 'digest'}]}}
-PASSED = b'{"status": "passed", "value": {"seen": true}}\n'
+PASSED = {'status': 'passed', 'value': {'seen': True}, 'error': None, 'diagnostics': {}, 'steps': []}
 
 
 def unit_mode_context(tmp_path, shell, secrets=()):
@@ -370,10 +381,10 @@ TODAY_WRITER = ['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--un
 
 
 def test_writer_unit_carries_the_fence_kill_mode_and_runtime_bound(tmp_path):
-    shell = ScenarioShell(reply=lambda launch, input, label: (0, PASSED))
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, json.dumps(PASSED).encode() + b'\n'))
     assert Scenarios(unit_mode_context(tmp_path, shell)).run(
         'user_update', 'create', WRITER_REQUEST, label='user-update-create', timeout=1650, unit=UNIT, runtime=1620,
-        private_mount=True) == (0, {'status': 'passed', 'value': {'seen': True}})
+        private_mount=True) == PASSED
     assert len(shell.runs()) == 2
     for call in shell.runs():
         assert call.argv[:5] == ['sudo', '-n', 'sh', '-c', SCENARIO_GUARD]
@@ -436,11 +447,11 @@ def test_request_file_mode_is_refused_for_a_secret_request(tmp_path, secrets, re
     (['abcdefg'], {**WRITER_REQUEST, 'note': 'x-abcdefg-y'}),
 ])
 def test_request_file_mode_allows_the_ssh_identity_and_short_secrets_inside_text(tmp_path, secrets, request_value):
-    shell = ScenarioShell(reply=lambda launch, input, label: (0, PASSED))
+    shell = ScenarioShell(reply=lambda launch, input, label: (0, json.dumps(PASSED).encode() + b'\n'))
     ctx = unit_mode_context(tmp_path, shell, secrets=secrets)
     Scenarios(ctx).refuse_request_file(request_value, 'user-update-create')
     assert Scenarios(ctx).run('user_update', 'create', request_value, label='user-update-create', timeout=1650,
-                              unit=UNIT, runtime=1620, private_mount=True)[0] == 0
+                              unit=UNIT, runtime=1620, private_mount=True) == PASSED
     launch = shell.runs()[-1]
     assert split_guarded(launch.argv).request_path == SCENARIOS_DIR + '/' + UNIT + '.json'
     assert launch.input == json.dumps(request_value).encode()
@@ -1114,8 +1125,8 @@ def test_root_and_ssh_user_runs_share_one_scenario_directory(tmp_path, monkeypat
         return 'fone-upload' in (ctx.output / (label + '.log')).read_text()
 
     # A root run delivers first, as the earlier root-run scenarios of this root did.
-    assert ctx.dut.scenarios.run('media_playback', 'menu', label='root-first', timeout=30,
-                                 envelope=True)['value'] == {'action': 'menu', 'euid': 0}
+    assert ctx.dut.scenarios.run('media_playback', 'menu', label='root-first',
+                                 timeout=30)['value'] == {'action': 'menu', 'euid': 0}
     assert delivered('root-first')
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700 and directory.stat().st_uid == user
     played = directory / 'media_playback.py'
@@ -1133,8 +1144,8 @@ def test_root_and_ssh_user_runs_share_one_scenario_directory(tmp_path, monkeypat
         assert smoke.kodi('pause') == {'action': 'pause', 'euid': user}
         assert delivered('mediabox-kodi-pause')
         # And root verifies the SSH user's delivery.
-        assert ctx.dut.scenarios.run('media_playback', 'stop', label='root-again', timeout=30,
-                                     envelope=True)['value'] == {'action': 'stop', 'euid': 0}
+        assert ctx.dut.scenarios.run('media_playback', 'stop', label='root-again',
+                                     timeout=30)['value'] == {'action': 'stop', 'euid': 0}
         assert not delivered('root-again')
     finally:
         request_file.chmod(0o600)

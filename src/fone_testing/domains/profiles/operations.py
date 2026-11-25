@@ -90,14 +90,14 @@ class Profiles(Component):
             # scenario's own cleanup on the DUT is unconfirmed.
             reply = ctx.dut.scenarios.run(SCENARIOS[action][0], 'run', request, label='profiles-' + token,
                                           timeout=ssh_budget, private_mount=True, budget=remote_budget, kill_after=75,
-                                          envelope=True, attach='Profile scenario: ' + action,
+                                          attach='Profile scenario: ' + action,
                                           failure='Profile scenario failed: {error}')
         return reply['value']
 
     @step('Read the booted product profile, catalog and boot entries')
     def snapshot(self):
         value = self.context.dut.scenarios.run('profiles', 'catalog', label='product-profiles', timeout=60,
-                                               private_mount=True, envelope=True)['value']
+                                               private_mount=True)['value']
         value['profiles'] = parse_listing(value['listing'])
         self.attach('Product profile catalog and boot entries', value)
         return value

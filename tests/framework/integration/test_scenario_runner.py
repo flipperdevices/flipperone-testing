@@ -8,7 +8,10 @@ quote of a guard parameter shows.
 import json
 import shlex
 
+import pytest
+
 from fone_testing.platforms.linux.scenarios import scenario_file
+from fone_testing.runtime.errors import Failure
 from tests.framework.fakes.device_root import FakeRoot, write_interpreter
 from tests.framework.fakes.frozen.sudo_shim import write_shims
 from tests.framework.fakes.local_dut import local_context, reported_text
@@ -27,6 +30,24 @@ def command_steps(ctx, label):
     return [json.loads(recorded[index + 1]) for index, text in enumerate(recorded[:-1]) if text == title]
 
 
+def refused(ctx, *args, **options):
+    """``(exit code, envelope)`` of a scenario run the real scenario fails: ``run`` raises it."""
+    codes = []
+    real_run = ctx.shell.run
+
+    def recording(argv, label, **kwargs):
+        response = real_run(argv, label, **kwargs)
+        codes.append(response.returncode)
+        return response
+    ctx.shell.run = recording
+    try:
+        with pytest.raises(Failure) as failure:
+            ctx.dut.scenarios.run(*args, **options)
+    finally:
+        del ctx.shell.run
+    return codes[-1], failure.value.reply
+
+
 def runner_context(tmp_path):
     """A local DUT with the sudo shim and the interpreter fake first on PATH."""
     fake_root = FakeRoot(tmp_path / 'root')
@@ -41,8 +62,8 @@ def test_runner_delivers_and_starts_a_moved_scenario_file_on_a_real_shell(tmp_pa
     ctx = runner_context(tmp_path)
 
     def run():
-        return ctx.dut.scenarios.run('profiles', 'live', {'token': TOKEN, 'kind': 'Desktop'}, args=('create',),
-                                     label='scenario-tracer', timeout=60)
+        return refused(ctx, 'profiles', 'live', {'token': TOKEN, 'kind': 'Desktop'}, args=('create',),
+                       label='scenario-tracer', timeout=60)
 
     # The request reached the scenario's stdin and the words its argv: it refused the identity.
     assert run() == (1, INVALID_IDENTITY)
@@ -73,8 +94,8 @@ def test_a_file_removed_between_two_calls_is_delivered_again(tmp_path):
 
     def run():
         before = len(command_steps(ctx, 'scenario-heal'))
-        reply = ctx.dut.scenarios.run('profiles', 'live', {'token': TOKEN, 'kind': 'Desktop'}, args=('create',),
-                                      label='scenario-heal', timeout=60)
+        reply = refused(ctx, 'profiles', 'live', {'token': TOKEN, 'kind': 'Desktop'}, args=('create',),
+                        label='scenario-heal', timeout=60)
         return reply, [step['command'] for step in command_steps(ctx, 'scenario-heal')[before:]]
 
     delivery = ['profiles.py live create', shlex.join(['upload', str(delivered)]), 'profiles.py live create']
@@ -92,8 +113,8 @@ def test_a_stale_sibling_is_delivered_again_with_its_scenario(tmp_path):
 
     def run():
         before = len(command_steps(ctx, 'scenario-heal'))
-        reply = ctx.dut.scenarios.run('user_update', 'preflight', {'token': TOKEN, 'kind': 'Desktop'},
-                                      label='scenario-heal', timeout=60)
+        reply = refused(ctx, 'user_update', 'preflight', {'token': TOKEN, 'kind': 'Desktop'},
+                        label='scenario-heal', timeout=60)
         return reply, [step['command'] for step in command_steps(ctx, 'scenario-heal')[before:]]
 
     # The whole closure, the scenario first, every time any of it fails the check.
@@ -110,5 +131,5 @@ def test_a_stale_sibling_is_delivered_again_with_its_scenario(tmp_path):
     assert (directory / 'profiles.py').read_bytes() == scenario_file('profiles').read_bytes()
     assert run() == (first, ['user_update.py preflight'])
     # An action the session does not know is refused before its request is used.
-    assert ctx.dut.scenarios.run('user_update', 'bogus', {'token': TOKEN}, label='scenario-heal', timeout=60) == (
+    assert refused(ctx, 'user_update', 'bogus', {'token': TOKEN}, label='scenario-heal', timeout=60) == (
         2, {**INVALID_IDENTITY, 'error': 'Unexpected user update arguments', 'error_code': 'refused'})

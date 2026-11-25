@@ -39,7 +39,7 @@ class Applications(Component):
                 inputs = {'port': port}
                 reply = ctx.dut.scenarios.run(
                     name, 'run', {key: inputs[key] for key in keys}, label='applications-' + token, timeout=220,
-                    budget=180, kill_after=30, envelope=True, attach='Application scenario: ' + action,
+                    budget=180, kill_after=30, attach='Application scenario: ' + action,
                     failure='Application scenario failed: {error}',
                     errors={'hello_app_close_timeout': HelloAppCloseTimeout} if action == 'apps-lifecycle' else None)
             return reply['value']

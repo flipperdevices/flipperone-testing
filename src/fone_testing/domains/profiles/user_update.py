@@ -52,7 +52,7 @@ class UserUpdateScenario(ProfileScenario):
         title = 'User update ' + action
         if action not in ('create', 'seed', 'update', 'reject', 'prepare_boot', 'restore_home', 'cleanup'):
             reply = scenarios.run('user_update', action, self.request, label=label, timeout=timeout,
-                                  private_mount=True, envelope=True, attach=title, failure=title + ': {error}')
+                                  private_mount=True, attach=title, failure=title + ': {error}')
         else:
             unit = 'fone-user-update-' + self.request['token'] + '-' + uuid.uuid4().hex + '.service'
             # Commands.run clamps its timeout to the overall deadline. Do not
@@ -73,7 +73,7 @@ class UserUpdateScenario(ProfileScenario):
             try:
                 # A failed reply raises here too, so the writer is drained below before it propagates.
                 reply = scenarios.run('user_update', action, self.request, label=label, timeout=timeout,
-                                      unit=unit, runtime=budget, private_mount=True, envelope=True, attach=title,
+                                      unit=unit, runtime=budget, private_mount=True, attach=title,
                                       failure=title + ': {error}')
             except (ConnectionLost, CommandTimeout):
                 # No usable SSH: the unit stays pending for the case drain, over the

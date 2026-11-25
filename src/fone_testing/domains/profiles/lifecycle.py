@@ -46,7 +46,7 @@ class ProfileScenario(Component):
         return self.context.dut.scenarios.run(
             'profiles', 'live', self.request, args=(action,), label=label,
             timeout=210 if action == 'create' and 'stock_pack' in self.request else 90, private_mount=True,
-            envelope=True, attach=title, failure=title + ': {error}')['value']
+            attach=title, failure=title + ': {error}')['value']
 
     def _await_handover(self):
         """Return once the running profile is gone and the next one shows its console login prompt."""
