@@ -9,6 +9,7 @@ import io
 import itertools
 import json
 import os
+import signal
 import sys
 from types import SimpleNamespace
 from unittest import mock
@@ -171,6 +172,41 @@ def test_a_stage_file_keeps_the_stages_own_start_time(dut):
     # The first timestamp is the stage's; the command record keeps its own, later one.
     assert document['started_at'] == 'tick-000'
     assert document['started_at'] < command['started_at'] < document['finished_at']
+
+
+@pytest.mark.parametrize('stop', [True, False], ids=['stop-before-publish', 'no-stop'])
+def test_a_stop_after_the_last_sample_is_checked_before_publish(dut, stop):
+    # 06 NT-04: publish moves a new storage reference over the retained one; a stop that came
+    # after the monitor's last sample once let it run, leaving that reference behind an interrupted stage.
+    passed_baseline(dut.results)
+    publish = mock.Mock()
+    exit_monitor = watchdog.Monitor.__exit__
+
+    def last_sample_then_stop(monitor, *details):
+        exit_monitor(monitor, *details)
+        if stop:
+            watchdog.stop_requested(signal.SIGTERM, None)
+
+    printed = io.StringIO()
+    try:
+        with mock.patch.object(watchdog.Monitor, '__exit__', last_sample_then_stop), \
+                contextlib.redirect_stdout(printed):
+            code = watchdog.serve([], lambda _argv, lease: watchdog.run_stage(
+                'storage', dut.results, lambda _monitor, _directory: {}, lease=lease, monitored=True, rotate=True,
+                publish=publish))
+    finally:
+        watchdog.STOP.clear()
+        watchdog.STOP_SIGNALS.clear()
+    reply = json.loads(printed.getvalue().strip().splitlines()[-1])
+    document = json.loads((dut.results / 'storage.json').read_text())
+    assert document['telemetry']['samples'] == 2
+    if stop:
+        assert (code, reply['status'], document['status']) == (1, 'interrupted', 'interrupted'), reply
+        assert document['error'].startswith('Runner interrupted by signal ')
+        assert not publish.called
+    else:
+        assert (code, reply['status'], document['status']) == (0, 'pass', 'pass'), reply
+        assert publish.call_count == 1
 
 
 def run_cpu(results, text):

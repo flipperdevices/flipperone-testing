@@ -480,6 +480,8 @@ def run_stage(stage, output, body, *, lease, monitored, rotate, writes=True, max
                 if monitor.error:
                     raise StageFailure(monitor.error)
                 if publish is not None:
+                    # A stop after the last sample must not leave a new reference behind an interrupted stage.
+                    check_stop(lease=False)
                     publish(result)
         else:
             result.update(body(None, output))
