@@ -25,7 +25,7 @@ from fone_testing.infrastructure.equipment.mikrotik import MikroTik
 from fone_testing.infrastructure.transports.commands import unwrap
 from fone_testing.platforms.linux import scenarios
 from fone_testing.platforms.linux.scenarios import (OUTPUT_WRAPPER, RESULT_READ, SCENARIO_GUARD, Scenarios, closure,
-                                                    scenario_file)
+                                                    scenario_file, scenario_reply)
 from fone_testing.platforms.linux.tools import LAUNCH_GUARD, bundle_guard
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.redaction import REDACTED
@@ -35,6 +35,7 @@ from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure,
 from tests.framework.fakes.device_root import FakeRoot, write_interpreter
 from tests.framework.fakes.frozen.sudo_shim import write_shims
 from tests.framework.fakes.local_dut import RecordingReporting, local_context, reported_text
+from tests.framework.fakes.scenario_loader import load
 from tests.framework.fakes.scenario_shell import BANNER, ScenarioShell, split_guarded, split_output
 from tests.framework.fakes.wifi import FakeBroker, FakeStationDut
 from tests.framework.fakes.workload_bundle import fake_bundle
@@ -1155,6 +1156,21 @@ def test_a_failing_kodi_action_raises_its_error_and_attaches_its_envelope(tmp_pa
     recorded = reported_text(ctx)
     assert recorded.count(json.dumps('Kodi play')) == 1
     assert recorded.index(json.dumps('Kodi play')) + 1 == recorded.index(json.dumps(KODI_FAILED))
+
+
+def test_a_kodi_action_whose_rpc_fails_exits_1_with_an_uncoded_failed_envelope(monkeypatch, capsys):
+    media_playback = load('media_playback')
+
+    def rpc(method, **params):
+        raise RuntimeError(method + ': Kodi closed JSON-RPC')
+    monkeypatch.setattr(media_playback, 'rpc', rpc)
+    monkeypatch.setattr(media_playback.sys, 'argv', ['media_playback.py', 'play'])
+    code = media_playback.main()
+    # A failure, not a refusal: exit 1, so a caller's errors= mapping still applies.
+    assert code == 1
+    reply = scenario_reply(capsys.readouterr().out.encode(), code, 'mediabox-kodi-play')
+    assert reply['error'] == 'RuntimeError: Player.GetActivePlayers: Kodi closed JSON-RPC'
+    assert 'error_code' not in reply
 
 
 # Stands in for media_playback.py: an envelope with its action and the user it ran as (geteuid

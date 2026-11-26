@@ -272,10 +272,11 @@ the envelope ([`NetworkLinks.peer`](dut-api.md#reply-envelope)); an envelope
 printed by `network_link.py` on a peer would be harmless and is not relied on.
 
 The exit code goes with the status: 0 for `passed`, 1 for `failed` and 2 for a
-refusal (a wrong argv or request; nothing was started). A failed reply with exit
+refusal (a wrong argv or request; nothing was started). Exit 2 goes with
+`error_code: refused` and `refused` only with exit 2. A failed reply with exit
 124 is accepted only from a call with an outer `budget`, which GNU `timeout`
 ended. A reply that is not an envelope, a missing reply, and an exit code that
-contradicts the status are protocol errors: exactly `Failure`, also for a caller
+contradicts the status or the refusal are protocol errors: exactly `Failure`, also for a caller
 that collects failed replies. The guard codes 95, 96 and 97 never reach the
 parser, and exit 255 is a lost SSH connection.
 

@@ -80,8 +80,9 @@ def scenario_reply(stdout, returncode, label, *, budget=None):
 
     The one parser of scenario replies, so every caller gets the same exact exception types.
     A reply that breaks the schema or contradicts the exit code is a protocol error: a
-    Failure, also for a caller that collects failed envelopes. Exit 124 (GNU timeout) goes
-    with a failed envelope only when the call had an outer ``budget``.
+    Failure, also for a caller that collects failed envelopes. Exit 2 goes with
+    ``error_code: refused`` and only with it; exit 124 (GNU timeout) goes with a failed
+    envelope only when the call had an outer ``budget``.
     """
     reply = json_reply(stdout, label)
     status, error = reply.get('status'), reply.get('error')
@@ -95,6 +96,10 @@ def scenario_reply(stdout, returncode, label, *, budget=None):
     allowed = {0} if status == 'passed' else {1, 2, *([124] if budget is not None else [])}
     if returncode not in allowed:
         raise Failure(f'{label}: exit {returncode} contradicts the reply status {status}')
+    # A refusal started nothing and exits 2; a failure that exited 2 would skip the caller's errors=.
+    code = reply.get('error_code')
+    if status == 'failed' and (returncode == 2) != (code == 'refused'):
+        raise Failure(f'{label}: exit {returncode} contradicts the reply error_code {code or "(none)"}')
     return reply
 
 

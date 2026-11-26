@@ -523,12 +523,16 @@ def test_every_stage_status_keeps_its_host_outcome(stage):
     for status, code in STATUS_EXITS.items():
         reply = {'stage': stage, 'status': status, **({} if status == 'pass' else {'error': 'stage said ' + status})}
         envelope = json.loads(printed(reply, LEASE))
-        # The same envelope at the refusal's exit too: only exit 1 maps to a typed exception.
+        # The same envelope at the refusal's exit too: only exit 1 maps to a typed exception, and
+        # exit 2 goes only with a refusal.
         for exit_code in [0] if status == 'pass' else sorted({code, 2}):
             exc = raised(stage, exit_code, envelope)
             where = (status, exit_code)
             if status == 'pass':
                 assert exc is None, where
+            elif exit_code == 2 and status != 'refused':
+                assert (type(exc), str(exc)) == (Failure, f'dut-{stage}: exit 2 contradicts the reply error_code '
+                                                          f'{envelope.get("error_code", "(none)")}'), where
             elif (status, exit_code, stage) == ('missing_removable', 1, 'storage-removable'):
                 assert (type(exc), str(exc)) == (RemovableStorageUnavailable, reply['error']), where
             else:
@@ -538,8 +542,9 @@ def test_every_stage_status_keeps_its_host_outcome(stage):
                 continue
             monitored = {**reply, 'telemetry': {'samples': 1, 'maximum_temperature_mc': None, 'error': MONITOR_ERROR}}
             exc = raised(stage, exit_code, json.loads(printed(monitored, LEASE)))
+            # The monitor's code is no refusal: at exit 2 that is a contradiction.
             expected = ((LoadMonitoringFailed, 'Workload monitoring failed: ' + MONITOR_ERROR) if exit_code == 1
-                        else (Failure, f'Workload {stage} failed: ' + MONITOR_ERROR))
+                        else (Failure, f'dut-{stage}: exit 2 contradicts the reply error_code load_monitoring_failed'))
             assert (type(exc), str(exc)) == expected, where
 
 

@@ -25,6 +25,7 @@ PASSED = {'status': 'passed', 'value': {'seen': True}, 'error': None, 'diagnosti
 FAILED = {'status': 'failed', 'value': None, 'error': 'RuntimeError: it broke', 'diagnostics': {'unit': 'x'},
           'steps': []}
 CODED = {**FAILED, 'error_code': 'missing_card'}
+REFUSED = {**FAILED, 'error_code': 'refused'}
 
 
 class Typed(Failure):
@@ -45,9 +46,25 @@ def without(reply, key):
     return {name: value for name, value in reply.items() if name != key}
 
 
-@pytest.mark.parametrize(('reply', 'code'), [(PASSED, 0), (FAILED, 1), (FAILED, 2), (CODED, 1), (CODED, 2)])
+@pytest.mark.parametrize(('reply', 'code'), [(PASSED, 0), (FAILED, 1), (CODED, 1), (REFUSED, 2)])
 def test_a_valid_envelope_is_returned_unchanged(reply, code):
     assert scenario_reply(line(reply), code, LABEL) == reply
+
+
+@pytest.mark.parametrize(('reply', 'code', 'budget'), [
+    (FAILED, 2, None), (CODED, 2, None), ({**FAILED, 'error_code': 'interrupted'}, 2, None), (REFUSED, 1, None),
+    (REFUSED, 124, 30),
+], ids=['no code at exit 2', 'other code at exit 2', 'interrupted at exit 2', 'refused at exit 1',
+        'refused at exit 124 with budget'])
+def test_exit_2_goes_with_refused_and_refused_with_exit_2(tmp_path, reply, code, budget):
+    # A refusal started nothing; a failure that exits 2 would skip the caller's errors= mapping.
+    message = f'{LABEL}: exit {code} contradicts the reply error_code {reply.get("error_code", "(none)")}'
+    with pytest.raises(Failure) as failure:
+        scenario_reply(line(reply), code, LABEL, budget=budget)
+    assert type(failure.value) is Failure and str(failure.value) == message
+    with pytest.raises(Failure) as failure:
+        Scenarios(context(tmp_path)).reply(line(reply), code, LABEL, budget=budget, check=False)
+    assert type(failure.value) is Failure and str(failure.value) == message
 
 
 MALFORMED = {
@@ -143,11 +160,12 @@ def test_every_other_failure_is_exactly_failure(reply, code, errors):
 
 def test_the_callers_failure_template_sets_the_plain_message(tmp_path):
     with pytest.raises(Failure) as failure:
-        Scenarios(context(tmp_path)).reply(line(CODED), 2, LABEL, failure='Pre {label}: {error}',
-                                           errors={'missing_card': Typed})
+        # A refusal (exit 2) is never mapped, even when the caller names its code.
+        Scenarios(context(tmp_path)).reply(line(REFUSED), 2, LABEL, failure='Pre {label}: {error}',
+                                           errors={'refused': Typed})
     assert type(failure.value) is Failure
     assert str(failure.value) == f'Pre {LABEL}: RuntimeError: it broke'
-    assert failure.value.reply == CODED
+    assert failure.value.reply == REFUSED
     # A brace in the device's error text is text, not a template field.
     braced = {**FAILED, 'error': 'KeyError: {label}'}
     assert str(scenario_failure(braced, 1, LABEL)) == LABEL + ': KeyError: {label}'

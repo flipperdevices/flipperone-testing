@@ -210,7 +210,9 @@ for failed and 2 for a refusal (wrong argv or request; nothing was started).
 - A reply that is no envelope, or whose exit code contradicts its status,
   raises `Failure` (`<label>: the reply is not a scenario envelope`,
   `<label>: exit N contradicts the reply status <status>`), also with
-  `check=False`.
+  `check=False`. So does a failed reply whose exit 2 comes without
+  `error_code: refused`, or a `refused` without exit 2 (`<label>: exit N
+  contradicts the reply error_code <code>`).
 - The reply's `steps` are replayed under the current step, each with its
   outcome.
 - With `attach=<title>` the envelope is attached once, without `value.output`
