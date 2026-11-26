@@ -378,38 +378,68 @@ def test_no_device_file_is_named_like_a_standard_library_module():
 # scenario's own 95 or 97 from a guard's and would deliver and run it a second time.
 SCENARIO_EXITS = frozenset({0, 1, 2})
 EXITS = frozenset({'exit', '_exit', 'quit', 'SystemExit'})
-# The functions whose return value is the process status: a scenario's main and the helpers' serve.
+# The functions whose return value is the process status: a scenario's main and the helpers' serve,
+# plus every function a stage file hands to _watchdog.serve (its ``run``).
 STATUS_FUNCTIONS = frozenset({'main', 'serve'})
+
+
+def _own_nodes(function):
+    """The nodes of ``function`` itself, not of the functions or classes defined inside it."""
+    stack = list(function.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            stack.extend(ast.iter_child_nodes(node))
 
 
 def _own_returns(function):
     """The return statements of ``function`` itself, not of the functions defined inside it."""
-    stack = list(function.body)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, ast.Return):
-            yield node
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-            stack.extend(ast.iter_child_nodes(node))
+    return [node for node in _own_nodes(function) if isinstance(node, ast.Return)]
+
+
+def _status_values(value):
+    """The expressions a returned status can be: the first item of a ``(code, reply)`` pair, both arms of ``a if c else b``."""
+    if isinstance(value, ast.Tuple) and value.elts:
+        return _status_values(value.elts[0])
+    if isinstance(value, ast.IfExp):
+        return _status_values(value.body) + _status_values(value.orelse)
+    return [value] if value is not None else []
+
+
+def _served(tree):
+    """Names of the functions a file hands to ``_watchdog.serve``, whose return is the stage's exit code."""
+    return {argument.id for node in ast.walk(tree) if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute) and node.func.attr == 'serve'
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == '_watchdog'
+            for argument in [*node.args, *(keyword.value for keyword in node.keywords)]
+            if isinstance(argument, ast.Name)}
 
 
 def scenario_exits(directory):
     """``file:line`` of every constant exit code outside SCENARIO_EXITS in the scenario files of ``directory``.
 
-    Arguments of exit, sys.exit, os._exit, quit and SystemExit anywhere, and the constant
-    returns of the functions named main or serve (the first item of a returned
-    ``(code, reply)`` pair).
+    Arguments of exit, sys.exit, os._exit, quit and SystemExit anywhere, and what the status
+    functions return: main, serve and the functions handed to ``_watchdog.serve``. A
+    returned constant counts, the first item of a returned ``(code, reply)`` pair, both arms
+    of a conditional, and every constant the function itself assigns to a name it returns.
     """
     found = []
     for path in sorted(Path(directory).glob('*.py')):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        served = _served(tree)
         values = []
-        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+        for node in ast.walk(tree):
             if isinstance(node, ast.Call) and _called(node) in EXITS:
-                values += node.args[:1]
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in STATUS_FUNCTIONS:
-                for returned in _own_returns(node):
-                    value = returned.value
-                    values.append(value.elts[0] if isinstance(value, ast.Tuple) and value.elts else value)
+                values += [value for argument in node.args[:1] for value in _status_values(argument)]
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (node.name in STATUS_FUNCTIONS
+                                                                               or node.name in served):
+                returned = [value for statement in _own_returns(node) for value in _status_values(statement.value)]
+                names = {value.id for value in returned if isinstance(value, ast.Name)}
+                values += returned
+                values += [value for assign in _own_nodes(node) if isinstance(assign, ast.Assign)
+                           and any(isinstance(target, ast.Name) and target.id in names for target in assign.targets)
+                           for value in _status_values(assign.value)]
         found += [f'{path.name}:{value.lineno}' for value in values if isinstance(value, ast.Constant)
                   and type(value.value) is int and value.value not in SCENARIO_EXITS]
     return found
@@ -433,10 +463,29 @@ def test_the_exit_rule_finds_each_form(tmp_path, source):
     assert len(found) == 1 and found[0].startswith('wifi.py:')
 
 
+@pytest.mark.parametrize(('name', 'before', 'after'), [
+    # A status held in a name the status function returns.
+    ('_panel.py', '            code = 1\n', '            code = 97\n'),
+    ('network_link.py', '        code = 2\n', '        code = 96\n'),
+    # The run a stage file hands to _watchdog.serve, returned directly and in a conditional.
+    ('health.py', '        return 2\n', '        return 97\n'),
+    ('kselftest.py', 'return 2 if isinstance(exc, _watchdog.Refused) else 1',
+     'return 2 if isinstance(exc, _watchdog.Refused) else 97'),
+], ids=['serve-name', 'main-name', 'served-run', 'served-run-conditional'])
+def test_the_exit_rule_finds_a_status_that_is_not_a_returned_constant(tmp_path, name, before, after):
+    for path in SCENARIOS_ROOT.glob('*.py'):
+        shutil.copyfile(path, tmp_path / path.name)
+    source = (tmp_path / name).read_text(encoding='utf-8')
+    assert source.count(before) == 1
+    (tmp_path / name).write_text(source.replace(before, after), encoding='utf-8')
+    found = scenario_exits(tmp_path)
+    assert len(found) == 1 and found[0].startswith(name + ':')
+
+
 def test_the_exit_rule_reads_only_the_status_functions_own_returns(tmp_path):
-    # A helper's count, or a nested function's, is not a process status.
+    # A helper's count, a nested function's, or a name main does not return is not a process status.
     (tmp_path / 'probe.py').write_text('def count():\n    return 3\n\n\ndef main():\n    def inner():\n'
-                                       '        return 5\n    return 0\n', encoding='utf-8')
+                                       '        return 5\n    tries = 4\n    return 0\n', encoding='utf-8')
     assert scenario_exits(tmp_path) == []
 
 

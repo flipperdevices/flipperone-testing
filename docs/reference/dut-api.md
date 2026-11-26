@@ -412,8 +412,12 @@ scenario's own 97 would be delivered and run a second time, and its own 95
 would deliver the tool bundle. The guard codes never reach the reply parser,
 since the host recovers or refuses them first. `test_architecture.py` rejects
 any other constant passed to `exit`, `sys.exit`, `os._exit`, `quit` or
-`SystemExit` in a scenario file, or returned by its `main` or a helper's
-`serve`.
+`SystemExit` in a scenario file, and any other constant that a status function
+returns: `main`, a helper's `serve` and the `run` a stage file hands to
+`_watchdog.serve`, counting both arms of a conditional, the first item of a
+returned `(code, reply)` pair and every constant the function assigns to a name
+it returns. A code computed any other way is outside the rule; the behaviour
+tests and the stage files' clamp to 0, 1 and 2 cover it.
 
 ### Step shape
 
