@@ -515,9 +515,11 @@ def test_the_collecting_rule_finds_a_new_site(tmp_path, module, before, after):
 
 
 # One reply parser: the scenario runner, the agent readers (inventory and the user-update
-# drain, which are no scenarios) and the tolerant lease fact of a stage step (D-06).
-REPLY_READERS = ['domains/profiles/user_update.py', 'platforms/linux/client.py', 'platforms/linux/scenarios.py',
-                 'platforms/linux/workloads.py']
+# drain, which are no scenarios), the tolerant lease fact of a stage step (D-06) and the
+# reserved network peer: the lab peer answers with its own helper's flat object, not with the
+# network_link.py source it is sent, so its reply is no envelope (Nightly 45719639131).
+REPLY_READERS = ['domains/networking/links/client.py', 'domains/profiles/user_update.py', 'platforms/linux/client.py',
+                 'platforms/linux/scenarios.py', 'platforms/linux/workloads.py']
 
 
 def reply_readers(package):

@@ -12,6 +12,7 @@ import tempfile
 import time
 import uuid
 
+from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.platforms.linux.scenarios import scenario_file
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import ConnectionLost, Failure
@@ -270,9 +271,12 @@ class NetworkLinks(Component):
             # Exit 255 here is the reserved peer's SSH, not the DUT transport:
             # it must not invalidate DUT readiness for the following cases.
             raise Failure('Reserved network peer SSH connection failed (exit 255)') from error
-        # The peer's envelope through the DUT's parser: the same schema and exit rule.
-        return self.context.dut.scenarios.reply(response.stdout, response.returncode, label,
-                                                failure='Network peer helper failed: {error}')['value']
+        # The reserved lab peer answers with its own helper, not with the source it is sent:
+        # a flat object with its own status, never a reply envelope (Nightly 45719639131).
+        result = json_reply(response.stdout, label)
+        if response.returncode or result.get('status') == 'failed':
+            raise Failure('Network peer helper failed: ' + str(result.get('error', 'exit ' + str(response.returncode))))
+        return result
 
     @step('Read the DUT access point identity and associate the MikroTik station with it')
     def associate_station(self, request):
@@ -355,8 +359,9 @@ class NetworkLinks(Component):
             with self.step('Read the listener result on the DUT'):
                 server = listener.result(8)['value']
             with self.step('Verify both endpoints confirm the same complete 256 KiB exchange in each direction'):
-                # The MikroTik station reports its own status; a failed peer or listener has raised.
-                if ((self.router and client.get('status') != 'passed')
+                # The MikroTik station and the reserved peer report their own status; a failed
+                # DUT listener has raised.
+                if (client.get('status') != 'passed'
                         or any(client.get(key) != server.get(key) for key in expected)
                         or client.get('nonce') != token or client.get('upload_bytes') != 256 * 1024
                         or client.get('download_bytes') != 256 * 1024):

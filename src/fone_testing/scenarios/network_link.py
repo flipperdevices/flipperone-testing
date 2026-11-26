@@ -256,10 +256,10 @@ def main():
     signal.alarm(35)
     modes = {'observe': observe, 'server': serve, 'client': exchange, 'http-server': serve_http,
              'ap-identity': ap_identity}
-    # The reply envelope, on the DUT and on the peer alike.
+    # The reply envelope the DUT's runner reads. The reserved network peer is sent this file as
+    # source with its request in argv, but the lab peer answers with its own helper's flat
+    # object; an envelope printed here on a peer is harmless and the host does not rely on it.
     reply = {'status': 'failed', 'value': None, 'error': None, 'diagnostics': {}, 'steps': []}
-    # The peer is sent this file as source with its request in argv; the DUT's runner
-    # sends the request on stdin.
     if len(sys.argv) not in (2, 3) or sys.argv[1] not in modes:
         reply.update(error='Unexpected network link arguments', error_code='refused')
         code = 2

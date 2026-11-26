@@ -168,7 +168,8 @@ with `from <helper> import …`, so there is one module object for its state and
 for a test's patch. `wifi.py` and `network_link.py` belong to the
 self-contained set with `inventory.py` and `user_update_control.py` and import
 no sibling: the Wi-Fi rollback timer runs a copy of `wifi.py` alone, and
-`network_link.py` is also sent as source to the network peer. No file stem may
+`network_link.py` is also sent as source to the network peer (see
+[Reply envelope](#reply-envelope) for what the peer answers). No file stem may
 be a standard-library module name, because the scenario directory comes first on
 `sys.path` and such a file would replace the module for every scenario there;
 imports are static. Unit tests load a scenario file only through
@@ -244,8 +245,18 @@ return reply['value']
 
 `reply(stdout, returncode, label, *, budget=None, check=True, attach=None,
 failure=None, errors=None)` is the same judgement for a reply read another way:
-`NetworkLinks.peer` reads the network peer's reply through it, `dut.workloads`
-a background launcher's log, and `Started.result` a listener's result file.
+`dut.workloads` reads a background launcher's log through it, and
+`Started.result` a listener's result file.
+
+The reserved network peer is the one reply that is no envelope. `NetworkLinks.peer`
+sends `network_link.py` as source, but the lab peer answers with its own fixed
+helper in the format before the envelope: one flat JSON object as the last line,
+with `status: passed` (the client exchange) or no `status` (an observation), and
+`{"status": "failed", "error": …}` with a non-zero exit on failure. The host reads
+it with `json_reply`, fails with `Network peer helper failed: <error>` (or
+`exit N`) on a non-zero exit or `status: failed`, and the transfer check compares
+the peer client's own `status`. That `network_link.py` prints an envelope when a
+peer does run it is harmless, and nothing relies on it.
 
 ### Adding a scenario file
 

@@ -136,28 +136,33 @@ OUTCOME = {'nonce': NONCE, 'upload_bytes': agent.SIZE, 'download_bytes': agent.S
            'upload_sha256': 'up', 'download_sha256': 'down'}
 
 
-def link_shell():
+def link_shell(nonce=NONCE):
     """A DUT whose link scenario observes, names its access point and serves one listener on port 58073."""
     def reply(launch, input, label):
         request = json.loads(input)
-        assert request['nonce'] == NONCE
+        assert request['nonce'] == nonce
         action = launch[3]
         value = {'observe': {'role': 'dut', 'bssid': BSSID}, 'ap-identity': {'bssid': BSSID, 'frequency': 2437}}
         return 0, BANNER + json.dumps(passed(value[action])).encode() + b'\n'
 
     def start(launch, input, label, path, process):
-        assert json.loads(input)['nonce'] == NONCE
+        assert json.loads(input)['nonce'] == nonce
         shell.files[path] = b'{"event":"ready","port":58073}\n'
     shell = ScenarioShell(reply=reply, start=start)
     return shell
 
 
-def serve_client(shell):
+def serve_client(shell, outcome=OUTCOME):
     """The client exchange: the DUT listener prints its result and ends."""
     path = split_output(shell.backgrounds()[-1].argv)[0]
-    shell.files[path] += json.dumps(passed(OUTCOME)).encode() + b'\n'
+    shell.files[path] += json.dumps(passed(outcome)).encode() + b'\n'
     shell.processes[-1].returncode = 0
-    return OUTCOME
+    return outcome
+
+
+def peer_client(shell):
+    """The reserved peer's client reply: its own flat object with its own status, no envelope."""
+    return {'status': 'passed', **serve_client(shell)}
 
 
 def link_context(shell):
@@ -166,16 +171,16 @@ def link_context(shell):
     return ctx
 
 
-def fixed_nonce():
+def fixed_nonce(nonce=NONCE):
     return mock.patch('fone_testing.domains.networking.links.client.uuid.uuid4',
-                      return_value=SimpleNamespace(hex=NONCE))
+                      return_value=SimpleNamespace(hex=nonce))
 
 
 def test_ssh_banner_does_not_hide_the_listener_status(tmp_path):
     shell = link_shell()
     links = NetworkLinks(link_context(shell), topology(tmp_path))
     with mock.patch.object(links, 'peer', side_effect=lambda mode, request, label:
-                           serve_client(shell) if mode == 'client' else {}) as peer, fixed_nonce():
+                           peer_client(shell) if mode == 'client' else {}) as peer, fixed_nonce():
         assert links.verify('usb')['server'] == OUTCOME
     assert peer.call_args.args[1]['port'] == 58073
     # One delivery of the scenario file; no token-named helper, no removal step.
@@ -214,7 +219,7 @@ def test_link_scenarios_launch_under_sudo(tmp_path, kind):
     if kind == 'usb':
         links = NetworkLinks(link_context(shell), topology(tmp_path))
         peer = mock.patch.object(links, 'peer', side_effect=lambda mode, request, label:
-                                 serve_client(shell) if mode == 'client' else {})
+                                 peer_client(shell) if mode == 'client' else {})
     else:
         router = station_router()
         router.shell = shell
@@ -233,69 +238,122 @@ def test_link_scenarios_launch_under_sudo(tmp_path, kind):
     assert all(call.argv[5:7] == ['sudo', '-n'] for call in shell.backgrounds())
 
 
-def reserved_peer(tmp_path, client=None):
+def reserved_peer(tmp_path, *, observe=None, client=None, nonce=NONCE):
     """The branch without a router, with the real peer call over a fake SSH.
 
-    The reserved peer answers passed envelopes; ``client`` replaces its client reply with
-    ``(returncode, envelope)``. Returns the shell, the peer modes called and ``verify``.
+    The reserved lab peer does not run the source it is sent: it answers with its own helper's
+    flat objects, the format before the reply envelope. ``observe`` is its observation;
+    ``client(shell)`` gives its client reply as ``(returncode, reply)``. Returns the shell, the
+    peer modes called and ``verify``.
     """
-    shell = link_shell()
+    shell = link_shell(nonce)
     ctx = link_context(shell)
     modes = []
 
     def run(argv, label, timeout, check, **shown):
         mode, request = shlex.split(argv[-1])[-2:]
         modes.append((mode, json.loads(request)['role']))
-        if mode == 'client' and client is not None:
-            returncode, reply = client
+        if mode == 'observe':
+            returncode, reply = 0, observe or {'role': 'peer'}
         else:
-            returncode, reply = 0, passed({'role': 'peer'} if mode == 'observe' else serve_client(shell))
-        return SimpleNamespace(returncode=returncode, stdout=BANNER + json.dumps(reply).encode() + b'\n')
+            returncode, reply = client(shell) if client else (0, peer_client(shell))
+        return SimpleNamespace(returncode=returncode, stdout=json.dumps(reply).encode() + b'\n')
     ctx.commands = SimpleNamespace(run=run)
 
     def verify():
-        with fixed_nonce():
+        with fixed_nonce(nonce):
             return NetworkLinks(ctx, topology(tmp_path)).verify('usb')
     return shell, modes, verify
 
 
-def test_a_reserved_peer_transfer_passes_on_the_peers_envelopes(tmp_path):
-    # The peer's values have no status, so a passed exchange passes on nonce, byte counts and digests alone.
+def test_a_reserved_peer_transfer_passes_on_the_peers_flat_replies(tmp_path):
     _, modes, verify = reserved_peer(tmp_path)
     result = verify()
     assert modes == [('observe', 'peer'), ('client', 'peer')]
-    assert result['client'] == result['server'] == OUTCOME
-    assert 'status' not in result['client'] and result['observations'][1] == {'role': 'peer'}
+    assert result['client'] == {'status': 'passed', **OUTCOME} and result['server'] == OUTCOME
+    assert result['observations'][1] == {'role': 'peer'}
 
 
-def test_a_failed_peer_client_envelope_fails_the_reserved_peer_transfer(tmp_path):
-    failed = {'status': 'failed', 'value': None, 'error': 'RuntimeError: Payload mismatch', 'diagnostics': {},
-              'steps': []}
-    shell, modes, verify = reserved_peer(tmp_path, client=(1, failed))
+# The reserved lab peer's own answers as the Nightly logs show them: its observation in run
+# 45719639131 (95bb08b, red: "the reply is not a scenario envelope") and its client exchange in
+# the Phase 6 run 45642222083 (green). Both are flat objects, though the command carried the source.
+LAB_PEER_OBSERVE = {'interface': 'usb0', 'address': '10.0.0.2', 'route_device': 'usb0', 'carrier': '1',
+                    'driver': 'cdc_ncm', 'usb_serial': '03A42A22C7712C63'}
+LAB_PEER_CLIENT = {'status': 'passed', 'upload_bytes': 262144, 'download_bytes': 262144,
+                   'upload_sha256': '0e48fdc6b382b768f0ee5f7ad4f55cd3f930387bd24c9a7ae6f55a54d83a5c75',
+                   'download_sha256': '062f7718d79a9a9ea59d62ba8bf299543eb7fe45950772b018a002ccf9e3e757',
+                   'nonce': 'f16596accb4e43868e2f0873a0e15d0d'}
+
+
+def test_the_reserved_lab_peers_own_flat_replies_pass_the_transfer(tmp_path):
+    exchange = {key: value for key, value in LAB_PEER_CLIENT.items() if key != 'status'}
+
+    def client(shell):
+        serve_client(shell, exchange)
+        return 0, LAB_PEER_CLIENT
+    _, modes, verify = reserved_peer(tmp_path, observe=LAB_PEER_OBSERVE, client=client,
+                                     nonce=LAB_PEER_CLIENT['nonce'])
+    result = verify()
+    assert modes == [('observe', 'peer'), ('client', 'peer')]
+    assert result['observations'][1] == LAB_PEER_OBSERVE
+    assert result['client'] == LAB_PEER_CLIENT and result['server'] == exchange
+
+
+@pytest.mark.parametrize('returncode,reply,message', [
+    (1, {'status': 'failed', 'error': 'RuntimeError: Payload mismatch'},
+     'Network peer helper failed: RuntimeError: Payload mismatch'),
+    (0, {'status': 'failed', 'error': 'RuntimeError: Payload mismatch'},
+     'Network peer helper failed: RuntimeError: Payload mismatch'),
+    (1, {'status': 'passed', **OUTCOME}, 'Network peer helper failed: exit 1'),
+], ids=['failed', 'failed-exit-0', 'exit-1'])
+def test_a_failed_peer_client_fails_the_reserved_peer_transfer(tmp_path, returncode, reply, message):
+    shell, modes, verify = reserved_peer(tmp_path, client=lambda shell: (returncode, reply))
     with pytest.raises(Failure) as raised:
         verify()
-    assert type(raised.value) is Failure
-    assert str(raised.value) == 'Network peer helper failed: RuntimeError: Payload mismatch'
-    assert raised.value.reply == failed and modes == [('observe', 'peer'), ('client', 'peer')]
+    assert type(raised.value) is Failure and str(raised.value) == message
+    assert modes == [('observe', 'peer'), ('client', 'peer')]
     # The verdict comes from the peer: the DUT listener's result is never read, and the local ssh ended.
     assert not [call for call in shell.runs() if call.argv[:3] == ['sh', '-c', RESULT_READ]]
     assert shell.processes[-1].returncode == -15
 
 
-@pytest.mark.parametrize('returncode,reply,match', [
-    # The flat reply of the peer before the envelope, and a ready event as its last line.
-    (0, {'status': 'passed', 'role': 'peer'}, 'the reply is not a scenario envelope'),
-    (0, {'event': 'ready', 'port': 58073}, 'the reply is not a scenario envelope'),
-    (0, {'status': 'failed', 'value': None, 'error': 'RuntimeError: Data link has no carrier', 'diagnostics': {},
-         'steps': []}, 'exit 0 contradicts the reply status failed'),
-    (1, passed({'role': 'peer'}), 'exit 1 contradicts the reply status passed'),
-], ids=['flat-passed', 'ready-event', 'failed-exit-0', 'passed-exit-1'])
-def test_a_peer_reply_that_is_no_envelope_raises_the_parser_failure(tmp_path, returncode, reply, match):
+@pytest.mark.parametrize('reply', [
+    # The peer's client reply without its own status, and one shaped like an envelope: the peer
+    # never answers an envelope, and the old reading takes it as a flat object without the fields.
+    dict(OUTCOME), passed(OUTCOME),
+], ids=['no-status', 'envelope'])
+def test_a_peer_client_reply_without_its_passed_exchange_fails_the_transfer(tmp_path, reply):
+    def client(shell):
+        serve_client(shell)
+        return 0, reply
+    _, _, verify = reserved_peer(tmp_path, client=client)
+    with pytest.raises(Failure) as raised:
+        verify()
+    assert str(raised.value) == 'Both endpoints did not confirm the same complete fresh TCP exchange'
+
+
+FAILED_ENVELOPE = {'status': 'failed', 'value': None, 'error': 'RuntimeError: Data link has no carrier',
+                   'diagnostics': {}, 'steps': []}
+
+
+@pytest.mark.parametrize('returncode,reply,message', [
+    # Read as the code before the envelope read them: a passed envelope and a ready event are
+    # flat objects returned as they are, a failed envelope's error fails the helper.
+    (0, passed({'role': 'peer'}), None),
+    (0, {'event': 'ready', 'port': 58073}, None),
+    (1, FAILED_ENVELOPE, 'Network peer helper failed: RuntimeError: Data link has no carrier'),
+    (0, FAILED_ENVELOPE, 'Network peer helper failed: RuntimeError: Data link has no carrier'),
+], ids=['passed-envelope', 'ready-event', 'failed-envelope', 'failed-envelope-exit-0'])
+def test_a_peer_reply_shaped_like_an_envelope_is_read_as_a_flat_object(tmp_path, returncode, reply, message):
     output = BANNER + json.dumps(reply).encode() + b'\n'
     run = mock.Mock(return_value=SimpleNamespace(returncode=returncode, stdout=output))
+    links = peer_links(tmp_path, run)
+    if message is None:
+        assert links.peer('observe', {}, 'peer-observe') == reply
+        return
     with pytest.raises(Failure) as raised:
-        peer_links(tmp_path, run).peer('observe', {}, 'peer-observe')
-    assert type(raised.value) is Failure and str(raised.value) == 'peer-observe: ' + match
+        links.peer('observe', {}, 'peer-observe')
+    assert type(raised.value) is Failure and str(raised.value) == message
 
 
 def test_link_scenario_reads_its_request_from_stdin_and_the_peer_from_argv(monkeypatch, capsys):
@@ -391,8 +449,6 @@ def test_station_http_exchange_validates_every_chunk(monkeypatch, corrupt):
 
 def peer_links(tmp_path, run):
     context = SimpleNamespace(commands=SimpleNamespace(run=run), network=None, reporting=None)
-    # The peer's reply goes through the DUT's one envelope parser.
-    context.dut = SimpleNamespace(scenarios=Scenarios(context))
     return NetworkLinks(context, topology(tmp_path))
 
 
@@ -405,8 +461,8 @@ def test_peer_ssh_loss_is_not_reported_as_dut_transport_loss(tmp_path):
 
 
 def test_peer_helper_failure_reports_its_structured_error(tmp_path):
-    output = json.dumps({'status': 'failed', 'value': None, 'error': 'RuntimeError: Data link has no carrier',
-                         'diagnostics': {}, 'steps': []}).encode()
+    # The peer helper's own flat failure.
+    output = json.dumps({'status': 'failed', 'error': 'RuntimeError: Data link has no carrier'}).encode()
     run = mock.Mock(return_value=SimpleNamespace(returncode=1, stdout=output))
     with pytest.raises(Failure) as raised:
         peer_links(tmp_path, run).peer('observe', {}, 'peer-observe')

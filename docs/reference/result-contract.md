@@ -265,6 +265,12 @@ No other key is accepted. A held Wi-Fi join is `status: passed` with
 `value.held: true`. A listener's ready line `{"event": "ready", "port": N}`
 comes before the reply and is never an envelope.
 
+The reserved network peer of the USB-NCM link case is not a DUT scenario and
+keeps its flat reply: the lab peer answers with its own helper, one JSON object
+with its own `status`, whatever source it is sent. The host reads it as before
+the envelope ([`NetworkLinks.peer`](dut-api.md#reply-envelope)); an envelope
+printed by `network_link.py` on a peer would be harmless and is not relied on.
+
 The exit code goes with the status: 0 for `passed`, 1 for `failed` and 2 for a
 refusal (a wrong argv or request; nothing was started). A failed reply with exit
 124 is accepted only from a call with an outer `budget`, which GNU `timeout`
