@@ -511,6 +511,10 @@ def test_a_special_status_reaches_the_host_as_its_exception(tmp_path, stage):
 STATUS_EXITS = {'pass': 0, 'error': 1, 'fail': 1, 'interrupted': 1, 'timeout': 1, 'missing_dependency': 1,
                 'missing_removable': 1, 'refused': 2}
 MONITOR_ERROR = 'DUT boot_id changed during the stage'
+# The error_code each failed stage status gives its envelope (result-contract's code table); error and fail none.
+STATUS_CODES = {'error': None, 'fail': None, 'interrupted': 'interrupted', 'timeout': 'timeout',
+                'missing_dependency': 'missing_dependency', 'missing_removable': 'missing_removable',
+                'refused': 'refused'}
 LEASE = {'state': 'armed', 'stdout': 'fifo'}
 
 
@@ -523,6 +527,8 @@ def test_every_stage_status_keeps_its_host_outcome(stage):
     for status, code in STATUS_EXITS.items():
         reply = {'stage': stage, 'status': status, **({} if status == 'pass' else {'error': 'stage said ' + status})}
         envelope = json.loads(printed(reply, LEASE))
+        if status != 'pass':
+            assert envelope.get('error_code') == STATUS_CODES[status], (status, envelope)
         # The same envelope at the refusal's exit too: only exit 1 maps to a typed exception, and
         # exit 2 goes only with a refusal.
         for exit_code in [0] if status == 'pass' else sorted({code, 2}):
