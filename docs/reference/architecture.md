@@ -135,7 +135,9 @@ replays the reply's `steps` as report steps, attaches it once and raises a
 failed reply as exactly `Failure`, or as the caller's own exception for an
 `error_code` it maps. Apart from this module, only the readers of programs sent
 as `python3 -c` source (`platforms/linux/client.py`,
-`domains/profiles/user_update.py`) and the stage lease shown in a report step
+`domains/profiles/user_update.py`), the reserved network peer's reply
+(`domains/networking/links/client.py`: the lab peer answers with its own flat
+object, not an envelope) and the stage lease shown in a report step
 (`platforms/linux/workloads.py`) parse a last JSON line. See
 [scenario files](dut-api.md#scenario-files) and
 [scenario replies](result-contract.md#scenario-replies).

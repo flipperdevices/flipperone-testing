@@ -183,8 +183,8 @@ script's directory, where its siblings are, comes first on `sys.path`. Tests
 start a file through the interpreter fake (`write_interpreter` in
 `tests/framework/fakes/device_root.py`), which hides site-packages and this
 checkout and keeps the script's directory first. CPython's `-I` is not that
-start: since 3.11 it implies `-P`, which drops the script's directory and with
-it every sibling.
+start: isolated mode drops the script's directory from `sys.path` and with it
+every sibling.
 
 The action and any extra words come in argv, each matching
 `[a-z][a-z0-9_-]*`; the request is one JSON value on stdin. A product or
