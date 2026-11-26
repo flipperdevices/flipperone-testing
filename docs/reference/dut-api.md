@@ -165,7 +165,8 @@ and `user_update.py` declares `profiles.py` and `_profile_volume.py`. A helper
 whose name starts with `_` is never started: a started name must match
 `[a-z][a-z0-9_-]*`. A file reaches a helper only as `<helper>.<name>`, never
 with `from <helper> import …`, so there is one module object for its state and
-for a test's patch. `wifi.py` and `network_link.py` belong to the
+for a test's patch; a bound copy such as `step = _panel.step` is rejected
+too. `wifi.py` and `network_link.py` belong to the
 self-contained set with `inventory.py` and `user_update_control.py` and import
 no sibling: the Wi-Fi rollback timer runs a copy of `wifi.py` alone, and
 `network_link.py` is also sent as source to the network peer (see
@@ -232,7 +233,8 @@ for failed and 2 for a refusal (wrong argv or request; nothing was started).
   caller that records every reply before its verdict: the three Wi-Fi sites
   (`WifiClient._scenario`, `_agent` and `_exchange`) write `wifi-*.json` and
   their attachment first. `test_architecture.py` fails for any other scenario
-  call whose `check` is not `True`.
+  call whose `check` is not `True`, also one spread in with `**` from a dict
+  literal, `dict(...)` or a function of the same module.
 
 A caller takes the envelope's `value`, for example in `Applications.observe`:
 

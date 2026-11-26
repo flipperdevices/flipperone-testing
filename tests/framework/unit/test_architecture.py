@@ -504,15 +504,36 @@ def _ends_in_scenarios(receiver, aliases):
             or isinstance(receiver, ast.Name) and (receiver.id == 'scenarios' or receiver.id in aliases))
 
 
-def _collects(call, aliases):
-    """True when ``call`` is a scenario call whose check is anything but the default True."""
+def _not_true(value):
+    return not (isinstance(value, ast.Constant) and value.value is True)
+
+
+def _spread_checks(value, functions):
+    """True when a ``**`` argument carries a check that is not True: a dict literal, ``dict(...)``, or
+    what a function of the same module returns as either."""
+    if isinstance(value, ast.Dict):
+        return any(isinstance(key, ast.Constant) and key.value == 'check' and _not_true(item)
+                   for key, item in zip(value.keys, value.values))
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+        if value.func.id == 'dict':
+            return any(keyword.arg == 'check' and _not_true(keyword.value) for keyword in value.keywords)
+        function = functions.get(value.func.id)
+        return function is not None and any(_spread_checks(returned.value, {}) for returned in _own_returns(function))
+    return False
+
+
+def _collects(call, aliases, functions=None):
+    """True when ``call`` is a scenario call whose check is anything but the default True.
+
+    ``functions`` (the module's own functions by name) lets a spread ``**options(...)`` count too.
+    """
     if not isinstance(call.func, ast.Attribute):
         return False
     scenario_call = (call.func.attr in ('run', 'reply') and _ends_in_scenarios(call.func.value, aliases)
                      # Only Started.result takes a check.
                      or call.func.attr == 'result')
-    return scenario_call and any(keyword.arg == 'check' and not (isinstance(keyword.value, ast.Constant)
-                                                                  and keyword.value.value is True)
+    return scenario_call and any(keyword.arg == 'check' and _not_true(keyword.value)
+                                 or keyword.arg is None and _spread_checks(keyword.value, functions or {})
                                  for keyword in call.keywords)
 
 
@@ -527,6 +548,7 @@ def collected_scenario_calls(package):
         if module == RUNNER_PATH:
             continue
         tree = ast.parse(path.read_text(encoding='utf-8'))
+        functions = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
         owners = [(None, node) for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
         owners += [(cls.name, node) for cls in ast.walk(tree) if isinstance(cls, ast.ClassDef)
                    for node in cls.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
@@ -536,7 +558,7 @@ def collected_scenario_calls(package):
                        if isinstance(target, ast.Name)}
             name = function.name if owner is None else f'{owner}.{function.name}'
             found += [f'{module}:{name}' for node in ast.walk(function)
-                      if isinstance(node, ast.Call) and _collects(node, aliases)]
+                      if isinstance(node, ast.Call) and _collects(node, aliases, functions)]
     return sorted(found)
 
 
@@ -551,7 +573,12 @@ def test_only_the_wifi_recording_sites_collect_a_failed_scenario_reply():
      'private_mount=True, check=0, attach=title, failure'),
     ('networking/links/client.py', "server = listener.result(8)['value']",
      "server = listener.result(8, check=False)['value']"),
-], ids=['run', 'alias', 'result'])
+    # A check spread in with ** from a dict literal or from a function of the module (A01).
+    ('applications/mediabox.py', "sudo=False, attach='Kodi '", "sudo=False, **{'check': False}, attach='Kodi '"),
+    ('applications/mediabox.py', "sudo=False, attach='Kodi '", "sudo=False, **dict(check=False), attach='Kodi '"),
+    ('../platforms/linux/workloads.py', "return {'attach': 'DUT workload result',",
+     "return {'check': False, 'attach': 'DUT workload result',"),
+], ids=['run', 'alias', 'result', 'spread-literal', 'spread-dict', 'spread-function'])
 def test_the_collecting_rule_finds_a_new_site(tmp_path, module, before, after):
     package = tmp_path / 'fone_testing'
     shutil.copytree(PACKAGE_ROOT, package, ignore=shutil.ignore_patterns('__pycache__'))
@@ -560,7 +587,8 @@ def test_the_collecting_rule_finds_a_new_site(tmp_path, module, before, after):
     assert source.count(before) == 1
     path.write_text(source.replace(before, after), encoding='utf-8')
     added = sorted(set(collected_scenario_calls(package)) - set(COLLECTING_SITES))
-    assert len(added) == 1 and added[0].startswith('domains/' + module + ':')
+    relative = path.resolve().relative_to(package.resolve()).as_posix()
+    assert added and all(site.startswith(relative + ':') for site in added), added
 
 
 # One reply parser: the scenario runner, the agent readers (inventory and the user-update
@@ -597,18 +625,29 @@ def test_the_parser_rule_finds_a_second_reader(tmp_path, source):
     assert sorted(set(reply_readers(package)) - set(REPLY_READERS)) == ['domains/applications/operations.py']
 
 
+def _helper(name):
+    return name.startswith('_') and not name.startswith('__')
+
+
 def helper_name_imports(directory):
-    """``file:line`` of every ``from _<helper> import ...`` in ``directory`` (``__future__`` is no helper).
+    """``file:line`` of every ``from _<helper> import ...`` and every bound copy ``x = _<helper>.<name>``.
 
     A scenario file reaches a helper (``_watchdog``, ``_panel``) only as ``_<helper>.<name>``:
     a bound copy of ``lease_armed`` or ``JOURNAL`` would miss the helper's own updates and
     patches, so a disarmed lease would leave the load running after the SSH session is lost,
     and a test patch of ``_panel`` would not reach the scenario that copied the name.
+    ``__future__`` is no helper; a call such as ``_panel.Panel()`` is no copy.
     """
-    return [f'{path.name}:{node.lineno}' for path in sorted(Path(directory).glob('*.py'))
-            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8')))
-            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith('_')
-            and not node.module.startswith('__')]
+    found = []
+    for path in sorted(Path(directory).glob('*.py')):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        helpers = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+                   for alias in node.names if _helper(alias.name)}
+        found += [f'{path.name}:{node.lineno}' for node in ast.walk(tree)
+                  if isinstance(node, ast.ImportFrom) and node.module and _helper(node.module)
+                  or isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Attribute)
+                  and isinstance(node.value.value, ast.Name) and node.value.value.id in helpers]
+    return found
 
 
 def test_scenario_files_reach_their_helpers_by_attribute():
@@ -616,7 +655,12 @@ def test_scenario_files_reach_their_helpers_by_attribute():
 
 
 @pytest.mark.parametrize('name, line', [('launcher.py', 'from _watchdog import STOP'),
-                                        ('flipctl_frame.py', 'from _panel import Panel')])
+                                        ('flipctl_frame.py', 'from _panel import Panel'),
+                                        # Bound copies, at module level and inside a function.
+                                        ('flipctl_frame.py', 'step = _panel.step'),
+                                        ('launcher.py', 'def armed():\n    armed = _watchdog.lease_armed\n'
+                                                        '    return armed'),
+                                        ('linux_update.py', 'JOURNAL: list = _profile_volume.JOURNAL')])
 def test_the_helper_rule_finds_a_name_import(tmp_path, name, line):
     for path in SCENARIOS_ROOT.glob('*.py'):
         shutil.copyfile(path, tmp_path / path.name)
