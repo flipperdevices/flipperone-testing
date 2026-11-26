@@ -254,6 +254,29 @@ SPLIT_SCENARIOS = {
 }
 # The shipped updater linux_update looks for before its volume; nothing calls it before the signalled point.
 UPDATE_PROFILE = '\nunexpected()\n'
+# btrfs whose send and receive seed the volume at once, so profile_tools_lifecycle reaches its first tool call.
+SEEDING_BTRFS = r'''
+if argv[:2] == ['subvolume', 'show'] and len(argv) == 3:
+    print(argv[2])
+    print('\tFlags: \t\t\treadonly')
+elif argv[:2] == ['subvolume', 'create'] and len(argv) == 3:
+    Path(argv[2]).mkdir()
+elif argv[:1] == ['send'] and len(argv) == 2:
+    event('sent')
+elif argv[:1] == ['receive'] and len(argv) == 2:
+    sys.stdin.read()
+    event('received')
+else:
+    unexpected()
+'''
+# create-profile, started through _profile_volume.run in its own session: ignores SIGTERM (writing `term` each
+# time) and records its pid, so only run()'s stop_process (its SIGKILL) ends it.
+STALLING_CREATE_PROFILE = r'''
+signal.signal(signal.SIGTERM, lambda signum, frame: event('term'))
+(WORK / 'stalled.pid').write_text(str(os.getpid()))
+event('creating')
+sleep_forever()
+'''
 
 
 # adapter: may change in Phases 4-7
@@ -275,10 +298,20 @@ def start_split_scenario(work, name):
     the HOME of the fake flipctl.service). The fake systemctl is written with the frozen
     prelude, so it records its pid and carries the marker. linux_update runs on the profile
     pin's fake root and frozen tools (plus a fake ``update-profile``) and, like that pin,
-    stops at the TERM-ignoring ``btrfs send`` of its volume.
+    stops at the TERM-ignoring ``btrfs send`` of its volume. profile_tools_lifecycle (which
+    the profile pin stops at that send) gets a btrfs that seeds at once and stops at its
+    first ``_profile_volume.run`` call, a TERM-ignoring ``create-profile`` in its own session.
     """
     work = Path(work).resolve()
     root = FakeRoot(work / 'root')
+    if name == 'profile_tools_lifecycle':
+        root.path('/etc/profile_origin').write_text('origin_stock_name=@Desktop_101_stock\n')
+        interpreter = write_interpreter(work / 'interpreter', root)
+        tools = write_signal_tools(work, PROFILE_TOOLS)
+        _write_tool(tools, work, 'btrfs', SEEDING_BTRFS)
+        _write_tool(tools, work, 'create-profile', STALLING_CREATE_PROFILE)
+        return _start(work, root, interpreter, tools, 'profile_tools_lifecycle.py',
+                      ['profile_tools_lifecycle.py', 'run'], stdin=b'{}', ready=('creating',), family='profile')
     if name == 'linux_update':
         root.path('/etc/profile_origin').write_text('origin_stock_name=@Desktop_101_stock\n')
         interpreter = write_interpreter(work / 'interpreter', root)

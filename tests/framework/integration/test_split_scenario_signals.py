@@ -119,3 +119,27 @@ def test_linux_update_releases_its_volume_on_sigterm(request, tmp_path, signals)
     assert image.resolve().is_relative_to(running.root.root), image
     assert list(running.root.path('/var/tmp').iterdir()) == []
     assert survivors(running) == []
+
+
+def test_a_sigterm_during_a_tool_call_stops_that_tool_and_releases_the_volume(request, tmp_path):
+    running = guarded(request, start_split_scenario(tmp_path, 'profile_tools_lifecycle'))
+    # Blocked in _profile_volume.run at a TERM-ignoring create-profile in its own session, which the
+    # outer timeout's process-group SIGTERM would not reach on the DUT.
+    assert running.process.poll() is None, running.output()
+    tool = int((running.work / 'stalled.pid').read_text())
+    before = len(running.events())
+    running.process.send_signal(signal.SIGTERM)
+    code = running.process.wait(timeout=FAMILY_EXIT_TIMEOUT)
+    lines = [line for line in running.stdout_file.read_text().splitlines() if line.strip()]
+    assert code == 1 and len(lines) == 1, running.output()
+    reply = json.loads(lines[0])
+    assert reply['status'] == 'failed' and reply['error_code'] == 'interrupted', reply
+    assert running.cleanup_outcome() == 'passed', reply
+    events = running.events()[before:]
+    # run() stopped its tool before the release: the tool ignored its SIGTERM and is gone all the same.
+    assert events[:1] == ['term'] and 'umount' in events and 'detach' in events, events
+    assert events.index('term') < events.index('umount'), events
+    time.sleep(SETTLE_SECONDS)
+    assert not alive(tool)
+    assert list(running.root.path('/var/tmp').iterdir()) == []
+    assert survivors(running) == []
