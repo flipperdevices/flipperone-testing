@@ -398,7 +398,8 @@ sudo -n sh -c '<guard>' fone-scenario-check <remote>/scenarios '<sha256>  <name>
 Before the launch and without reading stdin, the guard checks that
 `<remote>/scenarios` is a directory and not a link and that every file of the
 scenario and its siblings matches the host's sha256 and is not a symbolic link.
-Otherwise it exits 97 and runs nothing. The host then uploads every one of
+Otherwise it exits 97 and runs nothing; a refusal writes nothing to stdout, and
+`sha256sum`'s reason stays on stderr. The host then uploads every one of
 those files and runs the same call once more under the same label; a second 97
 fails with `<label>: the scenario files are still not verified on the DUT`.
 That failure, an upload that fails without losing the transport, and a 96 (the
@@ -671,8 +672,8 @@ before the bundle's `bin/` is on `PATH`: it compares `tools/SHA256SUMS` with the
 host digest, checks every file the list names and checks that `tools/bin/` holds
 no entry the list does not name (hidden entries and links included), since
 `bin/` comes first on the stage's `PATH`. When the bundle is absent or differs it
-exits 95 and runs nothing. Otherwise it execs `env`, which execs the system
-interpreter `/usr/bin/python3`, named by path so `env` never looks `python3` up
+exits 95 and runs nothing, with nothing on stdout. Otherwise it execs `env`,
+which execs the system interpreter `/usr/bin/python3`, named by path so `env` never looks `python3` up
 in the bundle's `bin/`. Every link is an `exec`, so `python3` stays sudo's direct
 child, and neither check reads stdin, so the stage gets its request on the same
 stdin.

@@ -22,11 +22,13 @@ from fone_testing.runtime.steps import step
 # a subshell so a launch keeps its working directory, and the bundle check reads no stdin:
 # the scenario reads its request from it. In a launch the check runs after the delivery
 # check's exec (exit 97), so the two codes tell the host which delivery is missing.
-# A SHA256SUMS line is 64 hex digits, two characters, then the name from column 67.
+# A SHA256SUMS line is 64 hex digits, two characters, then the name from column 67. A
+# refusal writes nothing to stdout, where the stage's reply goes: uutils sha256sum (Ubuntu
+# 26.04) names a missing file there even under --status; stderr keeps its reason.
 BUNDLE_CHECK = ('(cd -- "$1"'
                 ' && printf "%s  %s\\n" "$2" tools/SHA256SUMS'
-                ' | sha256sum --check --status --strict -'
-                ' && cd tools && sha256sum --check --status --strict SHA256SUMS </dev/null'
+                ' | sha256sum --check --status --strict - >/dev/null'
+                ' && cd tools && sha256sum --check --status --strict SHA256SUMS </dev/null >/dev/null'
                 ' && for entry in bin/* bin/.[!.]* bin/..?*; do'
                 ' { [ -e "$entry" ] || [ -L "$entry" ]; } || continue;'
                 ' cut -c67- SHA256SUMS | grep -qxF -e "$entry" || exit 95; done) || exit 95')

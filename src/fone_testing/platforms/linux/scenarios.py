@@ -44,9 +44,11 @@ SUBSTRING_SECRET = 8
 # more. Exit 96 means the request file $3 (when not empty) already exists or could not be
 # written: noclobber alone would write through a symbolic link to a FIFO. The rest is the
 # launch. Every value is a positional parameter; the text never changes. The checks read no
-# stdin (the request is on it) and run before the launch changes PATH.
+# stdin (the request is on it) and run before the launch changes PATH. A refusal writes
+# nothing to stdout, which carries the reply or is the result file: uutils sha256sum
+# (Ubuntu 26.04) names a missing file there even under --status; stderr keeps its reason.
 SCENARIO_GUARD = ('{ [ -d "$1" ] && ! [ -L "$1" ]; } || exit 97;'
-                  ' (cd -- "$1" && printf "%s" "$2" | sha256sum --check --status --strict -'
+                  ' (cd -- "$1" && printf "%s" "$2" | sha256sum --check --status --strict - >/dev/null'
                   ' && printf "%s" "$2" | cut -c67- | while IFS= read -r name; do'
                   ' if [ -L "$name" ]; then exit 1; fi; done) </dev/null || exit 97;'
                   ' if [ -n "$3" ]; then'
