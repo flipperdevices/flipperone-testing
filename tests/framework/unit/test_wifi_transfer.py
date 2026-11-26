@@ -593,6 +593,32 @@ def test_a_failed_listener_envelope_keeps_its_exchange_file_and_attachment(tmp_p
     assert not [path for path in bench.dut.files if path.endswith('.out')]
 
 
+def test_a_failed_listener_envelope_with_a_value_gives_no_exchange_values(tmp_path):
+    # wifi.py's failures carry value null today; a failed reply with partial results must not
+    # hand them to the verdict as if the exchange had passed.
+    passed_values = {'nonce': 'a' * 32, 'upload_bytes': PAYLOAD_BYTES, 'download_bytes': PAYLOAD_BYTES}
+    failed = {'status': 'failed', 'value': passed_values, 'error': 'RuntimeError: late failure', 'diagnostics': {},
+              'steps': []}
+    assert wifi_client.WifiClient._passed(failed) == {}
+    assert wifi_client.WifiClient._passed({**failed, 'status': 'passed', 'error': None}) == passed_values
+    with pytest.raises(Failure, match='^Wi-Fi payload checksum mismatch or incomplete exchange in the first '
+                                      'exchange$'):
+        with station_transfer(tmp_path) as bench:
+            serve = bench.dut.serve_fetch
+
+            def serve_failing(address, port, nonce):
+                # The listener prints the passed exchange's own values in a failed envelope.
+                stage = serve(address, port, nonce)
+                listener = bench.dut.listeners[port]
+                ready, final = bench.dut.files[listener['path']].splitlines()
+                value = json.loads(final)['value']
+                bench.dut.files[listener['path']] = ready + b'\n' + json.dumps({**failed, 'value': value}).encode()
+                listener['process'].returncode = 1
+                return stage
+            bench.dut.serve_fetch = serve_failing
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+
+
 @pytest.mark.parametrize('local', [255, -15], ids=['ssh-lost', 'transport-timer'])
 @pytest.mark.parametrize('outcome', ['passed', 'failed'])
 def test_a_listener_whose_local_ssh_ended_on_its_own_keeps_its_exchange_file(tmp_path, monkeypatch, local, outcome):
