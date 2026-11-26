@@ -43,6 +43,7 @@ def download(args):
     write_json(args.results / 'candidate.json', candidate)
 
     opener = build_opener(NoRedirect())
+    opener.addheaders = [('User-Agent', 'flipperone-system-tests/1'), ('Accept', '*/*')]
     download_archive(archive, args.output, open_url=lambda url: opener.open(url, timeout=60))
 
 
