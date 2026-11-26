@@ -12,7 +12,8 @@ Profiles select tests and define device preparation.
 | Device baseline | Observe the current device runtime | Existing Linux runtime, USB to the test host | Local execution |
 | Nightly | Run Linux tests and MCU tests for one bundle | Separate managed leases | `nightly.yml` |
 | Linux tests | Qualify Linux, workloads, reboot and functional features | Install the selected Linux image and paired MCU | `nightly-linux.yml` |
-| MCU tests | Qualify the selected MCU with Linux stopped and running | Install only the selected MCU image | `nightly-mcu.yml` |
+| MCU tests | Qualify the selected MCU with Linux stopped and running | Install the selected Linux/MCU pair | `nightly-mcu.yml` |
+| PR MCU smoke | Full MCU qualification of the exact PR UF2 | Install a pinned Linux bundle and the PR MCU image | `pr-mcu-smoke.yml` |
 
 ## Inspect selected tests
 
@@ -204,8 +205,10 @@ runtime attempts bounded state-only readiness itself. Workloads verify boot cont
 readable thermal sensors before starting their own load; qualification does not
 currently set the agent's optional upper-temperature limit.
 
-[Nightly](../../.github/workflows/nightly.yml) runs daily at 03:00 UTC and also
-accepts manual dispatch. It pins one successful dev bundle, runs
+[Nightly](../../.github/workflows/nightly.yml) runs daily at 04:00 UTC and also
+accepts manual dispatch. The hour follows the nightly update-bundle build
+(03:15 UTC) and its PR Linux smoke on the same DUT, so Nightly tests that
+day's bundle and the smoke does not wait behind it. It pins one successful dev bundle, runs
 [Linux tests](../../.github/workflows/nightly-linux.yml) first, then runs
 [MCU tests](../../.github/workflows/nightly-mcu.yml) even if Linux tests fail.
 The jobs use separate leases on the single real DUT.
@@ -250,7 +253,7 @@ See [TestOps execution scope](reports.md#start-a-profile-from-testops).
 
 ~~~sh
 python3 tools/resolve_candidate.py --with-mcu --output selection
-python3 tools/resolve_candidate.py --mcu-only --download --output mcu-candidate
+python3 tools/resolve_candidate.py --with-mcu --download --output mcu-candidate
 python3 tools/build_workloads.py --help
 python3 tools/run_nightly.py --help
 ~~~

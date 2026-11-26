@@ -53,8 +53,9 @@ USB-C mux, fuel gauge, and charger. It runs only with Linux stopped,
 when the MCU alone drives the shared bus.
 
 A required transition returns to `linux` and refreshes SSH connection data,
-including after a standalone check fails. The MCU job uses the lab's existing
-Linux image for checks with the CPU app running. Linux qualification checks
+including after a standalone check fails. The MCU job installs the explicitly
+selected Linux image and verifies its live build, kernel and profile after
+returning from standalone mode. Linux qualification checks
 MCU continuity across reboots of the selected Linux image.
 
 Runtime identity must match the selected firmware and original hardware UID.
@@ -78,6 +79,98 @@ The firmware's aggregate `unit_tests` command reports executed case names
 and a final status. Retain both in the run evidence.
 NVM tests write and remove `ut_*` keys;
 fo-lab restores the baseline NVM snapshot after the job.
+
+The shared MCU profile also checks two live Linux/MCU operations:
+
+- Read interconnect protocol register `0x0080` over I2C and require version 1.
+- Set the link RGB LED off and red through `flipper-one-leds`, then read its
+  volatile MCU register `0x0310` and require `0x0000` and `0xf800`. Restore the
+  original intensity, brightness and trigger in `finally`; cleanup failure fails
+  the case. This checks register control, not emitted light.
+
+LED readback waits up to one second for the Linux LED workqueue to apply each
+requested value; a sysfs write alone is not proof that the MCU received it.
+The `mcu_interconnect.py` scenario uses `/dev/i2c-N` and one combined
+`I2C_RDWR` transaction per read. It identifies the bound MCU from device tree,
+never unbinds the kernel driver, and reads only the version and LED registers,
+not read-to-clear interrupts or power/reset controls. The pinned Linux needs i2c-dev and the MCU/LED drivers.
+Both live firmware identities are rechecked before each interconnect operation.
+
+## External MCU PR builds
+
+The MCU Build workflow dispatches `pr-mcu-smoke.yml` here and waits for its exact
+result receipt. That entry calls `nightly-mcu.yml` with the complete MCU profile.
+The hardware job, Allure report and diagnostics appear in system-testing Actions;
+the source MCU PR check links the run and propagates its outcome.
+
+Configure the same fine-grained PAT as `MCU_PR_TEST_TOKEN` in both repositories:
+owner `flipperdevices`, selected repositories MCU firmware and system-testing,
+`Actions: write` (includes read). One PAT has the same permissions on both
+selected repositories. It dispatches/polls/cancels in system-testing and reads
+the source MCU artifact. No token is passed in request JSON or sent to signed
+artifact storage URLs.
+
+One hardware job holds one runner allocation and lease across two separate steps:
+`qualification-mcu-system` (25 checks, including installation and standalone
+embedded units), then `qualification-mcu-units` (the Linux-online embedded unit
+command). Their disjoint selections cover the same 26 cases as the complete
+`qualification-mcu` profile. Test bodies are shared with nightly.
+The second step validates the preparation's lease ID, rechecks both live
+identities, and uses that prepared pair without another flash. It still runs
+after a system testcase failure when preparation is valid. Both step outcomes
+must pass; missing, skipped, failed or cancelled tests cannot pass the final gate.
+Separate result directories feed one Allure report. An installation or MCU
+readback-verification failure stops qualification immediately after recording
+that failure and collecting diagnostics. The unit step requires a successful
+same-lease preparation receipt; it is not started after failed preparation.
+A failed product testcase after successful preparation does not suppress units.
+
+The common workflow retains `mcu_stage: all | system | units` for future
+separate-runner scheduling. Current PR calls always use `all`. A standalone units
+stage prepares its own pair and lease; another lease's preparation is rejected.
+MCU Build no longer schedules a separate hardware unit job for PRs. Non-PR unit
+runs keep their existing behavior.
+
+The caller sends source run/attempt, PR commit, immutable `firmware-f2` artifact
+ID and UF2/table hashes. The receiver validates the internal PR head, Build
+workflow and artifact ownership, ZIP/file hashes and qualified partition table.
+The fo-lab converter validates layout and embedded commit before preparation.
+Both live firmware identities must match before product testing. The returned
+receipt binds system/unit outcomes and the report URL to that exact source run,
+attempt, full commit, UF2 hash and system run. Missing, skipped, cancelled or
+failed tests cannot pass the source check. Caller timeout/cancellation requests
+cancellation of its particular remote run; fo-lab owns cleanup/restoration.
+
+By default the Linux resolver selects the latest successful nightly once, with
+its coherence and 48-hour freshness policy. Its exact bundle number, manifests,
+runtime identities and hashes are pinned in provenance for the remainder of the
+run. A later publication cannot change the selected pair. MCU repository
+variable `FONE_MCU_LINUX_BUILD` optionally fixes an exact update-bundle build;
+`FONE_MCU_LINUX_CHANNEL` defaults to `nightly`. `release-candidate` requires an
+explicit build. The receiver ref is `FONE_SYSTEM_TESTS_REF` (normally `main`) and its workflow
+is `FONE_SYSTEM_TESTS_WORKFLOW` (normally `pr-mcu-smoke.yml`). Before either draft
+PR is merged, use ref `ssecsd/issue-10-mcu-system-smoke` and workflow
+`nightly-mcu.yml`: that registered workflow accepts `mcu_request` and uses the
+same PR run name, full profile and receipt. Remove overrides after registration
+of the dedicated PR entry on the default branch.
+
+PR reports use `pr-mcu-smoke` without history or TestOps. Allure HTML is published
+using system-testing's existing S3 secrets and archived with sanitized evidence.
+The result and report links return to the MCU check. Nightly retains its existing
+reporting. Fork PRs are excluded from the secret/hardware path.
+
+For manual qualification of a newer MCU against a known Linux bundle, the
+Nightly MCU input `mcu_revision` accepts a full published dev revision. It verifies
+the successful component build and manifest, firmware/table hashes, qualified
+converter and both live identities; Linux remains independently pinned by its
+bundle. This explicit selection does not alter ordinary nightly bundle pairing
+or the PR artifact path. Use one MCU source per run (`mcu_request` or `mcu_revision`).
+
+The hosted `framework-validation` workflow checks the dispatch source validation,
+artifact preparation, qualification behavior and product collection without a
+DUT. Hosted checks do not establish hardware compatibility.
+Nightly and PR jobs declare `FO_SUITE=integration` because both images are
+installed, so fo-lab restores the full baseline after lease release.
 
 The runtime checks collect `dmesg` once per MCU checkpoint as diagnostic evidence.
 Log messages and collection failures are attached without a separate log-health

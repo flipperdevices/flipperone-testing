@@ -144,7 +144,7 @@ one session file. The files live in `src/fone_testing/scenarios/`:
 
 | Kind | Files | Started as |
 | --- | --- | --- |
-| Sessions | `wifi.py`, `network_link.py`, `profiles.py`, `user_update.py`, `media_playback.py` | `<file>.py <action>`, for example `wifi.py join`, `wait-down`, `wait-up` and `release` |
+| Sessions | `wifi.py`, `network_link.py`, `profiles.py`, `user_update.py`, `media_playback.py`, `mcu_interconnect.py` | `<file>.py <action>`, for example `wifi.py join`, `wait-down`, `wait-up` and `release` |
 | Product scenarios | `flipctl_ipc.py`, `flipctl_frame.py`, `apps_remove.py`, `apps_unknown.py`, `apps_lifecycle.py`, `mediabox_service.py`, sharing `_panel.py` | `<file>.py run` |
 | Profile scenarios | `profile_tools_lifecycle.py`, `linux_update.py`, sharing `_profile_volume.py` | `<file>.py run` |
 | [Stage scenarios](#stage-scenarios) | `health.py`, `storage.py`, `kselftest.py`, `launcher.py`, sharing `_watchdog.py` | `<file>.py <action>`, for example `health.py baseline`, `launcher.py launch cpu` |

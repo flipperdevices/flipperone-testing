@@ -5,7 +5,7 @@ import signal
 from types import SimpleNamespace
 import pytest
 from fone_testing.execution.qualification import Suite
-from fone_testing.execution.profiles import QUALIFICATION_SECONDS, expected_profile_counts
+from fone_testing.execution.profiles import MCU_PROFILES, QUALIFICATION_SECONDS, expected_profile_counts
 from fone_testing.execution.qualification_state import PREREQUISITES, NightlyState, prerequisites
 from fone_testing.runtime.errors import Failure
 
@@ -13,6 +13,7 @@ from fone_testing.runtime.errors import Failure
 def pytest_addoption(parser):
     group = parser.getgroup('nightly')
     group.addoption('--nightly-candidate-dir', default=None)
+    group.addoption('--nightly-prepared-dir', default=None)
     group.addoption('--nightly-tools-dir', default='workload-tools')
     group.addoption('--nightly-output', default='test-results')
     group.addoption('--nightly-started-at', type=float)
@@ -58,7 +59,14 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     state = getattr(item.config, '_nightly_state', None)
     if state is not None:
-        state.record(item, outcome.get_result(), call.excinfo.value if call.excinfo else None)
+        report = outcome.get_result()
+        state.record(item, report, call.excinfo.value if call.excinfo else None)
+        if report.when == 'teardown':
+            row = state.checks.get(item.nodeid, {})
+            preparation = {'candidate-installed', 'mcu-written'} & set(row.get('provides', ()))
+            if preparation and row.get('status') != 'passed':
+                state.halted = 'Candidate preparation failed; hardware checks were not started'
+                item.session.shouldfail = state.halted
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -78,6 +86,7 @@ def nightly(request, reporting):
     args = SimpleNamespace(candidate_dir=candidate, profile=request.config.getoption('--fone-profile'),
         tools_dir=request.config.getoption('--nightly-tools-dir'),
         output=request.config.getoption('--nightly-output'),
+        prepared_dir=request.config.getoption('--nightly-prepared-dir'),
         started_at=request.config.getoption('--nightly-started-at'),
         timeout_seconds=request.config.getoption('--nightly-timeout-seconds'))
     suite = Suite(args)
@@ -92,6 +101,16 @@ def nightly(request, reporting):
     try:
         with reporting.step('Load the selected candidate and its provenance'):
             suite.load_candidate()
+        if suite.profile == 'qualification-mcu-units':
+            if args.prepared_dir:
+                suite.dut.firmware.reuse_preparation(args.prepared_dir)
+            else:
+                # A future standalone units job owns its own lease/preparation.
+                suite.dut.firmware.install_candidate()
+                suite.dut.firmware.verify_mcu_installation()
+            suite.dut.firmware.verify_live_pair('mcu-units-start')
+        elif args.prepared_dir:
+            pytest.fail('--nightly-prepared-dir is only supported by the MCU units profile')
         yield state
     finally:
         try:
@@ -100,7 +119,7 @@ def nightly(request, reporting):
                 suite.collect()
             from fone_testing.reporting.allure.workload_metrics import collect_measurements
             native_dir = getattr(request.config.option, 'allure_report_dir', None)
-            if native_dir and suite.profile != 'qualification-mcu':
+            if native_dir and suite.profile not in MCU_PROFILES:
                 measured = collect_measurements(suite.output, Path(native_dir))
                 reporting.attach_json('Measurements and diagnostics', {
                     key: measured[key] for key in ('metrics', 'diagnostics', 'missing') if key in measured})

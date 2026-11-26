@@ -322,8 +322,17 @@ def update(s):
 
 
 def metadata(url):
-    return json.loads(profile.output(['curl', '-fsSL', '--connect-timeout', '10', '--max-time', '10', url],
-                                     timeout=12))
+    # Retry only transient GET failures. Each attempt has its own stdout, so a
+    # partial timed-out response cannot be prepended to the next JSON document.
+    for attempt in range(3):
+        reply = profile.run_command(
+            ['curl', '-fsSL', '--connect-timeout', '10', '--max-time', '10', url],
+            timeout=12, check=False)
+        if reply['returncode'] == 0:
+            return json.loads(reply['stdout'])
+        if reply['returncode'] not in {5, 6, 7, 18, 28, 52, 55, 56, 92} or attempt == 2:
+            raise RuntimeError(f"curl exited {reply['returncode']}: {reply['stderr']}")
+        time.sleep(1)
 
 
 def catalog_manifest(url):
@@ -343,8 +352,9 @@ CATALOG_BUDGET = 180
 
 def published_builds():
     # The directory index has no build numbers. Resolve it in bounded parallel
-    # batches, without a recency cutoff. At most eight 12-second requests remain
-    # on cancellation, reserving over 1200 s for package download and rejection.
+    # batches, without a recency cutoff. At most eight requests remain on
+    # cancellation, each bounded by three 12-second attempts and two 1-second
+    # delays, reserving over 1200 s for package download and rejection.
     deadline = time.monotonic() + CATALOG_BUDGET
     listing = metadata(SERVER + 'manifest.json')
     urls = []

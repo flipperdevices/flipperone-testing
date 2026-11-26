@@ -45,21 +45,21 @@ class Links(HTMLParser):
             self.links.extend(value for name, value in attrs if name == 'href')
 
 
-def resolve_metadata(client, bundle_manifest, sources):
-    from fone_testing.domains.firmware.candidates import ARTIFACTS, file_map, one, source_map, successful_build
-    revision = sources['mcu-firmware']['revision']
-    item = one((v for v in bundle_manifest['items'] if v['name'] == 'mcu-firmware'), 'MCU bundle item')
+def resolve_revision(client, revision, *, bundled=None):
+    """Select one immutable successful dev MCU publication, independently of Linux."""
+    from fone_testing.domains.firmware.candidates import ARTIFACTS, REVISION, file_map, one, source_map, successful_build
+    require(REVISION.fullmatch(revision), 'Expected a full MCU revision')
     key = f'mcu-firmware/mcu={revision}'
-    require(item['builder'] == 'mcu-firmware' and item['artifact_key'] == key, 'MCU artifact identity mismatch')
     url = ARTIFACTS + key + '/manifest.json'
     manifest = client.json(url)
     stamps = source_map(manifest['sourcestamps'])
     require(stamps['mcu-firmware']['revision'] == revision, 'MCU source revision mismatch')
+    require(stamps['mcu-firmware']['branch'] == 'dev', 'Only published dev MCU revisions are supported')
     require(manifest['build']['builder'] == 'mcu-firmware', 'Unexpected MCU builder')
     build = successful_build(client, 12, manifest['build']['number'])
     firmware = file_map(manifest['files'])['f2/flipperone-mcu-firmware.uf2']
-    bundled = file_map(bundle_manifest['files'])['mcu/' + firmware['path']]
-    require(all(firmware[k] == bundled[k] for k in ('sha256', 'size')), 'MCU bundle/checksum mismatch')
+    if bundled is not None:
+        require(all(firmware[k] == bundled[k] for k in ('sha256', 'size')), 'MCU bundle/checksum mismatch')
     parser = Links()
     parser.feed(client.text(INDEX))
     # Buildbot and GitHub publish independently. The table's content is pinned
@@ -73,6 +73,17 @@ def resolve_metadata(client, bundle_manifest, sources):
                          'sha256': firmware['sha256'], 'size_bytes': firmware['size']},
             'partition_table': {'url': INDEX + table,
                                 'sha256': tool['policy']['partition_table_sha256'], 'size_bytes': 512}}
+
+
+
+def resolve_metadata(client, bundle_manifest, sources):
+    from fone_testing.domains.firmware.candidates import file_map, one
+    revision = sources['mcu-firmware']['revision']
+    item = one((v for v in bundle_manifest['items'] if v['name'] == 'mcu-firmware'), 'MCU bundle item')
+    key = f'mcu-firmware/mcu={revision}'
+    require(item['builder'] == 'mcu-firmware' and item['artifact_key'] == key, 'MCU artifact identity mismatch')
+    bundled = file_map(bundle_manifest['files'])['mcu/f2/flipperone-mcu-firmware.uf2']
+    return resolve_revision(client, revision, bundled=bundled)
 
 
 def validate_metadata(value, revision):

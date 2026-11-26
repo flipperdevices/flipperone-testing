@@ -36,7 +36,7 @@ src/fone_testing/
   scenarios/        scenario files, delivered and started by platforms/linux/scenarios.py,
                     never imported by the host:
                     sessions: wifi.py, network_link.py, profiles.py, user_update.py,
-                      media_playback.py
+                      media_playback.py, mcu_interconnect.py
                     product scenarios, sharing _panel.py: flipctl_ipc.py,
                       flipctl_frame.py, apps_remove.py, apps_unknown.py,
                       apps_lifecycle.py, mediabox_service.py

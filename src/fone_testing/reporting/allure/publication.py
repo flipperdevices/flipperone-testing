@@ -65,10 +65,10 @@ def s3_error_code(error):
     return ""
 
 
-def put_report(client, bucket, key, body, digest):
+def put_report(client, bucket, key, body, digest, *, content_type=CONTENT_TYPE):
     """A conditional PUT is the only write. A matching existing object is a retry."""
     try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, ContentType=CONTENT_TYPE,
+        client.put_object(Bucket=bucket, Key=key, Body=body, ContentType=content_type,
                           ContentDisposition="inline", ServerSideEncryption="AES256",
                           Metadata={"sha256": digest}, IfNoneMatch="*")
         return False
@@ -82,10 +82,10 @@ def put_report(client, bucket, key, body, digest):
     return True
 
 
-def verify_public(url, body, *, opener=None):
+def verify_public(url, body, *, opener=None, accept="text/html"):
     """A bounded, anonymous GET must return the exact uploaded report bytes."""
     opener = opener or urlopen
-    request = Request(url, headers={"Accept": "text/html", "User-Agent": "flipperone-system-tests-report/1"})
+    request = Request(url, headers={"Accept": accept, "User-Agent": "flipperone-system-tests-report/1"})
     deadline = time.monotonic() + 30
     with opener(request, timeout=15) as response:
         if response.status != 200:

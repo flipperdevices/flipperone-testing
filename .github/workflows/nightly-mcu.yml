@@ -1,8 +1,21 @@
 name: MCU tests
+run-name: ${{ inputs.mcu_request != '' && format('PR MCU smoke · {0}', fromJSON(inputs.mcu_request).request_id) || 'MCU tests' }}
 
 on:
   workflow_call:
     inputs:
+      mcu_revision:
+        description: Optional full published dev MCU revision, paired with the selected Linux bundle
+        type: string
+        default: ''
+      mcu_stage:
+        description: Reusable stage; all keeps system and units on one runner/lease
+        type: string
+        default: all
+      mcu_request:
+        description: Exact external MCU build request; empty selects the bundle MCU
+        type: string
+        default: ''
       bundle_channel:
         description: Firmware publication channel
         type: string
@@ -22,8 +35,10 @@ on:
         type: string
         default: ''
     secrets:
+      MCU_PR_TEST_TOKEN:
+        required: false
       ALLURE_TOKEN:
-        required: true
+        required: false
       QA_AWS_ACCESS_KEY_ID:
         required: true
       QA_AWS_SECRET_ACCESS_KEY:
@@ -34,6 +49,19 @@ on:
         value: ${{ jobs.mcu-nightly.outputs.report_url }}
   workflow_dispatch:
     inputs:
+      mcu_revision:
+        description: Optional full published dev MCU revision, paired with the selected Linux bundle
+        type: string
+        default: ''
+      mcu_request:
+        description: Optional external MCU request; supports validating a draft receiver branch
+        type: string
+        default: ''
+      mcu_stage:
+        description: MCU test stage
+        type: choice
+        options: [all, system, units]
+        default: all
       ALLURE_JOB_RUN_ID:
         description: Allure TestOps service parameter; leave blank for GitHub runs
         required: false
@@ -54,13 +82,14 @@ permissions:
   actions: read
 
 concurrency:
-  group: fone-mcu-nightly
+  group: fone-mcu-${{ inputs.mcu_request != '' && github.run_id || 'nightly' }}-${{ inputs.mcu_stage || 'all' }}
   cancel-in-progress: false
 
 jobs:
   mcu-nightly:
+    name: ${{ inputs.mcu_request != '' && 'PR MCU smoke' || 'MCU tests' }}
     runs-on: [fone-lab]
-    timeout-minutes: 65
+    timeout-minutes: 110
     outputs:
       report_url: ${{ steps.allure.outputs.report_url }}
     container:
@@ -70,23 +99,90 @@ jobs:
         FO_TAGS: real
         FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
         FO_USB: probe,dut
-        FO_SUITE: mcu
-        FO_STATE: mcu
+        FO_SUITE: integration
+        FO_STATE: linux
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-tests
-      - name: Select, download and verify the MCU image
+      - name: Validate the requested MCU stage
+        env:
+          MCU_STAGE: ${{ inputs.mcu_stage || 'all' }}
+          MCU_REQUEST: ${{ inputs.mcu_request }}
+          MCU_REVISION: ${{ inputs.mcu_revision }}
+        run: |
+          if [ -n "$MCU_REQUEST" ] && [ -n "$MCU_REVISION" ]; then echo 'Select one MCU source'; exit 1; fi
+          case "$MCU_STAGE" in all|system|units) ;; *) echo 'Unknown MCU stage'; exit 1 ;; esac
+      - name: Select, download and verify the paired Linux and MCU images
+        if: inputs.mcu_request == '' && inputs.mcu_revision == ''
+        timeout-minutes: 15
         env:
           BUILD_NUMBER: ${{ inputs.build_number }}
           BUNDLE_CHANNEL: ${{ inputs.bundle_channel || 'nightly' }}
         run: |
-          set -- --channel "$BUNDLE_CHANNEL" --mcu-only --download --output "$RUNNER_TEMP/nightly-candidate"
+          set -- --channel "$BUNDLE_CHANNEL" --with-mcu --download --output "$RUNNER_TEMP/nightly-candidate"
           if [ -n "$BUILD_NUMBER" ]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
-          timeout 180 python3 tools/resolve_candidate.py "$@" --github-summary "$GITHUB_STEP_SUMMARY"
-      - name: Qualify the MCU in standalone mode and with Linux running
+          python3 tools/resolve_candidate.py "$@" --github-summary "$GITHUB_STEP_SUMMARY"
+      - name: Prepare the explicitly pinned published MCU with Linux
+        if: inputs.mcu_request == '' && inputs.mcu_revision != ''
+        timeout-minutes: 15
+        env:
+          MCU_REVISION: ${{ inputs.mcu_revision }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          BUNDLE_CHANNEL: ${{ inputs.bundle_channel || 'nightly' }}
+        run: python3 tools/prepare_mcu_revision.py --output "$RUNNER_TEMP/nightly-candidate"
+      - name: Verify the external MCU build and pinned Linux candidate
+        if: inputs.mcu_request != ''
+        timeout-minutes: 15
+        env:
+          MCU_REQUEST: ${{ inputs.mcu_request }}
+          MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
+        run: python3 tools/pr_mcu_smoke.py prepare --output "$RUNNER_TEMP/nightly-candidate"
+      - name: Run MCU system tests in standalone mode and with Linux running
+        id: system_tests
+        if: inputs.mcu_stage != 'units'
+        continue-on-error: true
+        env:
+          MCU_REQUEST: ${{ inputs.mcu_request }}
         run: |
-          python3 tools/run_nightly.py --profile qualification-mcu --no-html \
-            --candidate-dir "$RUNNER_TEMP/nightly-candidate"
+          set --
+          if [ -n "$MCU_REQUEST" ]; then set -- --report-suite pr-mcu-smoke; fi
+          python3 tools/run_nightly.py --profile qualification-mcu-system --no-html \
+            --output test-results/system \
+            --candidate-dir "$RUNNER_TEMP/nightly-candidate" "$@"
+      - name: Require verified same-lease preparation before units
+        id: preparation
+        if: ${{ !cancelled() && (inputs.mcu_stage || 'all') == 'all' }}
+        run: python3 tools/check_mcu_preparation.py --candidate-dir "$RUNNER_TEMP/nightly-candidate" --prepared-dir test-results/system
+      - name: Run MCU unit tests on the same prepared device
+        id: unit_tests
+        if: ${{ !cancelled() && (inputs.mcu_stage == 'units' || steps.preparation.outputs.ready == 'true') }}
+        continue-on-error: true
+        env:
+          MCU_STAGE: ${{ inputs.mcu_stage || 'all' }}
+          MCU_REQUEST: ${{ inputs.mcu_request }}
+        run: |
+          set --
+          if [ -n "$MCU_REQUEST" ]; then set -- --report-suite pr-mcu-smoke; fi
+          if [ "$MCU_STAGE" = all ]; then set -- "$@" --prepared-dir test-results/system; fi
+          python3 tools/run_nightly.py --profile qualification-mcu-units --no-html \
+            --output test-results/units \
+            --candidate-dir "$RUNNER_TEMP/nightly-candidate" "$@"
+      - name: Require every selected MCU test step to pass
+        id: tests
+        if: always()
+        env:
+          MCU_STAGE: ${{ inputs.mcu_stage || 'all' }}
+          SYSTEM_OUTCOME: ${{ steps.system_tests.outcome }}
+          UNITS_OUTCOME: ${{ steps.unit_tests.outcome }}
+        run: |
+          case "$MCU_STAGE" in
+            all) test "$SYSTEM_OUTCOME" = success && test "$UNITS_OUTCOME" = success ;;
+            system) test "$SYSTEM_OUTCOME" = success ;;
+            units) test "$UNITS_OUTCOME" = success ;;
+            *) exit 1 ;;
+          esac
       - name: Preserve candidate metadata on early failure
         if: always()
         run: |
@@ -110,7 +206,9 @@ jobs:
         timeout-minutes: 12
         uses: ./.github/actions/allure-report
         with:
-          suite: nightly-mcu
+          suite: ${{ inputs.mcu_request != '' && 'pr-mcu-smoke' || 'nightly-mcu' }}
+          restore_history: ${{ inputs.mcu_request == '' && 'true' || 'false' }}
+          upload_testops: ${{ inputs.mcu_request == '' && 'true' || 'false' }}
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}
@@ -118,3 +216,16 @@ jobs:
           testops_username: ${{ inputs.ALLURE_USERNAME }}
           aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+      - name: Publish the result receipt beside the Allure report
+        if: always() && inputs.mcu_request != ''
+        timeout-minutes: 2
+        env:
+          MCU_REQUEST: ${{ inputs.mcu_request }}
+          TEST_OUTCOME: ${{ steps.tests.outcome }}
+          SYSTEM_OUTCOME: ${{ steps.system_tests.outcome }}
+          UNITS_OUTCOME: ${{ steps.unit_tests.outcome }}
+          REPORT_URL: ${{ steps.allure.outputs.report_url }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: '"$RUNNER_TEMP/fone-report-venv/bin/python" tools/pr_mcu_smoke.py receipt --output "$RUNNER_TEMP/mcu-smoke-result.json"'

@@ -1,0 +1,26 @@
+name: PR MCU smoke
+run-name: PR MCU smoke · ${{ fromJSON(inputs.request).request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: JSON request from the MCU Build workflow (see docs/automation/mcu.md)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  qualification:
+    uses: ./.github/workflows/nightly-mcu.yml
+    with:
+      mcu_request: ${{ inputs.request }}
+      mcu_stage: all
+    secrets:
+      MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
+      ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
+      QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+      QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

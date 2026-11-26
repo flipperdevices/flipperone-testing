@@ -11,7 +11,7 @@ from fone_testing.domains.power import parsers as mcu_power
 from fone_testing.domains.compute import parsers as mcu_compute
 from fone_testing.domains.boot import parsers as mcu_boot
 from tests.product.boot.assertions import continuous_uptime
-from tests.framework.fakes.mcu import REPLIES
+from tests.framework.fakes.mcu import REPLIES, uptime_reply
 from fone_testing.domains.firmware import parsers as mcu_firmware
 from fone_testing.runtime.errors import Failure
 from fone_testing.execution.qualification import Suite
@@ -87,6 +87,15 @@ def test_partial_mcu_diagnostics_cannot_pass(parser, text):
 def test_uptime_catches_a_reset_even_when_new_uptime_exceeds_the_baseline():
     with pytest.raises(ValueError, match='discontinuity'):
         continuous_uptime(10, 70, 600)
+
+
+def test_fake_mcu_clock_advances_on_a_slow_controller_and_still_exposes_resets():
+    before = mcu_boot.uptime(uptime_reply(10, now=10))
+    after = mcu_boot.uptime(uptime_reply(10, now=75))
+    continuous_uptime(before, after, 65)
+    restarted = mcu_boot.uptime(uptime_reply(75, now=75))
+    with pytest.raises(ValueError, match='discontinuity'):
+        continuous_uptime(before, restarted, 65)
 
 
 def test_mcu_firmware_failed_status_is_a_test_assertion(tmp_path):

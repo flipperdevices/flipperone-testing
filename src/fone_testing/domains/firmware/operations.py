@@ -1,6 +1,7 @@
 """firmware operations on the prepared MCU."""
 import hashlib
 from pathlib import Path
+import shutil
 
 from fone_testing.infrastructure.lab.contracts import network_from_lease
 from fone_testing.infrastructure.lab.lease import read_lease
@@ -41,6 +42,38 @@ class Firmware(Component):
     def haptic(self, effect, duration_ms, checkpoint='before'):
         return self.context.dut.mcu._check(f'hmi_test haptic {effect} {duration_ms}', parsers.verdict,
                                            checkpoint=checkpoint)
+
+    @step('Verify Linux to MCU interconnect: {action}')
+    def interconnect(self, action, checkpoint='before'):
+        if action not in ('exchange', 'led'):
+            raise ValueError('Unknown MCU interconnect check')
+        ctx = self.context
+        # Read both live identities before every bus operation, even if another
+        # identity testcase failed. Never exercise an unverified Linux/MCU pair.
+        self.verify_live_pair(checkpoint + '-' + action)
+        # Bounded on the DUT as well: the scenario's SIGTERM handler still restores the LED.
+        return ctx.dut.scenarios.run(
+            'mcu_interconnect', action, label=checkpoint + '-interconnect-' + action, timeout=30,
+            budget=20, kill_after=5, attach='MCU interconnect observation',
+            failure='MCU interconnect ' + action + ': {error}')['value']
+
+    @step('Verify the live Linux and MCU candidate identities')
+    def verify_live_pair(self, checkpoint):
+        from fone_testing.domains.boot.contracts import require_identity
+        ctx = self.context
+        require_identity(ctx.expected, ctx.dut.linux.identity(checkpoint).as_dict())
+        self.identity(checkpoint=checkpoint)
+
+    @step('Reuse verified candidate preparation from this same lease')
+    def reuse_preparation(self, directory):
+        ctx = self.context
+        directory = Path(directory)
+        lease = read_lease()
+        from .preparation import verified_preparation
+        ctx.initial, _, _ = verified_preparation(ctx.candidate, directory, lease)
+        ctx.network = network_from_lease(lease)
+        for name in ('initial.json', 'prepared.json', 'lease-summary.json'):
+            shutil.copyfile(directory / name, ctx.output / name)
 
 
     @step('Install and verify the selected firmware images')

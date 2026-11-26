@@ -39,6 +39,7 @@ ACTIONS = {
     'kselftest': ('run',),
     'launcher': ('launch', 'cpu'),
     'media_playback': ('menu',),
+    'mcu_interconnect': ('exchange',),
     **{stem: ('run',) for stem in ('apps_lifecycle', 'apps_remove', 'apps_unknown', 'flipctl_frame', 'flipctl_ipc',
                                    'linux_update', 'mediabox_service', 'profile_tools_lifecycle')},
 }

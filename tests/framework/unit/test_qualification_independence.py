@@ -1,4 +1,4 @@
-"""Case outcomes never suppress another case; actual runtime readiness can retry."""
+"""Product verdicts remain independent after successful candidate preparation."""
 from contextlib import contextmanager
 from types import SimpleNamespace
 import time
@@ -143,8 +143,8 @@ def test_each_functional_case_checks_current_candidate_and_next_case_can_recover
         side_effect=[wrong, current] if mismatch == 'linux' else [current, current]))
     state.suite.dut.firmware = SimpleNamespace(identity=Mock(
         side_effect=[Failure('Wrong live MCU'), None] if mismatch == 'mcu' else None))
-    # The old installation verdict neither proves nor vetoes the current image.
-    state.prerequisites['candidate-installed'] = {'status': 'failed'}
+    # A previous identity verdict neither proves nor vetoes the current image.
+    state.prerequisites['candidate-ready'] = {'status': 'failed'}
     with pytest.raises(Failure):
         state.begin(item('first', phase='functional-features'))
     state.begin(item('second', phase='functional-features'))
