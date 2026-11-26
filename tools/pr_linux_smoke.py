@@ -13,7 +13,7 @@ from fone_testing.reporting.evidence.redaction import scrub_json
 
 
 BUNDLE_URL = re.compile(
-    r'https://(?:dl-linux-images|update\.flipper\.net)\.flipp\.dev/[A-Za-z0-9_./-]+\.tar\.zst'
+    r'https://(?:dl-linux-images|(?:cdn-)?update\.flipper\.net)\.flipp\.dev/[A-Za-z0-9_./-]+\.tar\.zst'
 )
 
 
