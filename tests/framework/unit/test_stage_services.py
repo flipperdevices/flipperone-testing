@@ -554,6 +554,15 @@ def test_every_stage_status_keeps_its_host_outcome(stage):
             assert (type(exc), str(exc)) == expected, where
 
 
+@pytest.mark.parametrize('value', [{'status': 'fail'}, {}, None], ids=['fail', 'no status', 'no document'])
+def test_a_passed_envelope_of_a_stage_that_did_not_pass_is_a_failure(value):
+    # print_reply never passes such a stage; a device bug that did must not read as a pass.
+    forged = {'status': 'passed', 'value': value, 'error': None, 'diagnostics': {'lease': LEASE}, 'steps': []}
+    exc = raised('cpu', 0, forged)
+    status = (value or {}).get('status')
+    assert (type(exc), str(exc)) == (Failure, f'Workload cpu failed: the reply passed a stage with status {status!r}')
+
+
 @pytest.mark.parametrize('outcome', ['pass', 'error'])
 @pytest.mark.parametrize('stage', ROWS)
 def test_a_stage_reply_marks_the_workspace_shows_its_lease_and_is_attached_once(tmp_path, stage, outcome):
