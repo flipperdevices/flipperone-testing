@@ -7,7 +7,8 @@ Anything else ends with exit 95 and runs nothing. In a launch the check runs aft
 scenario guard's exec, so its code differs from the guard's 97; the nested chain the host
 builds for a launch is run as a whole too.
 Paths contain spaces so that a missing quote of a positional parameter shows. The DUT's
-``sh`` is dash (Debian); where dash is installed the guard also runs under it.
+``sh`` is dash (Debian); where dash is installed the guard also runs under it. The
+``sha256sum`` first on PATH reports a missing file on stdout, as uutils (Ubuntu 26.04) does.
 """
 import contextlib
 import hashlib
@@ -22,6 +23,7 @@ import pytest
 
 from fone_testing.platforms.linux.scenarios import Scenarios, closure
 from fone_testing.platforms.linux.tools import LAUNCH_GUARD, bundle_guard
+from tests.framework.fakes.loud_sha256sum import loud_sha256sum_path
 from tests.framework.fakes.workload_bundle import fake_bundle
 
 PLAN = b'{"commands": "the plan the launcher reads on stdin"}\n'
@@ -83,6 +85,12 @@ STALE = {'changed-tool-file': change_tool_file, 'missing-tool-file': remove_tool
          'unlisted-bin-link': unlisted_entry('env', link=True)}
 
 
+@pytest.fixture(autouse=True)
+def loud_sha256sum(tmp_path, monkeypatch):
+    # A refusal prints nothing on stdout although uutils sha256sum reports a missing file there.
+    monkeypatch.setenv('PATH', loud_sha256sum_path(tmp_path / 'loud sha256sum'))
+
+
 def run_guard(argv, shell):
     assert argv[0] == 'sh'
     return subprocess.run([shell, *argv[1:]], input=PLAN, capture_output=True, timeout=60,
@@ -123,6 +131,9 @@ def test_check_only_guard_returns_0_or_95(tmp_path, case, shell):
     assert proc.returncode == (0 if case == 'fresh' else 95), proc.stderr
     assert proc.stdout == b''
     assert not marker.exists()
+    if case == 'missing-tool-file':
+        # Silent on stdout, the refusal still names the missing file in the command log.
+        assert b'libexec/stress-ng' in proc.stderr
 
 
 def test_the_guard_text_carries_no_value(tmp_path):

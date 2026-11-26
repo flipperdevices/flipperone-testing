@@ -5,7 +5,8 @@ directory matches the host's digest and is a regular file in a directory that is
 link; anything else ends with exit 97 and runs nothing. ``Ssh.upload`` writes a temporary
 file beside the target, checks it and renames it over the target. Paths contain spaces so
 that a missing quote of a positional parameter shows. The DUT's ``sh`` is dash (Debian);
-where dash is installed both scripts also run under it.
+where dash is installed both scripts also run under it. The ``sha256sum`` first on PATH
+reports a missing file on stdout, as uutils (Ubuntu 26.04) does.
 """
 import contextlib
 import hashlib
@@ -21,6 +22,7 @@ import pytest
 from fone_testing.infrastructure.transports.commands import UPLOAD
 from fone_testing.platforms.linux.scenarios import OUTPUT_WRAPPER, RESULT_READ, SCENARIO_GUARD, closure, scenario_file
 from fone_testing.runtime.errors import Failure
+from tests.framework.fakes.loud_sha256sum import loud_sha256sum_path
 from tests.framework.fakes.local_dut import local_context
 
 # user_update brings two declared siblings, so a missing or stale sibling can be arranged.
@@ -32,6 +34,12 @@ COMMAND = '#!/bin/sh\ncat > "$1"\nexit 7\n'
 
 # The guard's own argv names `sh`; the same text also runs under dash where it exists.
 SHELLS = ['sh', *(['dash'] if shutil.which('dash') else [])]
+
+
+@pytest.fixture(autouse=True)
+def loud_sha256sum(tmp_path, monkeypatch):
+    # A refusal prints nothing on stdout although uutils sha256sum reports a missing file there.
+    monkeypatch.setenv('PATH', loud_sha256sum_path(tmp_path / 'loud sha256sum'))
 
 
 def check_list(files):
@@ -104,7 +112,10 @@ def test_guard_refuses_a_missing_sibling_with_97(tmp_path, shell):
     directory = dut_directory(tmp_path)
     command, marker = launch(tmp_path)
     (directory / '_profile_volume.py').unlink()
-    assert_refused(run_guard(shell, directory, command, marker), marker)
+    proc = run_guard(shell, directory, command, marker)
+    assert_refused(proc, marker)
+    # Silent on stdout, the refusal still names the missing file in the command log.
+    assert b'_profile_volume.py' in proc.stderr
 
 
 @pytest.mark.parametrize('shell', SHELLS)
@@ -299,6 +310,18 @@ def test_output_wrapper_leaves_no_result_file_when_the_guard_refuses(tmp_path, s
     command, marker = launch(tmp_path)
     path = directory / 'profiles.py'
     path.write_bytes(path.read_bytes() + b'\n# changed on the DUT\n')
+    result_path = directory / 'net-listener.1.out'
+    assert_refused(run_output(shell, result_path, directory, command, marker), marker)
+    assert not result_path.exists() and not result_path.is_symlink()
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_output_wrapper_leaves_no_result_file_when_a_sibling_is_missing(tmp_path, shell):
+    # uutils sha256sum names the missing file on stdout, here the result file: it would stay
+    # behind, not empty, after the 97.
+    directory = dut_directory(tmp_path)
+    command, marker = launch(tmp_path)
+    (directory / '_profile_volume.py').unlink()
     result_path = directory / 'net-listener.1.out'
     assert_refused(run_output(shell, result_path, directory, command, marker), marker)
     assert not result_path.exists() and not result_path.is_symlink()
