@@ -288,7 +288,8 @@ an existing session is a verb of that session's file.
    interrupt the body and a second must not abort the cleanup the first
    started. `serve` installs that raise-once handler: it catches SIGTERM (never
    ignores it, so cleanup children keep the default), raises `Interrupted` on the
-   first signal only, reports `error_code: interrupted`, flushes the reply while
+   first signal only, reports `error_code: interrupted` when that signal landed
+   in the body (one that lands in a cleanup is that cleanup's error), flushes the reply while
    it still holds the handler and restores the previous handler on return. A
    self-contained file that owns cleanup installs the same. A file whose cleanup
    runs outside its process (a timer, the host, a unit) installs none.

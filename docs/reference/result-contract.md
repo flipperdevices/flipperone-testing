@@ -289,7 +289,7 @@ codes:
 | `error_code` | Produced by | Host exception |
 | --- | --- | --- |
 | `refused` | Any scenario file: a wrong argv, or a request that is not one JSON object or names a key the file does not read (exit 2). A stage request that breaks its rules | `Failure`; exit 2 is never mapped |
-| `interrupted` | The first SIGTERM of a product or profile scenario (`_panel.serve`, `_profile_volume.serve`); a stage's stop signal or lost lease | `Failure` |
+| `interrupted` | The first SIGTERM while the body of a product or profile scenario runs (`_panel.serve`, `_profile_volume.serve`); one that lands in its cleanup (after the body already failed, or in `volume()`'s release) is reported as that cleanup's error, without a code, and the cleanup goes on as far as it can. A stage's stop signal or lost lease | `Failure` |
 | `timeout` | A stage command past its bound, or a launch past its budget | `Failure` |
 | `missing_dependency` | A stage whose required executable is missing | `Failure` |
 | `missing_removable` | `storage.py removable` when no SD card is visible to the DUT; its stage file keeps `status: missing_removable` | `RemovableStorageUnavailable` for `storage-removable` only, which the case records as a skipped resource; `Failure` for any other stage |
