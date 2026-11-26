@@ -617,6 +617,19 @@ def test_a_close_timeout_carries_its_code_only_when_the_cleanup_passed(monkeypat
         assert reply['error_code'] == 'hello_app_close_timeout' and reply['diagnostics'] == {}
 
 
+@pytest.mark.parametrize('helper', [_panel, _profile_volume], ids=['panel', 'profile_volume'])
+def test_an_exception_without_text_still_gives_a_valid_envelope(monkeypatch, capsys, helper):
+    from fone_testing.platforms.linux.scenarios import scenario_reply
+
+    def scenario(request):
+        raise TimeoutError()
+    monkeypatch.setattr(helper.sys, 'stdin', io.StringIO('{}'))
+    assert helper.serve(['run'], scenario, ()) == 1
+    # The type names the failure: an empty error text would make the reply no envelope.
+    reply = scenario_reply(capsys.readouterr().out.encode(), 1, 'x')
+    assert reply['error'] == 'TimeoutError' and 'error_code' not in reply
+
+
 # The isolated FlipCTL: a session leader that ignores SIGTERM and forks a child that ignores it too
 # (SIG_IGN survives the fork); each records its pid. Only SIGKILL ends them.
 TERM_IGNORING_SESSION = (
