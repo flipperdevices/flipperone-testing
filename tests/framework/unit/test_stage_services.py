@@ -585,6 +585,8 @@ def test_a_stage_reply_marks_the_workspace_shows_its_lease_and_is_attached_once(
     attached = reporting.recorded.index(title)
     facts = [json.loads(text) for text in reporting.recorded[step + 2:attached] if text.startswith('{"')]
     assert facts == [{'exit_code': completed.returncode}, {'lease': 'armed (fifo)'}]
+    # A foreground stage shows its lease as that fact only, never as a step of its own (background stages do).
+    assert not [text for text in reporting.recorded if text.startswith(json.dumps('Launcher lease:')[:-1])]
     assert reporting.recorded.count(title) == 1
     document = json.loads(reporting.recorded[attached + 1])
     assert document['diagnostics'] == {'lease': LEASE}
