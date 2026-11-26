@@ -4,7 +4,7 @@ Nothing here reaches a DUT or a router: the agent runs against recorded NetworkM
 and command calls, the controller against FakeBroker and FakeStationDut.
 """
 import concurrent.futures
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -591,6 +591,41 @@ def test_a_failed_listener_envelope_keeps_its_exchange_file_and_attachment(tmp_p
     assert events[exchange_attach][2]['dut'] == failed
     # The read removed the listener's result file.
     assert not [path for path in bench.dut.files if path.endswith('.out')]
+
+
+@pytest.mark.parametrize('local', [255, -15], ids=['ssh-lost', 'transport-timer'])
+@pytest.mark.parametrize('outcome', ['passed', 'failed'])
+def test_a_listener_whose_local_ssh_ended_on_its_own_keeps_its_exchange_file(tmp_path, monkeypatch, local, outcome):
+    failed = {'status': 'failed', 'value': None, 'error': 'RuntimeError: invalid station HTTP chunk',
+              'diagnostics': {}, 'steps': []}
+    finals = []
+    with ExitStack() as raises:
+        if outcome == 'failed':
+            raises.enter_context(pytest.raises(Failure, match='^Wi-Fi payload checksum mismatch or incomplete '
+                                                              'exchange in the first exchange$'))
+        with station_transfer(tmp_path) as bench:
+            events = recording(monkeypatch, bench.suite)
+            serve = bench.dut.serve_fetch
+
+            def serve_then_end(address, port, nonce):
+                # The listener writes its whole envelope; then the local ssh ends with its own status.
+                stage = serve(address, port, nonce)
+                listener = bench.dut.listeners[port]
+                if outcome == 'failed':
+                    ready = bench.dut.files[listener['path']].splitlines()[0]
+                    bench.dut.files[listener['path']] = ready + b'\n' + json.dumps(failed).encode() + b'\n'
+                finals.append(json.loads(bench.dut.files[listener['path']].splitlines()[-1]))
+                listener['process'].returncode = local
+                return stage
+            bench.dut.serve_fetch = serve_then_end
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+    label = [call['label'] for call in bench.dut.calls if call['kind'] == 'background'][0]
+    assert label.endswith('-first-exchange')
+    # The listener's envelope is the evidence: its exchange file and attachment are written.
+    stored = json.loads((tmp_path / (label + '.json')).read_text())
+    assert stored['dut'] == finals[0] and stored['dut']['status'] == outcome
+    assert ('attach', 'Wi-Fi payload exchange') in [event[:2] for event in events]
+    assert len(finals) == (1 if outcome == 'failed' else 2)
 
 
 def lost_connection(tmp_path, match, *points):

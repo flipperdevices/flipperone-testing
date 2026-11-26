@@ -1046,6 +1046,60 @@ def test_a_final_line_that_is_a_ready_line_is_no_reply(tmp_path, final, check):
     assert path not in shell.files
 
 
+FAILED_FINAL = {'status': 'failed', 'value': None, 'error': 'RuntimeError: Payload mismatch', 'diagnostics': {},
+                'steps': []}
+# The local ssh's own end: a lost connection, or the transport's timer (SIGTERM by its pid).
+LOCAL_ENDS = pytest.mark.parametrize('local', [255, -15], ids=['ssh-lost', 'transport-timer'])
+
+
+@LOCAL_ENDS
+@pytest.mark.parametrize('final', [FINAL, FAILED_FINAL], ids=['passed', 'failed'])
+@pytest.mark.parametrize('check', [True, False], ids=['check', 'collect'])
+def test_a_complete_result_is_judged_by_its_own_status_when_the_local_ssh_ended_on_its_own(tmp_path, local, final,
+                                                                                           check):
+    path = SCENARIOS_DIR + '/net-listener.1.out'
+    shell = delivered_shell()
+    shell.start = writer(shell, LISTENING)
+    with Scenarios(unit_context(tmp_path, shell)).start('network_link', 'server', LISTENER_REQUEST,
+                                                        label='net-listener', timeout=45, ready=listening,
+                                                        ready_seconds=8) as started:
+        # The listener wrote its whole envelope; then the local ssh ended with its own status,
+        # which is not the scenario's exit code.
+        shell.files[path] += (json.dumps(final) + '\n').encode()
+        shell.processes[-1].returncode = local
+        if final is FINAL or not check:
+            assert started.result(8, check=check) == final
+        else:
+            with pytest.raises(Failure) as raised:
+                started.result(8, check=check)
+            assert type(raised.value) is Failure
+            assert str(raised.value) == 'net-listener-result: RuntimeError: Payload mismatch'
+            assert raised.value.reply == final
+    assert path not in shell.files
+
+
+@LOCAL_ENDS
+@pytest.mark.parametrize('final,message', [
+    (None, 'the reply is not a scenario envelope'),
+    (b'Traceback (most recent call last):\n', 'the last line of output is not a JSON object'),
+    ({**FINAL, 'error': 'set on passed'}, 'the reply is not a scenario envelope'),
+], ids=['no-reply', 'garbled', 'not-an-envelope'])
+def test_a_missing_or_garbled_result_stays_a_protocol_error_when_the_local_ssh_ended_on_its_own(tmp_path, local,
+                                                                                                final, message):
+    path = SCENARIOS_DIR + '/net-listener.1.out'
+    shell = delivered_shell()
+    shell.start = writer(shell, LISTENING)
+    with Scenarios(unit_context(tmp_path, shell)).start('network_link', 'server', LISTENER_REQUEST,
+                                                        label='net-listener', timeout=45, ready=listening,
+                                                        ready_seconds=8) as started:
+        if final is not None:
+            shell.files[path] += final if isinstance(final, bytes) else (json.dumps(final) + '\n').encode()
+        shell.processes[-1].returncode = local
+        with pytest.raises(Failure) as raised:
+            started.result(8, check=False)
+    assert type(raised.value) is Failure and str(raised.value) == 'net-listener-result: ' + message
+
+
 @pytest.mark.parametrize('options', [{'label': 'Net listener'}, {'label': '../x'}, {'label': 'x/../../y'},
                                      {'action': 'server; reboot'}, {'name': 'network_link.py'}])
 def test_start_refuses_malformed_words_before_any_shell_call(tmp_path, options):

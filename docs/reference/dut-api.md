@@ -357,7 +357,13 @@ event `{"event": "ready", "port": N}`. It then yields a `Started` with `ready`,
 the accepted line, and `result(wait, *, check=True, attach=None, failure=None,
 errors=None)`, which waits for the scenario to end, reads and removes the result
 file in one call (`<label>-result`) and returns its envelope as
-[`reply`](#reply-envelope) judges it against the scenario's exit code. A
+[`reply`](#reply-envelope) judges it against the scenario's exit code. That
+exit code is the local `ssh`'s status only while the background SSH is intact:
+after a 255 (a lost connection) or a negative status (the transport's own
+timer), a complete envelope is judged by the exit code its own status implies
+(0 passed, 2 refused, 1 any other failure), so a Wi-Fi exchange still writes
+its file; a missing or garbled reply stays a protocol error, and leaving the
+context still reports the transport's own end. A
 scenario that ends before it is ready fails naming its exit code and the last
 line's `error`; an existing result path (exit 96) fails as well. `timeout` bounds the
 local `ssh` for the whole context and should exceed the scenario's own bound:

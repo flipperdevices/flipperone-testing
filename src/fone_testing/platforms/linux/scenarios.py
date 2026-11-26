@@ -148,7 +148,10 @@ class Started:
         """The scenario's envelope once it ended within ``wait`` seconds; the read removes its result file.
 
         The envelope is the result file's last line, judged against the scenario's exit code
-        by ``Scenarios.reply`` with these options.
+        by ``Scenarios.reply`` with these options. The local ssh's status is that exit code
+        only while the background SSH is intact: 255 (a lost connection) and a negative status
+        (the transport's own timer) are the transport's, so a complete envelope is then judged
+        by the exit code its own status implies. A missing or garbled reply stays a protocol error.
         """
         try:
             returncode = self.process.wait(wait)
@@ -157,6 +160,12 @@ class Started:
         label = self.label + '-result'
         response = self.scenarios.context.shell.run(['sh', '-c', RESULT_READ, 'fone-scenario-result', self.path],
                                                     label, shown=['cat', self.path], via=['removed after the read'])
+        if returncode == 255 or returncode < 0:
+            reply = json_reply(response.stdout, label)
+            if reply.get('status') == 'passed':
+                returncode = 0
+            elif reply.get('status') == 'failed':
+                returncode = 2 if reply.get('error_code') == 'refused' else 1
         return self.scenarios.reply(response.stdout, returncode, label, check=check, attach=attach,
                                     failure=failure, errors=errors)
 
