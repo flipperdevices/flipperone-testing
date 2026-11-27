@@ -166,9 +166,6 @@ converter and both live identities; Linux remains independently pinned by its
 bundle. This explicit selection does not alter ordinary nightly bundle pairing
 or the PR artifact path. Use one MCU source per run (`mcu_request` or `mcu_revision`).
 
-The hosted `framework-validation` workflow checks the dispatch source validation,
-artifact preparation, qualification behavior and product collection without a
-DUT. Hosted checks do not establish hardware compatibility.
 Nightly and PR jobs declare `FO_SUITE=integration` because both images are
 installed, so fo-lab restores the full baseline after lease release.
 
