@@ -33,7 +33,12 @@ class FakeClient:
 
 
 @pytest.fixture
-def fixture():
+def publication_root():
+    return "https://update.flipper.net.flipp.dev/bundles"
+
+
+@pytest.fixture
+def fixture(publication_root):
     branches = {**resolver.PIN_POLICY, "update-bundles": "nightly"}
     sources = [{"codebase": name, "branch": branch, "revision": hashlib.sha1(name.encode()).hexdigest()}
                for name, branch in branches.items()]
@@ -41,7 +46,7 @@ def fixture():
     release = "7.3.0-rc7-g" + source["linux-mainline"]["revision"][:12]
     digest = "b" * 64
     build = {"builderid": 14, "buildid": 8088, "number": 97, "complete": True, "results": 0, "complete_at": NOW - 3600}
-    base = "https://update.flipper.net.flipp.dev/bundles/nightly/test-97/"
+    base = f"{publication_root}/nightly/test-97/"
     archive = "flipperone-update-test-nightly-97.tar.zst"
     bundle = {"channel": "nightly", "version": "test", "archive": archive,
               "build": {"builder": "update-bundle", "number": 97, "timestamp": NOW - 3600,
@@ -285,7 +290,6 @@ def test_prepared_selection_keeps_build_and_requires_local_verification(fixture,
     lambda c, p: c["linux"].update(sha256="c" * 64),
     lambda c, p: c["linux"]["expect"].update(BUILD_ID="1230"),
     lambda c, p: p["kernel"].update(revision="f" * 40),
-    lambda c, p: p["archive"].update(url="https://example.test/bundle.tar.zst"),
     lambda c, p: p["build"].update(complete_at=NOW - 49 * 3600),
     lambda c, p: p["build"].update(results=2),
     lambda c, p: p["pins"]["tests"].update(ref="feature"),
@@ -299,6 +303,34 @@ def test_prepared_selection_rejects_mixed_stale_or_invalid_inputs(fixture, tmp_p
         resolver.load_selection(tmp_path, now=NOW)
 
 
+def test_prepared_selection_allows_another_archive_path_on_an_approved_server(fixture, tmp_path):
+    candidate, provenance = resolve(fixture)
+    url = "https://cdn-update.flipper.net.flipp.dev/objects/another+name.tar.zst?download=1"
+    provenance["archive"]["url"] = url
+    save_selection(tmp_path, candidate, provenance)
+
+    assert resolver.load_selection(tmp_path, now=NOW)[1]["archive"]["url"] == url
+
+
+@pytest.mark.parametrize("url", [
+    "http://cdn-update.flipper.net.flipp.dev/bundle.tar.zst",
+    "https://cdn-update.flipper.net.flipp.dev.example.test/bundle.tar.zst",
+    "https://cdn-update.flipper.net.flipp.dev@elsewhere.test/bundle.tar.zst",
+    "https://cdn-update.flipper.net.flipp.dev/bundle.zip?filename=bundle.tar.zst",
+])
+def test_prepared_selection_rejects_bad_server_or_extension(fixture, tmp_path, url):
+    candidate, provenance = resolve(fixture)
+    provenance["archive"]["url"] = url
+    save_selection(tmp_path, candidate, provenance)
+
+    with pytest.raises(resolver.ResolveError, match="Invalid prepared archive URL/name"):
+        resolver.load_selection(tmp_path, now=NOW)
+
+
+@pytest.mark.parametrize("publication_root", [
+    "https://update.flipper.net.flipp.dev/bundles",
+    "https://cdn-update.flipper.net.flipp.dev/any/object/store",
+])
 def test_download_prepared_selection_does_not_query_latest(fixture, tmp_path, monkeypatch):
     candidate, provenance = resolve(fixture)
     save_selection(tmp_path, candidate, provenance)
@@ -309,6 +341,7 @@ def test_download_prepared_selection_does_not_query_latest(fixture, tmp_path, mo
     output = tmp_path / "downloaded"
     assert resolver.main(["--from-selection", str(tmp_path), "--output", str(output), "--download"]) == 0
     assert len(downloads) == 1
+    assert downloads[0][0]["url"] == fixture["base"] + fixture["manifest"]["bundle"]["archive"]
     assert json.loads((output / "candidate.json").read_text()) == candidate
     assert json.loads((output / "provenance.json").read_text())["archive"]["verified_local"] is True
 

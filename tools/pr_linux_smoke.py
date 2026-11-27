@@ -3,18 +3,12 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
-import re
 import subprocess
 from urllib.request import HTTPRedirectHandler, build_opener
 
-from fone_testing.domains.firmware.candidates import download_archive, write_json
+from fone_testing.domains.firmware.candidates import download_archive, valid_bundle_url, write_json
 from fone_testing.infrastructure.lab.client import prepare_command
 from fone_testing.reporting.evidence.redaction import scrub_json
-
-
-BUNDLE_URL = re.compile(
-    r'https://(?:dl-linux-images|(?:cdn-)?update\.flipper\.net)\.flipp\.dev/[A-Za-z0-9_./-]+\.tar\.zst'
-)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -23,7 +17,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def download(args):
-    if not BUNDLE_URL.fullmatch(args.bundle_url):
+    if not valid_bundle_url(args.bundle_url, archive=True):
         raise SystemExit('Expected a direct .tar.zst URL on a Flipper artifact host')
 
     archive = {'url': args.bundle_url, 'size_bytes': args.bundle_size, 'sha256': args.bundle_sha256}

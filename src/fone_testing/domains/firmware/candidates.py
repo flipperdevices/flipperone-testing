@@ -18,12 +18,18 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse, urlsplit
 from urllib.request import Request, urlopen
 
 
 BUILDBOT = "https://linux-images.flipp.dev/api/v2"
 ARTIFACTS = "https://dl-linux-images.flipp.dev/"
+BUNDLE_HOSTS = frozenset({
+    "cdn-update.flipper.net.flipp.dev",
+    "dl-linux-images.flipp.dev",
+    "update.flipper.net.flipp.dev",
+})
+BUNDLE_ARCHIVE_SUFFIX = ".tar.zst"
 MAX_ARTIFACT_BYTES = 8 * 1024**3
 # Every profile the lab installs. Desktop is the one it boots; the others are
 # booted by the cases that need them, so each must be in the bundle.
@@ -57,6 +63,17 @@ def one(values, description):
     values = list(values)
     require(len(values) == 1, f"Expected exactly one {description}; found {len(values)}")
     return values[0]
+
+
+def valid_bundle_url(url, *, archive=False):
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return (parsed.scheme == "https" and parsed.netloc.lower() in BUNDLE_HOSTS
+            and (not archive or parsed.path.endswith(BUNDLE_ARCHIVE_SUFFIX)))
 
 
 def request(url):
@@ -207,9 +224,10 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     age_limit = validate_age(build, now, channel, max_age_hours)
     require(props.get("bundle_channel") == channel, f"Not a {channel} channel")
     base = props["bundle_public_url"]
-    require(re.fullmatch(rf"https://update\.flipper\.net\.flipp\.dev/bundles/{channel}/[A-Za-z0-9._-]+/", base),
-            "Unexpected bundle publication URL")
-    manifest_url = base + "manifest.json"
+    require(valid_bundle_url(base), "Unexpected bundle publication URL")
+    publication = urlsplit(base)
+    directory = publication.path.rstrip("/") + "/"
+    manifest_url = publication._replace(path=directory + "manifest.json").geturl()
     manifest = client.json(manifest_url)
     sources = validate_policy(props, manifest, channel)
     bundle = manifest["bundle"]
@@ -222,9 +240,9 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     require(len(fields) == 4, "Malformed archive metadata")
     filename, size, _, digest = fields
     size = int(size)
-    require(re.fullmatch(r"[A-Za-z0-9._-]+\.tar\.zst", filename) and filename == bundle["archive"], "Archive name mismatch")
+    require(filename.endswith(BUNDLE_ARCHIVE_SUFFIX) and filename == bundle["archive"], "Archive name mismatch")
     require(0 < size <= MAX_ARTIFACT_BYTES and SHA256.fullmatch(digest), "Invalid archive size or SHA-256")
-    checksums_url = base + "SHA256SUMS"
+    checksums_url = publication._replace(path=directory + "SHA256SUMS").geturl()
     checksums = [line.split() for line in client.text(checksums_url).splitlines() if line.strip()]
     require(one((row for row in checksums if len(row) == 2 and row[1].lstrip("*") == filename), "archive checksum")[0] == digest,
             "Published archive checksum differs from Buildbot")
@@ -262,10 +280,11 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
         "expect": {"BUILD_ID": str(rootfs_number), "kernel": release, "profile": "Desktop"},
         "profiles": list(INSTALLED_PROFILES),
     }}
+    archive_url = publication._replace(path=directory + quote(filename, safe="")).geturl()
     provenance = {
         "schema": 1, "resolved_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
         "max_age_hours": age_limit, "build": build, "bundle": bundle,
-        "archive": {"url": base + filename, "sha256": digest, "size_bytes": size, "filename": "bundle.tar.zst", "verified_local": False},
+        "archive": {"url": archive_url, "sha256": digest, "size_bytes": size, "filename": "bundle.tar.zst", "verified_local": False},
         "manifest_url": manifest_url, "checksums_url": checksums_url,
         "sourcestamps": manifest["sourcestamps"], "pins": props["bundle_def"]["pins"],
         "rootfs": {"build_id": str(rootfs_number), "profile": "Desktop", "manifest_url": rootfs_url, "build": rootfs["build"], "sourcestamps": rootfs["sourcestamps"]},
@@ -364,9 +383,7 @@ def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
     require(release == kernel["release"] and rootfs["profile"] == "Desktop"
             and rootfs["build_id"] == str(rootfs["build"]["number"]),
             "Prepared kernel/rootfs identity mismatch")
-    require(re.fullmatch(rf"https://update\.flipper\.net\.flipp\.dev/bundles/{channel}/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.tar\.zst",
-                         archive["url"])
-            and archive["url"].rsplit("/", 1)[1] == bundle["archive"]
+    require(valid_bundle_url(archive["url"], archive=True)
             and archive["filename"] == "bundle.tar.zst", "Invalid prepared archive URL/name")
     require(type(archive["size_bytes"]) is int and 0 < archive["size_bytes"] <= MAX_ARTIFACT_BYTES
             and SHA256.fullmatch(archive["sha256"]), "Invalid prepared archive size/SHA-256")
