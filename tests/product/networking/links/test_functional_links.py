@@ -48,7 +48,6 @@ class TestFunctionalNetworkLinks:
     def test_usb_ncm_payload_exchange(self, network_link):
         network_link.verify('usb')
 
-    @pytest.mark.wifi
     @pytest.mark.parametrize('band,name', [('5ghz', 'FlipperOne_5GHz_'), ('2ghz', 'FlipperOne_2GHz_')],
                              ids=['5ghz', '2ghz'])
     @allure.title('Router Wi-Fi AP serves its associated DHCP client and finite bidirectional traffic')

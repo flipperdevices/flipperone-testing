@@ -4,7 +4,7 @@ import pytest
 from tests.product.linux_assertions import require
 
 
-pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline, pytest.mark.wifi]
+pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytest.mark.device_baseline]
 
 
 @allure.epic('Networking')

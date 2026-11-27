@@ -23,7 +23,6 @@ class Inventory:
                  'support': bool(item.get_closest_marker('fone_support')),
                  'baseline': bool(item.get_closest_marker('device_baseline')),
                  'linux_smoke': bool(item.get_closest_marker('linux_smoke')),
-                 'wifi': bool(item.get_closest_marker('wifi')),
                  'phase': item.get_closest_marker('nightly_phase').args[0] if item.get_closest_marker('nightly_phase') else None,
                  'title': getattr(item.obj, '__allure_display_name__', None),
                  'source': Path(inspect.getsourcefile(item.obj)).relative_to(Path.cwd()).as_posix()}
@@ -53,12 +52,6 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
         assert not any(row['support'] for row in rows)
         assert any(row['linux_smoke'] for row in rows)
         assert all(row['baseline'] for row in rows if row['linux_smoke'])
-        wifi = {row['nodeid'] for row in rows if row['wifi']}
-        assert wifi == {
-            row['nodeid'] for row in rows
-            if row['source'].startswith('tests/product/networking/wifi/')
-            or '::test_router_ap_payload_exchange[' in row['nodeid']
-        }
         paths = {row['nodeid'].split('/')[2] for row in rows if row['baseline']}
         assert paths == {'audio', 'boot', 'compute', 'controls', 'display', 'firmware',
                          'networking', 'power', 'storage', 'system'}

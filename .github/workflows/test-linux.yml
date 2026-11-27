@@ -46,7 +46,7 @@ jobs:
     if: inputs.suite != 'features'
     env:
       REPORT_SUITE: ${{ inputs.suite == 'baseline' && 'baseline-complement' || inputs.suite == 'wifi' && 'wifi-connectivity' || 'linux-smoke' }}
-      LINUX_SELECTION: ${{ inputs.suite == 'baseline' && 'device_baseline and not linux_smoke' || inputs.suite == 'wifi' && 'wifi' || 'linux_smoke or wifi' }}
+      LINUX_SUITE: ${{ inputs.suite }}
     runs-on: [fone-lab]
     timeout-minutes: 30
     container:
@@ -71,12 +71,18 @@ jobs:
           FONE_WIFI_USER: ${{ vars.FO_WIFI_REST_USER }}
           FONE_WIFI_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}
           FONE_WIFI_CA_B64: ${{ vars.FO_WIFI_REST_CA_B64 }}
-        run: >-
-          python3 -m fone_testing.reporting.allure.run
-          --suite "$REPORT_SUITE" --results test-results --no-html --full-profile --
-          tests/product -m "$LINUX_SELECTION" -v -s
-          --network-links-config "${FONE_NETWORK_LINKS_CONFIG:-}"
-          --system-output test-results --junitxml=test-results/linux.xml
+        run: |
+          wifi_tests=tests/product/networking/wifi
+          router_ap_tests=tests/product/networking/links/test_functional_links.py::TestFunctionalNetworkLinks::test_router_ap_payload_exchange
+          case "$LINUX_SUITE" in
+            smoke) set -- tests/product --linux-smoke-with "$wifi_tests" --linux-smoke-with "$router_ap_tests" ;;
+            wifi) set -- "$wifi_tests" "$router_ap_tests" ;;
+            baseline) set -- tests/product -m 'device_baseline and not linux_smoke' ;;
+          esac
+          python3 -m fone_testing.reporting.allure.run \
+            --suite "$REPORT_SUITE" --results test-results --no-html --full-profile -- \
+            "$@" -v -s --network-links-config "${FONE_NETWORK_LINKS_CONFIG:-}" \
+            --system-output test-results --junitxml=test-results/linux.xml
       - name: Save readiness and test results
         if: always()
         uses: actions/upload-artifact@v7
