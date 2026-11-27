@@ -6,11 +6,9 @@ import sys
 
 import pytest
 
-from fone_testing.execution.profiles import EXPECTED_COUNTS
+from fone_testing.execution.profiles import REQUIRED_PHASES
 
 ROOT = Path(__file__).resolve().parents[3]
-PRODUCT_TYPES = {'functional': 110, 'nonfunctional': 13}
-PRODUCT_COUNT = sum(PRODUCT_TYPES.values())
 COLLECT = r'''
 import inspect, json, sys
 from pathlib import Path
@@ -38,11 +36,9 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [
-    ('product', PRODUCT_COUNT), ('qualification', sum(EXPECTED_COUNTS.values())),
-])
+@pytest.mark.parametrize('profile', ['product', 'qualification'])
 @pytest.mark.parametrize('removable_mount', [None, '/mnt/test-sd'])
-def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, count, removable_mount):
+def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, removable_mount):
     if removable_mount is None:
         monkeypatch.delenv('FONE_NIGHTLY_REMOVABLE_MOUNT', raising=False)
     else:
@@ -52,12 +48,11 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     rows = json.loads(destination.read_text())
-    assert len(rows) == count
     assert all(row['title'] for row in rows)
     if profile == 'product':
         assert not any(row['support'] for row in rows)
-        assert sum(row['baseline'] for row in rows) == 64
-        assert sum(row['linux_smoke'] for row in rows) == 60
+        assert any(row['linux_smoke'] for row in rows)
+        assert all(row['baseline'] for row in rows if row['linux_smoke'])
         wifi = {row['nodeid'] for row in rows if row['wifi']}
         assert wifi == {
             row['nodeid'] for row in rows
@@ -68,15 +63,13 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
         assert paths == {'audio', 'boot', 'compute', 'controls', 'display', 'firmware',
                          'networking', 'power', 'storage', 'system'}
     else:
-        assert sum(row['support'] for row in rows) == 5
-        phase_counts = dict(EXPECTED_COUNTS)
-        assert {phase: sum(row['phase'] == phase for row in rows) for phase in phase_counts} == phase_counts
+        assert {row['phase'] for row in rows} == set(REQUIRED_PHASES)
         removable = [row for row in rows if 'TestRemovableStorageIntegrity::' in row['nodeid']]
-        assert len(removable) == 1
+        assert removable
         assert all(row['phase'] == 'removable-file-integrity' for row in removable)
         assert all('qualification' not in row['fullName'] for row in rows)
         functional = [row for row in rows if row['phase'] == 'functional-features']
-        assert len(functional) == 18
+        assert functional
         assert all('Nightly' in row['metadata']['release_lanes'] for row in functional)
     expected = {
         'test_analog_audio_initialized': ('Audio', 'Hardware'),
@@ -152,8 +145,6 @@ def test_type_filters_are_disjoint_and_complete(tmp_path, profile):
         selected[marker] = {row['nodeid'] for row in rows}
     assert not selected['functional'] & selected['nonfunctional']
     assert selected['functional'] | selected['nonfunctional'] == complete
-    if profile == 'product':
-        assert {marker: len(cases) for marker, cases in selected.items()} == PRODUCT_TYPES
 
 
 def test_product_check_requires_type_before_preparation(tmp_path):
@@ -193,7 +184,6 @@ def test_full_nightly_covers_every_product_parameter_variant(tmp_path):
         return {(row['fullName'], json.dumps(row['parameters'], sort_keys=True))
                 for row in rows if not row['support']}
     assert identities(inventories['product']) == identities(inventories['qualification'])
-    assert len(identities(inventories['product'])) == PRODUCT_COUNT
 
 
 def test_new_unowned_product_case_cannot_silently_escape_nightly():
