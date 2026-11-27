@@ -6,9 +6,11 @@ import sys
 
 import pytest
 
-from fone_testing.execution.qualification_state import EXPECTED_COUNTS
+from fone_testing.execution.profiles import EXPECTED_COUNTS
 
 ROOT = Path(__file__).resolve().parents[3]
+PRODUCT_TYPES = {'functional': 110, 'nonfunctional': 13}
+PRODUCT_COUNT = sum(PRODUCT_TYPES.values())
 COLLECT = r'''
 import inspect, json, sys
 from pathlib import Path
@@ -23,6 +25,7 @@ class Inventory:
                  'support': bool(item.get_closest_marker('fone_support')),
                  'baseline': bool(item.get_closest_marker('device_baseline')),
                  'linux_smoke': bool(item.get_closest_marker('linux_smoke')),
+                 'wifi': bool(item.get_closest_marker('wifi')),
                  'phase': item.get_closest_marker('nightly_phase').args[0] if item.get_closest_marker('nightly_phase') else None,
                  'title': getattr(item.obj, '__allure_display_name__', None),
                  'source': Path(inspect.getsourcefile(item.obj)).relative_to(Path.cwd()).as_posix()}
@@ -35,7 +38,9 @@ raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 122), ('qualification', 262)])
+@pytest.mark.parametrize('profile,count', [
+    ('product', PRODUCT_COUNT), ('qualification', sum(EXPECTED_COUNTS.values())),
+])
 @pytest.mark.parametrize('removable_mount', [None, '/mnt/test-sd'])
 def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, count, removable_mount):
     if removable_mount is None:
@@ -53,6 +58,12 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
         assert not any(row['support'] for row in rows)
         assert sum(row['baseline'] for row in rows) == 64
         assert sum(row['linux_smoke'] for row in rows) == 60
+        wifi = {row['nodeid'] for row in rows if row['wifi']}
+        assert wifi == {
+            row['nodeid'] for row in rows
+            if row['source'].startswith('tests/product/networking/wifi/')
+            or '::test_router_ap_payload_exchange[' in row['nodeid']
+        }
         paths = {row['nodeid'].split('/')[2] for row in rows if row['baseline']}
         assert paths == {'audio', 'boot', 'compute', 'controls', 'display', 'firmware',
                          'networking', 'power', 'storage', 'system'}
@@ -142,8 +153,7 @@ def test_type_filters_are_disjoint_and_complete(tmp_path, profile):
     assert not selected['functional'] & selected['nonfunctional']
     assert selected['functional'] | selected['nonfunctional'] == complete
     if profile == 'product':
-        assert len(selected['functional']) == 109
-        assert len(selected['nonfunctional']) == 13
+        assert {marker: len(cases) for marker, cases in selected.items()} == PRODUCT_TYPES
 
 
 def test_product_check_requires_type_before_preparation(tmp_path):
@@ -183,7 +193,7 @@ def test_full_nightly_covers_every_product_parameter_variant(tmp_path):
         return {(row['fullName'], json.dumps(row['parameters'], sort_keys=True))
                 for row in rows if not row['support']}
     assert identities(inventories['product']) == identities(inventories['qualification'])
-    assert len(identities(inventories['product'])) == 122
+    assert len(identities(inventories['product'])) == PRODUCT_COUNT
 
 
 def test_new_unowned_product_case_cannot_silently_escape_nightly():
