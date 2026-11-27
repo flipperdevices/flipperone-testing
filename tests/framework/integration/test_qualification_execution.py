@@ -51,10 +51,8 @@ run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
 
 from tests.framework.fakes.device import inventory
 from tests.framework.fakes.mcu import REPLIES, i2c_scan, uptime_reply
-from tests.framework.fakes.wifi import FakeBroker
 from tests.framework.fakes.wifi_rest import FakeRouter
 from fone_testing.pytest_plugin.fixtures import wifi as wifi_fixtures
-import fone_testing.infrastructure.equipment.mikrotik
 from fone_testing.domains.networking.wifi.client import WifiClient, WifiConnection
 from fone_testing.platforms.linux.client import LinuxIdentity
 from fone_testing.domains.applications.operations import Applications, HelloAppCloseTimeout
@@ -64,15 +62,12 @@ import fone_testing.domains.networking.links.client as link_client
 def wifi_event(event):
     with (output / 'fake-calls.jsonl').open('a') as stream:
         stream.write(json.dumps(event)+'\n')
-broker = FakeBroker(wifi_event)
 rest = FakeRouter(wifi_event)
 wifi_fixtures.MikroTik = rest.connect
 os.environ.update(FONE_WIFI_URL='https://router.test', FONE_WIFI_USER='test', FONE_WIFI_PASSWORD='fake-rest')
 os.environ.pop('FONE_WIFI_CA_B64', None)
 if mode == 'wifi-cleanup-failed':
-    broker.fail_release = True
     rest.fail_delete = True
-fone_testing.infrastructure.equipment.mikrotik.SSHTransport.from_environment = lambda: broker
 def wifi_connect(self, *aps):
     self.context.event('wifi-connect')
     if mode == 'wifi-failed': raise run.Failure('Synthetic association failure')
@@ -81,7 +76,7 @@ WifiClient._scenario = wifi_connect
 
 from fone_testing.domains.networking.wifi.client import (InterruptedTransfer, LinkInterruption, PayloadTransfer,
                                                          reference_digests)
-def wifi_transfer(self, ap):
+def wifi_transfer(self, ap, path, router):
     self.context.event('wifi-transfer')
     connection = WifiConnection(ap.ssid, ap.security, ap.band, ap.bssid, 'wlan0', '172.31.250.10', 36 if ap.band == '5ghz' else 1, 0.01, 'passed', True)
     # Real reference digests of two different nonces, so the product assertions compare real values.
@@ -479,10 +474,8 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('reboot-from-after-1', calls)
                     self.assertEqual(calls.count('network-forward'), 1)
                     self.assertEqual(calls.count('network-reverse'), 1)
-                    self.assertEqual(calls.count('wifi-acquire'), 2)
-                    self.assertEqual(calls.count('wifi-create'), 9)
-                    self.assertEqual(calls.count('wifi-release'), 2)
-                    self.assertEqual(calls.count('wifi-delete'), 9)
+                    self.assertEqual(calls.count('wifi-create'), 11)
+                    self.assertEqual(calls.count('wifi-delete'), 11)
                     self.assertEqual(calls.count('wifi-connect'), 10)
                     self.assertEqual(calls.count('wifi-transfer'), 1)
                     functional = [row for row in checks if row['phase'] == 'functional-features']
@@ -541,7 +534,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('cpu', calls)
                     self.assertEqual(sum(row['status'] == 'skipped' for row in checks), 0)
                 elif mode in ('wifi-failed', 'wifi-cleanup-failed'):
-                    self.assertIn('wifi-release', calls)
+                    self.assertIn('wifi-delete', calls)
                     self.assertEqual(calls.count('selftests'), 4)
                     self.assertIn('reboot', calls)
                 elif mode == 'missing-device':
@@ -607,8 +600,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
                 elif mode == 'wifi-setup-failed':
-                    self.assertEqual(calls.count('wifi-acquire'), 2)
-                    self.assertEqual(calls.count('wifi-create'), 9)
+                    self.assertEqual(calls.count('wifi-create'), 11)
                     self.assertEqual(calls.count('selftests'), 4)
                 elif mode == 'load-monitor-failed':
                     self.assertNotIn('memory', calls)
@@ -715,10 +707,8 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('functional-boot-Router', calls)
                     self.assertIn('functional-profile-linux-update', calls)
                     self.assertIn('functional-network-ap', calls)
-                    self.assertEqual(calls.count('wifi-acquire'), 2)
-                    self.assertEqual(calls.count('wifi-create'), 9)
-                    self.assertEqual(calls.count('wifi-release'), 2)
-                    self.assertEqual(calls.count('wifi-delete'), 9)
+                    self.assertEqual(calls.count('wifi-create'), 11)
+                    self.assertEqual(calls.count('wifi-delete'), 11)
                     self.assertEqual(calls.count('wifi-connect'), 10)
                     if mode == 'wrong-live-functional-identity':
                         self.assertNotIn('functional-app-ipc', calls)

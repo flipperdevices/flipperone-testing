@@ -13,7 +13,6 @@ dependencies = ["allure-pytest==2.16.2", "httpx==0.28.1", "pyserial==3.5"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-"fone_testing.infrastructure.equipment.mikrotik" = ["routeros/*"]
 "fone_testing.reporting.allure" = ["assets/*.mjs", "assets/*.json", "assets/.gitignore"]
 
 [tool.pytest.ini_options]

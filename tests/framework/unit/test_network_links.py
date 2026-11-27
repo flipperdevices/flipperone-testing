@@ -134,7 +134,7 @@ def test_ssh_banner_does_not_hide_the_listener_status(tmp_path):
     assert peer.call_args.args[1]['port'] == 58073
 
 
-def test_station_topology_reuses_broker_credentials(tmp_path):
+def test_station_topology_uses_router_rest_credentials(tmp_path):
     ap = {'interface': 'br-lan', 'wifi_interface': 'wlan0', 'address': '192.168.88.1',
           'subnet': '192.168.88.0/24', 'band': '2ghz', 'ssid': 'DUT',
           'peer': {'type': 'mikrotik', 'security': 'wpa2', 'psk_env': 'FONE_TEST_AP_PSK'}}

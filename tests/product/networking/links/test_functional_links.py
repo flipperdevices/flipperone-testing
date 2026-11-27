@@ -24,7 +24,7 @@ def link(request, dut, kind, access_point=None):
         topology.update(ssid=access_point['ssid'], band=access_point['band'],
                         wifi_interface=access_point['interface'])
     if topology.get('peer', {}).get('type') == 'mikrotik':
-        return NetworkLinks(dut.wifi.context, topology, router=request.getfixturevalue('wifi_aps'))
+        return NetworkLinks(dut.wifi.context, topology, router=request.getfixturevalue('wifi_peer'))
     return NetworkLinks(dut.wifi.context, topology)
 
 

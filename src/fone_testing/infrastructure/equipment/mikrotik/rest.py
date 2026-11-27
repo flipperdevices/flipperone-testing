@@ -45,8 +45,13 @@ class MikroTik:
     def delete(self, path: str) -> None:
         self._request('DELETE', path)
 
-    def _request(self, method, path, *, params=None, fields=None):
+    def command(self, path: str, fields: Mapping[str, object], *, timeout: float = 10) -> dict | list:
+        return self._request('POST', path, fields=fields, timeout=timeout)
+
+    def _request(self, method, path, *, params=None, fields=None, **options):
         url = self._url.copy_with(path='/rest/' + path.strip('/'))
-        response = self._client.request(method, url, params=params, json=dict(fields) if fields is not None else None)
+        response = self._client.request(
+            method, url, params=params, json=dict(fields) if fields is not None else None, **options,
+        )
         response.raise_for_status()
         return response.json() if response.content else None

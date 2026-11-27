@@ -102,11 +102,10 @@ class TestWifiConnectivity:
 )
 class TestHiddenWifiConnectivity:
     @allure.title('Join a hidden Wi-Fi SSID and restore the original connection')
-    def test_hidden_wifi_connection(self, wifi_aps, dut, reporting):
-        ap = wifi_aps.create('FONE-' + wifi_aps.token[:8] + '-hidden', hidden=True,
-                             passphrase=secrets.token_urlsafe(18))
+    def test_hidden_wifi_connection(self, wifi_ap, dut, reporting):
+        _, ap = wifi_ap('hidden', hidden=True, passphrase=secrets.token_urlsafe(18))
         connection = dut.wifi.connect(ap)
-        assert_wifi_connection(connection, ap, wifi_aps.info['subnet'], reporting)
+        assert_wifi_connection(connection, ap, ap.subnet, reporting)
 
 
 @allure.epic('Networking')
@@ -119,11 +118,11 @@ class TestHiddenWifiConnectivity:
 )
 class TestWifiStationTransfer:
     @allure.title('Transfer reference data over Wi-Fi before and after an access point interruption')
-    def test_wifi_transfer_survives_interruption(self, wifi_aps, dut, reporting):
+    def test_wifi_transfer_survives_interruption(self, wifi_ap, wifi_peer, dut, reporting):
         # WPA2 on 2.4 GHz; create() registers the passphrase with the report sanitizer.
-        ap = wifi_aps.create('FONE-' + wifi_aps.token[:8] + '-transfer', passphrase=secrets.token_urlsafe(18))
-        transfer = dut.wifi.transfer_across_interruption(ap)
-        subnet = wifi_aps.info['subnet']
+        path, ap = wifi_ap('transfer', passphrase=secrets.token_urlsafe(18))
+        transfer = dut.wifi.transfer_across_interruption(ap, path, wifi_peer)
+        subnet = ap.subnet
         assert_wifi_connection(transfer.before, ap, subnet, reporting)
         assert_wifi_transfer(transfer.first, reporting)
         with reporting.step('Verify the Wi-Fi link was down while the access point was disabled'):

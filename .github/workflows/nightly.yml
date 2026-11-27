@@ -24,8 +24,6 @@ on:
         type: string
         default: ''
     secrets:
-      FO_WIFI_SSH_KEY_B64:
-        required: true
       FO_WIFI_REST_PASSWORD:
         required: false
       ALLURE_TOKEN:
@@ -97,7 +95,6 @@ jobs:
       linux_update_source_build: ${{ inputs.linux_update_source_build }}
       network_links_json: ${{ inputs.network_links_json }}
     secrets:
-      FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       FO_WIFI_REST_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}

@@ -319,7 +319,7 @@ class NetworkLinks(Component):
             with self.step('Upload the link helper to the DUT'):
                 ctx.shell.upload(script, (AGENTS_ROOT / 'network_link.py').read_bytes(), 'network-link-upload-' + token)
             if self.router:
-                self.router.require_station_fetch()
+                self.router.require_fetch()
                 peer, dut_request['remote_address'] = self.associate_station(script, dut_request)
             else:
                 dut_request['remote_address'] = row['peer']['address']

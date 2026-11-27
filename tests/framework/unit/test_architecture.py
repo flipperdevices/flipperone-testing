@@ -28,8 +28,6 @@ def test_packaged_resource_locations_resolve_to_the_required_runtime_files():
         assert (AGENTS_ROOT / name).is_file()
     for name in ('generate.mjs', 'allurerc.mjs', 'package.json', 'package-lock.json'):
         assert (ALLURE_ASSETS / name).is_file()
-    router = PACKAGE_ROOT / 'infrastructure/equipment/mikrotik/routeros'
-    assert all((router / name).is_file() for name in ('control.rsc', 'watchdog.rsc', 'known_hosts'))
 
 
 def test_product_test_names_are_not_whole_test_steps():

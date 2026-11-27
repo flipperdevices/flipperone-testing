@@ -9,15 +9,15 @@ import time
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.domains.networking.wifi.router import CHUNK_BYTES, CHUNKS, chunk
 from fone_testing.runtime.artifacts import write_json
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
-# The http-server mode of agents/linux/network_link.py: 16 chunks of 16 KiB each way.
-PAYLOAD_BYTES = 256 * 1024
-CHUNK_BYTES = 16 * 1024
+# The http-server mode of agents/linux/network_link.py.
+PAYLOAD_BYTES = CHUNKS * CHUNK_BYTES
 # Begin to second exchange; below the 300 s DUT cleanup timer armed at begin.
 SCENARIO_SECONDS = 240
 # A stage that would start with less time left fails instead of starting.
@@ -29,9 +29,9 @@ SSH_MARGIN = 20
 def reference_digests(nonce):
     """SHA-256 of the upload and of the download stream the link helper exchanges for ``nonce``."""
     upload, download = hashlib.sha256(), hashlib.sha256()
-    for index in range(PAYLOAD_BYTES // CHUNK_BYTES):
-        upload.update((f'{nonce}u{index}:'.encode() * 512)[:CHUNK_BYTES])
-        download.update((f'{nonce}d{index}:'.encode() * 512)[:CHUNK_BYTES])
+    for index in range(CHUNKS):
+        upload.update(chunk(nonce, 'u', index).encode())
+        download.update(chunk(nonce, 'd', index).encode())
     return upload.hexdigest(), download.hexdigest()
 
 
@@ -110,17 +110,9 @@ class WifiClient(Component):
         if not 1 <= len(aps) <= 8:
             raise ValueError('A Wi-Fi scenario needs 1..8 networks')
         networks = [asdict(ap) for ap in aps]
-        router = getattr(aps[0], '_controller', None)
-        if router is not None:
-            for ap in aps:
-                router._owned(ap)
-            gateway, subnet = router.info['gateway'], router.info['subnet']
-        elif all(isinstance(ap, WifiNetwork) for ap in aps):
-            gateway, subnet = aps[0].gateway, aps[0].subnet
-            if any((ap.gateway, ap.subnet) != (gateway, subnet) for ap in aps):
-                raise ValueError('A Wi-Fi scenario requires a common gateway and subnet')
-        else:
-            raise ValueError('Access point has no active controller')
+        gateway, subnet = aps[0].gateway, aps[0].subnet
+        if any((ap.gateway, ap.subnet) != (gateway, subnet) for ap in aps):
+            raise ValueError('A Wi-Fi scenario requires a common gateway and subnet')
         self.attach('Requested Wi-Fi connections', [
             {key: value for key, value in network.items() if key != 'passphrase'} for network in networks
         ])
@@ -129,8 +121,6 @@ class WifiClient(Component):
             with self.step('Upload the bounded Wi-Fi scenario runner'):
                 ctx.shell.upload(ctx.remote + '/wifi_client.py', script, 'wifi-upload')
             self.uploaded = True
-        if router is not None:
-            router.renew()
         self.sequence += 1
         label = f'wifi-{self.id}-{self.sequence}'
         request = {'gateway': gateway, 'subnet': subnet, 'aps': networks}
@@ -154,7 +144,7 @@ class WifiClient(Component):
         return tuple(WifiConnection(**row) for row in result['connections'])
 
     @step('Transfer reference data over Wi-Fi before and after an access point interruption')
-    def transfer_across_interruption(self, ap):
+    def transfer_across_interruption(self, ap, path, router):
         """Two checksummed exchanges with the AP's router around an AP-side outage.
 
         The DUT keeps one held connection; the AP is disabled until the link is seen
@@ -163,13 +153,9 @@ class WifiClient(Component):
         a failed release is reported together with the scenario verdict.
         """
         ctx = self.context
-        router = getattr(ap, '_controller', None)
-        if router is None:
-            raise ValueError('Access point has no active controller')
-        router._owned(ap)
-        # A broker without the operation fails here, before the DUT is touched.
-        router.require_ap_exchange()
-        self.attach('Requested Wi-Fi connection', router._public_settings(ap))
+        router.require_fetch()
+        self.attach('Requested Wi-Fi connection', {key: value for key, value in asdict(ap).items()
+                                                       if key != 'passphrase'})
         self.sequence += 1
         run = {'label': f'wifi-transfer-{self.id}-{self.sequence}', 'agent': ctx.remote + '/wifi_client.py',
                'helper': ctx.remote + f'/wifi-link-{self.id}-{self.sequence}.py',
@@ -177,7 +163,7 @@ class WifiClient(Component):
                'session': uuid.uuid4().hex, 'begun': False, 'held': False}
         run['files'] = [run['helper']]
         try:
-            transfer = self._interrupted_transfer(router, ap, run)
+            transfer = self._interrupted_transfer(router, ap, path, run)
         except BaseException as error:
             problems, lost = self._restore(run)
             if problems and isinstance(error, Exception):
@@ -191,7 +177,7 @@ class WifiClient(Component):
             raise (ConnectionLost if lost else Failure)('; '.join(problems))
         return transfer
 
-    def _interrupted_transfer(self, router, ap, run):
+    def _interrupted_transfer(self, router, ap, path, run):
         ctx = self.context
         label, agent, session = run['label'], run['agent'], run['session']
         if not self.uploaded:
@@ -201,9 +187,8 @@ class WifiClient(Component):
             self.uploaded = True
         with self.step('Upload the interface-bound payload helper'):
             ctx.shell.upload(run['helper'], (AGENTS_ROOT / 'network_link.py').read_bytes(), label + '-upload')
-        router.renew()
         deadline = time.monotonic() + SCENARIO_SECONDS
-        request = {'gateway': router.info['gateway'], 'subnet': router.info['subnet'],
+        request = {'gateway': ap.gateway, 'subnet': ap.subnet,
                    'aps': [asdict(ap)], 'hold': True, 'session': session}
         with self.step('Join the network on the DUT and hold the connection'):
             timeout = self._budget(deadline, 'begin', 150)
@@ -213,9 +198,9 @@ class WifiClient(Component):
                 raise Failure('Wi-Fi scenario failed: ' + str(result.get('error', 'DUT helper failed')))
             run['held'] = True
             before = WifiConnection(**result['connections'][0])
-        first = self._exchange(router, run, before, 'first exchange', deadline)
+        first = self._exchange(router, run, before, ap.gateway, 'first exchange', deadline)
         with self.step('Disable the access point'):
-            router.update(ap, enabled=False)
+            router.rest.update(path, {'disabled': True})
         with self.step('Wait until the DUT reports the Wi-Fi link down'):
             seconds = self._budget(deadline, 'wait-down', 30)
             down = self._agent(agent, '--wait-down', {'session': session, 'timeout': seconds},
@@ -224,9 +209,9 @@ class WifiClient(Component):
                 raise Failure('Wi-Fi link did not go down while the access point was disabled: '
                               + str(down.get('error', 'no link-down observation')))
         with self.step('Enable the access point again'):
-            bssid = ap.bssid
-            router.update(ap, enabled=True)
-            if ap.bssid != bssid:
+            router.rest.update(path, {'disabled': False})
+            observed = router.rest.get(path, params={'.proplist': 'mac-address'})
+            if observed['mac-address'].lower() != ap.bssid:
                 raise Failure('The access point came back with another BSSID')
         with self.step('Wait until the DUT rejoins the same network by itself'):
             seconds = self._budget(deadline, 'wait-up', 90)
@@ -236,8 +221,7 @@ class WifiClient(Component):
                 raise Failure('DUT did not rejoin the same Wi-Fi network by itself: '
                               + str(up.get('error', 'no link-up observation')))
             after = WifiConnection(**up['connection'])
-        router.renew()
-        second = self._exchange(router, run, after, 'second exchange', deadline)
+        second = self._exchange(router, run, after, ap.gateway, 'second exchange', deadline)
         interruption = LinkInterruption(carrier=down['carrier'], down_seconds=down['seconds'],
                                         recovery_seconds=up['seconds'], rescan_requests=up['rescan_requests'])
         self.attach('Wi-Fi link interruption', asdict(interruption))
@@ -263,14 +247,14 @@ class WifiClient(Component):
             return {'status': 'failed', 'error': 'DUT helper exited ' + str(response.returncode)}
         return result
 
-    def _exchange(self, router, run, connection, stage, deadline):
+    def _exchange(self, router, run, connection, gateway, stage, deadline):
         """One fresh-nonce exchange: the DUT listens on its Wi-Fi address, the router fetches."""
         ctx = self.context
         nonce = uuid.uuid4().hex
         label = run['label'] + '-' + stage.replace(' ', '-')
         result_path = ctx.remote + '/wifi-link-' + nonce + '.jsonl'
         request = {'interface': connection.interface, 'address': connection.address,
-                   'remote_address': router.info['gateway'], 'nonce': nonce}
+                   'remote_address': gateway, 'nonce': nonce}
         command = shlex.join(['sudo', '-n', 'python3', run['helper'], 'http-server', json.dumps(request)])
         command += ' > ' + shlex.quote(result_path)
         with self.step('Exchange 256 KiB of reference data in each direction with the access point router'):
@@ -294,7 +278,7 @@ class WifiClient(Component):
                         if process.poll() is not None or time.monotonic() >= ready:
                             raise Failure('DUT Wi-Fi payload listener did not become ready')
                         time.sleep(0.2)
-                client = router.ap_exchange(address=connection.address, port=status['port'], nonce=nonce)
+                client = router.ap_exchange(address=connection.address, gateway=gateway, port=status['port'], nonce=nonce)
                 with self.step('Read the listener result on the DUT'):
                     process.wait(timeout=8)
                     server = json_reply(ctx.shell.run(['cat', result_path], label + '-result').stdout,
