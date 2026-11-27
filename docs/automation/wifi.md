@@ -8,8 +8,9 @@ NetworkManager helper.
 ## Scenarios
 
 - `TestWifiConnectivity` covers open, WPA2 and WPA3 networks on both bands,
-  switching between networks, and reconnecting after an SSID and password change.
-  The `wifi` option in `test-linux.yml` selects these eight cases.
+  switching between networks, reconnecting after an SSID and password change,
+  and automatically rejoining when the original SSID is restored. The `wifi`
+  option in `test-linux.yml` selects these nine cases.
 - `TestHiddenWifiConnectivity` joins a hidden SSID.
 - `TestWifiStationTransfer` joins a test AP on MikroTik, exchanges 256 KiB each
   way, disables and re-enables the AP, and repeats the exchange after the DUT

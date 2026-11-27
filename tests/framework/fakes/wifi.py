@@ -139,11 +139,14 @@ class FakeStationDut:
     def ap_updated(self, name):
         if self.network is None or name != self.network['name']:
             return
-        enabled = not self.router.records[name]['disabled']
-        self.log.append('ap-enabled' if enabled else 'ap-disabled')
-        if not enabled and not self.sticky_link:
+        record = self.router.records[name]
+        enabled = not record['disabled']
+        original_ssid = record['configuration.ssid'] == self.network['ssid']
+        self.log.append('ap-renamed' if not original_ssid else 'ap-enabled' if enabled else 'ap-disabled')
+        available = enabled and original_ssid
+        if not available and not self.sticky_link:
             self.associated = False
-        elif enabled and not self.associated and not self.never_returns and self._held():
+        elif available and not self.associated and not self.never_returns and self._held():
             # NetworkManager re-activates the held autoconnect profile; DHCP may give another address.
             self.associated = True
             self.address = next(self.leases)

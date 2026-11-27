@@ -243,6 +243,24 @@ def agent_calls(dut, mode=None):
             and call['argv'][3].endswith('/wifi_client.py') and call['argv'][4:5] == ([mode] if mode else [])]
 
 
+def test_rejoins_automatically_after_the_same_ap_recovers_its_original_ssid(tmp_path):
+    with station_transfer(tmp_path) as bench:
+        before, after = bench.suite.dut.wifi.reconnect_after_ssid_restore(
+            bench.ap, bench.ap_id, bench.router.mikrotik, temporary_ssid='FONE-renamed',
+        )
+        assert before.ssid == after.ssid == bench.ap.ssid
+        assert before.bssid == after.bssid == bench.ap.bssid
+        assert before.address != after.address
+        writes = [(path, fields) for verb, path, _, fields in bench.fake.calls if verb == 'PATCH']
+        assert writes == [(f'/interface/wifi/{bench.ap_id}', {'configuration.ssid': ssid})
+                          for ssid in ('FONE-renamed', bench.ap.ssid)]
+        assert bench.dut.exchanges == 0
+    assert [event for event in bench.log if event != 'upload'] == [
+        'begin hold', 'ap-renamed', 'wait-down', 'ap-enabled', 'wait-up', 'release',
+    ]
+    assert not bench.fake.records
+
+
 def test_transfer_passes_before_and_after_a_real_interruption(tmp_path):
     with station_transfer(tmp_path) as bench:
         transfer = bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)

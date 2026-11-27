@@ -17,6 +17,7 @@ FAKE_CONTROLLER = r'''
 import hashlib, json, os, sys, time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 import pytest
 import fone_testing.execution.qualification as run
 from fone_testing.execution.nightly import main as nightly_main
@@ -51,6 +52,7 @@ run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
 
 from tests.framework.fakes.device import inventory
 from tests.framework.fakes.mcu import REPLIES, i2c_scan, uptime_reply
+from tests.framework.fakes.wifi import FakeStationDut
 from tests.framework.fakes.wifi_rest import FakeRouter
 from fone_testing.pytest_plugin.fixtures import wifi as wifi_fixtures
 from fone_testing.domains.networking.wifi.client import WifiClient, WifiConnection
@@ -73,6 +75,17 @@ def wifi_connect(self, *aps):
     if mode == 'wifi-failed': raise run.Failure('Synthetic association failure')
     return tuple(WifiConnection(ap.ssid, ap.security, ap.band, ap.bssid, 'wlan0', '172.31.250.10', 36 if ap.band == '5ghz' else 1, 0.01, 'passed', True) for ap in aps)
 WifiClient._scenario = wifi_connect
+
+def wifi_reconnect(self, ap, ap_id, router, *, temporary_ssid):
+    self.context.event('wifi-ssid-restore')
+    previous_dut = rest.dut
+    try:
+        with patch.object(self.context, 'shell', FakeStationDut(rest)):
+            return reconnect(WifiClient(self.context), ap, ap_id, router, temporary_ssid=temporary_ssid)
+    finally:
+        rest.dut = previous_dut
+reconnect = WifiClient.reconnect_after_ssid_restore
+WifiClient.reconnect_after_ssid_restore = wifi_reconnect
 
 from fone_testing.domains.networking.wifi.client import (InterruptedTransfer, LinkInterruption, PayloadTransfer,
                                                          reference_digests)
@@ -440,8 +453,8 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if expected_pass else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 262)
-                    self.assertEqual(len(native), 262)
+                    self.assertEqual(len(checks), 263)
+                    self.assertEqual(len(native), 263)
                     # The only cases not passed are the expected failures of a reported defect.
                     known = [row for row in native if row['status'] != 'passed']
                     self.assertEqual(len(known), 3)
@@ -474,8 +487,8 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('reboot-from-after-1', calls)
                     self.assertEqual(calls.count('network-forward'), 1)
                     self.assertEqual(calls.count('network-reverse'), 1)
-                    self.assertEqual(calls.count('wifi-create'), 11)
-                    self.assertEqual(calls.count('wifi-delete'), 11)
+                    self.assertEqual(calls.count('wifi-create'), 12)
+                    self.assertEqual(calls.count('wifi-delete'), 12)
                     self.assertEqual(calls.count('wifi-connect'), 10)
                     self.assertEqual(calls.count('wifi-transfer'), 1)
                     functional = [row for row in checks if row['phase'] == 'functional-features']
@@ -489,7 +502,8 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('functional-network-usb', calls)
                     self.assertIn('functional-network-ap', calls)
                     wifi = [row for row in native if '.TestWifiConnectivity#' in row['fullName']]
-                    self.assertEqual(len(wifi), 8)
+                    self.assertEqual(len(wifi), 9)
+                    self.assertEqual(calls.count('wifi-ssid-restore'), 1)
                     for row in wifi:
                         labels = {(label['name'], label['value']) for label in row['labels']}
                         self.assertTrue({('component', 'Wi-Fi'), ('suite', 'Connectivity'),
@@ -595,12 +609,12 @@ class NativeNightly(unittest.TestCase):
                     usb = next(row for row in native if row['fullName'].endswith('#test_dut_usb_returns_after_reboot'))
                     self.assertEqual(usb['status'], 'passed')
                 elif mode == 'filtered-case':
-                    self.assertEqual(len(checks), 261)
+                    self.assertEqual(len(checks), 262)
                     self.assertIn('cpu', calls)
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
                 elif mode == 'wifi-setup-failed':
-                    self.assertEqual(calls.count('wifi-create'), 11)
+                    self.assertEqual(calls.count('wifi-create'), 12)
                     self.assertEqual(calls.count('selftests'), 4)
                 elif mode == 'load-monitor-failed':
                     self.assertNotIn('memory', calls)
@@ -707,8 +721,8 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('functional-boot-Router', calls)
                     self.assertIn('functional-profile-linux-update', calls)
                     self.assertIn('functional-network-ap', calls)
-                    self.assertEqual(calls.count('wifi-create'), 11)
-                    self.assertEqual(calls.count('wifi-delete'), 11)
+                    self.assertEqual(calls.count('wifi-create'), 12)
+                    self.assertEqual(calls.count('wifi-delete'), 12)
                     self.assertEqual(calls.count('wifi-connect'), 10)
                     if mode == 'wrong-live-functional-identity':
                         self.assertNotIn('functional-app-ipc', calls)
@@ -725,10 +739,10 @@ class NativeNightly(unittest.TestCase):
     def test_split_profiles_cover_every_combined_checkpoint_and_gate_completion(self):
         cases = {}
         runs = (
-            ('qualification', 'passed', 262),
-            ('qualification-linux', 'passed', 240),
-            ('qualification-linux', 'ufs-failed', 240),
-            ('qualification-linux', 'removable-failed', 240),
+            ('qualification', 'passed', 263),
+            ('qualification-linux', 'passed', 241),
+            ('qualification-linux', 'ufs-failed', 241),
+            ('qualification-linux', 'removable-failed', 241),
             ('qualification-mcu', 'passed', 26),
             ('qualification-mcu', 'filtered', 26),
         )
@@ -894,7 +908,7 @@ def test_new_full_catalog_failures_do_not_hide_other_cases(tmp_path, fault, case
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert run.read_json(output / 'summary.json')['status'] == 'failed'
     checks = run.read_json(output / 'native-checks.json')['checks']
-    assert len(checks) == 240
+    assert len(checks) == 241
     assert any(case in row['nodeid'] and row['status'] == 'failed' for row in checks)
     expected = {'test_mediabox_hdmi_smoke', 'test_create_change_rollback_return',
                 'test_release_update_boot_and_persistence', 'test_invalid_package_rejection_and_recovery',
@@ -910,7 +924,7 @@ def test_absent_sd_is_reported_as_a_skip_without_hiding_any_other_case(tmp_path)
     summary = run.read_json(output / 'summary.json')
     assert summary['status'] == 'passed'
     checks = run.read_json(output / 'native-checks.json')['checks']
-    assert len(checks) == 240
+    assert len(checks) == 241
     skipped = [row for row in checks if row['status'] == 'skipped']
     assert len(skipped) == 1
     assert skipped[0]['unavailable_resource'] == 'SD card'

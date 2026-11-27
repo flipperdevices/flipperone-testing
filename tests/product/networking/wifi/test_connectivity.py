@@ -89,6 +89,16 @@ class TestWifiConnectivity:
         connection = dut.wifi.connect(ap)
         assert_wifi_connection(connection, ap, ap.subnet, reporting)
 
+    @allure.title('Rejoin Wi-Fi automatically after the original SSID is restored')
+    def test_wifi_rejoins_after_ssid_restore(self, wifi_ap, wifi_router, dut, reporting):
+        ap_id, ap = wifi_ap('original', passphrase=secrets.token_urlsafe(18))
+        before, after = dut.wifi.reconnect_after_ssid_restore(
+            ap, ap_id, wifi_router, temporary_ssid=ap.ssid.removesuffix('original') + 'renamed',
+        )
+        assert_wifi_connection(before, ap, ap.subnet, reporting)
+        assert_wifi_connection(after, ap, ap.subnet, reporting)
+
+
 @allure.epic('Networking')
 @allure.feature('Wi-Fi connectivity')
 @pytest.mark.fone_metadata(
