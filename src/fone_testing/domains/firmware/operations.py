@@ -16,6 +16,11 @@ from .contracts import check_mcu_prepare, check_prepare
 
 
 class Firmware(Component):
+    @step('Open a MCU recovery session with verified inputs')
+    def recovery(self, manifest):
+        from .recovery import McuRecovery
+        return McuRecovery(self.context).cycle(manifest)
+
     @step('Verify MCU firmware and hardware identity')
     def identity(self, checkpoint='before'):
         ctx = self.context

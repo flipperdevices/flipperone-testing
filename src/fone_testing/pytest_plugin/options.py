@@ -9,6 +9,7 @@ def pytest_addoption(parser):
     group.addoption('--expected-product-profile', help='Expected booted profile name, such as Desktop')
     group.addoption('--network-links-config', help='JSON topology for reserved USB NCM / Router AP data peers')
     group.addoption('--mcu-state', choices=('mcu', 'mcu-standalone'), default='mcu')
+    group.addoption('--mcu-recovery-manifest', help='Pinned local artifacts for the explicit MCU recovery tests')
     group.addoption('--dut-host', help='Direct SSH IPv4/IPv6 address for baseline or user-update tests')
     group.addoption('--dut-user', default='user', help='Direct DUT SSH username')
     group.addoption('--dut-port', type=int, default=22, help='Direct DUT SSH port')
@@ -23,10 +24,18 @@ def pytest_configure(config):
     config.addinivalue_line('markers', 'fone_platform(name): smoke preparation platform (linux or mcu)')
     config.addinivalue_line('markers', 'device_baseline: read-only baseline on the current Linux runtime')
     config.addinivalue_line('markers', 'user_update: live profile update and reboot with restoration of the original root')
+    config.addinivalue_line('markers', 'mcu_recovery: explicit MCU recovery with flash writes and baseline restoration')
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
+    if not config.option.collectonly and any(item.get_closest_marker('mcu_recovery') for item in items):
+        if not all(item.get_closest_marker('mcu_recovery') for item in items):
+            raise pytest.UsageError('Run MCU recovery tests separately from runtime continuity checks')
+        if config.getoption('--mcu-state') != 'mcu-standalone':
+            raise pytest.UsageError('MCU recovery tests require --mcu-state mcu-standalone')
+        if not config.getoption('--mcu-recovery-manifest'):
+            raise pytest.UsageError('MCU recovery tests require --mcu-recovery-manifest')
     if config.getoption('--dut-host') and any(
             not (item.get_closest_marker('device_baseline') or item.get_closest_marker('user_update')) for item in items):
         raise pytest.UsageError('Direct DUT access requires device_baseline or user_update tests; other profiles use fo-lab')
