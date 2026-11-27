@@ -39,7 +39,7 @@ def assert_wifi_connection(connection, ap, subnet, reporting):
         assert connection.default_route_unchanged, 'Wi-Fi changed the management route'
 
 
-pytestmark = pytest.mark.fone_platform('linux')
+pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.wifi]
 
 
 @allure.epic("Networking")

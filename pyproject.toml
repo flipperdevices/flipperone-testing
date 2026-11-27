@@ -18,4 +18,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests/framework"]
 pythonpath = ["src"]
-markers = ["linux_smoke: Linux platform smoke across product domains"]
+markers = [
+    "linux_smoke: Linux platform smoke across product domains",
+    "wifi: Linux Wi-Fi initialization, connectivity and Router AP checks",
+]

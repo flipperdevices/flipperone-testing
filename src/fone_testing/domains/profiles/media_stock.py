@@ -1,4 +1,4 @@
-"""Locate the shipped MediaBox increment for the rootfs already on the DUT."""
+"""Locate a shipped profile increment for the rootfs already on the DUT."""
 import re
 
 from fone_testing.domains.firmware.candidates import (
@@ -7,7 +7,12 @@ from fone_testing.domains.firmware.candidates import (
 
 
 def media_stock_pack(build, client=None):
-    require(re.fullmatch(r'[0-9]{1,9}', build), 'Invalid MediaBox rootfs build')
+    return profile_stock_pack('TV-Media-Box', build, client)
+
+
+def profile_stock_pack(kind, build, client=None):
+    require(kind in ('TV-Media-Box', 'Router'), 'Unsupported incremental stock profile')
+    require(re.fullmatch(r'[0-9]{1,9}', build), 'Invalid stock rootfs build')
     client = client or Client()
     number = int(build)
     rootfs = successful_build(client, 11, number)
@@ -19,8 +24,8 @@ def media_stock_pack(build, client=None):
     base = ARTIFACTS + 'rootfs/' + '__'.join(f'{key}={revisions[source]}' for key, source in parts) + '/'
     manifest = client.json(base + 'manifest.json')
     require(manifest['build']['builder'] == 'rootfs' and manifest['build']['number'] == number,
-            'MediaBox stock manifest does not match the booted build')
-    name = f'TV-Media-Box_{build}_stock_inc_pack.zst'
+            'Profile stock manifest does not match the booted build')
+    name = f'{kind}_{build}_stock_inc_pack.zst'
     pack = file_map(manifest['files']).get(name)
-    require(pack is not None and pack['size'] <= 512 * 1024**2, 'Missing or oversized MediaBox stock pack')
+    require(pack is not None and pack['size'] <= 512 * 1024**2, 'Missing or oversized profile stock pack')
     return {'url': base + name, 'sha256': pack['sha256'], 'size': pack['size']}
