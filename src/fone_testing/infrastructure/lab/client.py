@@ -93,6 +93,31 @@ class Lab(Component):
             # An interrupted fo-lab can leave partial JSON that cannot be scrubbed.
             report.unlink(missing_ok=True)
 
+    @step('Run fo-lab MCU recovery operation: {action}')
+    def mcu_recovery(self, action, sha256=None, scenario='healthy'):
+        require_available(self.context)
+        if action not in ('begin','invalidate','load','linux','commit','reboot','inspect','inspect-recovery','restore'):
+            raise Failure('Unsupported MCU recovery operation')
+        ctx=self.context
+        path=ctx.output/('mcu-recovery-'+action+'.json')
+        path.unlink(missing_ok=True)
+        argv=['fo','mcu-recovery',DUT,action,'--report',str(path)]
+        if sha256:argv+=['--sha256',sha256]
+        if action=='invalidate':argv+=['--scenario',scenario]
+        try:
+            proc=ctx.commands.run(argv,'mcu-recovery-'+action,timeout=900,check=False)
+            response=scrub_json(read_json(path),ctx.secrets)
+        finally:
+            self._scrub(path)
+            if path.exists():self.attach('MCU recovery '+action,read_json(path))
+        if not isinstance(response,dict) or not isinstance(response.get('report'),dict):
+            raise Failure('Invalid fo-lab MCU recovery report')
+        report=response['report']
+        if (proc.returncode or response.get('ok') is not True or report.get('ok') is not True
+                or report.get('operation')!='mcu-recovery' or report.get('action')!=action):
+            raise Failure('fo-lab MCU recovery '+action+' failed; see its saved report')
+        return report
+
     @step('Switch the leased DUT runtime to {state} through fo-lab')
     def switch_runtime(self, state):
         require_available(self.context)

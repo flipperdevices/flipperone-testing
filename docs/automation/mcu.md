@@ -5,6 +5,64 @@ Its manifest pins both revisions. The MCU component build must have succeeded,
 and the f2 UF2 checksum must match both manifests.
 A bundle may reuse an MCU revision from an earlier Linux bundle.
 
+## Explicit MCU recovery coverage
+
+The dedicated recovery tests run separately from runtime continuity and require
+an operator-qualified fo-lab place with `mcu_bootsel` and `mcu_recovery` enabled.
+Lease all four Probe UARTs plus Probe and DUT USB. fo-lab owns snapshots, SWD,
+BootROM programming, nonpersistent BLS selection and baseline restoration.
+
+```sh
+python -m pytest tests/product/firmware/test_mcu_recovery.py \
+  --mcu-state mcu-standalone --mcu-recovery-manifest recovery-inputs.json \
+  --system-timeout-seconds 7200 --system-output test-results/mcu-recovery \
+  --alluredir test-results/mcu-recovery/allure-results
+```
+
+The manifest pins `schema: 1`, `hardware: "flipper-one"`, `target: "f2"`, the full
+`source_revision`, `expect` MCU device-info fields and `linux` identity
+(`BUILD_ID`, `kernel`, `profile`, `root_uuid`). Each of `recovery`, `normal`,
+`updater`, `periphery` has a local `path` and SHA-256. Relative paths resolve
+against the manifest. Recovery UF2 and normal BIN must be from that f2 build;
+the updater is the pinned official script and periphery is its pinned wheel.
+No embedded image URLs, credentials or baseline digests are test constants.
+
+Recovery UF2 contains its own partition table and full MCU firmware without
+TBYB. It restores a usable MCU in A without an existing valid partition table.
+Linux and a subsequent I2C update are required only by the fourth test:
+
+- `test_healthy_recovery`
+- `test_recovery_with_invalid_ab`
+- `test_recovery_without_partition_table`
+- `test_interrupted_i2c_update`
+
+Each product body declares its Allure steps and checks each operation's returned
+observation immediately. The first three install the single recovery UF2, check
+MCU identity, applications and power service, perform an ordinary A reboot, and
+read back recovery bytes, TBYB, partition table and Data before cleanup.
+
+Fault injection is a separate fo-lab operation. The missing-table case erases the
+whole 8 KiB table area and both 4 KiB A/B boot headers. Independent readback
+confirms each erase, then a fresh BOOTSEL entry confirms picotool recognizes no
+partitions. Data is preserved. This does not erase the entire flash chip.
+
+The fourth case boots pinned Linux automatically, interrupts the official I2C
+sender after 128 blocks, and checks BUSY/RUNNING, no error, active A and no armed
+reset. A separate retry must abort the old attempt and reach DONE while A still
+runs. Clean Linux poweroff must commit B automatically. The test then verifies
+an ordinary B reboot, MCU services, the committed B bytes, cleared TBYB, erased
+A header, partition table and Data. This is a sender process interruption,
+not a physical cable break or power cut.
+
+Every case backs up the original full flash before writes. The context's final
+step restores the bench baseline and independently verifies its flash, identity
+and slot, including after a failed product assertion. An unconfirmed return
+quarantines the controller. A cleanup error is retained separately when the
+test body already failed, preserving the primary failure.
+
+Recovery is an explicit selection; it is not added to CI or the existing
+qualification profile. Its BOOTSEL entry uses the fo-lab operation directly.
+
 ## Image conversion
 
 fo-lab owns the

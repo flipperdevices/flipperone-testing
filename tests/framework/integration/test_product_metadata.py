@@ -1,5 +1,6 @@
 """Domain metadata and explicit profiles survive native pytest collection."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -29,13 +30,19 @@ class Inventory:
                 for item in session.items]
         Path(sys.argv[1]).write_text(json.dumps(rows), encoding='utf-8')
 options = ['-c', 'pyproject.toml', '-q', '-p', 'no:cacheprovider', '--collect-only']
-options += ['.', '--fone-profile', 'qualification'] if sys.argv[2] == 'qualification' else ['tests/product']
+if sys.argv[2]=='qualification':
+    options+=['.','--fone-profile','qualification']
+elif sys.argv[2]=='recovery':
+    from tests.profiles.mcu_recovery import MCU_RECOVERY
+    options += [selector for selection in MCU_RECOVERY for selector in selection.tests]
+else:
+    options+=['tests/product']
 options += sys.argv[3:]
 raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
-@pytest.mark.parametrize('profile,count', [('product', 122), ('qualification', 262)])
+@pytest.mark.parametrize('profile,count', [('product', 126), ('qualification', 262)])
 @pytest.mark.parametrize('removable_mount', [None, '/mnt/test-sd'])
 def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, count, removable_mount):
     if removable_mount is None:
@@ -142,7 +149,7 @@ def test_type_filters_are_disjoint_and_complete(tmp_path, profile):
     assert not selected['functional'] & selected['nonfunctional']
     assert selected['functional'] | selected['nonfunctional'] == complete
     if profile == 'product':
-        assert len(selected['functional']) == 109
+        assert len(selected['functional']) == 113
         assert len(selected['nonfunctional']) == 13
 
 
@@ -171,9 +178,9 @@ def test_missing():
     assert 'Preparation must not run' not in proc.stdout + proc.stderr
 
 
-def test_full_nightly_covers_every_product_parameter_variant(tmp_path):
+def test_nightly_and_recovery_cover_every_product_parameter_variant(tmp_path):
     inventories = {}
-    for profile in ('product', 'qualification'):
+    for profile in ('product', 'qualification', 'recovery'):
         path = tmp_path / f'{profile}.json'
         proc = subprocess.run([sys.executable, '-c', COLLECT, str(path), profile], cwd=ROOT,
                               capture_output=True, text=True, timeout=30)
@@ -182,8 +189,29 @@ def test_full_nightly_covers_every_product_parameter_variant(tmp_path):
     def identities(rows):
         return {(row['fullName'], json.dumps(row['parameters'], sort_keys=True))
                 for row in rows if not row['support']}
-    assert identities(inventories['product']) == identities(inventories['qualification'])
-    assert len(identities(inventories['product'])) == 122
+    nightly=identities(inventories['qualification'])
+    explicit=identities(inventories['recovery'])
+    assert not nightly & explicit
+    assert identities(inventories['product']) == nightly | explicit
+    assert len(identities(inventories['product'])) == 126
+    assert len(nightly)==122 and len(explicit)==4
+    assert all(row['source']=='tests/product/firmware/test_mcu_recovery.py' for row in inventories['recovery'])
+
+
+@pytest.mark.parametrize('extra, message', [
+    ([], '--mcu-state mcu-standalone'),
+    (['--mcu-state', 'mcu-standalone'], '--mcu-recovery-manifest'),
+    (['tests/product/system/test_mcu_runtime.py'], 'separately from runtime continuity'),
+])
+def test_recovery_requires_explicit_isolated_execution(tmp_path, extra, message):
+    proc = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+         'tests/product/firmware/test_mcu_recovery.py', *extra],
+        cwd=ROOT, capture_output=True, text=True, timeout=30,
+        env={**os.environ, 'FO_LEASE': str(tmp_path / 'no-hardware-lease.json')},
+    )
+    assert proc.returncode == 4, proc.stdout + proc.stderr
+    assert message in proc.stdout + proc.stderr
 
 
 def test_new_unowned_product_case_cannot_silently_escape_nightly():
