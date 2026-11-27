@@ -114,7 +114,7 @@ class WifiRouter:
             time.sleep(.1)
         self._station_rules(vrf)
         dhcp = self._create('/ip/dhcp-client', {
-            'interface': name, 'add-default-route': False, 'use-peer-dns': False,
+            'interface': name, 'add-default-route': 'no', 'use-peer-dns': False,
             'use-peer-ntp': False, 'disabled': False,
         })
         self._enabled_station = path
