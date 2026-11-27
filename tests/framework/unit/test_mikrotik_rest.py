@@ -8,6 +8,10 @@ from fone_testing.infrastructure.equipment.mikrotik.rest import MikroTik
 
 
 class MikroTikTests(unittest.TestCase):
+    def test_rejects_plaintext_rest_url(self):
+        with self.assertRaisesRegex(ValueError, 'HTTPS'):
+            MikroTik('http://router.test/rest', username='user', password='pass')
+
     def test_reads_and_writes_use_routeros_methods_and_paths(self):
         pending = iter([
             ('GET', '/rest/interface/wifi', None, 200, [{'.id': '*A', 'disabled': 'false'}]),

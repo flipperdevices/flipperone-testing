@@ -37,12 +37,12 @@ class MikroTik:
                  verify: bool | SSLContext = True, transport: httpx.BaseTransport | None = None):
         self._url = httpx.URL(url)
         if (
-            self._url.scheme not in ('http', 'https')
+            self._url.scheme != 'https'
             or not self._url.host
             or self._url.path.rstrip('/') not in ('', '/rest')
             or self._url.userinfo or self._url.query or self._url.fragment
         ):
-            raise ValueError('Use a router URL with an optional /rest suffix')
+            raise ValueError('Use an HTTPS router URL with an optional /rest suffix')
         self._client = httpx.Client(
             auth=(username, password), timeout=timeout, verify=verify, transport=transport,
             trust_env=False,
