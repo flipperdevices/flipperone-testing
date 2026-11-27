@@ -40,6 +40,7 @@ jobs:
       ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
     secrets:
       FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+      FO_WIFI_REST_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
       QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

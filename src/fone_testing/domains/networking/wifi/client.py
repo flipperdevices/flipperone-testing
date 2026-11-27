@@ -1,6 +1,6 @@
 """Wi-Fi component; SSH framing and file transfer belong to the transport."""
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 from pathlib import PurePosixPath
@@ -33,6 +33,18 @@ def reference_digests(nonce):
         upload.update((f'{nonce}u{index}:'.encode() * 512)[:CHUNK_BYTES])
         download.update((f'{nonce}d{index}:'.encode() * 512)[:CHUNK_BYTES])
     return upload.hexdigest(), download.hexdigest()
+
+
+@dataclass(frozen=True)
+class WifiNetwork:
+    ssid: str
+    security: str
+    band: str
+    bssid: str
+    gateway: str
+    subnet: str
+    passphrase: str = field(default='', repr=False)
+    hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -96,23 +108,32 @@ class WifiClient(Component):
     def _scenario(self, *aps):
         ctx = self.context
         if not 1 <= len(aps) <= 8:
-            raise ValueError('A Wi-Fi scenario needs 1..8 owned APs')
+            raise ValueError('A Wi-Fi scenario needs 1..8 networks')
+        networks = [asdict(ap) for ap in aps]
         router = getattr(aps[0], '_controller', None)
-        if router is None:
+        if router is not None:
+            for ap in aps:
+                router._owned(ap)
+            gateway, subnet = router.info['gateway'], router.info['subnet']
+        elif all(isinstance(ap, WifiNetwork) for ap in aps):
+            gateway, subnet = aps[0].gateway, aps[0].subnet
+            if any((ap.gateway, ap.subnet) != (gateway, subnet) for ap in aps):
+                raise ValueError('A Wi-Fi scenario requires a common gateway and subnet')
+        else:
             raise ValueError('Access point has no active controller')
-        for ap in aps:
-            router._owned(ap)
-        self.attach('Requested Wi-Fi connections', [router._public_settings(ap) for ap in aps])
+        self.attach('Requested Wi-Fi connections', [
+            {key: value for key, value in network.items() if key != 'passphrase'} for network in networks
+        ])
         if not self.uploaded:
             script = (AGENTS_ROOT / 'wifi.py').read_bytes()
             with self.step('Upload the bounded Wi-Fi scenario runner'):
                 ctx.shell.upload(ctx.remote + '/wifi_client.py', script, 'wifi-upload')
             self.uploaded = True
-        router.renew()
+        if router is not None:
+            router.renew()
         self.sequence += 1
         label = f'wifi-{self.id}-{self.sequence}'
-        request = {'gateway': router.info['gateway'], 'subnet': router.info['subnet'],
-                   'aps': [asdict(ap) for ap in aps]}
+        request = {'gateway': gateway, 'subnet': subnet, 'aps': networks}
         with self.step('Join each requested network on the DUT, ping its gateway and restore the Wi-Fi settings'):
             response = ctx.shell.run(['sudo', '-n', 'python3', ctx.remote + '/wifi_client.py'],
                 label, input=json.dumps(request).encode(), timeout=240, check=False)

@@ -1,8 +1,34 @@
 # Wi-Fi Test Access Points
 
-`wifi_aps` is a function-scoped, exclusive MikroTik controller. `dut.wifi` uses
-the prepared DUT's Ethernet SSH connection to configure NetworkManager. Both use
-the existing test lease.
+`TestWifiConnectivity` creates temporary APs through the
+[RouterOS REST client](../../src/fone_testing/infrastructure/equipment/mikrotik/rest.py).
+`dut.wifi` uses the prepared DUT's Ethernet SSH connection to configure
+NetworkManager. The hidden-SSID, station-transfer and functional network tests
+still use the `wifi_aps` SSH fixture.
+
+## REST connectivity profile
+
+The `wifi` option in `test-linux.yml` selects the eight cases from
+`TestWifiConnectivity`. The fixture creates virtual APs on `fo-wifi-test`,
+reads their SSID and BSSID back over REST and removes APs with its own name and
+comment during teardown. Use an isolated test bridge with DHCP in
+`172.31.250.0/24` and gateway `172.31.250.1`. The parent radios are `wifi2` for
+2.4 GHz and `wifi1` for 5 GHz.
+
+On a runner with an active DUT lease, pass `FONE_WIFI_URL`, `FONE_WIFI_USER`,
+`FONE_WIFI_PASSWORD` and, for a private CA, `FONE_WIFI_CA_B64` into the test
+process. The router identity needs `read,write,api,rest-api`. Use HTTPS and
+restrict the account and listener to the runner's source address.
+[RouterOS REST API](https://manual.mikrotik.com/docs/developer-guides/rest-api/)
+
+GitHub jobs read `FO_WIFI_REST_URL`, `FO_WIFI_REST_USER`, optionally
+`FO_WIFI_REST_CA_B64` from repository variables, and
+`FO_WIFI_REST_PASSWORD` from the repository secret. Configure these before
+enabling the REST cases in GitHub Actions.
+
+After a process kill, an AP may outlive pytest. Check the
+`fo-wifi-rest-*` interfaces against their `fo-system-testing/rest/` ownership
+comments before removing leftovers from a finished test.
 
 ## Scenarios and acceptance
 

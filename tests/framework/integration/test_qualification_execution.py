@@ -52,6 +52,8 @@ run.write_json(candidate / 'provenance.json', {'kernel': {'revision': 'fake'}})
 from tests.framework.fakes.device import inventory
 from tests.framework.fakes.mcu import REPLIES, i2c_scan, uptime_reply
 from tests.framework.fakes.wifi import FakeBroker
+from tests.framework.fakes.wifi_rest import FakeRouter
+from fone_testing.pytest_plugin.fixtures import wifi as wifi_fixtures
 import fone_testing.infrastructure.equipment.mikrotik
 from fone_testing.domains.networking.wifi.client import WifiClient, WifiConnection
 from fone_testing.platforms.linux.client import LinuxIdentity
@@ -59,8 +61,17 @@ from fone_testing.domains.applications.operations import Applications, HelloAppC
 from fone_testing.domains.profiles.operations import Profiles
 import fone_testing.domains.networking.links.client as link_client
 
-broker = FakeBroker(lambda event: (output / 'fake-calls.jsonl').open('a').write(json.dumps(event)+'\n'))
-if mode == 'wifi-cleanup-failed': broker.fail_release = True
+def wifi_event(event):
+    with (output / 'fake-calls.jsonl').open('a') as stream:
+        stream.write(json.dumps(event)+'\n')
+broker = FakeBroker(wifi_event)
+rest = FakeRouter(wifi_event)
+wifi_fixtures.MikroTik = rest.connect
+os.environ.update(FONE_WIFI_URL='https://router.test', FONE_WIFI_USER='test', FONE_WIFI_PASSWORD='fake-rest')
+os.environ.pop('FONE_WIFI_CA_B64', None)
+if mode == 'wifi-cleanup-failed':
+    broker.fail_release = True
+    rest.fail_delete = True
 fone_testing.infrastructure.equipment.mikrotik.SSHTransport.from_environment = lambda: broker
 def wifi_connect(self, *aps):
     self.context.event('wifi-connect')
@@ -468,8 +479,10 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('reboot-from-after-1', calls)
                     self.assertEqual(calls.count('network-forward'), 1)
                     self.assertEqual(calls.count('network-reverse'), 1)
-                    self.assertEqual(calls.count('wifi-acquire'), 10)
-                    self.assertEqual(calls.count('wifi-release'), 10)
+                    self.assertEqual(calls.count('wifi-acquire'), 2)
+                    self.assertEqual(calls.count('wifi-create'), 9)
+                    self.assertEqual(calls.count('wifi-release'), 2)
+                    self.assertEqual(calls.count('wifi-delete'), 9)
                     self.assertEqual(calls.count('wifi-connect'), 10)
                     self.assertEqual(calls.count('wifi-transfer'), 1)
                     functional = [row for row in checks if row['phase'] == 'functional-features']
@@ -594,7 +607,8 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
                 elif mode == 'wifi-setup-failed':
-                    self.assertEqual(calls.count('wifi-acquire'), 10)
+                    self.assertEqual(calls.count('wifi-acquire'), 2)
+                    self.assertEqual(calls.count('wifi-create'), 9)
                     self.assertEqual(calls.count('selftests'), 4)
                 elif mode == 'load-monitor-failed':
                     self.assertNotIn('memory', calls)
@@ -701,8 +715,10 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('functional-boot-Router', calls)
                     self.assertIn('functional-profile-linux-update', calls)
                     self.assertIn('functional-network-ap', calls)
-                    self.assertEqual(calls.count('wifi-acquire'), 10)
-                    self.assertEqual(calls.count('wifi-release'), 10)
+                    self.assertEqual(calls.count('wifi-acquire'), 2)
+                    self.assertEqual(calls.count('wifi-create'), 9)
+                    self.assertEqual(calls.count('wifi-release'), 2)
+                    self.assertEqual(calls.count('wifi-delete'), 9)
                     self.assertEqual(calls.count('wifi-connect'), 10)
                     if mode == 'wrong-live-functional-identity':
                         self.assertNotIn('functional-app-ipc', calls)

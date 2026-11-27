@@ -1,6 +1,6 @@
 """Register existing runtime/resource fixtures without TestOps metadata policy."""
 from fone_testing.pytest_plugin.options import pytest_addoption, pytest_configure, pytest_collection_modifyitems
 from .runtime import _suite_controller, suite, dut, devices, host_usb_devices, checkpoint, pytest_runtest_makereport
-from .wifi import wifi_aps, wifi_client
+from .wifi import wifi_ap, wifi_aps, wifi_client, wifi_router
 
-__all__ = ["pytest_addoption", "pytest_configure", "pytest_collection_modifyitems", "pytest_runtest_makereport", "_suite_controller", "suite", "dut", "devices", "host_usb_devices", "checkpoint", "wifi_aps", "wifi_client"]
+__all__ = ["pytest_addoption", "pytest_configure", "pytest_collection_modifyitems", "pytest_runtest_makereport", "_suite_controller", "suite", "dut", "devices", "host_usb_devices", "checkpoint", "wifi_ap", "wifi_aps", "wifi_client", "wifi_router"]

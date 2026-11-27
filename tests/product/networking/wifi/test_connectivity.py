@@ -1,7 +1,7 @@
 """Wi-Fi connection, network switching and reconfiguration tests."""
 import allure
 import secrets
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import ipaddress
 
 import pytest
@@ -60,36 +60,37 @@ class TestWifiConnectivity:
     @pytest.mark.parametrize('band', ['2ghz', '5ghz'])
     @pytest.mark.parametrize('security', ['open', 'wpa2', 'wpa3'])
     @allure.title('Wi-Fi connection: {security}, {band}')
-    def test_wifi_connection(self, wifi_aps, dut, band, security, reporting):
+    def test_wifi_connection(self, wifi_ap, dut, band, security, reporting):
         password = '' if security == 'open' else secrets.token_urlsafe(18)
-        ap = wifi_aps.create('FONE-' + wifi_aps.token[:8] + '-' + security, band=band,
-                             security=security, passphrase=password)
+        _, ap = wifi_ap(security, band=band, security=security, passphrase=password)
         connection = dut.wifi.connect(ap)
-        assert_wifi_connection(connection, ap, wifi_aps.info['subnet'], reporting)
+        assert_wifi_connection(connection, ap, ap.subnet, reporting)
 
     @allure.title('Verify switching between Wi-Fi networks A, B and A')
-    def test_wifi_switches_networks(self, wifi_aps, dut, reporting):
-        first = wifi_aps.create('FONE-' + wifi_aps.token[:8] + '-first',
-                                passphrase=secrets.token_urlsafe(18))
-        second = wifi_aps.create('FONE-' + wifi_aps.token[:8] + '-second', band='5ghz',
-                                 passphrase=secrets.token_urlsafe(18))
+    def test_wifi_switches_networks(self, wifi_ap, dut, reporting):
+        _, first = wifi_ap('first', passphrase=secrets.token_urlsafe(18))
+        _, second = wifi_ap('second', band='5ghz', passphrase=secrets.token_urlsafe(18))
         result = dut.wifi.switch(first, second, first)
         with reporting.step('Verify the DUT joined the first, the second and again the first network'):
             assert [row.bssid for row in result] == [first.bssid, second.bssid, first.bssid]
         for connection, ap in zip(result, (first, second, first)):
-            assert_wifi_connection(connection, ap, wifi_aps.info['subnet'], reporting)
+            assert_wifi_connection(connection, ap, ap.subnet, reporting)
 
     @allure.title('Verify reconnection after Wi-Fi SSID and password rotation')
-    def test_wifi_reconfigures_and_reconnects(self, wifi_aps, dut, reporting):
-        ap = wifi_aps.create('FONE-' + wifi_aps.token[:8] + '-before',
-                             passphrase=secrets.token_urlsafe(18))
+    def test_wifi_reconfigures_and_reconnects(self, wifi_ap, wifi_router, dut, reporting):
+        path, ap = wifi_ap('before', passphrase=secrets.token_urlsafe(18))
         connection = dut.wifi.connect(ap)
-        assert_wifi_connection(connection, ap, wifi_aps.info['subnet'], reporting)
-        wifi_aps.update(ap, ssid='FONE-' + wifi_aps.token[:8] + '-after',
-                        hidden=True, passphrase=secrets.token_urlsafe(18))
+        assert_wifi_connection(connection, ap, ap.subnet, reporting)
+        ssid, passphrase = ap.ssid.removesuffix('before') + 'after', secrets.token_urlsafe(18)
+        reporting.register_secret(passphrase)
+        with reporting.step('Rotate the test AP SSID and passphrase'):
+            wifi_router.update(path, {'configuration.ssid': ssid, 'configuration.hide-ssid': True,
+                                      'security.passphrase': passphrase})
+            observed = wifi_router.get(path, params={'.proplist': 'configuration.ssid,mac-address'})
+            assert observed['configuration.ssid'] == ssid, 'The router did not confirm the new SSID'
+        ap = replace(ap, ssid=ssid, bssid=observed['mac-address'].lower(), hidden=True, passphrase=passphrase)
         connection = dut.wifi.connect(ap)
-        assert_wifi_connection(connection, ap, wifi_aps.info['subnet'], reporting)
-
+        assert_wifi_connection(connection, ap, ap.subnet, reporting)
 
 @allure.epic('Networking')
 @allure.feature('Wi-Fi connectivity')

@@ -100,14 +100,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-tests
-      - uses: ./.github/actions/setup-wifi
-        with:
-          key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       - name: Run the shared Wi-Fi connectivity scenarios
-        run: python3 -m fone_testing.reporting.allure.run --suite wifi-connectivity --results test-results --no-html --full-profile -- tests/product/networking/wifi/test_connectivity.py -v --system-timeout-seconds 900 --system-output test-results
-      - name: Remove the Wi-Fi controller private key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/fone-wifi/id_ed25519"
+        env:
+          FONE_WIFI_URL: ${{ vars.FO_WIFI_REST_URL }}
+          FONE_WIFI_USER: ${{ vars.FO_WIFI_REST_USER }}
+          FONE_WIFI_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}
+          FONE_WIFI_CA_B64: ${{ vars.FO_WIFI_REST_CA_B64 }}
+        run: python3 -m fone_testing.reporting.allure.run --suite wifi-connectivity --results test-results --no-html --full-profile -- tests/product/networking/wifi/test_connectivity.py::TestWifiConnectivity -v --system-timeout-seconds 900 --system-output test-results
       - name: Save Wi-Fi results and diagnostics
         if: always()
         uses: actions/upload-artifact@v7
