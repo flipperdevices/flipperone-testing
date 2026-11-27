@@ -86,7 +86,7 @@ class FakeRouter:
             record = f'*{self.sequence:X}'
             row = {**fields, '.id': record}
             if menu == '/interface/wifi':
-                row['mac-address'] = f'02:00:00:00:00:{self.sequence:02x}'
+                row.setdefault('mac-address', f'02:00:00:00:00:{self.sequence:02x}')
                 self.event('wifi-create')
             self.tables[menu][record] = row
             if self.lose_create_reply:

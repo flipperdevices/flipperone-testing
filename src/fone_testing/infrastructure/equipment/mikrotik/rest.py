@@ -61,11 +61,14 @@ class MikroTik:
     def create_access_point(self, *, name: str, radio: str, bridge: str, ssid: str,
                             passphrase: str, security: str = 'wpa2', hidden: bool = False) -> Iterator[AccessPoint]:
         """Create an AP, confirm its settings, and remove it on scope exit."""
+        # Rapid BSSID reuse can leave a new virtual AP inactive on RouterOS.
+        bssid = '02:' + uuid4().bytes[:5].hex(':')
         settings = {'configuration.ssid': ssid, 'configuration.hide-ssid': hidden, 'disabled': False}
         with self.temporary_record(WIFI_MENU, {
             'name': name,
             'master-interface': radio,
             'configuration.mode': 'ap',
+            'mac-address': bssid,
             'security.ft': False,
             'security.ft-over-ds': False,
             'datapath.bridge': bridge,
@@ -73,7 +76,10 @@ class MikroTik:
             **settings,
             **security_fields(security, passphrase),
         }) as ap_id:
-            yield self._read_access_point(ap_id, settings)
+            ap = self._read_access_point(ap_id, settings)
+            if ap.bssid != bssid:
+                raise Failure('The router did not confirm the assigned Wi-Fi access point BSSID')
+            yield ap
 
     def configure_access_point(self, ap_id: str, *, ssid: str | None = None, name: str | None = None,
                                passphrase: str | None = None, hidden: bool | None = None) -> AccessPoint:

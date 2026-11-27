@@ -51,6 +51,35 @@ class WifiRestFixtureTests(unittest.TestCase):
                 self.assertEqual(set(backing.tables['/ipv6/firewall/filter']), {'*default'})
                 self.assertEqual(backing.tables['/ip/dhcp-client'], {})
 
+    def test_assigns_fresh_bssids_to_new_access_points(self):
+        backing = FakeRouter()
+        addresses = []
+        with backing.connect('https://router.test', username='test', password='test') as router:
+            for name in ('first', 'second'):
+                with router.create_access_point(name=name, ssid=name, radio='wifi2', bridge='test-bridge',
+                                                passphrase='test-password') as ap:
+                    self.assertRegex(ap.bssid, r'^02(?::[0-9a-f]{2}){5}$')
+                    addresses.append(ap.bssid)
+        self.assertEqual(len(set(addresses)), 2)
+        self.assertEqual(addresses, [fields.get('mac-address') for verb, _, _, fields in backing.calls
+                                     if verb == 'PUT'])
+        self.assertFalse(backing.records)
+
+    def test_removes_ap_when_router_returns_a_different_bssid(self):
+        backing = FakeRouter()
+        with backing.connect('https://router.test', username='test', password='test') as router:
+            create = router.create
+
+            def substitute_address(menu, fields):
+                return create(menu, {**fields, 'mac-address': '06:00:00:00:00:01'})
+
+            with mock.patch.object(router, 'create', side_effect=substitute_address):
+                with self.assertRaisesRegex(Failure, 'did not confirm the assigned'):
+                    with router.create_access_point(name='unexpected', ssid='unexpected', radio='wifi2',
+                                                    bridge='test-bridge', passphrase='test-password'):
+                        self.fail('An AP with the wrong BSSID was returned')
+        self.assertFalse(backing.records)
+
     def test_configures_same_access_point_and_cleans_up_after_renaming(self):
         backing = FakeRouter()
         with backing.connect('https://router.test', username='test', password='test') as router:
