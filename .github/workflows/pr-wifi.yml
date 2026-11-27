@@ -1,0 +1,50 @@
+name: "PR #54 · Flipper One Wi-Fi"
+
+on:
+  push:
+    branches: [ssecsd/wifi-routeros-rest]
+
+permissions:
+  contents: read
+
+jobs:
+  wifi:
+    runs-on: [fone-lab]
+    timeout-minutes: 35
+    container:
+      image: fo-test:runtime
+      env:
+        FO_DUTS: '1'
+        FO_TAGS: real
+        FO_UARTS: cpu-console,mcu-cli,probe-cli
+        FO_USB: probe,dut
+        FO_SUITE: linux
+        FO_STATE: linux
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tests
+      - uses: ./.github/actions/setup-functional
+        with:
+          network_links_json: ${{ vars.FONE_NETWORK_LINKS_JSON }}
+      - name: Run only Wi-Fi product tests
+        env:
+          FONE_WIFI_URL: ${{ vars.FO_WIFI_REST_URL }}
+          FONE_WIFI_USER: ${{ vars.FO_WIFI_REST_USER }}
+          FONE_WIFI_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}
+          FONE_WIFI_CA_B64: ${{ vars.FO_WIFI_REST_CA_B64 }}
+        run: >-
+          python3 -m pytest -v
+          tests/product/networking/wifi
+          tests/product/networking/links/test_functional_links.py::TestFunctionalNetworkLinks::test_router_ap_payload_exchange
+          --network-links-config "$FONE_NETWORK_LINKS_CONFIG"
+          --system-timeout-seconds 1800 --system-output test-results
+          --junitxml=test-results/wifi.xml
+      - name: Preserve Wi-Fi test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-wifi-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/wifi.xml
+          if-no-files-found: warn
