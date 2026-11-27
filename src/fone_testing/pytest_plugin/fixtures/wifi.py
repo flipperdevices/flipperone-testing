@@ -9,7 +9,7 @@ import pytest
 
 from fone_testing.domains.networking.wifi.client import WifiNetwork
 from fone_testing.domains.networking.wifi.router import (
-    AP_MENU, RADIOS, TEST_BRIDGE, TEST_GATEWAY, TEST_SUBNET, WifiRouter, security_fields, temporary_record,
+    RADIOS, TEST_BRIDGE, TEST_GATEWAY, TEST_SUBNET, WifiRouter,
 )
 from fone_testing.infrastructure.equipment.mikrotik import MikroTik
 from fone_testing.runtime.errors import Failure
@@ -37,17 +37,12 @@ def wifi_ap(wifi_router, reporting):
         if passphrase:
             reporting.register_secret(passphrase)
         with reporting.step('Create a temporary Wi-Fi access point'):
-            path = resources.enter_context(temporary_record(wifi_router, AP_MENU, {
-                'name': name, 'master-interface': RADIOS[band],
-                'configuration.mode': 'ap', 'configuration.ssid': ssid, 'configuration.hide-ssid': hidden,
-                **security_fields(security, passphrase), 'security.ft': False, 'security.ft-over-ds': False,
-                'datapath.bridge': TEST_BRIDGE, 'datapath.client-isolation': True, 'disabled': False,
-            }))
-            observed = wifi_router.get(path, params={'.proplist': 'configuration.ssid,mac-address'})
-            if observed.get('configuration.ssid') != ssid or not observed.get('mac-address'):
-                raise Failure('The router did not confirm the new Wi-Fi interface')
-        return path, WifiNetwork(ssid, security, band, observed['mac-address'].lower(),
-                                 TEST_GATEWAY, TEST_SUBNET, passphrase=passphrase, hidden=hidden)
+            ap = resources.enter_context(wifi_router.create_access_point(
+                name=name, radio=RADIOS[band], bridge=TEST_BRIDGE, ssid=ssid,
+                security=security, passphrase=passphrase, hidden=hidden,
+            ))
+        return ap.id, WifiNetwork(ssid, security, band, ap.bssid, TEST_GATEWAY, TEST_SUBNET,
+                                  passphrase=passphrase, hidden=hidden)
     with ExitStack() as resources:
         yield create
 

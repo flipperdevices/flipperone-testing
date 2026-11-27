@@ -144,7 +144,7 @@ class WifiClient(Component):
         return tuple(WifiConnection(**row) for row in result['connections'])
 
     @step('Transfer reference data over Wi-Fi before and after an access point interruption')
-    def transfer_across_interruption(self, ap, path, router):
+    def transfer_across_interruption(self, ap, ap_id, router):
         """Two checksummed exchanges with the AP's router around an AP-side outage.
 
         The DUT keeps one held connection; the AP is disabled until the link is seen
@@ -163,7 +163,7 @@ class WifiClient(Component):
                'session': uuid.uuid4().hex, 'begun': False, 'held': False}
         run['files'] = [run['helper']]
         try:
-            transfer = self._interrupted_transfer(router, ap, path, run)
+            transfer = self._interrupted_transfer(router, ap, ap_id, run)
         except BaseException as error:
             problems, lost = self._restore(run)
             if problems and isinstance(error, Exception):
@@ -177,7 +177,7 @@ class WifiClient(Component):
             raise (ConnectionLost if lost else Failure)('; '.join(problems))
         return transfer
 
-    def _interrupted_transfer(self, router, ap, path, run):
+    def _interrupted_transfer(self, router, ap, ap_id, run):
         ctx = self.context
         label, agent, session = run['label'], run['agent'], run['session']
         if not self.uploaded:
@@ -200,7 +200,7 @@ class WifiClient(Component):
             before = WifiConnection(**result['connections'][0])
         first = self._exchange(router, run, before, ap.gateway, 'first exchange', deadline)
         with self.step('Disable the access point'):
-            router.rest.update(path, {'disabled': True})
+            router.mikrotik.disable_access_point(ap_id)
         with self.step('Wait until the DUT reports the Wi-Fi link down'):
             seconds = self._budget(deadline, 'wait-down', 30)
             down = self._agent(agent, '--wait-down', {'session': session, 'timeout': seconds},
@@ -209,9 +209,8 @@ class WifiClient(Component):
                 raise Failure('Wi-Fi link did not go down while the access point was disabled: '
                               + str(down.get('error', 'no link-down observation')))
         with self.step('Enable the access point again'):
-            router.rest.update(path, {'disabled': False})
-            observed = router.rest.get(path, params={'.proplist': 'mac-address'})
-            if observed['mac-address'].lower() != ap.bssid:
+            restored = router.mikrotik.enable_access_point(ap_id)
+            if restored.bssid != ap.bssid:
                 raise Failure('The access point came back with another BSSID')
         with self.step('Wait until the DUT rejoins the same network by itself'):
             seconds = self._budget(deadline, 'wait-up', 90)

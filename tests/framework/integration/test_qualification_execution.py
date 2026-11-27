@@ -76,7 +76,7 @@ WifiClient._scenario = wifi_connect
 
 from fone_testing.domains.networking.wifi.client import (InterruptedTransfer, LinkInterruption, PayloadTransfer,
                                                          reference_digests)
-def wifi_transfer(self, ap, path, router):
+def wifi_transfer(self, ap, ap_id, router):
     self.context.event('wifi-transfer')
     connection = WifiConnection(ap.ssid, ap.security, ap.band, ap.bssid, 'wlan0', '172.31.250.10', 36 if ap.band == '5ghz' else 1, 0.01, 'passed', True)
     # Real reference digests of two different nonces, so the product assertions compare real values.

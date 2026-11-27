@@ -51,6 +51,25 @@ class WifiRestFixtureTests(unittest.TestCase):
                 self.assertEqual(set(backing.tables['/ipv6/firewall/filter']), {'*default'})
                 self.assertEqual(backing.tables['/ip/dhcp-client'], {})
 
+    def test_configures_same_access_point_and_cleans_up_after_renaming(self):
+        backing = FakeRouter()
+        with backing.connect('https://router.test', username='test', password='test') as router:
+            with router.create_access_point(name='before', radio='wifi2', bridge='test-bridge',
+                                            ssid='original', passphrase='initial-password', hidden=True) as ap:
+                configured = router.configure_access_point(
+                    ap.id, name='after', ssid='renamed', passphrase='changed-password', hidden=False,
+                )
+                self.assertEqual(configured, ap)
+                writes = [fields for verb, _, _, fields in backing.calls if verb == 'PATCH']
+                self.assertEqual(writes, [{
+                    'name': 'after', 'configuration.ssid': 'renamed', 'security.passphrase': 'changed-password',
+                    'configuration.hide-ssid': False,
+                }])
+                with mock.patch.object(router, 'update'):
+                    with self.assertRaisesRegex(Failure, 'did not confirm'):
+                        router.configure_access_point(ap.id, ssid='unconfirmed')
+        self.assertEqual(backing.records, {})
+
     def test_lost_ap_creation_response_removes_only_the_owned_interface(self):
         backing = FakeRouter()
         backing.records['*F'] = {'.id': '*F', 'name': 'foreign', 'comment': 'another test'}

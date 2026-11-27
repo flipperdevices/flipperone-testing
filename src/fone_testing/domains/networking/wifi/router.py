@@ -1,5 +1,4 @@
 """RouterOS operations for the tests that exchange payloads over Wi-Fi."""
-from contextlib import contextmanager
 from ipaddress import IPv4Address, IPv4Interface
 import re
 import time
@@ -7,56 +6,29 @@ from uuid import uuid4
 
 import httpx
 
+from fone_testing.infrastructure.equipment.mikrotik import MikroTik
+from fone_testing.infrastructure.equipment.mikrotik.rest import WIFI_MENU, security_fields
 from fone_testing.runtime.errors import Failure
 
 
-AP_MENU = '/interface/wifi'
 TEST_BRIDGE = 'fo-wifi-test'
 TEST_GATEWAY = '172.31.250.1'
 TEST_SUBNET = '172.31.250.0/24'
 RADIOS = {'2ghz': 'wifi2', '5ghz': 'wifi1'}
-SECURITY = {
-    'open': ('', 'disabled'), 'wpa2': ('wpa2-psk', 'allowed'), 'wpa3': ('wpa3-psk', 'required'),
-    'wpa2-wpa3': ('wpa2-psk,wpa3-psk', 'allowed'), 'owe': ('owe', 'required'),
-}
 CHUNK_BYTES = 16 * 1024
 CHUNKS = 16
 LEASE_MENU = '/ip/dhcp-server/lease'
-
-
-def security_fields(security, passphrase):
-    auth, pmf = SECURITY[security]
-    return {'security.authentication-types': auth, 'security.management-protection': pmf,
-            'security.passphrase': passphrase, 'security.encryption': 'ccmp', 'security.wps': 'disable'}
 
 
 def chunk(nonce, direction, index):
     return (f'{nonce}{direction}{index}:' * 512)[:CHUNK_BYTES]
 
 
-def remove_owned(rest, menu, owner):
-    records = rest.get(menu, params={'comment': owner, '.proplist': '.id,comment'})
-    for record in records:
-        if record.get('comment') == owner:
-            rest.delete(f"{menu}/{record['.id']}")
-
-
-@contextmanager
-def temporary_record(rest, menu, fields):
-    owner = 'fo-system-testing/rest/' + uuid4().hex
-    try:
-        record = rest.create(menu, {**fields, 'comment': owner})
-        yield f"{menu}/{record['.id']}"
-    finally:
-        # Search by ownership even if a write completed without a reply.
-        remove_owned(rest, menu, owner)
-
-
 class WifiRouter:
     """Manage a test station and use RouterOS Fetch as the payload peer."""
 
-    def __init__(self, rest, register_secret):
-        self.rest = rest
+    def __init__(self, mikrotik: MikroTik, register_secret):
+        self.mikrotik = mikrotik
         self.register_secret = register_secret
         self._resources = []
         self._enabled_station = None
@@ -70,7 +42,7 @@ class WifiRouter:
         errors = []
         for menu, owner in reversed(self._resources):
             try:
-                remove_owned(self.rest, menu, owner)
+                self.mikrotik.remove_owned(menu, owner)
             except httpx.HTTPError as error:
                 errors.append(error)
         if errors:
@@ -79,18 +51,18 @@ class WifiRouter:
     def _create(self, menu, fields):
         owner = 'fo-system-testing/rest/' + uuid4().hex
         self._resources.append((menu, owner))
-        record = self.rest.create(menu, {**fields, 'comment': owner})
+        record = self.mikrotik.create(menu, {**fields, 'comment': owner})
         return f"{menu}/{record['.id']}"
 
     def require_fetch(self):
-        mode = self.rest.get('/system/device-mode', params={'.proplist': 'fetch'})
+        mode = self.mikrotik.get('/system/device-mode', params={'.proplist': 'fetch'})
         if isinstance(mode, list) and len(mode) == 1:
             mode = mode[0]
         if not isinstance(mode, dict) or mode.get('fetch') not in ('true', 'yes', True):
             raise Failure('MikroTik payload exchange requires Fetch enabled in RouterOS Device Mode')
 
     def _first_rule(self, menu):
-        rules = self.rest.get(menu, params={'.proplist': '.id,dynamic'})
+        rules = self.mikrotik.get(menu, params={'.proplist': '.id,dynamic'})
         return next(({'place-before': row['.id']} for row in rules if row.get('dynamic') != 'true'), {})
 
     def _station_rules(self, vrf):
@@ -113,7 +85,7 @@ class WifiRouter:
 
     def _disable_station(self, path):
         try:
-            self.rest.update(path, {'disabled': True})
+            self.mikrotik.update(path, {'disabled': True})
         except httpx.HTTPStatusError as error:
             if error.response.status_code != 404:
                 raise
@@ -125,18 +97,18 @@ class WifiRouter:
             self.register_secret(passphrase)
         suffix = uuid4().hex[:12]
         name, vrf = f'fo-rest-sta-{suffix}', f'fo-rest-vrf-{suffix}'
-        path = self._create(AP_MENU, {
+        path = self._create(WIFI_MENU, {
             'name': name, 'master-interface': RADIOS[band], 'disabled': True,
             'configuration.mode': 'station', 'configuration.ssid': ssid,
             'datapath.bridge': 'none', 'configuration.station-roaming': False,
             **security_fields(security, passphrase),
         })
-        main, = self.rest.get('/ip/vrf', params={'name': 'main', '.proplist': '.id'})
+        main, = self.mikrotik.get('/ip/vrf', params={'name': 'main', '.proplist': '.id'})
         self._create('/ip/vrf', {
             'name': vrf, 'interfaces': name, 'place-before': main['.id'],
         })
         deadline = time.monotonic() + 2
-        while not self.rest.get('/interface', params={'name': vrf, '.proplist': '.id'}):
+        while not self.mikrotik.get('/interface', params={'name': vrf, '.proplist': '.id'}):
             if time.monotonic() >= deadline:
                 raise Failure('MikroTik station VRF interface did not appear')
             time.sleep(.1)
@@ -146,7 +118,7 @@ class WifiRouter:
             'use-peer-ntp': False, 'disabled': False,
         })
         self._enabled_station = path
-        self.rest.update(path, {'disabled': False})
+        self.mikrotik.update(path, {'disabled': False})
         self.station = name, vrf, dhcp
         deadline = time.monotonic() + timeout
         while True:
@@ -164,14 +136,14 @@ class WifiRouter:
 
     def _station_identity(self):
         name, vrf, dhcp = self.station
-        tables = self.rest.get('/ip/vrf', params={'name': vrf, '.proplist': 'interfaces'})
-        ports = self.rest.get('/interface/bridge/port', params={'interface': name, '.proplist': '.id'})
+        tables = self.mikrotik.get('/ip/vrf', params={'name': vrf, '.proplist': 'interfaces'})
+        ports = self.mikrotik.get('/interface/bridge/port', params={'interface': name, '.proplist': '.id'})
         if len(tables) != 1 or tables[0].get('interfaces') != name or ports:
             raise Failure('MikroTik station is outside its isolated VRF')
-        peers = self.rest.get('/interface/wifi/registration-table', params={
+        peers = self.mikrotik.get('/interface/wifi/registration-table', params={
             'interface': name, 'authorized': 'true', '.proplist': 'mac-address',
         })
-        lease = self.rest.get(dhcp, params={'.proplist': 'status,dhcp-server,address'})
+        lease = self.mikrotik.get(dhcp, params={'.proplist': 'status,dhcp-server,address'})
         return {
             'bssid': peers[0]['mac-address'].lower() if len(peers) == 1 else '',
             'address': lease.get('address', '') if lease['status'] == 'bound' else '',
@@ -188,7 +160,7 @@ class WifiRouter:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise Failure('MikroTik payload exchange timed out')
-            result = self.rest.command('/tool/fetch', {
+            result = self.mikrotik.command('/tool/fetch', {
                 **routing, 'url': f'http://{target}:{port}/{nonce}/{index}', 'src-address': str(source),
                 'http-method': 'post', 'http-data': chunk(nonce, 'u', index),
                 'http-header-field': 'Content-Type:application/octet-stream', 'http-max-redirect-count': 0,
@@ -215,20 +187,20 @@ class WifiRouter:
         return {**result, **station}
 
     def ap_exchange(self, *, address, gateway, port, nonce):
-        leases = self.rest.get(LEASE_MENU, params={
+        leases = self.mikrotik.get(LEASE_MENU, params={
             'server': TEST_BRIDGE, 'address': address, 'dynamic': 'true', 'status': 'bound',
             '.proplist': '.id,address,mac-address,status',
         })
         if len(leases) != 1 or leases[0]['address'] != address:
             raise Failure('Wi-Fi exchange address has no unique bound test DHCP lease')
         menu = '/ip/firewall/filter'
-        with temporary_record(self.rest, menu, {
+        with self.mikrotik.temporary_record(menu, {
             **self._first_rule(menu), 'chain': 'input', 'action': 'accept',
             'in-interface': TEST_BRIDGE, 'connection-state': 'established,related',
             'protocol': 'tcp', 'src-address': address, 'dst-address': gateway, 'src-port': port,
         }):
             result = self._exchange(destination=address, source=gateway, port=port, nonce=nonce)
-        lease = self.rest.get(f"{LEASE_MENU}/{leases[0]['.id']}",
+        lease = self.mikrotik.get(f"{LEASE_MENU}/{leases[0]['.id']}",
                               params={'.proplist': '.id,address,mac-address,status'})
         if lease != leases[0]:
             raise Failure('Wi-Fi DHCP lease changed during transfer')

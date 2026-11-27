@@ -78,17 +78,14 @@ class TestWifiConnectivity:
 
     @allure.title('Verify reconnection after Wi-Fi SSID and password rotation')
     def test_wifi_reconfigures_and_reconnects(self, wifi_ap, wifi_router, dut, reporting):
-        path, ap = wifi_ap('before', passphrase=secrets.token_urlsafe(18))
+        ap_id, ap = wifi_ap('before', passphrase=secrets.token_urlsafe(18))
         connection = dut.wifi.connect(ap)
         assert_wifi_connection(connection, ap, ap.subnet, reporting)
         ssid, passphrase = ap.ssid.removesuffix('before') + 'after', secrets.token_urlsafe(18)
         reporting.register_secret(passphrase)
         with reporting.step('Rotate the test AP SSID and passphrase'):
-            wifi_router.update(path, {'configuration.ssid': ssid, 'configuration.hide-ssid': True,
-                                      'security.passphrase': passphrase})
-            observed = wifi_router.get(path, params={'.proplist': 'configuration.ssid,mac-address'})
-            assert observed['configuration.ssid'] == ssid, 'The router did not confirm the new SSID'
-        ap = replace(ap, ssid=ssid, bssid=observed['mac-address'].lower(), hidden=True, passphrase=passphrase)
+            configured = wifi_router.configure_access_point(ap_id, ssid=ssid, passphrase=passphrase, hidden=True)
+        ap = replace(ap, ssid=ssid, bssid=configured.bssid, hidden=True, passphrase=passphrase)
         connection = dut.wifi.connect(ap)
         assert_wifi_connection(connection, ap, ap.subnet, reporting)
 
@@ -120,8 +117,8 @@ class TestWifiStationTransfer:
     @allure.title('Transfer reference data over Wi-Fi before and after an access point interruption')
     def test_wifi_transfer_survives_interruption(self, wifi_ap, wifi_peer, dut, reporting):
         # WPA2 on 2.4 GHz; create() registers the passphrase with the report sanitizer.
-        path, ap = wifi_ap('transfer', passphrase=secrets.token_urlsafe(18))
-        transfer = dut.wifi.transfer_across_interruption(ap, path, wifi_peer)
+        ap_id, ap = wifi_ap('transfer', passphrase=secrets.token_urlsafe(18))
+        transfer = dut.wifi.transfer_across_interruption(ap, ap_id, wifi_peer)
         subnet = ap.subnet
         assert_wifi_connection(transfer.before, ap, subnet, reporting)
         assert_wifi_transfer(transfer.first, reporting)
