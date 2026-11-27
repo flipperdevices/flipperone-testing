@@ -59,41 +59,54 @@ class MikroTik:
 
     @contextmanager
     def create_access_point(self, *, name: str, radio: str, bridge: str, ssid: str,
-                            security: str = 'wpa2', passphrase: str = '', hidden: bool = False) -> Iterator[AccessPoint]:
-        """Create an AP, confirm its identity, and remove it on scope exit."""
+                            passphrase: str, security: str = 'wpa2', hidden: bool = False) -> Iterator[AccessPoint]:
+        """Create an AP, confirm its settings, and remove it on scope exit."""
+        settings = {'configuration.ssid': ssid, 'configuration.hide-ssid': hidden, 'disabled': False}
         with self.temporary_record(WIFI_MENU, {
-            'name': name, 'master-interface': radio,
-            'configuration.mode': 'ap', 'configuration.ssid': ssid, 'configuration.hide-ssid': hidden,
-            **security_fields(security, passphrase), 'security.ft': False, 'security.ft-over-ds': False,
-            'datapath.bridge': bridge, 'datapath.client-isolation': True, 'disabled': False,
+            'name': name,
+            'master-interface': radio,
+            'configuration.mode': 'ap',
+            'security.ft': False,
+            'security.ft-over-ds': False,
+            'datapath.bridge': bridge,
+            'datapath.client-isolation': True,
+            **settings,
+            **security_fields(security, passphrase),
         }) as ap_id:
-            yield self._read_access_point(ap_id, ssid=ssid)
+            yield self._read_access_point(ap_id, settings)
 
     def configure_access_point(self, ap_id: str, *, ssid: str | None = None, name: str | None = None,
                                passphrase: str | None = None, hidden: bool | None = None) -> AccessPoint:
-        """Update the supplied fields together and read back the AP identity."""
-        settings = {'configuration.ssid': ssid, 'name': name, 'security.passphrase': passphrase,
-                    'configuration.hide-ssid': hidden}
-        fields = {key: value for key, value in settings.items() if value is not None}
-        if fields:
-            self.update(f'{WIFI_MENU}/{ap_id}', fields)
-        return self._read_access_point(ap_id, ssid=ssid, name=name)
+        """Update the supplied settings together and confirm the public ones."""
+        settings = {'configuration.ssid': ssid, 'name': name, 'configuration.hide-ssid': hidden}
+        expected = {field: value for field, value in settings.items() if value is not None}
+        updates = expected.copy()
+        if passphrase is not None:
+            updates['security.passphrase'] = passphrase
+        if updates:
+            self.update(f'{WIFI_MENU}/{ap_id}', updates)
+        return self._read_access_point(ap_id, expected)
 
     def disable_access_point(self, ap_id: str) -> None:
         self.update(f'{WIFI_MENU}/{ap_id}', {'disabled': True})
 
     def enable_access_point(self, ap_id: str) -> AccessPoint:
-        self.update(f'{WIFI_MENU}/{ap_id}', {'disabled': False})
-        return self._read_access_point(ap_id)
+        settings = {'disabled': False}
+        self.update(f'{WIFI_MENU}/{ap_id}', settings)
+        return self._read_access_point(ap_id, settings)
 
-    def _read_access_point(self, ap_id: str, *, ssid: str | None = None,
-                           name: str | None = None) -> AccessPoint:
-        observed = self.get(f'{WIFI_MENU}/{ap_id}', params={'.proplist': 'name,configuration.ssid,mac-address'})
-        if (not observed.get('mac-address')
-                or (ssid is not None and observed.get('configuration.ssid') != ssid)
-                or (name is not None and observed.get('name') != name)):
-            raise Failure('The router did not confirm the Wi-Fi access point identity')
-        return AccessPoint(ap_id, observed['mac-address'].lower())
+    def _read_access_point(self, ap_id: str, expected: Mapping[str, str | bool]) -> AccessPoint:
+        properties = ','.join(('mac-address', *expected))
+        observed = self.get(f'{WIFI_MENU}/{ap_id}', params={'.proplist': properties})
+        bssid = observed.get('mac-address')
+        if not bssid:
+            raise Failure('The router did not confirm the Wi-Fi access point BSSID')
+        for field, value in expected.items():
+            if isinstance(value, bool):
+                value = str(value).lower()
+            if observed.get(field) != value:
+                raise Failure(f'The router did not confirm Wi-Fi access point setting {field}')
+        return AccessPoint(ap_id, bssid.lower())
 
     @contextmanager
     def temporary_record(self, menu: str, fields: Mapping[str, object]) -> Iterator[str]:

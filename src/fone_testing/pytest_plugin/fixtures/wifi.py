@@ -31,7 +31,7 @@ def wifi_router():
 @pytest.fixture
 def wifi_ap(wifi_router, reporting):
     """Create a virtual AP on the test bridge and register its teardown."""
-    def create(label, *, band='2ghz', security='wpa2', passphrase='', hidden=False):
+    def create(label, *, passphrase, band='2ghz', security='wpa2', hidden=False):
         nonce = uuid4().hex
         name, ssid = f'fo-wifi-rest-{nonce[:12]}', f'FONE-{nonce[:8]}-{label}'
         if passphrase:

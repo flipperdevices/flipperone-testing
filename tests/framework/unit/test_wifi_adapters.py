@@ -65,9 +65,14 @@ class WifiRestFixtureTests(unittest.TestCase):
                     'name': 'after', 'configuration.ssid': 'renamed', 'security.passphrase': 'changed-password',
                     'configuration.hide-ssid': False,
                 }])
+                router.disable_access_point(ap.id)
                 with mock.patch.object(router, 'update'):
-                    with self.assertRaisesRegex(Failure, 'did not confirm'):
+                    with self.assertRaisesRegex(Failure, r'configuration\.ssid'):
                         router.configure_access_point(ap.id, ssid='unconfirmed')
+                    with self.assertRaisesRegex(Failure, r'configuration\.hide-ssid'):
+                        router.configure_access_point(ap.id, hidden=True)
+                    with self.assertRaisesRegex(Failure, 'disabled'):
+                        router.enable_access_point(ap.id)
         self.assertEqual(backing.records, {})
 
     def test_lost_ap_creation_response_removes_only_the_owned_interface(self):
@@ -78,7 +83,7 @@ class WifiRestFixtureTests(unittest.TestCase):
         with backing.connect('https://router.test', username='test', password='test') as rest:
             with self.assertRaises(httpx.ReadTimeout):
                 with contextmanager(wifi_ap.__wrapped__)(rest, reporting) as create:
-                    create('test', security='open')
+                    create('test', security='open', passphrase='')
         self.assertEqual(set(backing.records), {'*F'})
 
     def test_station_isolation_stays_in_place_if_disable_fails(self):
