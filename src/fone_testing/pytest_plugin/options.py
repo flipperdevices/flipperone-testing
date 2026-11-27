@@ -15,6 +15,7 @@ def pytest_addoption(parser):
     group.addoption('--linux-smoke-with', action='append', default=[], metavar='SELECTOR',
                     help='Select Linux smoke plus the given repository-relative path or pytest node ID')
     group.addoption('--mcu-state', choices=('mcu', 'mcu-standalone'), default='mcu')
+    group.addoption('--mcu-recovery-manifest', help='Pinned local inputs for the MCU recovery tests')
     group.addoption('--dut-host', help='Direct SSH IPv4/IPv6 address for tests on the current Linux runtime')
     group.addoption('--dut-user', default='user', help='Direct DUT SSH username')
     group.addoption('--dut-port', type=int, default=22, help='Direct DUT SSH port')
@@ -29,6 +30,7 @@ def pytest_configure(config):
     config.addinivalue_line('markers', 'fone_platform(name): smoke preparation platform (linux or mcu)')
     config.addinivalue_line('markers', 'device_baseline: read-only baseline on the current Linux runtime')
     config.addinivalue_line('markers', 'user_update: live profile update and reboot with restoration of the original root')
+    config.addinivalue_line('markers', 'mcu_recovery: isolated MCU flash recovery on a qualified lease')
     config.addinivalue_line('markers', 'fone_requires_option(name): explicit option needed outside a qualification profile')
 
 
@@ -54,6 +56,12 @@ def pytest_collection_modifyitems(config, items):
     if selectors:
         select_linux_smoke(config, items, selectors)
     if not config.option.collectonly and not getattr(config, '_fone_profile', None):
+        recovery = [item for item in items if item.get_closest_marker('mcu_recovery')]
+        if recovery:
+            if len(recovery) != len(items):
+                raise pytest.UsageError('Run MCU recovery tests separately from other tests')
+            if config.getoption('--mcu-state') != 'mcu-standalone':
+                raise pytest.UsageError('MCU recovery tests require --mcu-state mcu-standalone')
         for item in items:
             for requirement in item.iter_markers('fone_requires_option'):
                 option, = requirement.args

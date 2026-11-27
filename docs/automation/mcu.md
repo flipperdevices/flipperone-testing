@@ -28,6 +28,56 @@ fo-lab verifies fallback images, SWD readback, and runtime identities.
 Its cleanup restores the original MCU, NVM snapshot, and Linux after lease release.
 Tests retain the original MCU baseline as the hardware-UID reference.
 
+## Explicit MCU recovery tests
+
+Run [these four cases](../../tests/e2e/mcu_recovery/test_mcu_recovery.py)
+separately from smoke and qualification. They write MCU flash. Use a qualified
+f2 place with `mcu_bootsel`, `mcu_recovery`, a pinned Linux boot entry and
+the operator's fault injection setting enabled for the erase cases. Reserve
+`mcu-cli`, `mcu-log`, `cpu-console`, `probe-cli` and both Probe and DUT USB.
+The [fo-lab recovery contract](https://github.com/flipperdevices/flipperone-github-runner/blob/dev/docs/mcu-recovery.md)
+describes the host configuration and rollback procedure.
+
+Inside the leased job, run
+
+```sh
+python3 -m pytest tests/e2e/mcu_recovery \
+  --mcu-state mcu-standalone --mcu-recovery-manifest recovery-inputs.json \
+  --system-timeout-seconds 7200 --system-output test-results/mcu-recovery \
+  --alluredir test-results/mcu-recovery/allure-results
+```
+
+The local JSON manifest must contain these fields.
+
+| Field | Required value |
+| --- | --- |
+| `schema`, `hardware`, `target` | `1`, `"flipper-one"`, `"f2"` |
+| `source_revision` | Full MCU commit SHA |
+| `expect` | `rp2350_firmware_target` set to `"2"`, `rp2350_firmware_commit_dirty` set to `"false"`, `rp2350_firmware_commit` and `rp2350_firmware_version` from device info |
+| `linux` | Pinned `BUILD_ID`, `kernel`, `profile` and `root_uuid` strings |
+| `recovery`, `normal` | Recovery UF2 with table and normal BIN from the same f2 build |
+| `updater`, `periphery` | Official `scripts/updater.py` and its Python periphery wheel |
+
+Each of the four files needs a local `path` and a lowercase `sha256` digest.
+Relative paths start at the manifest directory. The recovery UF2 includes the
+partition table and full firmware for A with TBYB clear.
+
+The first three cases install recovery on a healthy device, after erasing
+both 4 KiB A/B headers, and after also erasing the 8 KiB table area. They
+verify the fault in BOOTSEL where applicable, check MCU services, reboot A
+and compare the recovery bytes, table and Data before cleanup.
+
+The fourth case boots the pinned Linux profile from recovery A and stops the
+I2C sender after 128 blocks. The retry must abort the interrupted attempt
+and reach DONE. Linux poweroff must commit B automatically. The test reboots
+B and checks its bytes, cleared TBYB, erased A header, table and Data.
+The interruption affects the sender process only.
+
+Each case asks fo-lab to snapshot flash before writes and restore it on exit.
+The test checks the restored flash digest, identity and slot. An unconfirmed
+restore quarantines the DUT for the rest of the run and preserves any earlier
+test failure. Lease cleanup remains responsible for unfinished sessions.
+
 ## Runtime checks
 
 The [profile descriptor](../../tests/profiles/qualification.py) defines selected
