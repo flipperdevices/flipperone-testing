@@ -1,28 +1,118 @@
-# Runners: how a job reaches a device, and how to look at a lab
+# The stand: getting a device to work with, and looking at a lab
 
-Hardware jobs of the Flipper One repositories do not run on GitHub-hosted
-machines. They run on a **lab**: a Linux host with devices attached, managed
-by the **fo-lab** service from `flipperone-github-runner`. This page explains
-how such a lab is built and how to look at one without disturbing it.
+A device under test (DUT) can be reached in three ways: through a hardware
+job on a shared **lab**, on your own desk, or as an emulated place in a fake
+lab. This page explains each, how a lab is built, and how to look at one
+without disturbing it.
 
-Nothing here names a real lab. Which labs exist, how to reach them and who
-owns them is written in an [environments file](#environments) that every
-person keeps on their own machine.
+Nothing here names a real lab or a real device. Addresses, aliases and
+credentials are read from a [`.env` file](#local-settings-and-secrets-env)
+that every person keeps on their own machine.
 
-Contracts between a job and fo-lab (lease variables, states, restore) are in
-[testing](testing.md); this page is about the lab as a system you can visit.
+Contracts between a job and the lab service (lease variables, states,
+restore) are in [testing](testing.md).
+
+## Getting a DUT
+
+| You need | Use | What you get |
+|---|---|---|
+| To run product tests, or anything that installs firmware or changes device state | A hardware job on a lab | A leased device for the length of the job; the lab restores it afterwards |
+| To watch the screen, press buttons, read consoles, flash the MCU while developing | A device on your desk with a Debug Probe | Full control; nothing restores it but you |
+| To observe a running Linux without changing it | A device on your desk, over SSH | The device-baseline checks of this repository |
+| To work on the lab service itself, a workflow or the job container | A fake lab | Emulated devices, anywhere Docker runs |
+
+### A hardware job on a lab
+
+There is no way to reserve a lab device or to open a shell on it. **The job
+is the lease**: a workflow run gets a device when it starts and gives it back
+when it ends. To do something on lab hardware, put it into a job.
+
+```sh
+gh workflow list -R OWNER/REPO
+gh workflow run WORKFLOW.yml -R OWNER/REPO --ref BRANCH -f INPUT=VALUE
+gh run watch RUN_ID -R OWNER/REPO
+gh run download RUN_ID -R OWNER/REPO -D DIRECTORY
+```
+
+- `--ref BRANCH` runs the workflow file and the tests of that branch, so a
+  change can be tried on hardware before it is merged.
+- Which workflow fits and which inputs it takes: `docs/automation/runs.md`
+  of this repository and the `workflow_dispatch` block of the workflow.
+  Start with the shortest profile that answers the question.
+- Inside the job the `fo` client is the way to the device: `fo info`,
+  `fo state`, `fo uart`, `fo flash`, and the lease file with the live paths
+  and addresses. See [testing](testing.md) and fo-lab `README.md`,
+  "Inside a job".
+- The result is the job log, the Allure report and the artifacts. Probe
+  captures of the lease are in the artifacts when the workflow copies
+  `$FO_LOG_DIR`.
+- A lab is shared. Ask the person you work for before starting a run, and
+  always before a long one: it makes other jobs wait past their queue limit.
+
+### A device on your desk
+
+- **With a Debug Probe**: the agent tools of the MCU firmware wrap the probe
+  for a development machine: screenshots, button presses, both consoles,
+  starting and stopping Linux, SWD and flashing. Read
+  [`scripts/agent_tools/AGENT_TOOLS.md`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/scripts/agent_tools/AGENT_TOOLS.md)
+  in `flipperone-mcu-firmware` first; it has its own safety rules.
+- **Over SSH**: the device-baseline profile observes a running Linux with
+  `--dut-host`, without installing or rebooting anything
+  (`docs/automation/runs.md`, `docs/automation/setup.md`).
+- Profiles that install firmware or change state are for a lab, because only
+  the lab restores a device afterwards. A desk device used for them stays
+  the way the test left it.
+- Never attach your own tools to a device that belongs to a lab.
+
+### A fake lab
+
+fo-lab in a privileged container with emulated places. It exercises the
+queue, the policy, the runner hook and the job container, with or without
+GitHub. See fo-lab `README.md`, "Running".
+
+## Local settings and secrets: `.env`
+
+The skill must not contain anything about a real lab or device. Everything
+of that kind is read from a `.env` file. `.env.example` next to `SKILL.md`
+lists the variables.
+
+1. Copy `.env.example` to `.env` in the root of this repository (it is
+   git-ignored), or to `~/.config/flipperone/.env` to share one file between
+   several checkouts. `FLIPPERONE_ENV` can point at any other place.
+2. Fill in what applies to you. Leave the rest empty.
+3. Keep host address, user, key and jump host in `~/.ssh/config` and write
+   only the alias into `.env`.
+
+Rules for an agent:
+
+- Do not print `.env`, read it into the conversation or copy it. To see what
+  is configured, run `lab.py env`: it masks secrets.
+- Load it only in the command that needs it:
+  `set -a; . ./.env; set +a; COMMAND`. The framework takes the device
+  password from `FONE_DUT_PASSWORD`; the other device settings are passed as
+  options, for example `--dut-host "$FONE_DUT_HOST"`.
+- Values from `.env` never go into a commit, a pull request, an issue, a
+  report, a workflow input or a chat message. Refer to them by variable name.
+- When a task needs a lab or a device and the variable is empty, ask the
+  person. Do not look for hosts or passwords in shell history, old logs or
+  other people's documents.
+- Secrets of the CI itself (tokens, keys) are GitHub secrets of the
+  repository and stay there. They are not copied into `.env`.
 
 ## What a lab is made of
+
+A lab is a Linux host with devices attached, managed by the **fo-lab**
+service from `flipperone-github-runner`.
 
 | Part | What it is |
 |---|---|
 | Lab host | A Linux machine with the devices on its USB ports. It runs fo-lab as a root service and a Docker daemon |
 | fo-lab | One service that owns everything: the pool of places, the queue, the runner slots, the job containers, DUT control, flashing, restore and UART capture |
-| Place | One device under test behind its Debug Probe. A place is a pair of physical USB ports of the host, not a serial number. It has a name and tags; a job asks for tags, never for a name |
+| Place | One DUT behind its Debug Probe. A place is a pair of physical USB ports of the host, not a serial number. It has a name and tags; a job asks for tags, never for a name |
 | Slot | An ephemeral GitHub runner process under an unprivileged user. It talks only to GitHub and has no access to devices or to Docker. Its name changes after every job and every service restart |
 | Job container | Created by fo-lab for one job, with only the devices of the places it was given. Every workflow step is executed inside it by fo-lab |
-| Lease | The right of one job to use its places, from the moment it leaves the queue until its container is confirmed gone. There is no way to take a lease by hand |
-| Fake place | An emulated device. A lab made only of fake places runs anywhere Docker runs and is the way to try fo-lab itself |
+| Lease | The right of one job to use its places, from the moment it leaves the queue until its container is confirmed gone |
+| Fake place | An emulated device |
 
 There are usually more slots than real devices, so a job that got a runner
 may still wait for a device.
@@ -51,23 +141,20 @@ Queued in GitHub means no slot took the job: the service is down, the label
 is wrong, or the repository is not allowed to use the runner group. Running
 but silent in "Initialize containers" means the job waits for a device.
 
-## Three ways to look, cheapest first
+## Looking at a lab, cheapest way first
 
-Start from the top. Most questions are answered before the host is needed.
+Most questions are answered before the host is needed.
 
 ### 1. From GitHub, with no access to the lab
 
 ```sh
 gh run list -R OWNER/REPO --limit 20
 gh run view RUN_ID -R OWNER/REPO --log
-gh run download RUN_ID -R OWNER/REPO -D DIRECTORY
 ```
 
 - The job log holds the `fo-lab:` lines above, including the **lease id** and
   the reason for waiting. It also reports a probe or a device that
   re-enumerated during the lease.
-- A workflow that copies `$FO_LOG_DIR` uploads the probe capture of its own
-  lease as an artifact: all four channels, up to the moment of copying.
 - Runs of every repository that shares the lab compete for the same devices.
   When a job waits, look for the run that holds the place in the other
   repositories too.
@@ -103,16 +190,16 @@ prints every place with its pool state, its last provisioning report step by
 step, its last health check and its last USB events, then the running jobs
 and the queue. Run it from the directory the service runs from, with the
 configuration the service uses. The unit name, the directory and the paths
-are choices of each lab: take them from its environment entry.
+are choices of each lab; they are the `FONE_LAB_*` variables of `.env`.
 
 The helper script does these reads in one SSH round trip:
 
 ```sh
-python3 .agents/skills/flipperone-context/scripts/lab.py envs
-python3 .agents/skills/flipperone-context/scripts/lab.py status NAME          # --full adds the journal and recent sessions
-python3 .agents/skills/flipperone-context/scripts/lab.py logs NAME            # newest leases that still hold evidence
-python3 .agents/skills/flipperone-context/scripts/lab.py logs NAME --lease ID # one job: session.json and the tail of events.jsonl
-python3 .agents/skills/flipperone-context/scripts/lab.py runs NAME            # active GitHub runs of the repositories that share the lab
+python3 .agents/skills/flipperone-context/scripts/lab.py env               # what is configured, secrets masked
+python3 .agents/skills/flipperone-context/scripts/lab.py status            # --full adds the journal and recent leases
+python3 .agents/skills/flipperone-context/scripts/lab.py logs              # newest leases that still hold evidence
+python3 .agents/skills/flipperone-context/scripts/lab.py logs --lease ID   # one job: session.json and the tail of events.jsonl
+python3 .agents/skills/flipperone-context/scripts/lab.py runs              # active GitHub runs of the repositories that share the lab
 ```
 
 It only reads. `--print` shows the commands instead of running them, which
@@ -136,9 +223,9 @@ is also how to learn what it would do on a host you may not enter.
 
 ## Evidence of one job
 
-With capture enabled the service records every UART of every place all the
-time, including between jobs and during restore. Under the log directory of
-the lab:
+With capture enabled the service records every UART of every real place all
+the time, including between jobs and during restore. Under the log directory
+of the lab:
 
 ```
 <place>/<UTC>_<phase>_<id>/     startup, provision, health, idle, quarantine
@@ -164,16 +251,15 @@ channel, both directions) and the raw bytes per channel.
 Formats, retention and crash detection are specified in fo-lab
 `docs/logging.md`.
 
-## What you may do, and what needs the owner of the lab
+## What you may do on a lab, and what needs its owner
 
 A lab is usually shared: other people's runs are on it right now.
 
-**Free to do:** everything in the three sections above. They are reads.
+**Free to do:** the reads above.
 
 **Ask first, every time:**
 
-- Starting a hardware workflow by hand. It occupies a shared device, and a
-  long one makes other jobs wait past their queue limit and get cancelled.
+- Starting a hardware workflow by hand.
 - Restarting or stopping the service, changing its configuration, deploying
   a new revision, rebuilding job images. These are done only with no job and
   an empty queue; stopping waits for running hardware operations and can
@@ -198,36 +284,6 @@ What is deployed on a host is its own fact. A lab may run a branch or a tree
 exported from git rather than a clone, and job images are built separately
 from the service. Before concluding that a fix in the repository is live,
 check what the host says it runs.
-
-## Environments
-
-The skill needs to know your environments but must not contain them.
-`assets/environments.example.toml` shows the format with three typical kinds:
-a shared lab, a fake lab in a container on your own machine, and a single
-device on a desk.
-
-1. Copy it to `~/.config/flipperone/environments.toml`, or anywhere outside
-   a repository and point `FLIPPERONE_ENVIRONMENTS` at it.
-2. Replace the entries with your own. Put the host address, user, key and
-   jump host in `~/.ssh/config` and write only the alias here. No passwords
-   or tokens in this file.
-3. Never commit the filled-in copy, and do not move its contents into this
-   skill.
-
-When a task mentions a lab and there is no environments file, ask the person
-which lab they mean and how they reach it. Do not look for hosts in shell
-history, old logs or other people's documents.
-
-## Other ways to have a device
-
-- **A fake lab** is fo-lab in a privileged container with emulated places.
-  It exercises the queue, the policy, the hook and the job container, with
-  or without GitHub. See fo-lab `README.md`, "Running".
-- **A device on a desk** is not a runner at all. The framework tests of this
-  repository need no device, and the device-baseline profile can observe one
-  device over SSH with `--dut-host` (`docs/automation/runs.md`). Profiles
-  that install firmware or change state need a lab, because only fo-lab
-  restores the device afterwards.
 
 To build or change a lab, read fo-lab `README.md`, `docs/architecture.md`
 and its deployment runbook under `docs/` and `deploy/`.

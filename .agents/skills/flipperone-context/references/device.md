@@ -197,4 +197,4 @@ development machine,
 Linux.
 
 On a lab device none of this is done by hand: fo-lab owns the probe and the
-consoles, see [testing](testing.md).
+consoles, see [the stand](stand.md).
