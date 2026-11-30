@@ -97,8 +97,13 @@ normal completion or a session timeout the connector closes before
 report publication. On cancellation the connection and session are
 terminated. fo-lab removes the job container and returns the lease.
 
-The workflow requires the dispatch file on the default branch before it
-can be triggered through the Actions UI. For a local transport check,
-install the test requirements and `asyncssh==2.24.2`, then run
+The dedicated workflow becomes available for direct dispatch once it is
+on the default branch. For a branch pilot, dispatch the registered
+`framework-validation.yml` workflow on the pilot branch and supply
+`fone02_prompt`. The branch workflow calls the same F1 02 job. Leaving
+the prompt blank runs framework validation.
+
+For a local transport check, install the test requirements and
+`asyncssh==2.24.2`, then run
 `python3 -m pytest -q tests/framework/integration/test_hermes_ci.py`.
 The integration test uses a mock Hermes process and a simulated lease.

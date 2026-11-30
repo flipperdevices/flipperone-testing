@@ -5,12 +5,19 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      fone02_prompt:
+        description: Run Hermes on F1 02 with this prompt. Leave blank for framework validation.
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   validate:
+    if: github.event_name != 'workflow_dispatch' || inputs.fone02_prompt == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -32,3 +39,9 @@ jobs:
           name: framework-validation-${{ github.run_id }}-${{ github.run_attempt }}
           path: test-results/framework.xml
           if-no-files-found: ignore
+
+  hermes-fone02:
+    if: github.event_name == 'workflow_dispatch' && inputs.fone02_prompt != ''
+    uses: ./.github/workflows/hermes-fone02.yml
+    with:
+      prompt: ${{ inputs.fone02_prompt }}

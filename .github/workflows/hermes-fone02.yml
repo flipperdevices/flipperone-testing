@@ -7,6 +7,11 @@ on:
         description: What should Hermes investigate on F1 02?
         required: true
         type: string
+  workflow_call:
+    inputs:
+      prompt:
+        required: true
+        type: string
 
 permissions:
   contents: read
