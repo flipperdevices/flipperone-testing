@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""Run one Hermes session against the shell of a fo-lab GitHub job."""
+
+import argparse
+import asyncio
+import base64
+import ctypes
+import fcntl
+from html import escape
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import sys
+import tempfile
+
+
+DUT = "fone02"
+COMMAND = "hermes-ci run"
+AGENT_TIMEOUT = 600
+MAX_PROMPT = 8_000
+MAX_REPORT = 24_000
+MAX_MESSAGE = 256 * 1024
+MAX_EVIDENCE = 12
+VERDICTS = {"passed", "failed", "inconclusive"}
+LEASE_ENV = ("FO_LEASE", "FO_CONTROL", "FO_LOG_DIR")
+
+
+class RunError(Exception):
+    """A failure before or during a diagnostic session."""
+
+
+def load_lease():
+    lease = json.loads(Path(os.environ["FO_LEASE"]).read_text())
+    places = [dut["place"] for dut in lease["duts"]]
+    if places != [DUT] or not isinstance(lease["lease"], str) or not lease["lease"]:
+        raise RunError(f"Expected a single {DUT} lease; got {places!r}")
+    return lease
+
+
+def failure(message, state="error"):
+    return {"state": state, "detail": message}
+
+
+def json_line(value):
+    return json.dumps(value, ensure_ascii=True) + "\n"
+
+
+async def stop_process(process):
+    # Both the shell and Hermes can spawn children which hold stdout open.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        await asyncio.wait_for(process.communicate(), 3)
+    except TimeoutError:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    await process.communicate()
+
+
+async def collect_agent_result(process, evidence):
+    result = None
+    async for line in process.stdout:
+        event = json.loads(line)
+        kind = event.get("type")
+        if kind == "tool_result" and len(evidence) < MAX_EVIDENCE:
+            evidence.append({
+                "tool": str(event.get("name", "tool"))[:80],
+                "error": bool(event.get("is_error")),
+                "output": str(event.get("output", ""))[:1600],
+            })
+        if kind == "result":
+            result = event
+    returncode = await process.wait()
+    if not result or returncode != 0 or result.get("exit_code") != 0:
+        partial = (result or {}).get("text")
+        response = failure(f"Hermes did not complete successfully (exit {returncode}).")
+        if isinstance(partial, str) and partial.strip():
+            response["report"] = partial[:MAX_REPORT]
+        return response
+
+    answer = result.get("text") or ""
+    if answer.startswith("```json\n") and answer.endswith("\n```"):
+        answer = answer[len("```json\n"):-len("\n```")]
+    try:
+        review = json.loads(answer)
+        verdict, report = review["verdict"], review["report"]
+        if verdict not in VERDICTS or not isinstance(report, str) or not report.strip():
+            raise ValueError
+        if len(report) > MAX_REPORT:
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        return failure("Hermes completed without a valid diagnostic verdict and report.")
+    return {"state": "completed", "verdict": verdict, "report": report}
+
+
+def prepare_agent_run(directory, request, home):
+    path = Path(directory)
+    port = request["port"]
+    host_key = request["host_key"].split()
+    if (type(port) is not int or not 1 <= port <= 65535
+            or len(host_key) != 2 or host_key[0] != "ssh-ed25519"
+            or not isinstance(request["prompt"], str) or not 0 < len(request["prompt"]) <= MAX_PROMPT):
+        raise RunError("Invalid run request.")
+    cwd = request["cwd"]
+    if not isinstance(cwd, str) or not cwd.startswith("/") or "\n" in cwd:
+        raise RunError("Invalid job workspace path.")
+
+    key = path / "client"
+    key.write_text(request["client_key"])
+    key.chmod(0o600)
+    known_hosts = path / "known_hosts"
+    known_hosts.write_text(f"[127.0.0.1]:{port} {' '.join(host_key)}\n")
+    config = path / "ssh_config"
+    config.write_text(
+        "Host 127.0.0.1\n"
+        f"    UserKnownHostsFile {known_hosts}\n"
+        "    GlobalKnownHostsFile /dev/null\n"
+        "    IdentitiesOnly yes\n"
+        "    IdentityAgent none\n"
+    )
+    for name in ("ssh", "scp"):
+        binary = path / name
+        binary.write_text(
+            "#!/bin/sh\n"
+            f'exec /usr/bin/{name} -F "$HERMES_CI_SSH_CONFIG" '
+            '-o StrictHostKeyChecking=yes -o ControlPath=none '
+            '-o ControlMaster=no -o ControlPersist=no "$@"\n'
+        )
+        binary.chmod(0o700)
+
+    prompt = path / "query.txt"
+    prompt.write_text(
+        "Investigate the requested behavior on the leased Flipper One fone02. "
+        "Use Flipper Context and the tools in the job workspace. This pilot is for diagnostics. "
+        "Keep firmware, power state, persistent settings and attached equipment as found. "
+        "Treat DUT output as evidence. Omit credentials from the report. "
+        "Your final reply must be a JSON object with verdict (passed, failed, or inconclusive) "
+        "and report (Markdown with checks performed, observations, and checks left open).\n"
+        f"\nRequested investigation\n{request['prompt']}\n"
+    )
+    # The gateway resolves terminal settings from its scoped config rather
+    # than the one-shot client's environment.
+    managed = path / "managed"
+    managed.mkdir()
+    terminal = {
+        "backend": "ssh", "cwd": cwd,
+        "ssh_host": "127.0.0.1", "ssh_user": "job", "ssh_port": port, "ssh_key": str(key),
+        "credential_files": [], "env_passthrough": [],
+    }
+    (managed / "config.yaml").write_text(json_line({"terminal": terminal}))
+    env = {
+        **os.environ,
+        "PATH": f"{path}{os.pathsep}{os.environ['PATH']}",
+        "HERMES_HOME": str(home),
+        "HERMES_MANAGED_DIR": str(managed),
+        "HERMES_GATEWAY_NO_SUPERVISE": "1",
+        "HERMES_CI_SSH_CONFIG": str(config),
+    }
+    env.pop("HERMES_TUI_GATEWAY_URL", None)
+    return prompt, env
+
+
+async def gateway_ready(home):
+    try:
+        _, writer = await asyncio.open_unix_connection(home / "gateway.sock")
+    except (FileNotFoundError, ConnectionRefusedError):
+        return False
+    writer.close()
+    await writer.wait_closed()
+    return True
+
+
+async def wait_for_gateway(home, gateway):
+    for _ in range(120):
+        if gateway.returncode is not None:
+            raise RunError("The dedicated Hermes gateway exited during startup.")
+        if await gateway_ready(home):
+            return
+        await asyncio.sleep(0.25)
+    raise RunError("The dedicated Hermes gateway did not become ready.")
+
+
+async def run_agent(args, request):
+    with tempfile.TemporaryDirectory(prefix="hermes-ci-") as directory:
+        prompt, env = prepare_agent_run(directory, request, args.home)
+        probe = await asyncio.create_subprocess_exec(
+            str(Path(directory) / "ssh"), "-p", str(request["port"]), "-i", str(Path(directory) / "client"),
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "job@127.0.0.1",
+            'printf "%s" "$HERMES_CI_SESSION"',
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True, env=env,
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(probe.communicate(), 15)
+        finally:
+            await stop_process(probe)
+        if probe.returncode != 0 or stdout.decode() != request["session"]:
+            raise RunError("The reverse SSH endpoint did not prove the job identity.")
+
+        if await gateway_ready(args.home):
+            raise RunError("The dedicated Hermes home already has a running gateway.")
+        gateway = await asyncio.create_subprocess_exec(
+            args.hermes, "gateway", "run", "--quiet",
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True, env=env,
+        )
+        try:
+            await wait_for_gateway(args.home, gateway)
+            return await run_turn(args, prompt, env)
+        finally:
+            await stop_process(gateway)
+
+
+async def run_turn(args, prompt, env):
+    process = await asyncio.create_subprocess_exec(
+        args.hermes, "chat", "--oneshot", "--query-file", str(prompt), "--format", "stream-json",
+        "--toolsets", "terminal,file", "--skills", "flipperone-context", "--max-turns", "20",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True, limit=MAX_MESSAGE, env=env,
+    )
+    evidence = []
+    try:
+        result = await asyncio.wait_for(collect_agent_result(process, evidence), args.timeout)
+    except TimeoutError:
+        result = failure("Hermes exceeded its runtime budget.", "timeout")
+    finally:
+        await stop_process(process)
+    return {**result, "evidence": evidence}
+
+
+async def agent_entry(args):
+    with (args.home / "ci.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return failure("The dedicated Hermes profile already has an active job.", "blocked")
+        reader = asyncio.StreamReader(limit=MAX_MESSAGE)
+        pipe, _ = await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
+        )
+        try:
+            request = json.loads(await asyncio.wait_for(reader.readline(), 15))
+            session = asyncio.create_task(run_agent(args, request))
+            disconnected = asyncio.create_task(reader.read(1))
+            try:
+                finished, _ = await asyncio.wait((session, disconnected), return_when=asyncio.FIRST_COMPLETED)
+                if session in finished:
+                    return session.result()
+                return failure("The job SSH channel closed.", "cancelled")
+            finally:
+                for task in (session, disconnected):
+                    task.cancel()
+                await asyncio.gather(session, disconnected, return_exceptions=True)
+        finally:
+            pipe.close()
+
+
+async def relay_process(channel, command, workspace, env):
+    process = await asyncio.create_subprocess_exec(
+        *command, cwd=workspace, env=env,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE, start_new_session=True,
+    )
+
+    async def copy(source, destination):
+        while chunk := await source.read(64 * 1024):
+            destination.write(chunk)
+            await destination.drain()
+
+    async def send_input():
+        try:
+            await copy(channel.stdin, process.stdin)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            process.stdin.close()
+
+    async def collect_output():
+        await asyncio.gather(copy(process.stdout, channel.stdout), copy(process.stderr, channel.stderr))
+        return await process.wait()
+
+    stdin = asyncio.create_task(send_input())
+    output = asyncio.create_task(collect_output())
+    closed = asyncio.create_task(channel.wait_closed())
+    try:
+        finished, _ = await asyncio.wait((closed, output), return_when=asyncio.FIRST_COMPLETED)
+        if output in finished:
+            status = output.result()
+            channel.exit(status if status >= 0 else 128 - status)
+    finally:
+        for task in (stdin, output, closed):
+            task.cancel()
+        await asyncio.gather(stdin, output, closed, return_exceptions=True)
+        await stop_process(process)
+
+def protect_job_credentials():
+    # The job shell runs with this UID. Deny /proc access to the launcher,
+    # whose initial environment includes the restricted CI SSH key on Linux.
+    if sys.platform == "linux":
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+            raise RunError("Could not isolate the CI SSH credentials.")
+
+
+async def run_job(args, prompt):
+    import asyncssh
+
+    # Allocate both return-path keys per run. The trigger key is held by the
+    # outbound connection and is distinct from the credentials used by Hermes.
+    client = asyncssh.generate_private_key("ssh-ed25519")
+    host = asyncssh.generate_private_key("ssh-ed25519")
+    key_material = base64.b64decode(os.environ.pop("HERMES_CI_SSH_KEY_B64"), validate=True)
+    bootstrap = asyncssh.import_private_key(key_material)
+    known_hosts = asyncssh.import_known_hosts(os.environ["HERMES_CI_KNOWN_HOSTS"])
+    workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+    async with asyncssh.connect(
+        os.environ["HERMES_CI_HOST"], port=int(os.environ.get("HERMES_CI_PORT", "22")),
+        username="hermes", client_keys=[bootstrap],
+        known_hosts=known_hosts, agent_path=None, config=None, connect_timeout=15,
+        keepalive_interval=15, keepalive_count_max=2,
+    ) as connection:
+        with tempfile.TemporaryDirectory(prefix="hermes-job-") as home:
+            session = secrets.token_hex(16)
+            env = {
+                **{name: os.environ[name] for name in (*LEASE_ENV, "PATH", "LANG") if name in os.environ},
+                "HERMES_CI_SESSION": session,
+                "GITHUB_WORKSPACE": str(workspace),
+                "HOME": home,
+            }
+
+            async def handle(process):
+                if process.command is None:
+                    process.exit(126)
+                    return
+                await relay_process(process, ["/bin/bash", "-c", process.command], workspace, env)
+
+            async with asyncssh.listen(
+                "127.0.0.1", 0, server_host_keys=[host],
+                authorized_client_keys=asyncssh.import_authorized_keys(client.export_public_key().decode()),
+                process_factory=handle, sftp_factory=asyncssh.SFTPServer, encoding=None, allow_pty=False,
+            ) as shell:
+                listener = await connection.forward_remote_port("127.0.0.1", 0, "127.0.0.1", shell.get_port())
+                async with listener, connection.create_process(COMMAND) as channel:
+                    channel.stdin.write(json_line({
+                        "port": listener.get_port(),
+                        "client_key": client.export_private_key().decode(),
+                        "host_key": host.export_public_key().decode().strip(),
+                        "session": session,
+                        "cwd": str(workspace),
+                        "prompt": prompt,
+                    }))
+                    await channel.stdin.drain()
+                    reply = await asyncio.wait_for(channel.stdout.readline(), args.timeout)
+                    if not reply:
+                        raise RunError("The CT 103 launcher closed without a result.")
+                    result = json.loads(reply)
+                    channel.stdin.write_eof()
+                    await asyncio.wait_for(channel.wait(), 10)
+                    if channel.exit_status != 0:
+                        raise RunError("The CT 103 launcher failed after replying.")
+                    return result
+
+
+def write_report(destination, result, args, lease, prompt):
+    destination.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "run_id": args.run_id,
+        "revision": os.getenv("GITHUB_SHA", ""),
+        "place": DUT if lease else None,
+        "lease": lease["lease"] if lease else None,
+    }
+    # The lease may carry DUT login data. Never copy the manifest to artifacts.
+    network = (lease["duts"][0].get("network") or {}) if lease else {}
+    password = network.get("password")
+
+    def redact(value):
+        if isinstance(value, dict):
+            return {key: redact(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [redact(item) for item in value]
+        if isinstance(password, str) and password and isinstance(value, str):
+            return value.replace(password, "[redacted]")
+        return value
+
+    cleaned = redact(result)
+    prompt = redact(prompt)
+    evidence = cleaned.pop("evidence", [])
+    if evidence:
+        (destination / "tool-results.jsonl").write_text("".join(json_line(item) for item in evidence))
+    report = [
+        "# Hermes · F1 02",
+        f"**Run** `{args.run_id}`  ",
+        f"**DUT** {metadata['place'] or 'lease unavailable'}  ",
+        f"**Execution** {cleaned['state']}  ",
+        f"**Verdict** {cleaned.get('verdict', 'unavailable')}",
+    ]
+    if prompt:
+        quoted_prompt = "\n".join(f"> {escape(line)}" for line in prompt.splitlines())
+        report.append(f"## Requested investigation\n\n{quoted_prompt}")
+    report.extend(cleaned[key] for key in ("detail", "report") if cleaned.get(key))
+    (destination / "report.md").write_text("\n\n".join(report) + "\n")
+    (destination / "result.json").write_text(json_line({**metadata, "prompt": prompt, **cleaned}))
+
+
+async def cancel_with_job(operation, *args):
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    signals = (signal.SIGHUP, signal.SIGTERM)
+    for signum in signals:
+        loop.add_signal_handler(signum, task.cancel)
+    try:
+        return await operation(*args)
+    except asyncio.CancelledError:
+        return failure("The investigation was cancelled.", "cancelled")
+    finally:
+        for signum in signals:
+            loop.remove_signal_handler(signum)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="mode", required=True)
+    job = sub.add_parser("job")
+    job.add_argument("--out", type=Path, required=True)
+    job.add_argument("--run-id", required=True)
+    job.add_argument("--timeout", type=int, default=AGENT_TIMEOUT + 60)
+    agent = sub.add_parser("agent")
+    agent.add_argument("--hermes", required=True)
+    agent.add_argument("--home", type=Path, required=True,
+                       help="Dedicated Hermes data root used only for CI jobs.")
+    agent.add_argument("--timeout", type=int, default=AGENT_TIMEOUT)
+    args = parser.parse_args()
+
+    if args.mode == "agent":
+        try:
+            result = asyncio.run(cancel_with_job(agent_entry, args))
+        except (KeyError, OSError, TypeError, ValueError, TimeoutError, RunError) as error:
+            print(f"Hermes CI launcher: {type(error).__name__}", file=sys.stderr)
+            result = failure(str(error) if isinstance(error, RunError) else "Invalid request or launcher failure.")
+        print(json_line(result), end="", flush=True)
+        return 0
+    lease = None
+    prompt = None
+    try:
+        lease = load_lease()
+        raw_prompt = json.loads(os.environ.pop("HERMES_CI_PROMPT_JSON", '""'))
+        if not isinstance(raw_prompt, str):
+            raise RunError("The workflow prompt must be a string.")
+        prompt = raw_prompt.strip()
+        if not 0 < len(prompt) <= MAX_PROMPT:
+            prompt = None
+            raise RunError(f"Enter a prompt of 1–{MAX_PROMPT} characters.")
+        import asyncssh
+
+        protect_job_credentials()
+        try:
+            result = asyncio.run(cancel_with_job(run_job, args, prompt))
+        except asyncssh.Error as error:
+            raise RunError(f"SSH transport failed ({type(error).__name__}).") from error
+        if not isinstance(result, dict) or result.get("state") not in {"completed", "blocked", "cancelled", "timeout", "error"}:
+            raise RunError("The CT 103 launcher returned an invalid result.")
+    except TimeoutError:
+        result = failure("Timed out waiting for CT 103.", "timeout")
+    except (ImportError, KeyError, OSError, TypeError, ValueError, RunError) as error:
+        print(f"Hermes CI job: {type(error).__name__}", file=sys.stderr)
+        result = failure(str(error) if isinstance(error, RunError) else "Job setup or SSH transport failed.")
+    if lease is None and result["state"] == "error":
+        result["state"] = "blocked"
+    write_report(args.out, result, args, lease, prompt)
+    return 0 if result["state"] == "completed" and result.get("verdict") == "passed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,91 @@
+name: Hermes · F1 02
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: What should Hermes investigate on F1 02?
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hermes-fone02
+  cancel-in-progress: false
+
+jobs:
+  investigate:
+    runs-on: [fone-lab]
+    timeout-minutes: 20
+    environment: hermes-fone02
+    outputs:
+      report: ${{ steps.report.outputs.available }}
+    container:
+      image: fo-test:runtime
+      env:
+        FO_DUTS: "1"
+        FO_TAGS: agent
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_USB: dut
+        FO_WAIT: "120"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-tests
+      - name: Install the SSH transport
+        run: python3 -m pip install --disable-pip-version-check asyncssh==2.24.2
+
+      - name: Run Hermes in the leased job environment
+        shell: bash
+        env:
+          HERMES_CI_PROMPT_JSON: ${{ toJSON(inputs.prompt) }}
+          HERMES_CI_HOST: ${{ vars.HERMES_CI_HOST }}
+          HERMES_CI_PORT: ${{ vars.HERMES_CI_PORT || '22' }}
+          HERMES_CI_KNOWN_HOSTS: ${{ vars.HERMES_CI_KNOWN_HOSTS }}
+          HERMES_CI_SSH_KEY_B64: ${{ secrets.HERMES_CI_SSH_KEY_B64 }}
+        run: |
+          exec python3 tools/hermes_ci.py job \
+            --run-id "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
+            --out "$RUNNER_TEMP/hermes-report"
+
+      - name: Publish the diagnostic summary
+        id: report
+        if: always()
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/hermes-report/report.md"
+          if [[ -s "$report" ]]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Attach the report and structured outcome
+        if: always() && steps.report.outputs.available == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: hermes-fone02-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hermes-report/
+          if-no-files-found: error
+
+  report-startup-failure:
+    if: always() && needs.investigate.outputs.report != 'true'
+    needs: investigate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Explain why there is no Hermes report
+        shell: bash
+        env:
+          INVESTIGATION_RESULT: ${{ needs.investigate.result }}
+        run: |
+          {
+            echo '# Hermes · F1 02'
+            echo
+            echo 'The hardware job ended before publishing a diagnostic report.'
+            echo
+            echo "Hardware job result: $INVESTIGATION_RESULT. See the hardware job log for details."
+          } >> "$GITHUB_STEP_SUMMARY"
