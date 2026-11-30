@@ -32,7 +32,8 @@ device tree. Do not reconstruct them from memory or from this file.
 
 Resetting only the MCU does not switch Linux off, and both sides then
 re-establish their state. Errors on the shared bus right after such a reset
-are described in the MCU firmware's `scripts/agent_tools/AGENT_TOOLS.md`;
+are described in `flipperone-mcu-firmware`
+[`scripts/agent_tools/AGENT_TOOLS.md`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/scripts/agent_tools/AGENT_TOOLS.md);
 read it before reporting them as a regression. USB identities of each side
 are listed in [firmware](firmware.md#usb-identities).
 

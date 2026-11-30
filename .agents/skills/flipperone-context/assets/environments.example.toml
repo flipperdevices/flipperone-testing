@@ -1,0 +1,76 @@
+# Example of an environments file for the flipperone-context skill.
+#
+# Every name, host and label below is invented. Copy this file to
+#   ~/.config/flipperone/environments.toml
+# (or anywhere outside a repository, with FLIPPERONE_ENVIRONMENTS pointing at
+# it), then replace the entries with your own. Never commit the filled-in copy.
+#
+# No passwords, tokens or keys here. Host address, user, key and jump host
+# belong in ~/.ssh/config; this file refers to the alias.
+#
+# Each table is one environment. Its name is what you pass to
+# scripts/lab.py: `lab.py status ci-lab`.
+
+# --- A shared lab: fo-lab on a host, GitHub jobs lease its devices ----------
+[ci-lab]
+kind = "fo-lab"
+description = "Shared CI lab, two real devices"
+
+ssh = "ci-lab-host"                 # alias from ~/.ssh/config
+sudo = true                         # the control socket and the logs are root-only;
+                                    # the script uses `sudo -n` and never asks for a password
+
+service = "fo-lab"                  # systemd unit
+service_dir = "/opt/fo-lab"         # directory the service runs from
+config = "/etc/fo-lab/lab.toml"     # configuration the service was started with
+log_dir = "/var/log/fo-lab"         # [logging] directory; "" when capture is off
+status_port = 8080                  # [monitoring] port on loopback; 0 when monitoring is off
+deployed_file = ""                  # a file on the host that says which revision is deployed, if the lab keeps one
+
+runner_labels = ["example-lab"]     # what workflows put in runs-on
+places = ["dut01", "dut02"]         # names used in logs and status, never in workflows
+repositories = [                    # everyone who can occupy its devices
+    "example-org/system-testing",
+    "example-org/mcu-firmware",
+]
+
+shared = true                       # other people's runs use it: read only, ask before anything else
+owner = "the lab's channel or person to ask"
+notes = """
+Reachable only through the office VPN.
+The second device has no HDMI analyzer attached.
+"""
+
+# --- A fake lab in a container on this machine -------------------------------
+# Started from a flipperone-github-runner checkout with
+# `scripts/lab-up.sh examples/lab.sandbox.toml`. Emulated places only.
+[sandbox]
+kind = "fo-lab"
+description = "Fake lab on my workstation, for trying fo-lab itself"
+
+container = "fo-lab"                # docker container to run the commands in
+service = ""                        # not a systemd unit
+service_dir = ""                    # the container already runs from the right directory
+config = ""                         # the container sets FO_LAB_CONFIG itself
+log_dir = ""
+status_port = 0
+
+runner_labels = ["fo"]
+places = ["fo1", "fo2", "fo3"]
+repositories = ["example-user/lab-sandbox"]
+shared = false
+
+# --- A single device on a desk, no runner ------------------------------------
+# There is nothing to query on such an environment; the entry only records
+# what an agent needs to know before running a local check against it.
+[desk]
+kind = "direct"
+description = "My own device, Debug Probe on this machine"
+
+board = "2.F0B1C2"                  # board revision, see references/device.md
+dut_host = "192.0.2.10"             # address of the device for --dut-host
+dut_user = "user"
+shared = false
+notes = """
+Only read-only checks: nothing restores this device after a test.
+"""

@@ -43,9 +43,10 @@ a Linux profile, and back. "MCU mode" is the name used across the
 documentation for "MCU running, CPU off".
 
 Sources: portal pages *MCU firmware → Architecture* and *MCU↔CPU
-interconnect*; MCU firmware `AGENTS.md` and
-`scripts/agent_tools/AGENT_TOOLS.md` (sections "Seeing and pressing" and
-"Starting and stopping Linux").
+interconnect*; in the `flipperone-mcu-firmware` repository,
+[`AGENTS.md`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/AGENTS.md) and
+[`scripts/agent_tools/AGENT_TOOLS.md`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/scripts/agent_tools/AGENT_TOOLS.md)
+(sections "Seeing and pressing" and "Starting and stopping Linux").
 
 ## How the two sides talk
 
@@ -166,8 +167,8 @@ repository, with links to their source.
 | Linux, in place | `update-profile` moves a profile to a newer build's stock and keeps the user's changes; `--rollback` returns to the previous root. Inside a profile `apt` works as usual, with a backup offered before packages change | `flipperos-btrfs-tools` `README.md` |
 | MCU firmware, normal | Copy a UF2 over USB while the MCU is in BOOTSEL, entered from the MCU menu or with a button combination that depends on the board revision | Portal *MCU firmware → Firmware update* |
 | MCU firmware, bricked | The same BOOTSEL path with the recovery UF2, which also rewrites the partition table | MCU firmware `README.md` |
-| MCU firmware, development | Over SWD through the Debug Probe, into slot A or B | `scripts/agent_tools/AGENT_TOOLS.md`, "Firmware slots and SWD" |
-| MCU firmware, from Linux | `scripts/updater.py` in the firmware repository writes over I2C. This is a developer path: the installer does not write the MCU payload of a bundle, so do not describe it as a user update | `docs/automation/product-functions.md`, "MCU update availability" |
+| MCU firmware, development | Over SWD through the Debug Probe, into slot A or B | `flipperone-mcu-firmware` [`scripts/agent_tools/AGENT_TOOLS.md`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/scripts/agent_tools/AGENT_TOOLS.md), "Firmware slots and SWD" |
+| MCU firmware, from Linux | [`scripts/updater.py`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/scripts/updater.py) of `flipperone-mcu-firmware` writes over I2C. This is a developer path: the installer does not write the MCU payload of a bundle, so do not describe it as a user update | This repository's `docs/automation/product-functions.md`, "MCU update availability" |
 | Debug Probe firmware | UF2 in the probe's own BOOTSEL | `flipperone-debug-probe` `README.md` |
 
 Things that go wrong around updates:
@@ -190,8 +191,9 @@ The Debug Probe attaches to the debug port and gives SWD for the MCU plus
 four serial ports: CPU console, MCU CLI, MCU log and the probe's own CLI.
 Baud rates differ between probe firmware versions; take them from
 `flipperone-debug-probe` `README.md` for the version in use. From a
-development machine, `scripts/agent_tools/f1.py` in the MCU firmware wraps
-all of it: screenshots, button presses, both consoles, starting and stopping
+development machine,
+[`scripts/agent_tools/f1.py`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/scripts/agent_tools/f1.py) of
+`flipperone-mcu-firmware` wraps all of it: screenshots, button presses, both consoles, starting and stopping
 Linux.
 
 On a lab device none of this is done by hand: fo-lab owns the probe and the

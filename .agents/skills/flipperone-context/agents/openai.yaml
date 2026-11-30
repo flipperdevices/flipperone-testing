@@ -1,4 +1,4 @@
 interface:
   display_name: "Flipper One Context"
-  short_description: "Repository map, owners and cross-repository contracts of Flipper One"
+  short_description: "The device, repository map, contracts and runners of Flipper One"
   default_prompt: "Use $flipperone-context: find the repositories and contracts that matter for my task."

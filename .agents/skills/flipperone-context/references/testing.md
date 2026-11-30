@@ -20,6 +20,9 @@ requests, the restore has to survive the test, and the pool is shared.
 
 Paths below are relative to the root of the named repository.
 
+How a lab is built, how to see its status, queue and captured logs, and what
+may be done there without its owner is in [runners](runners.md).
+
 ## Who owns the symptom
 
 | Symptom or change | Look in |

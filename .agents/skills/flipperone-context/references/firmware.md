@@ -4,11 +4,12 @@ There are two different RP2350 boards: the MCU inside the device and the MCU
 of the Debug Probe. Their firmware, their BOOTSEL devices and their consoles
 are different. `mcu-cli` and `probe-cli` are not interchangeable names.
 
-Paths below are relative to the root of the named repository.
+Paths below are relative to the root of the named repository on its default
+branch, not to this skill. A local clone on an older branch may lack them.
 
 ## MCU firmware
 
-`flipperone-mcu-firmware`, branch `dev`. Its `AGENTS.md` is the entry point
+`flipperone-mcu-firmware`, branch `dev`. Its [`AGENTS.md`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/AGENTS.md) is the entry point
 and is kept current by the firmware team: layout, build, tests, pull request
 steps and the rules that are easy to get wrong. Read it instead of this file
 for anything inside the repository. Further detail: `docs/TARGETS.md`,
@@ -29,7 +30,8 @@ What matters from the outside:
   reset gives a silent MCU although verification passed. `-DFW_RECOVERY=ON`
   builds `recovery.uf2`, which holds the partition table and firmware in one
   UF2 without TBYB. Slot selection and the SWD procedure are described in
-  `scripts/agent_tools/AGENT_TOOLS.md`, section "Firmware slots and SWD".
+  [`scripts/agent_tools/AGENT_TOOLS.md`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/scripts/agent_tools/AGENT_TOOLS.md),
+  section "Firmware slots and SWD".
 - **Flash layout** comes from `targets/partition_table.json`;
   `targets/memory_flash.incl` and `targets/flash.tcl` are generated from it.
   The official UF2 is slot-relative. Converting it to a physically addressed
@@ -57,7 +59,8 @@ What matters from the outside:
   revision at hand to see which path a pull request takes.
 - **Driving a device from a development machine**: screen, buttons, consoles,
   logs, the Linux host, SWD and flashing are wrapped by
-  `scripts/agent_tools/f1.py`. `AGENT_TOOLS.md` in the same directory lists
+  [`scripts/agent_tools/f1.py`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/scripts/agent_tools/f1.py).
+  [`AGENT_TOOLS.md`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/scripts/agent_tools/AGENT_TOOLS.md) in the same directory lists
   the commands, the port roles, the safety rules and the known pitfalls. Do
   not restate it here.
 

@@ -10,7 +10,7 @@ clone you actually work in.
 |---|---|---|---|
 | `flipperone-system-testing` | `main` | Product checks for Linux, MCU and their integration, the test framework, execution profiles, reports, testing process documentation | `README.md`, `docs/README.md`, `docs/reference/architecture.md` |
 | `flipperone-github-runner` | `dev` | **fo-lab**: device pool, leases, runner slots, job containers, DUT control, flashing and restore, UART capture, runner acceptance, shared job images, offline tools | `README.md`, `docs/architecture.md`, `docs/dut-preparation.md`, `docs/logging.md` |
-| `flipperone-mcu-firmware` | `dev` | RP2350 MCU firmware: display, input, LEDs, power, USB-C, on-device unit tests, updater, agent tools | `AGENTS.md`, `docs/TARGETS.md`, `scripts/agent_tools/AGENT_TOOLS.md` |
+| `flipperone-mcu-firmware` | `dev` | RP2350 MCU firmware: display, input, LEDs, power, USB-C, on-device unit tests, updater, agent tools | [`AGENTS.md`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/AGENTS.md), `docs/TARGETS.md`, [`scripts/agent_tools/AGENT_TOOLS.md`](https://github.com/flipperdevices/flipperone-mcu-firmware/blob/dev/scripts/agent_tools/AGENT_TOOLS.md) |
 | `flipperone-debug-probe` | `dev`, releases on `v*` tags | Debug Probe firmware: CMSIS-DAP and four serial ports | `README.md` |
 | `flipper-linux-kernel` | `flipper-devel` | RK3576 Linux kernel, board device tree, MCU, display, input, power and USB drivers | `arch/arm64/boot/dts/rockchip/rk3576-flipper-one*`, `drivers/mfd/flipper-one-mcu.c` |
 | `u-boot` | `rk3576` | Bootloader, board defconfig, boot menu, MCU buttons and display | `configs/flipper-one-rk3576_defconfig`, `doc/board/rockchip/rockchip.rst` |
