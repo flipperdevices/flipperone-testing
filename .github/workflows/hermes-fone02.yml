@@ -12,6 +12,9 @@ on:
       prompt:
         required: true
         type: string
+    secrets:
+      HERMES_CI_SSH_KEY_B64:
+        required: true
 
 permissions:
   contents: read

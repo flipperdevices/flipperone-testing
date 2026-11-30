@@ -45,3 +45,5 @@ jobs:
     uses: ./.github/workflows/hermes-fone02.yml
     with:
       prompt: ${{ inputs.fone02_prompt }}
+    secrets:
+      HERMES_CI_SSH_KEY_B64: ${{ secrets.HERMES_CI_SSH_KEY_B64 }}
