@@ -181,7 +181,7 @@ def test_each_story_has_a_report_and_failures_do_not_suppress_later_cases(launch
     for story in stories:
         assert (tmp_path / "cases" / story["id"] / "result.json").is_file()
     assert "DUT password" not in (tmp_path / "report.md").read_text()
-    assert "| Story | Execution | Verdict |\n| --- | --- | --- |" in result["report"]
+    assert "| Story | Execution | Agent assessment | Variant outcomes reported | Runtime remarks |" in result["report"]
 
 
 def test_cancellation_records_remaining_stories_without_starting_them(launcher, tmp_path, monkeypatch, capsys):

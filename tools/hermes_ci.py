@@ -299,6 +299,20 @@ def prepare_agent_run(directory, request, home, timeout=AGENT_TIMEOUT, stream_tr
         "Announce each scenario variant before exercising it and cleanup before restoring it. "
         "Milestones describe your intent; they are not proof that checks passed. "
     ) if stream_trace else ""
+    if stream_trace and request.get("reporting") == 1:
+        trace_instructions += (
+            "Use the IDs in the story's Reporting variants table; for a custom prompt declare short lowercase "
+            "slash-separated IDs. Scope every variant with: python3 tools/agent_trace.py milestone execute LABEL "
+            "--scenario ID --attempt 1 --expected TEXT. Include --scenario ID --attempt N on its setup/cleanup milestones. "
+            "Before returning, close EACH attempt with: python3 tools/agent_trace.py milestone report LABEL "
+            "--scenario ID --attempt N --outcome RESULT --observed TEXT --cleanup TEXT. "
+            "RESULT is passed, failed, inconclusive, or interrupted. "
+            "Describe actual observations and cleanup; missing observations stay inconclusive. "
+            "If an invocation is interrupted, close that attempt as interrupted and increment N for a new attempt; "
+            "never erase previous failures or retry an observed product defect to obtain a pass. "
+            "Emit scoped milestones inside a multi-variant harness, before each variant. "
+            "Keep global preflight and final reporting milestones unscoped. "
+        )
     prompt.write_text(
         "Investigate the requested behavior on the leased Flipper One fone02. "
         "Use Flipper Context and the tools in the job workspace. This pilot is for diagnostics. "
@@ -450,12 +464,16 @@ async def agent_entry(args):
         try:
             request = json.loads(await asyncio.wait_for(reader.readline(), 15))
             if isinstance(request, dict) and request.get("skill_protocol") == SKILL_PROTOCOL:
-                if request.keys() - {"skill_protocol", "timeout_seconds", "trace"}:
+                if request.keys() - {"skill_protocol", "timeout_seconds", "trace", "reporting"}:
                     raise RunError("Invalid launcher handshake.")
                 if "trace" in request:
                     if type(request["trace"]) is not int or request["trace"] != 1:
                         raise RunError("Unsupported execution trace format.")
                     args.stream_trace = True
+                if "reporting" in request:
+                    if (type(request["reporting"]) is not int or request["reporting"] != 1
+                            or request.get("trace") != 1):
+                        raise RunError("Unsupported structured reporting format.")
                 if "timeout_seconds" in request:
                     args.timeout = validate_agent_timeout(request["timeout_seconds"])
                 print(json_line(request), end="", flush=True)
@@ -534,7 +552,8 @@ async def run_job(args, prompt):
     secrets_to_mask = set(sensitive_values(load_lease())) | environment_secrets(os.environ)
     secrets_to_mask.update(value for name, value in os.environ.items() if name.endswith("_KEY_B64"))
     journal = Journal(getattr(args, "case_out", args.out) / "trace",
-                      getattr(args, "story_id", "custom-prompt"), secrets_to_mask)
+                      getattr(args, "story_id", "custom-prompt"), secrets_to_mask,
+                      variants=getattr(args, "story_variants", ()))
     journal.record({"type": "phase", "phase": "session_started", "label": "Investigation starting"}, "launcher")
 
     async def pulse():
@@ -614,7 +633,7 @@ async def exchange_job(args, prompt, journal):
             ) as shell:
                 listener = await connection.forward_remote_port("127.0.0.1", 0, "127.0.0.1", shell.get_port())
                 async with listener, connection.create_process(COMMAND) as channel:
-                    hello = {"skill_protocol": SKILL_PROTOCOL, "trace": 1}
+                    hello = {"skill_protocol": SKILL_PROTOCOL, "trace": 1, "reporting": 1}
                     if args.agent_timeout != AGENT_TIMEOUT:
                         hello["timeout_seconds"] = args.agent_timeout
                     channel.stdin.write(json_line(hello))
@@ -625,8 +644,8 @@ async def exchange_job(args, prompt, journal):
                         if isinstance(ready_value, dict) and ready_value.get("skill_protocol") in {1, 3}:
                             raise RunError("The CT 103 launcher must support checkout skill installation.")
                         if "timeout_seconds" in hello:
-                            raise RunError("The CT 103 launcher must support configurable session timeouts and execution tracing; deploy the updated launcher.")
-                        raise RunError("The CT 103 launcher must support execution tracing; deploy the updated launcher.")
+                            raise RunError("The CT 103 launcher must support configurable session timeouts, execution tracing and structured progress reporting; deploy the updated launcher.")
+                        raise RunError("The CT 103 launcher must support execution tracing and structured progress reporting; deploy the updated launcher.")
                     request = json_line({
                         "port": listener.get_port(),
                         "client_key": client.export_private_key().decode(),
@@ -634,6 +653,7 @@ async def exchange_job(args, prompt, journal):
                         "session": session,
                         "cwd": str(workspace),
                         "prompt": prompt,
+                        "reporting": 1,
                         "skill": skill,
                     })
                     if len(request.encode()) > MAX_MESSAGE:
@@ -720,14 +740,27 @@ def write_report(destination, result, args, lease, prompt):
         report.append(f"**Flipper Context revision** `{cleaned['skill_revision']}`")
     if prompt:
         quoted_prompt = "\n".join(f"> {escape(line)}" for line in prompt.splitlines())
-        report.append(f"## Requested investigation\n\n{quoted_prompt}")
+        report.append(f"<details><summary>Requested investigation</summary>\n\n{quoted_prompt}\n\n</details>")
     if cleaned.get("execution_journal"):
         report.append(cleaned["execution_journal"])
     report.extend(cleaned[key] for key in ("detail",) if cleaned.get(key))
     if cleaned.get("report"):
-        report.append("## Agent interpretation\n\n" + cleaned["report"])
+        if cleaned.get("mode") == "stories":
+            report.append(cleaned["report"])
+        else:
+            report.append("<details><summary>Agent interpretation</summary>\n\n" + cleaned["report"] + "\n\n</details>")
     (destination / "report.md").write_text("\n\n".join(report) + "\n")
     (destination / "result.json").write_text(json_line({**metadata, "prompt": prompt, **cleaned}))
+    if cleaned.get("mode") == "stories":
+        from agent_report import suite_html
+        (destination / "index.html").write_text(
+            suite_html(cleaned["cases"], cleaned["state"], cleaned["verdict"], metadata), encoding="utf-8")
+    elif destination == args.out and cleaned.get("trace"):
+        from agent_report import suite_html
+        case = {"id": "custom-prompt", "state": cleaned["state"], "verdict": cleaned.get("verdict"),
+                "trace": cleaned["trace"], "report_path": "report.md"}
+        (destination / "index.html").write_text(
+            suite_html([case], cleaned["state"], cleaned.get("verdict") or "unavailable", metadata), encoding="utf-8")
 
 
 async def run_story_suite(args, stories, lease):
@@ -740,6 +773,7 @@ async def run_story_suite(args, stories, lease):
         prompt = story["prompt"]
         args.case_out = args.out / "cases" / story["id"]
         args.story_id = story["id"]
+        args.story_variants = story.get("variants", ())
         if cancelled:
             print(f"[agent-ci] Story {story['id']}: not started (cancelled)", flush=True)
             result = failure("Not started because the story run was cancelled.", "cancelled")
@@ -787,13 +821,19 @@ def story_result(results, stories, active=None):
     verdicts = [case["verdict"] for case in results]
     verdict = ("failed" if "failed" in verdicts else
                "passed" if state == "completed" and all(value == "passed" for value in verdicts) else "inconclusive")
-    table = ["| Story | Execution | Verdict |", "| --- | --- | --- |"]
+    table = ["| Story | Execution | Agent assessment | Variant outcomes reported | Runtime remarks |", "| --- | --- | --- | --- | --- |"]
     for case in results:
-        table.append(f"| {case['id']} | {case['state']} | {case['verdict'] or 'unavailable'} |")
-    report = ["## User stories", "\n".join(table)]
+        trace = case.get("trace") or {}
+        table.append(f"| {case['id']} | {case['state']} | {case['verdict'] or 'unavailable'} "
+                     f"| {trace.get('reported_variants', 0)}/{len(case.get('variants', []))} "
+                     f"| {trace.get('runtime_issues', 0)}; exit codes: "
+                     f"{', '.join(map(str, trace.get('nonzero_exit_codes', []))) or 'none'} |")
+    report = ["## User stories", "Open **index.html** in the downloaded artifact for the story overview.",
+              "\n".join(table)]
     for case in results:
-        report.extend((f"## {case['id']}", f"Source: {case['source']} at {case['revision']}",
-                       case["detail"] or "", case.get("execution_journal", ""), "### Agent interpretation\n\n" + case["report"]))
+        report.extend((f"<details><summary>{case['id']} · variants and execution</summary>\n",
+                       f"Source: {case['source']} at {case['revision']}", case["detail"] or "",
+                       case.get("execution_journal", ""), "\n</details>"))
     return {"mode": "stories", "state": state, "verdict": verdict,
             "cases": [{key: value for key, value in case.items() if key not in {"report", "execution_journal"}} for case in results],
             "report": "\n\n".join(report)}

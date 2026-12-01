@@ -31,6 +31,12 @@ The existing operation `dut.wifi.transfer_across_interruption(ap)` and
 `TestWifiStationTransfer` implement a bounded version of this scenario and
 may be reused. Examine their results and evidence.
 
+## Reporting variants
+
+| Variant ID | Variant | Expected observation |
+| --- | --- | --- |
+| 2ghz/wpa2 | Reconnect / 2.4 GHz WPA2 | Bidirectional 256 KiB, carrier loss within 30 s, automatic rejoin within 90 s, fresh transfer and cleanup |
+
 ## Acceptance criteria
 
 - Association, SSID, BSSID, band, DHCP and Wi-Fi-bound gateway reachability

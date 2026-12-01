@@ -29,7 +29,7 @@ def test_all_calls_and_large_outputs_remain_available_and_escaped(trace, tmp_pat
     records = [json.loads(line) for line in (tmp_path / "tool-results.jsonl").read_text().splitlines()]
     assert len(records) == 24
     assert records[-1]["output"].startswith("x" * 14000)
-    page = (tmp_path / "index.html").read_text()
+    page = (tmp_path / "journal.html").read_text()
     assert "<script>" not in page
     assert "&lt;script&gt;" in page
     assert "dut-private-value" not in page

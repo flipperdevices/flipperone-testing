@@ -26,6 +26,17 @@ until it appears to pass. The existing Wi-Fi operations and product tests in
 `tests/product/networking/wifi/test_connectivity.py` may be reused, but inspect
 their actual outcomes rather than treating test selection as evidence.
 
+## Reporting variants
+
+| Variant ID | Variant | Expected observation |
+| --- | --- | --- |
+| 2ghz/open | 2.4 GHz / Open | Scan, association, DHCP, Wi-Fi gateway traffic, intact Ethernet and cleanup |
+| 2ghz/wpa2 | 2.4 GHz / WPA2 | Scan, WPA2 association, DHCP, Wi-Fi gateway traffic, intact Ethernet and cleanup |
+| 2ghz/wpa3 | 2.4 GHz / WPA3 | Scan, SAE association, DHCP, Wi-Fi gateway traffic, intact Ethernet and cleanup |
+| 5ghz/open | 5 GHz / Open | Scan, association, DHCP, Wi-Fi gateway traffic, intact Ethernet and cleanup |
+| 5ghz/wpa2 | 5 GHz / WPA2 | Scan, WPA2 association, DHCP, Wi-Fi gateway traffic, intact Ethernet and cleanup |
+| 5ghz/wpa3 | 5 GHz / WPA3 | Scan, SAE association, DHCP, Wi-Fi gateway traffic, intact Ethernet and cleanup |
+
 ## Acceptance criteria
 
 For every combination:

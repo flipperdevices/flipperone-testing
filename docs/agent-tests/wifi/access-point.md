@@ -32,6 +32,13 @@ provides both band variants and cleanup. Inspect its actual execution results
 and attachments if reusing it. Do not replace product AP services with an
 unrelated hand-written hotspot to obtain a pass.
 
+## Reporting variants
+
+| Variant ID | Variant | Expected observation |
+| --- | --- | --- |
+| 5ghz | Router AP / 5 GHz | Product AP, real client association, DHCP, bidirectional 256 KiB integrity and cleanup |
+| 2ghz | Router AP / 2.4 GHz | Product AP, real client association, DHCP, bidirectional 256 KiB integrity and cleanup |
+
 ## Acceptance criteria
 
 For each band:

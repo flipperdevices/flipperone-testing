@@ -20,6 +20,27 @@ class SelectionError(ValueError):
     """The requested investigations cannot be selected from this checkout."""
 
 
+def reporting_variants(body):
+    """Optional Markdown catalog; IDs are local to the containing story."""
+    section = re.search(r"^## Reporting variants\s*\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+    if not section:
+        return []
+    variants = []
+    for line in section[1].splitlines():
+        if not line.startswith("|"):
+            continue
+        columns = [column.strip() for column in line.strip("|").split("|")]
+        if columns[0] == "Variant ID" or set(columns[0]) <= {"-", ":", " "}:
+            continue
+        if (len(columns) != 3 or not STORY_ID.fullmatch(columns[0]) or len(columns[0]) > 120
+                or not columns[1] or not columns[2] or columns[0] in {row["id"] for row in variants}):
+            raise SelectionError("Reporting variants require unique lowercase IDs, labels and expected observations.")
+        variants.append(dict(zip(("id", "label", "expected"), columns)))
+    if not variants:
+        raise SelectionError("Reporting variants must contain at least one variant.")
+    return variants
+
+
 def session_timeout_seconds(minutes):
     if type(minutes) is not int or not 1 <= minutes <= MAX_TIMEOUT_MINUTES:
         raise SelectionError(f"Session timeout must be a whole number from 1 to {MAX_TIMEOUT_MINUTES} minutes.")
@@ -79,7 +100,8 @@ def select_stories(workspace, selection="all", raw_prompt='""'):
         if not body.strip() or len(prompt) > MAX_PROMPT:
             raise SelectionError(f"Story {identifier} is empty or exceeds the {MAX_PROMPT}-character prompt budget.")
         stories.append({"id": identifier, "source": path, "revision": revision,
-                        "sha256": sha256(body.encode("utf-8")).hexdigest(), "prompt": prompt})
+                        "sha256": sha256(body.encode("utf-8")).hexdigest(), "prompt": prompt,
+                        "variants": reporting_variants(body)})
     return stories
 
 

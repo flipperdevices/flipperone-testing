@@ -26,18 +26,43 @@ in its instructions. In the branch pilot use `fone02_timeout_minutes`. The job
 installs one bundle and holds one DUT lease for the whole selection. Sessions
 share the DUT, so each story must restore its temporary changes before returning.
 
-During execution, announce preflight, setup, each scenario variant, cleanup and
-reporting with `python3 tools/agent_trace.py milestone PHASE LABEL`.
-The phase is `preflight`, `setup`, `execute`, `cleanup` or `report`.
-Use an explicit variant label, for example `wifi/client: 2.4 GHz WPA3`.
-These announcements describe intent; the execution journal separately records
-tool calls, arguments, returned data and SSH command outcomes.
+Give variants stable IDs in an optional three-column Reporting variants table:
 
-In the final report name the existing tests actually executed and any custom
-diagnostic scripts, and connect observations to their exact commands or paths.
-The artifact's `trace/index.html` contains the expandable action history.
-The verdict is explicitly an agent assessment, pending independent validation
-of acceptance criteria.
+| Variant ID | Variant | Expected observation |
+| --- | --- | --- |
+| 5ghz/wpa3 | 5 GHz WPA3 | SAE, DHCP, Wi-Fi traffic, intact Ethernet and cleanup |
+
+The IDs are local to the story: wifi/client + 5ghz/wpa3 identifies one variant.
+The workflow reads this catalog from the same committed Markdown as the story.
+Duplicate or malformed IDs fail selection before preparing hardware.
+
+Announce global preflight and final reporting without a variant scope. Scope
+each variant's execution and cleanup, including inside a multi-variant script:
+
+~~~sh
+python3 tools/agent_trace.py milestone execute "5 GHz WPA3" \
+  --scenario 5ghz/wpa3 --attempt 1 --expected "SAE, DHCP and bound gateway traffic"
+python3 tools/agent_trace.py milestone cleanup "Restore initial Wi-Fi state" \
+  --scenario 5ghz/wpa3 --attempt 1
+python3 tools/agent_trace.py milestone report "Variant completed" \
+  --scenario 5ghz/wpa3 --attempt 1 --outcome passed \
+  --observed "Actual identities, negotiated security, DHCP and traffic observations" \
+  --cleanup "Actual restoration readback"
+~~~
+
+The phase is preflight, setup, execute, cleanup or report. Close an interrupted
+attempt with outcome interrupted, and use attempt 2 for the next invocation.
+This does not authorize retries of observed product defects. Every attempt is
+retained, including errors and unfinished work. Scope, observations, cleanup and
+outcome are agent announcements; the journal separately records runtime actions.
+Unannounced variants and missing observations remain explicitly unreported.
+
+In the final report distinguish existing tests actually executed from custom
+diagnostic scripts. Open the artifact's root index.html for the story overview.
+Each story's trace/index.html groups variants, attempts, observations, cleanup
+and evidence; trace/journal.html contains the complete expandable action history.
+Nonzero exits and runtime errors stay visible alongside the agent's verdict.
+Acceptance criteria are not independently validated.
 
 Stories are loaded from the workflow's committed revision, just like the
 Flipper Context skill. Uncommitted and untracked files cannot enter a run.

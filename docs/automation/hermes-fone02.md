@@ -159,57 +159,84 @@ No inbound port mapping on the job container is required.
 
 ### Execution journal and live progress
 
-The Actions log shows the current story, launcher milestones, tool starts and
-returns, SSH command completion and a heartbeat every 30 seconds. The heartbeat
-reports elapsed and idle time; it does not claim that a test passed.
+The Actions log shows story starts and finishes and agent-announced milestones,
+including explicit variant IDs and attempt numbers. Tool calls, file reads and
+SSH housekeeping stay in the downloadable journal. A heartbeat is printed only
+after at least two minutes without recorded activity, at most once per two
+minutes; elapsed and idle time do not imply that a test passed.
 
-The agent announces preflight, setup, execution of each variant, cleanup and
-reporting using:
+Scope variants with a stable ID from the committed story's Reporting variants
+table, and increment the attempt number after an interrupted invocation:
 
 ~~~sh
-python3 tools/agent_trace.py milestone execute "wifi/client: 5 GHz WPA2"
+python3 tools/agent_trace.py milestone execute "5 GHz WPA2" \
+  --scenario 5ghz/wpa2 --attempt 1
 ~~~
 
-These are marked as **agent-announced**. They describe the agent's intent.
-Launcher and job-executor records describe observed runtime events. Keeping
-these sources separate prevents a progress announcement from being mistaken
-for a successful check.
+Close each attempt with a report milestone and --outcome, --observed and
+--cleanup; see the [story authoring guide](../agent-tests/README.md). Custom
+prompts can declare their own variant IDs. Unscoped announcements remain in the
+raw timeline; the reporter never guesses scopes from labels or final prose.
 
-Every story and custom prompt has a `trace/` directory:
+Announcements describe intent. Launcher and job-executor records describe
+observed runtime events. Scope, observations, cleanup and outcome remain agent
+claims, with links to separately captured actions and responses.
+
+Every story and custom prompt has a trace/ directory:
 
 | File | Contents |
 | --- | --- |
-| `index.html` | Expandable tool calls, arguments, responses, milestones and captured SSH commands |
-| `events.jsonl` | Timestamped machine-readable events, including partial activity before failure |
-| `tool-results.jsonl` | All captured tool calls and responses, not just the first twelve |
-| `actions/` | Per-action JSON and redacted SSH command, stdin, stdout and stderr files |
-| `summary.json` | Counts, recovery coverage and capture-limit indicators |
-| `manifest.json` | SHA-256 of redacted artifact files for integrity checks; not an authenticity signature |
+| index.html | Variants, attempts, expected/observed behavior, cleanup, runtime remarks and evidence links |
+| execution.json | Structured variants, attempts and references to recorded actions |
+| journal.html | Complete expandable tools, arguments, responses, milestones and captured SSH commands |
+| events.jsonl | Timestamped events, including partial activity before failure |
+| tool-results.jsonl | All captured tool calls and responses |
+| actions/ | Per-action JSON and redacted SSH command, stdin, stdout and stderr files |
+| summary.json | Counts, recovery coverage, variant summaries and capture-limit indicators |
+| manifest.json | SHA-256 of redacted files for integrity checks; not an authenticity signature |
 
-The same complete tool records are copied to the story's `tool-results.jsonl`.
+The complete tool records are also copied to the story's tool-results.jsonl.
 Hermes's stream limits individual outputs to 5000 characters; the launcher
 recovers stored tool inputs and results from that CI session's database after
 the gateway stops. It excludes assistant prose and reasoning. If recovery is
 unavailable, streamed events remain, and truncated responses stay marked.
 SSH stdin/stdout/stderr are captured independently by the job executor.
 
-There are explicit capture bounds: 2 MiB per field or command stream, 32 MiB
-of payload per story, and a 4 MiB transfer-frame preparation limit. Reaching a
-limit is disclosed; action identities remain in the journal. Native tool
+SQLite remains an internal detail of the Hermes adapter. Report structure and
+rendering consume events and JSONL; they do not read a database or require a
+separate test database.
+
+Capture bounds remain explicit: 2 MiB per field or command stream, 32 MiB of
+payload per story, and a 4 MiB transfer-frame preparation limit. Reaching a limit
+is disclosed with affected action IDs and stream byte counts. Native tool
 truncation may also apply. Credentials are redacted before publication.
 
-The Summary separates the recorded journal from **Agent interpretation** and
-links the downloadable artifact. Download and unpack it to open `trace/index.html`
-(under `cases/<story-id>/` in stories mode).
+The Summary is a compact story/variant table with runtime remarks. Detailed
+prompts and agent interpretation are collapsed, and the complete command list
+is kept in journal.html. Download and unpack the artifact and open root
+index.html in stories mode; cases/<story-id>/trace/index.html holds each story.
+Action links jump to the corresponding entry in journal.html.
 
-**A `passed` verdict remains the agent's assessment.** Capturing an executed
-command and its output does not independently validate the acceptance criteria
-or prove that the interpretation is correct. This phase adds observability;
-it does not add a deterministic product-result verifier.
+Variant scopes and attempt numbers are explicit announcements, not inferred
+execution coverage. A running foreground harness can link to several variants.
+The outcome counter counts variants whose latest attempt has an explicitly
+reported outcome; merely announcing a start does not increment it.
+Absent announcements, results or cleanup are shown as not reported; unfinished
+commands remain visible. A passed verdict is displayed alongside nonzero exits
+and runtime errors. This does not independently validate acceptance criteria or
+change the agent verdict or job success policy.
+The main runtime remarks use returned tool statuses. Low-level SSH helper
+probes and shutdown diagnostics are kept in a separate expandable section and
+the raw journal, so they do not inflate the main error counter.
 
 The job negotiates trace format 1 in the protocol-2 greeting. Update the CT
-launcher before using the tracing job revision. Existing jobs that do not
-request tracing retain the single-result protocol.
+launcher before using the tracing job revision. The reporting=1 capability in
+the greeting and run
+request asks the launcher to instruct the agent to emit structured scopes.
+Update the launcher when adopting this reporting revision; an older launcher
+is rejected with a deployment diagnostic before starting Hermes. Existing jobs
+without reporting=1 retain the original milestone instructions; jobs without
+tracing retain the single-result protocol.
 
 The launcher holds one CI profile lock while the one-shot process is
 active. A successful process and a final verdict and report complete the
@@ -217,6 +244,37 @@ investigation. A failed or inconclusive verdict makes the hardware job
 red while preserving the report. An agent error, timeout, or interrupted
 transport has its own execution status. A follow-up summary identifies
 runs which ended before a report was available, including lease failures.
+
+### Open the report in S3
+
+The workflow publishes the report site using the same bucket, region, credentials
+and immutable upload/anonymous verification functions as the Allure publisher.
+The default entry URL is:
+
+~~~text
+https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/runner-logs/flipperone-system-tests/allure/hermes-fone02/<run_id>/<attempt>/index.html
+~~~
+
+The root page, story pages, full journals and their redacted JSON/JSONL/action
+files keep their relative paths, so evidence links work in the browser.
+Firmware downloads, raw lease/configuration files and unrelated workspace
+files are outside the publication selection. Every trace must have its finalized
+manifest, and selected trace bytes must match its checksums before uploading.
+
+The publisher reuses existing conditional uploads and checks every object's
+anonymous HTTPS response. Dependencies are verified before the entry page is
+uploaded. It refuses different-content overwrites. Publication is bounded to
+8,000 files, 64 MiB per file and 256 MiB total, with eight concurrent workers.
+The original single-file Allure publisher and its limits are unchanged.
+
+QA_AWS_ACCESS_KEY_ID and QA_AWS_SECRET_ACCESS_KEY are required by the reusable
+workflow and are forwarded by framework-validation. They are exposed only in
+the publication step, after Hermes has stopped. A verified report_url is exposed
+as a workflow output and linked in the Summary. Publication has its own status:
+it can fail even if the agent assessment is passed.
+
+The existing GitHub artifact remains available and includes publication.json.
+No new report generator, Allure conversion or separate database is required.
 
 The workflow writes the available Markdown report to the run Summary
 and uploads it with `result.json` and any captured tool outputs. On

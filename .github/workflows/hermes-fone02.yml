@@ -46,6 +46,14 @@ on:
         required: true
       FO_WIFI_SSH_KEY_B64:
         required: false
+      QA_AWS_ACCESS_KEY_ID:
+        required: true
+      QA_AWS_SECRET_ACCESS_KEY:
+        required: true
+    outputs:
+      report_url:
+        description: Verified agent HTML report in S3
+        value: ${{ jobs.investigate.outputs.report_url }}
 
 permissions:
   contents: read
@@ -67,6 +75,7 @@ jobs:
       HAS_WIFI_IDENTITY: ${{ secrets.FO_WIFI_SSH_KEY_B64 != '' }}
     outputs:
       report: ${{ steps.report.outputs.available }}
+      report_url: ${{ steps.publish.outputs.report_url }}
     container:
       image: fo-test:runtime
       env:
@@ -128,6 +137,31 @@ jobs:
         shell: bash
         run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json" "$RUNNER_TEMP/fone-wifi/id_ed25519"
 
+      - name: Prepare the S3 report publisher
+        id: publisher
+        if: always()
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          if [[ ! -s "$RUNNER_TEMP/hermes-report/index.html" ]]; then exit 0; fi
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/fone-report-venv"
+          "$RUNNER_TEMP/fone-report-venv/bin/pip" install --disable-pip-version-check boto3==1.40.49
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+      - name: Publish the agent HTML report to S3
+        id: publish
+        if: always() && steps.publisher.outputs.ready == 'true'
+        timeout-minutes: 12
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: |
+          "$RUNNER_TEMP/fone-report-venv/bin/python" tools/publish_agent_report.py \
+            --input "$RUNNER_TEMP/hermes-report" \
+            --output "$RUNNER_TEMP/hermes-report/publication.json"
+
       - name: Attach reports and execution journals
         id: artifact
         if: always()
@@ -143,10 +177,12 @@ jobs:
         shell: bash
         env:
           ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
         run: |
           report="$RUNNER_TEMP/hermes-report/report.md"
           if [[ -s "$report" ]]; then
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            printf '\nHTML publication: **%s**\n' "$PUBLISH_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
             if [[ -n "$ARTIFACT_URL" ]]; then
               printf '\n[Download reports and execution journals](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
             fi

@@ -198,14 +198,14 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
                 return
             if scenario == "fixed-timeout-launcher":
                 hello = json.loads(await request.stdin.readline())
-                assert hello == {"skill_protocol": 2, "trace": 1, "timeout_seconds": 2400}
+                assert hello == {"skill_protocol": 2, "trace": 1, "reporting": 1, "timeout_seconds": 2400}
                 request.stdout.write((json.dumps({"state": "error", "detail": "Invalid request."}) + "\n").encode())
                 request.exit(0)
                 return
             # A protocol-2 peer must accept custom prompts and each story session.
             if scenario in ("old-launcher", "newer-launcher"):
                 hello = json.loads(await request.stdin.readline())
-                assert hello == {"skill_protocol": 2, "trace": 1}
+                assert hello == {"skill_protocol": 2, "trace": 1, "reporting": 1}
                 incompatible = 1 if scenario == "old-launcher" else 3
                 request.stdout.write((json.dumps({"skill_protocol": incompatible}) + "\n").encode())
                 request.exit(0)
