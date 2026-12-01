@@ -7,11 +7,18 @@ on:
         description: What should Hermes investigate on F1 02?
         required: true
         type: string
+      mcu_revision:
+        description: Full published dev MCU commit. Leave blank for the latest successful Nightly.
+        type: string
+        default: ''
   workflow_call:
     inputs:
       prompt:
         required: true
         type: string
+      mcu_revision:
+        type: string
+        default: ''
     secrets:
       HERMES_CI_SSH_KEY_B64:
         required: true
@@ -26,7 +33,7 @@ concurrency:
 jobs:
   investigate:
     runs-on: [fone-lab]
-    timeout-minutes: 20
+    timeout-minutes: 45
     environment: hermes-fone02
     outputs:
       report: ${{ steps.report.outputs.available }}
@@ -36,7 +43,8 @@ jobs:
         FO_DUTS: "1"
         FO_TAGS: agent
         FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
-        FO_USB: dut
+        FO_USB: probe,dut
+        FO_SUITE: mcu
         FO_WAIT: "120"
     steps:
       - uses: actions/checkout@v7
@@ -46,6 +54,17 @@ jobs:
       - uses: ./.github/actions/setup-tests
       - name: Install the SSH transport
         run: python3 -m pip install --disable-pip-version-check asyncssh==2.24.2
+
+      - name: Flash and verify the selected MCU firmware
+        shell: bash
+        timeout-minutes: 25
+        env:
+          MCU_REVISION: ${{ inputs.mcu_revision }}
+        run: |
+          python3 tools/prepare_hermes_mcu.py \
+            --revision "$MCU_REVISION" \
+            --output "$RUNNER_TEMP/hermes-report/firmware" \
+            --github-summary "$GITHUB_STEP_SUMMARY"
 
       - name: Run Hermes in the leased job environment
         shell: bash
@@ -72,12 +91,12 @@ jobs:
           fi
 
       - name: Attach the report and structured outcome
-        if: always() && steps.report.outputs.available == 'true'
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: hermes-fone02-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/hermes-report/
-          if-no-files-found: error
+          if-no-files-found: ignore
 
   report-startup-failure:
     if: always() && needs.investigate.outputs.report != 'true'

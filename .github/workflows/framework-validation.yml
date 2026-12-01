@@ -11,6 +11,10 @@ on:
         required: false
         type: string
         default: ''
+      fone02_mcu_revision:
+        description: Full published dev MCU commit for Hermes. Leave blank for the latest successful Nightly.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -45,5 +49,6 @@ jobs:
     uses: ./.github/workflows/hermes-fone02.yml
     with:
       prompt: ${{ inputs.fone02_prompt }}
+      mcu_revision: ${{ inputs.fone02_mcu_revision }}
     secrets:
       HERMES_CI_SSH_KEY_B64: ${{ secrets.HERMES_CI_SSH_KEY_B64 }}

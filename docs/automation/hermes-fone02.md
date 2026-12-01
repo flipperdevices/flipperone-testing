@@ -6,12 +6,19 @@ created by fo-lab. The job must hold exactly one lease for `fone02`.
 The job environment includes the workspace, the lease paths and the
 DUT resources granted by fo-lab.
 
-The pilot is for diagnostics. Start with a prompt such as “Check whether
-Linux and the MCU console respond. Record their versions and quote the
-observations that support each result.” Use passive checks on the DUT
-until the lab owner has verified recovery on F1 02. The terminal runs
-with the permissions of the job account. Prompt instructions are not
-a hardware write restriction.
+## Select the MCU firmware
+
+Pass a full published dev MCU SHA in `mcu_revision`, or leave it empty to
+install the MCU from the latest successful Nightly bundle. The workflow
+prepares an MCU-only manifest, hands it to fo-lab and verifies the flash
+readback and runtime commit before starting Hermes. fo-lab returns the DUT
+to its Linux runtime using the existing installation. The Summary shows
+the selected and installed revisions. The artifact includes the manifest,
+provenance and preparation report in `firmware/`.
+
+As a first prompt, ask Hermes to check whether the Linux and MCU consoles
+respond and report their versions. The terminal runs with the permissions
+of the job account. Prompt instructions are not a hardware write restriction.
 
 ## Configure the CI endpoint
 
@@ -100,8 +107,9 @@ terminated. fo-lab removes the job container and returns the lease.
 The dedicated workflow becomes available for direct dispatch once it is
 on the default branch. For a branch pilot, dispatch the registered
 `framework-validation.yml` workflow on the pilot branch and supply
-`fone02_prompt`. The branch workflow calls the same F1 02 job. Leaving
-the prompt blank runs framework validation.
+`fone02_prompt`. Supply `fone02_mcu_revision` to select a published MCU
+revision. The branch workflow calls the same F1 02 job. Leaving the prompt
+blank runs framework validation.
 
 For a local transport check, install the test requirements and
 `asyncssh==2.24.2`, then run
