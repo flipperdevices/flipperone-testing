@@ -11,12 +11,19 @@ import sys
 
 
 MAX_PROMPT = 8_000
+MAX_TIMEOUT_MINUTES = 120
 STORIES_PATH = PurePosixPath("docs/agent-tests")
 STORY_ID = re.compile(r"[a-z0-9][a-z0-9_-]*(?:/[a-z0-9][a-z0-9_-]*)*")
 
 
 class SelectionError(ValueError):
     """The requested investigations cannot be selected from this checkout."""
+
+
+def session_timeout_seconds(minutes):
+    if type(minutes) is not int or not 1 <= minutes <= MAX_TIMEOUT_MINUTES:
+        raise SelectionError(f"Session timeout must be a whole number from 1 to {MAX_TIMEOUT_MINUTES} minutes.")
+    return minutes * 60
 
 
 def custom_prompt(raw):
@@ -80,15 +87,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("stories", "prompt"), required=True)
     parser.add_argument("--stories", default="all", help="all, or comma/space-separated story IDs")
+    parser.add_argument("--timeout-minutes", type=int, default=10,
+                        help="Per-session deadline, including cleanup and the report (1–120 minutes)")
     args = parser.parse_args()
     try:
+        session_timeout_seconds(args.timeout_minutes)
         raw = os.environ.get("HERMES_CI_PROMPT_JSON", '""')
         if args.mode == "prompt":
             custom_prompt(raw)
             selected = [{"id": "custom-prompt"}]
         else:
             selected = select_stories(Path(__file__).resolve().parents[1], args.stories, raw)
-        print(json.dumps({"mode": args.mode, "cases": [
+        print(json.dumps({"mode": args.mode, "timeout_minutes": args.timeout_minutes, "cases": [
             {key: value for key, value in story.items() if key != "prompt"} for story in selected
         ]}, indent=2))
     except (ValueError, OSError, subprocess.SubprocessError) as error:

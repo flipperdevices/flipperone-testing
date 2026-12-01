@@ -17,6 +17,7 @@ The dedicated workflow has two modes:
 | `stories=all` | Run every story in sorted ID order, excluding README files |
 | `stories=wifi/client,wifi/access-point` | Run only these IDs in the supplied order |
 | `mode=prompt` | Run one custom investigation from the required `prompt` input |
+| `timeout_minutes=10` | Deadline for each story or the custom prompt, in whole minutes (1–120) |
 
 Do not supply `prompt` in stories mode. An invalid or empty selection is rejected
 before firmware preparation. Stories are read from the committed workflow
@@ -26,8 +27,15 @@ and content hashes are recorded in the results. The
 Wi-Fi client, reconnection and access-point stories.
 
 Each story gets a fresh Hermes session with up to 60 model iterations and its
-own ten-minute runtime budget. The agent must wait for checks to complete and
-verify cleanup before returning its report.
+own runtime budget from `timeout_minutes`, defaulting to ten minutes. The same
+deadline applies in custom prompt mode. It includes tool execution, cleanup and
+the final report; firmware preparation happens before the session starts.
+The agent receives its budget in the investigation instructions and must wait
+for checks to complete and verify cleanup before returning its report. The
+chosen deadline is recorded as `timeout_seconds` in the structured results.
+For example, allow 40 minutes for a prompt requesting 30 minutes of load, so
+setup, cleanup and reporting also fit. Increasing the deadline does not raise
+the separate 60-iteration limit.
 The selection shares one lease and one bundle installation; there is no device
 reset between stories. Each story must restore its temporary changes. Failure,
 an inconclusive verdict or a session timeout does not suppress later stories.
@@ -35,6 +43,10 @@ Cancellation stops execution and records remaining stories as cancelled.
 All selected stories must pass for the job to succeed. The hardware job has a
 180-minute total limit, including queueing, bundle preparation and all sessions;
 select a smaller set when its per-story budgets would exceed that limit.
+Changing `timeout_minutes` does not raise this 180-minute job limit. Account
+for firmware preparation (up to 90 minutes), equipment setup and report
+publication when choosing the session deadline and story selection. Invalid
+session deadlines are rejected before firmware preparation.
 
 For the Wi-Fi catalog, configure the optional `FO_WIFI_SSH_KEY_B64` GitHub
 secret used by the existing restricted MikroTik setup action. The launcher
@@ -84,6 +96,12 @@ of the job account. Prompt instructions are not a hardware write restriction.
    the installed Hermes executable and its configured model.
    The job and CT launcher use protocol 2 for checkout skill transfer.
    Story selection and result aggregation run in the job and reuse that protocol.
+   Non-default session deadlines are negotiated in the protocol-2 greeting;
+   the launcher must acknowledge the requested seconds before the session starts.
+   Update the CT launcher to use `timeout_minutes` values other than 10. A
+   launcher without this capability is rejected with a deployment diagnostic,
+   rather than silently running with its fixed deadline. The default retains
+   the original protocol-2 greeting for existing launchers and jobs.
    Deploy the reviewed launcher revision to apply its updated investigation
    instructions: Wi-Fi stories need explicitly requested temporary network/profile
    changes and cleanup. `tools/agent_tests.py`
@@ -165,6 +183,7 @@ on the default branch. For a branch pilot, dispatch the registered
 - `fone02_mode=stories` and `fone02_stories=all` (or a list of IDs) run the catalog.
 - `fone02_mode=prompt` and `fone02_prompt` run a custom investigation.
 - `fone02_mode=framework` with a blank prompt runs framework validation.
+- `fone02_timeout_minutes` sets the same per-session deadline (default 10).
 
 For compatibility, a nonempty prompt with the default `framework` choice still
 selects a custom investigation. `fone02_build_number` selects a specific Nightly

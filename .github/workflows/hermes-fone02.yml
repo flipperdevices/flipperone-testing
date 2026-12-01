@@ -20,6 +20,10 @@ on:
         description: Nightly bundle build number. Leave blank for the latest successful Nightly.
         type: string
         default: ''
+      timeout_minutes:
+        description: Per-session deadline in minutes, including cleanup and the report (1–120)
+        type: number
+        default: 10
   workflow_call:
     inputs:
       mode:
@@ -34,6 +38,9 @@ on:
       build_number:
         type: string
         default: ''
+      timeout_minutes:
+        type: number
+        default: 10
     secrets:
       HERMES_CI_SSH_KEY_B64:
         required: true
@@ -56,6 +63,7 @@ jobs:
       AGENT_TEST_MODE: ${{ inputs.mode }}
       AGENT_TEST_STORIES: ${{ inputs.stories }}
       HERMES_CI_PROMPT_JSON: ${{ toJSON(inputs.prompt) }}
+      HERMES_CI_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
       HAS_WIFI_IDENTITY: ${{ secrets.FO_WIFI_SSH_KEY_B64 != '' }}
     outputs:
       report: ${{ steps.report.outputs.available }}
@@ -78,7 +86,9 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check asyncssh==2.24.2
 
       - name: Validate and list selected investigations
-        run: python3 tools/agent_tests.py --mode "$AGENT_TEST_MODE" --stories "$AGENT_TEST_STORIES"
+        run: |
+          python3 tools/agent_tests.py --mode "$AGENT_TEST_MODE" --stories "$AGENT_TEST_STORIES" \
+            --timeout-minutes "$HERMES_CI_TIMEOUT_MINUTES"
 
       - uses: ./.github/actions/setup-wifi
         if: env.HAS_WIFI_IDENTITY == 'true'
@@ -110,6 +120,7 @@ jobs:
           exec python3 tools/hermes_ci.py job \
             --run-id "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
             --mode "$AGENT_TEST_MODE" --stories "$AGENT_TEST_STORIES" \
+            --timeout-minutes "$HERMES_CI_TIMEOUT_MINUTES" \
             --out "$RUNNER_TEMP/hermes-report"
 
       - name: Remove temporary network topology and Wi-Fi identity

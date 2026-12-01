@@ -59,10 +59,13 @@ def make_skill_commit(directory):
     return revision
 
 
-async def start_job(directory, env, timeout=40, mode="prompt"):
+async def start_job(directory, env, timeout=40, mode="prompt", timeout_minutes=10):
+    command = [sys.executable, str(SCRIPT), "job", "--out", str(directory / "report"),
+               "--run-id", "173/2", "--mode", mode, "--timeout-minutes", str(timeout_minutes)]
+    if timeout is not None:
+        command.extend(["--timeout", str(timeout)])
     return await asyncio.create_subprocess_exec(
-        sys.executable, str(SCRIPT), "job", "--out", str(directory / "report"),
-        "--run-id", "173/2", "--timeout", str(timeout), "--mode", mode,
+        *command,
         env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
 
@@ -85,12 +88,16 @@ def test_different_dut_is_rejected_before_connecting(tmp_path):
     ("invalid", "error", 1), ("timeout", "timeout", 1),
     ("cancel", "cancelled", 1), ("wrong-key", "error", 1), ("old-launcher", "error", 1),
     ("stories", "completed", 0), ("newer-launcher", "error", 1),
+    ("custom-timeout", "completed", 0), ("stories-timeout", "completed", 0),
+    ("fixed-timeout-launcher", "error", 1),
 ])
 def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code):
     asyncssh = pytest.importorskip("asyncssh")
     env = prepare_job(tmp_path)
     env["GITHUB_SHA"] = make_skill_commit(tmp_path)
-    if scenario == "stories":
+    stories_mode = scenario in {"stories", "stories-timeout"}
+    custom_timeout = scenario in {"custom-timeout", "stories-timeout", "fixed-timeout-launcher"}
+    if stories_mode:
         env["HERMES_CI_PROMPT_JSON"] = '""'
     env.update({"FONE_WIFI_HOST": "reserved-router", "FONE_NETWORK_LINKS_CONFIG": "/run/qa/topology.json",
                 "FO_WIFI_SSH_KEY_B64": "simulation-only-setup-secret"})
@@ -118,11 +125,13 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
                 connection.close()
 
         prompt = Path(sys.argv[sys.argv.index("--query-file") + 1]).read_text()
-        if {scenario!r} == "stories":
+        if {stories_mode!r}:
             assert "# Check the Wi-Fi " in prompt
         else:
             assert 'Inspect the running version.\\n`false` and $(false) are text.' in prompt
         assert 'flipperone-context' in sys.argv
+        if {custom_timeout!r}:
+            assert "Runtime budget: 2400 seconds" in prompt
         overlay = Path(os.environ["HERMES_MANAGED_DIR"]) / "config.yaml"
         terminal = json.loads(overlay.read_text())["terminal"]
         assert terminal["backend"] == "ssh"
@@ -141,7 +150,7 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
         if {scenario!r} in ("timeout", "cancel"):
             Path(__file__).with_suffix(".pid").write_text(str(os.getpid()))
             time.sleep(60)
-        verdict = "passed" if {scenario!r} == "stories" else {scenario!r}
+        verdict = "passed" if {stories_mode!r} or {custom_timeout!r} else {scenario!r}
         answer = json.dumps({{"verdict": verdict, "report": result.stdout + " simulated-dut-password"}})
         print(json.dumps({{"type": "result", "exit_code": 0, "text": answer}}), flush=True)
     """))
@@ -158,6 +167,12 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
         async def launch(request):
             assert request.command == "hermes-ci run"
             assert request.get_extra_info("username") == "hermes"
+            if scenario == "fixed-timeout-launcher":
+                hello = json.loads(await request.stdin.readline())
+                assert hello == {"skill_protocol": 2, "timeout_seconds": 2400}
+                request.stdout.write((json.dumps({"state": "error", "detail": "Invalid request."}) + "\n").encode())
+                request.exit(0)
+                return
             # A protocol-2 peer must accept custom prompts and each story session.
             if scenario in ("old-launcher", "newer-launcher"):
                 hello = json.loads(await request.stdin.readline())
@@ -188,7 +203,9 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
                 "HERMES_CI_KNOWN_HOSTS": f"[127.0.0.1]:{gateway.get_port()} {pinned.export_public_key().decode()}",
                 "HERMES_CI_SSH_KEY_B64": base64.b64encode(bootstrap_key.export_private_key()).decode(),
             })
-            process = await start_job(tmp_path, env, mode="stories" if scenario == "stories" else "prompt")
+            process = await start_job(tmp_path, env, mode="stories" if stories_mode else "prompt",
+                                      timeout=None if custom_timeout else 40,
+                                      timeout_minutes=40 if custom_timeout else 10)
             if scenario == "cancel":
                 async with asyncio.timeout(10):
                     while not fake_hermes.with_suffix(".pid").exists():
@@ -211,7 +228,8 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
     result = json.loads((tmp_path / "report/result.json").read_text())
     assert result["state"] == state, result
     assert result["place"] == "fone02"
-    if scenario == "stories":
+    assert result["timeout_seconds"] == (2400 if custom_timeout else 600)
+    if stories_mode:
         assert result["verdict"] == "passed"
         assert [case["id"] for case in result["cases"]] == ["ap", "client"]
         for case in result["cases"]:
@@ -219,10 +237,11 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
             assert saved["skill_revision"] == env["GITHUB_SHA"]
             assert saved["story"]["revision"] == env["GITHUB_SHA"]
             assert saved["story"]["source"] == f"docs/agent-tests/{case['id']}.md"
+            assert saved["timeout_seconds"] == (2400 if custom_timeout else 600)
             assert saved["report"] == "stdin works. F1 02 diagnostic evidence [redacted]"
             assert (tmp_path / "report/cases" / case["id"] / "tool-results.jsonl").is_file()
     elif state == "completed":
-        assert result["verdict"] == scenario
+        assert result["verdict"] == ("passed" if custom_timeout else scenario)
         assert result["skill_revision"] == env["GITHUB_SHA"]
         assert len(result["skill_sha256"]) == 64
         assert result["report"] == "stdin works. F1 02 diagnostic evidence [redacted]"
@@ -231,8 +250,25 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
         assert "HostKeyNotVerifiable" in result["detail"]
     elif scenario in ("old-launcher", "newer-launcher"):
         assert "must support checkout skill installation" in result["detail"]
-    elif scenario not in ("cancel", "stories"):
+    elif scenario == "fixed-timeout-launcher":
+        assert "must support configurable session timeouts" in result["detail"]
+        assert not (tmp_path / "report/tool-results.jsonl").exists()
+    elif scenario not in ("cancel", "stories", "stories-timeout"):
         assert "F1 02 diagnostic evidence" in (tmp_path / "report/tool-results.jsonl").read_text()
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 7201, 600.5, True, "2400"])
+def test_agent_rejects_invalid_deadlines_before_starting_hermes(tmp_path, seconds):
+    process = subprocess.run(
+        [sys.executable, str(SCRIPT), "agent", "--home", str(tmp_path), "--hermes", "/missing/hermes"],
+        input=json.dumps({"skill_protocol": 2, "timeout_seconds": seconds}) + "\n",
+        text=True, capture_output=True, timeout=10,
+    )
+    assert process.returncode == 0, process.stderr
+    result = json.loads(process.stdout)
+    assert result["state"] == "error"
+    assert "Session timeout must be an integer from 1 to 7200 seconds" in result["detail"]
+
 
 @pytest.mark.parametrize("escape_entry", ["../outside.md", "linked.md"])
 def test_skill_install_refuses_unsafe_entries(tmp_path, escape_entry):

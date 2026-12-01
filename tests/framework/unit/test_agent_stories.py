@@ -115,6 +115,17 @@ def test_prompt_remains_literal_data(selection):
     assert selection.custom_prompt(json.dumps(prompt)) == prompt
 
 
+@pytest.mark.parametrize("minutes, seconds", [(1, 60), (10, 600), (40, 2400), (120, 7200)])
+def test_session_deadline_is_expressed_in_minutes(selection, minutes, seconds):
+    assert selection.session_timeout_seconds(minutes) == seconds
+
+
+@pytest.mark.parametrize("minutes", [0, -1, 121, 1.5, "10", True])
+def test_session_deadline_rejects_invalid_values(selection, minutes):
+    with pytest.raises(selection.SelectionError, match="whole number from 1 to 120 minutes"):
+        selection.session_timeout_seconds(minutes)
+
+
 @pytest.fixture
 def launcher(selection):
     if sys.platform != "linux":

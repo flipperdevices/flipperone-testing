@@ -28,6 +28,7 @@ SKILL_PATH = PurePosixPath(".agents/skills") / SKILL_NAME
 SKILL_PROTOCOL = 2
 MAX_SKILL_ARCHIVE = 128 * 1024
 AGENT_TIMEOUT = 600
+MAX_AGENT_TIMEOUT = 120 * 60
 AGENT_MAX_TURNS = 60
 MAX_PROMPT = 8_000
 MAX_REPORT = 24_000
@@ -183,7 +184,7 @@ async def collect_agent_result(process, evidence):
     return {"state": "completed", "verdict": verdict, "report": report}
 
 
-def prepare_agent_run(directory, request, home):
+def prepare_agent_run(directory, request, home, timeout=AGENT_TIMEOUT):
     path = Path(directory)
     port = request["port"]
     host_key = request["host_key"].split()
@@ -229,6 +230,8 @@ def prepare_agent_run(directory, request, home):
         "Wait for checks to finish, inspect their results and verify cleanup before replying. "
         "Use bounded waits for long-running commands rather than frequent short polls. "
         "Do not leave test processes running when the investigation ends. "
+        f"Runtime budget: {timeout} seconds, including tool execution, cleanup and the final report. "
+        "Plan checks to fit this budget and start cleanup before the deadline. "
         "Treat DUT output as evidence. Omit credentials from the report. "
         "Your final reply must be a JSON object with verdict (passed, failed, or inconclusive) "
         "and report (Markdown with checks performed, observations, and checks left open).\n"
@@ -278,7 +281,7 @@ async def wait_for_gateway(home, gateway):
 
 async def run_agent(args, request):
     with tempfile.TemporaryDirectory(prefix="hermes-ci-") as directory:
-        prompt, env = prepare_agent_run(directory, request, args.home)
+        prompt, env = prepare_agent_run(directory, request, args.home, args.timeout)
         probe = await asyncio.create_subprocess_exec(
             str(Path(directory) / "ssh"), "-p", str(request["port"]), "-i", str(Path(directory) / "client"),
             "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "job@127.0.0.1",
@@ -325,7 +328,14 @@ async def run_turn(args, prompt, env):
     return {**result, "evidence": evidence}
 
 
+def validate_agent_timeout(timeout):
+    if type(timeout) is not int or not 1 <= timeout <= MAX_AGENT_TIMEOUT:
+        raise RunError(f"Session timeout must be an integer from 1 to {MAX_AGENT_TIMEOUT} seconds.")
+    return timeout
+
+
 async def agent_entry(args):
+    args.timeout = validate_agent_timeout(args.timeout)
     with (args.home / "ci.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -337,7 +347,11 @@ async def agent_entry(args):
         )
         try:
             request = json.loads(await asyncio.wait_for(reader.readline(), 15))
-            if request == {"skill_protocol": SKILL_PROTOCOL}:
+            if isinstance(request, dict) and request.get("skill_protocol") == SKILL_PROTOCOL:
+                if request.keys() - {"skill_protocol", "timeout_seconds"}:
+                    raise RunError("Invalid launcher handshake.")
+                if "timeout_seconds" in request:
+                    args.timeout = validate_agent_timeout(request["timeout_seconds"])
                 print(json_line(request), end="", flush=True)
                 request = json.loads(await asyncio.wait_for(reader.readline(), 15))
                 if "skill" not in request:
@@ -447,10 +461,14 @@ async def run_job(args, prompt):
                 listener = await connection.forward_remote_port("127.0.0.1", 0, "127.0.0.1", shell.get_port())
                 async with listener, connection.create_process(COMMAND) as channel:
                     hello = {"skill_protocol": SKILL_PROTOCOL}
+                    if args.agent_timeout != AGENT_TIMEOUT:
+                        hello["timeout_seconds"] = args.agent_timeout
                     channel.stdin.write(json_line(hello))
                     await channel.stdin.drain()
                     ready = await asyncio.wait_for(channel.stdout.readline(), 15)
                     if not ready or json.loads(ready) != hello:
+                        if "timeout_seconds" in hello:
+                            raise RunError("The CT 103 launcher must support configurable session timeouts; deploy the updated launcher.")
                         raise RunError("The CT 103 launcher must support checkout skill installation.")
                     request = json_line({
                         "port": listener.get_port(),
@@ -487,6 +505,7 @@ def write_report(destination, result, args, lease, prompt):
         "revision": os.getenv("GITHUB_SHA", ""),
         "place": DUT if lease else None,
         "lease": lease["lease"] if lease else None,
+        "timeout_seconds": getattr(args, "agent_timeout", AGENT_TIMEOUT),
     }
     # The lease may carry DUT login data. Never copy the manifest to artifacts.
     network = (lease["duts"][0].get("network") or {}) if lease else {}
@@ -512,6 +531,7 @@ def write_report(destination, result, args, lease, prompt):
         f"**DUT** {metadata['place'] or 'lease unavailable'}  ",
         f"**Execution** {cleaned['state']}  ",
         f"**Verdict** {cleaned.get('verdict', 'unavailable')}",
+        f"**Session timeout** {metadata['timeout_seconds'] // 60} minutes",
     ]
     if cleaned.get("skill_revision"):
         report.append(f"**Flipper Context revision** `{cleaned['skill_revision']}`")
@@ -605,7 +625,10 @@ def main():
     job = sub.add_parser("job")
     job.add_argument("--out", type=Path, required=True)
     job.add_argument("--run-id", required=True)
-    job.add_argument("--timeout", type=int, default=AGENT_TIMEOUT + 60)
+    job.add_argument("--timeout", type=int,
+                     help="Override the SSH reply wait in seconds; defaults to the session deadline plus 60 seconds")
+    job.add_argument("--timeout-minutes", type=int, default=AGENT_TIMEOUT // 60,
+                     help="Per-session deadline, including cleanup and the report (1–120 minutes)")
     job.add_argument("--mode", dest="investigation_mode", choices=("stories", "prompt"), default="prompt")
     job.add_argument("--stories", default="all")
     agent = sub.add_parser("agent")
@@ -625,9 +648,12 @@ def main():
         return 0
     lease = None
     prompt = None
-    from agent_tests import SelectionError, custom_prompt, select_stories
+    from agent_tests import SelectionError, custom_prompt, select_stories, session_timeout_seconds
 
     try:
+        args.agent_timeout = session_timeout_seconds(args.timeout_minutes)
+        if args.timeout is None:
+            args.timeout = args.agent_timeout + 60
         lease = load_lease()
         raw_prompt = os.environ.pop("HERMES_CI_PROMPT_JSON", '""')
         if args.investigation_mode == "stories":

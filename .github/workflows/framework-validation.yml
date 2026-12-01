@@ -24,6 +24,10 @@ on:
         description: Nightly bundle build number for Hermes. Leave blank for the latest successful Nightly.
         type: string
         default: ''
+      fone02_timeout_minutes:
+        description: Hermes deadline per story or custom prompt, including cleanup and the report (1–120 minutes)
+        type: number
+        default: 10
 
 permissions:
   contents: read
@@ -63,6 +67,7 @@ jobs:
       stories: ${{ inputs.fone02_stories }}
       prompt: ${{ inputs.fone02_prompt }}
       build_number: ${{ inputs.fone02_build_number }}
+      timeout_minutes: ${{ inputs.fone02_timeout_minutes }}
     secrets:
       HERMES_CI_SSH_KEY_B64: ${{ secrets.HERMES_CI_SSH_KEY_B64 }}
       FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}

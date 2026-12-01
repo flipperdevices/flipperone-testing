@@ -19,8 +19,10 @@ The story ID is its relative path without the extension:
 In the Hermes workflow select `mode=stories` and `stories=all`, or a
 comma-separated list such as `wifi/client,wifi/access-point`. Explicit lists
 run in the supplied order; `all` runs in sorted ID order. Each story starts
-a fresh Hermes session with up to 60 model iterations, a ten-minute deadline
-and its own report. The job
+a fresh Hermes session with up to 60 model iterations, its own report and a
+deadline set by `timeout_minutes` (1–120 minutes, default 10). The deadline
+includes tool execution, cleanup and reporting; the agent receives this budget
+in its instructions. In the branch pilot use `fone02_timeout_minutes`. The job
 installs one bundle and holds one DUT lease for the whole selection. Sessions
 share the DUT, so each story must restore its temporary changes before returning.
 
