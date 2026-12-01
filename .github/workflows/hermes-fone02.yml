@@ -3,25 +3,42 @@ name: Hermes · F1 02
 on:
   workflow_dispatch:
     inputs:
-      prompt:
-        description: What should Hermes investigate on F1 02?
-        required: true
+      mode:
+        description: Run Markdown user stories or a custom investigation
+        type: choice
+        options: [stories, prompt]
+        default: stories
+      stories:
+        description: all, or comma-separated story IDs (wifi/client, wifi/access-point)
         type: string
+        default: all
+      prompt:
+        description: Custom investigation; required only in prompt mode
+        type: string
+        default: ''
       build_number:
         description: Nightly bundle build number. Leave blank for the latest successful Nightly.
         type: string
         default: ''
   workflow_call:
     inputs:
-      prompt:
-        required: true
+      mode:
         type: string
+        default: stories
+      stories:
+        type: string
+        default: all
+      prompt:
+        type: string
+        default: ''
       build_number:
         type: string
         default: ''
     secrets:
       HERMES_CI_SSH_KEY_B64:
         required: true
+      FO_WIFI_SSH_KEY_B64:
+        required: false
 
 permissions:
   contents: read
@@ -33,8 +50,13 @@ concurrency:
 jobs:
   investigate:
     runs-on: [fone-lab]
-    timeout-minutes: 110
+    timeout-minutes: 180
     environment: hermes-fone02
+    env:
+      AGENT_TEST_MODE: ${{ inputs.mode }}
+      AGENT_TEST_STORIES: ${{ inputs.stories }}
+      HERMES_CI_PROMPT_JSON: ${{ toJSON(inputs.prompt) }}
+      HAS_WIFI_IDENTITY: ${{ secrets.FO_WIFI_SSH_KEY_B64 != '' }}
     outputs:
       report: ${{ steps.report.outputs.available }}
     container:
@@ -55,6 +77,18 @@ jobs:
       - name: Install the SSH transport
         run: python3 -m pip install --disable-pip-version-check asyncssh==2.24.2
 
+      - name: Validate and list selected investigations
+        run: python3 tools/agent_tests.py --mode "$AGENT_TEST_MODE" --stories "$AGENT_TEST_STORIES"
+
+      - uses: ./.github/actions/setup-wifi
+        if: env.HAS_WIFI_IDENTITY == 'true'
+        with:
+          key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+
+      - uses: ./.github/actions/setup-functional
+        with:
+          network_links_json: ${{ vars.FONE_NETWORK_LINKS_JSON }}
+
       - name: Install and verify the full Nightly bundle
         shell: bash
         timeout-minutes: 90
@@ -68,7 +102,6 @@ jobs:
       - name: Run Hermes in the leased job environment
         shell: bash
         env:
-          HERMES_CI_PROMPT_JSON: ${{ toJSON(inputs.prompt) }}
           HERMES_CI_HOST: ${{ vars.HERMES_CI_HOST }}
           HERMES_CI_PORT: ${{ vars.HERMES_CI_PORT || '22' }}
           HERMES_CI_KNOWN_HOSTS: ${{ vars.HERMES_CI_KNOWN_HOSTS }}
@@ -76,7 +109,13 @@ jobs:
         run: |
           exec python3 tools/hermes_ci.py job \
             --run-id "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
+            --mode "$AGENT_TEST_MODE" --stories "$AGENT_TEST_STORIES" \
             --out "$RUNNER_TEMP/hermes-report"
+
+      - name: Remove temporary network topology and Wi-Fi identity
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json" "$RUNNER_TEMP/fone-wifi/id_ed25519"
 
       - name: Publish the diagnostic summary
         id: report

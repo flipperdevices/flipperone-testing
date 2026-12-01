@@ -44,9 +44,13 @@ def make_skill_commit(directory):
     (skill / "references").mkdir(parents=True)
     (skill / "SKILL.md").write_text("# Skill from the checkout\n")
     (skill / "references/capture.md").write_text("Capture the screen via MCU RPC.\n")
+    stories = directory / "docs/agent-tests"
+    stories.mkdir(parents=True)
+    (stories / "client.md").write_text("# Check the Wi-Fi client\n")
+    (stories / "ap.md").write_text("# Check the Wi-Fi access point\n")
     git = ["git", "-C", str(directory)]
     subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "add", ".agents"], check=True)
+    subprocess.run([*git, "add", ".agents", "docs/agent-tests"], check=True)
     subprocess.run([*git, "-c", "user.name=CI", "-c", "user.email=ci@example.test",
                     "-c", "commit.gpgSign=false", "commit", "-qm", "Pin CI skill"], check=True)
     revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
@@ -55,10 +59,10 @@ def make_skill_commit(directory):
     return revision
 
 
-async def start_job(directory, env, timeout=40):
+async def start_job(directory, env, timeout=40, mode="prompt"):
     return await asyncio.create_subprocess_exec(
         sys.executable, str(SCRIPT), "job", "--out", str(directory / "report"),
-        "--run-id", "173/2", "--timeout", str(timeout),
+        "--run-id", "173/2", "--timeout", str(timeout), "--mode", mode,
         env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
 
@@ -80,11 +84,16 @@ def test_different_dut_is_rejected_before_connecting(tmp_path):
     ("passed", "completed", 0), ("failed", "completed", 1),
     ("invalid", "error", 1), ("timeout", "timeout", 1),
     ("cancel", "cancelled", 1), ("wrong-key", "error", 1), ("old-launcher", "error", 1),
+    ("stories", "completed", 0), ("newer-launcher", "error", 1),
 ])
 def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code):
     asyncssh = pytest.importorskip("asyncssh")
     env = prepare_job(tmp_path)
     env["GITHUB_SHA"] = make_skill_commit(tmp_path)
+    if scenario == "stories":
+        env["HERMES_CI_PROMPT_JSON"] = '""'
+    env.update({"FONE_WIFI_HOST": "reserved-router", "FONE_NETWORK_LINKS_CONFIG": "/run/qa/topology.json",
+                "FO_WIFI_SSH_KEY_B64": "simulation-only-setup-secret"})
     fake_hermes = tmp_path / "hermes"
     fake_hermes.write_text(f"#!{sys.executable}\n" + textwrap.dedent(f"""\
         import json
@@ -109,7 +118,10 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
                 connection.close()
 
         prompt = Path(sys.argv[sys.argv.index("--query-file") + 1]).read_text()
-        assert 'Inspect the running version.\\n`false` and $(false) are text.' in prompt
+        if {scenario!r} == "stories":
+            assert "# Check the Wi-Fi " in prompt
+        else:
+            assert 'Inspect the running version.\\n`false` and $(false) are text.' in prompt
         assert 'flipperone-context' in sys.argv
         overlay = Path(os.environ["HERMES_MANAGED_DIR"]) / "config.yaml"
         terminal = json.loads(overlay.read_text())["terminal"]
@@ -120,6 +132,8 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
              "job@127.0.0.1",
              'test -r "$FO_LEASE" && test -n "$FO_CONTROL" && '
              'test -z "$HERMES_CI_SSH_KEY_B64$GITHUB_TOKEN" && test "$PWD" = "$GITHUB_WORKSPACE" '
+             '&& test -z "$FO_WIFI_SSH_KEY_B64" && test "$FONE_WIFI_HOST" = reserved-router '
+             '&& test "$FONE_NETWORK_LINKS_CONFIG" = /run/qa/topology.json '
              '&& cat && printf "F1 02 diagnostic evidence"'],
             input="stdin works. ", text=True, capture_output=True, check=True, timeout=10,
         )
@@ -127,7 +141,8 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
         if {scenario!r} in ("timeout", "cancel"):
             Path(__file__).with_suffix(".pid").write_text(str(os.getpid()))
             time.sleep(60)
-        answer = json.dumps({{"verdict": {scenario!r}, "report": result.stdout + " simulated-dut-password"}})
+        verdict = "passed" if {scenario!r} == "stories" else {scenario!r}
+        answer = json.dumps({{"verdict": verdict, "report": result.stdout + " simulated-dut-password"}})
         print(json.dumps({{"type": "result", "exit_code": 0, "text": answer}}), flush=True)
     """))
     fake_hermes.chmod(0o700)
@@ -143,9 +158,12 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
         async def launch(request):
             assert request.command == "hermes-ci run"
             assert request.get_extra_info("username") == "hermes"
-            if scenario == "old-launcher":
-                await request.stdin.readline()
-                request.stdout.write(b'{"state":"error"}\n')
+            # A protocol-2 peer must accept custom prompts and each story session.
+            if scenario in ("old-launcher", "newer-launcher"):
+                hello = json.loads(await request.stdin.readline())
+                assert hello == {"skill_protocol": 2}
+                incompatible = 1 if scenario == "old-launcher" else 3
+                request.stdout.write((json.dumps({"skill_protocol": incompatible}) + "\n").encode())
                 request.exit(0)
                 return
             with tempfile.TemporaryDirectory(prefix="fone-ci-", dir="/tmp") as home:
@@ -170,7 +188,7 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
                 "HERMES_CI_KNOWN_HOSTS": f"[127.0.0.1]:{gateway.get_port()} {pinned.export_public_key().decode()}",
                 "HERMES_CI_SSH_KEY_B64": base64.b64encode(bootstrap_key.export_private_key()).decode(),
             })
-            process = await start_job(tmp_path, env)
+            process = await start_job(tmp_path, env, mode="stories" if scenario == "stories" else "prompt")
             if scenario == "cancel":
                 async with asyncio.timeout(10):
                     while not fake_hermes.with_suffix(".pid").exists():
@@ -193,7 +211,17 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
     result = json.loads((tmp_path / "report/result.json").read_text())
     assert result["state"] == state, result
     assert result["place"] == "fone02"
-    if state == "completed":
+    if scenario == "stories":
+        assert result["verdict"] == "passed"
+        assert [case["id"] for case in result["cases"]] == ["ap", "client"]
+        for case in result["cases"]:
+            saved = json.loads((tmp_path / "report/cases" / case["id"] / "result.json").read_text())
+            assert saved["skill_revision"] == env["GITHUB_SHA"]
+            assert saved["story"]["revision"] == env["GITHUB_SHA"]
+            assert saved["story"]["source"] == f"docs/agent-tests/{case['id']}.md"
+            assert saved["report"] == "stdin works. F1 02 diagnostic evidence [redacted]"
+            assert (tmp_path / "report/cases" / case["id"] / "tool-results.jsonl").is_file()
+    elif state == "completed":
         assert result["verdict"] == scenario
         assert result["skill_revision"] == env["GITHUB_SHA"]
         assert len(result["skill_sha256"]) == 64
@@ -201,9 +229,9 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
     assert "simulated-dut-password" not in (tmp_path / "report/report.md").read_text()
     if scenario == "wrong-key":
         assert "HostKeyNotVerifiable" in result["detail"]
-    elif scenario == "old-launcher":
+    elif scenario in ("old-launcher", "newer-launcher"):
         assert "must support checkout skill installation" in result["detail"]
-    elif scenario != "cancel":
+    elif scenario not in ("cancel", "stories"):
         assert "F1 02 diagnostic evidence" in (tmp_path / "report/tool-results.jsonl").read_text()
 
 @pytest.mark.parametrize("escape_entry", ["../outside.md", "linked.md"])

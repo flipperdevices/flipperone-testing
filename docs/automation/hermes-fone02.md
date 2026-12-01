@@ -1,10 +1,49 @@
 # Hermes · F1 02
 
-This manual workflow runs a prompt in a Hermes session in CT 103. The
+This manual workflow runs Markdown user stories or a custom prompt in Hermes
+sessions in CT 103. The
 session's SSH terminal and file tools operate inside the job container
 created by fo-lab. The job must hold exactly one lease for `fone02`.
 The job environment includes the workspace, the lease paths and the
 DUT resources granted by fo-lab.
+
+## Choose stories or a custom prompt
+
+The dedicated workflow has two modes:
+
+| Input | Meaning |
+| --- | --- |
+| `mode=stories` | Run the selected stories from `docs/agent-tests/`; this is the default |
+| `stories=all` | Run every story in sorted ID order, excluding README files |
+| `stories=wifi/client,wifi/access-point` | Run only these IDs in the supplied order |
+| `mode=prompt` | Run one custom investigation from the required `prompt` input |
+
+Do not supply `prompt` in stories mode. An invalid or empty selection is rejected
+before firmware preparation. Stories are read from the committed workflow
+revision, never from untracked or modified working files. Their paths, revisions
+and content hashes are recorded in the results. The
+[catalog and authoring format](../agent-tests/README.md) describe the first
+Wi-Fi client, reconnection and access-point stories.
+
+Each story gets a fresh Hermes session with its own ten-minute runtime budget.
+The selection shares one lease and one bundle installation; there is no device
+reset between stories. Each story must restore its temporary changes. Failure,
+an inconclusive verdict or a session timeout does not suppress later stories.
+Cancellation stops execution and records remaining stories as cancelled.
+All selected stories must pass for the job to succeed. The hardware job has a
+180-minute total limit, including queueing, bundle preparation and all sessions;
+select a smaller set when its per-story budgets would exceed that limit.
+
+For the Wi-Fi catalog, configure the optional `FO_WIFI_SSH_KEY_B64` GitHub
+secret used by the existing restricted MikroTik setup action. The launcher
+passes only its prepared `FONE_WIFI_*` settings and identity-file paths to
+the job shell, not the raw setup secret. AP stories additionally consume
+the reserved-peer topology from `FONE_NETWORK_LINKS_JSON` through
+`FONE_NETWORK_LINKS_CONFIG`; see [network peers](network-functions.md).
+These settings do not reserve equipment: the lab owner must provide exclusive
+use of the controller and peers. Missing prerequisites must be reported as
+inconclusive, not as a pass. Temporary identity and topology files are removed
+before artifact publication.
 
 ## Select the full Nightly bundle
 
@@ -17,7 +56,7 @@ shared `/home` and settings. The managed lease records both components for
 baseline recovery. The artifact includes the manifest, provenance and
 preparation report in `firmware/`.
 
-As a first prompt, ask Hermes to check whether the Linux and MCU consoles
+As a first custom prompt, ask Hermes to check whether the Linux and MCU consoles
 respond and report their versions. The terminal runs with the permissions
 of the job account. Prompt instructions are not a hardware write restriction.
 
@@ -41,6 +80,12 @@ of the job account. Prompt instructions are not a hardware write restriction.
    by the administrator. Give the Hermes account write access to the
    CI data root. The CT launcher uses system Python and OpenSSH,
    the installed Hermes executable and its configured model.
+   The job and CT launcher use protocol 2 for checkout skill transfer.
+   Story selection and result aggregation run in the job and reuse that protocol.
+   Deploy the reviewed launcher revision to apply its updated investigation
+   instructions: Wi-Fi stories need explicitly requested temporary network/profile
+   changes and cleanup. `tools/agent_tests.py`
+   runs only in the checked-out job and need not be installed on the CT.
 4. Configure a separate OpenSSH listener reachable from the fo-lab job
    network. Choose its listen address and port for the deployment. Set
    the following options in that listener's config, substituting the
@@ -105,14 +150,25 @@ normal completion or a session timeout the connector closes before
 report publication. On cancellation the connection and session are
 terminated. fo-lab removes the job container and returns the lease.
 
+For story selections, root `result.json` contains the aggregate outcome and
+one entry per selected story. `cases/<story-id>/` holds each story's own
+`report.md`, `result.json` and available `tool-results.jsonl`. The root report is
+updated after each session, and unfinished stories cannot make a partial run
+appear passed. Custom prompts retain the original root-level report layout.
+
 The dedicated workflow becomes available for direct dispatch once it is
 on the default branch. For a branch pilot, dispatch the registered
-`framework-validation.yml` workflow on the pilot branch and supply
-`fone02_prompt`. Supply `fone02_build_number` to select a specific Nightly
-bundle. The branch workflow calls the same F1 02 job. Leaving the prompt
-blank runs framework validation.
+`framework-validation.yml` workflow on the pilot branch:
+
+- `fone02_mode=stories` and `fone02_stories=all` (or a list of IDs) run the catalog.
+- `fone02_mode=prompt` and `fone02_prompt` run a custom investigation.
+- `fone02_mode=framework` with a blank prompt runs framework validation.
+
+For compatibility, a nonempty prompt with the default `framework` choice still
+selects a custom investigation. `fone02_build_number` selects a specific Nightly
+bundle. The branch workflow calls the same F1 02 job.
 
 For a local transport check, install the test requirements and
 `asyncssh==2.24.2`, then run
-`python3 -m pytest -q tests/framework/integration/test_hermes_ci.py`.
+`python3 -m pytest -q tests/framework/unit/test_agent_stories.py tests/framework/integration/test_hermes_ci.py`.
 The integration test uses a mock Hermes process and a simulated lease.

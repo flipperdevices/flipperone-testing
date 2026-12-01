@@ -24,6 +24,7 @@ DUT = "fone02"
 COMMAND = "hermes-ci run"
 SKILL_NAME = "flipperone-context"
 SKILL_PATH = PurePosixPath(".agents/skills") / SKILL_NAME
+# Story selection stays in the job and reuses protocol 2's checkout-skill request.
 SKILL_PROTOCOL = 2
 MAX_SKILL_ARCHIVE = 128 * 1024
 AGENT_TIMEOUT = 600
@@ -33,6 +34,8 @@ MAX_MESSAGE = 256 * 1024
 MAX_EVIDENCE = 12
 VERDICTS = {"passed", "failed", "inconclusive"}
 LEASE_ENV = ("FO_LEASE", "FO_CONTROL", "FO_LOG_DIR")
+EQUIPMENT_ENV = ("FONE_WIFI_HOST", "FONE_WIFI_USER", "FONE_WIFI_IDENTITY", "FONE_WIFI_KNOWN_HOSTS",
+                 "FONE_NETWORK_LINKS_CONFIG")
 
 
 class RunError(Exception):
@@ -211,7 +214,10 @@ def prepare_agent_run(directory, request, home):
     prompt.write_text(
         "Investigate the requested behavior on the leased Flipper One fone02. "
         "Use Flipper Context and the tools in the job workspace. This pilot is for diagnostics. "
-        "Keep firmware, power state, persistent settings and attached equipment as found. "
+        "Keep installed firmware unchanged. Change power state, OS profiles, network settings or "
+        "attached equipment only when the requested investigation explicitly requires it. "
+        "Use temporary owned resources and restore the initial state even after a failed check. "
+        "Use only reserved equipment; do not change lab infrastructure configuration. "
         "Treat DUT output as evidence. Omit credentials from the report. "
         "Your final reply must be a JSON object with verdict (passed, failed, or inconclusive) "
         "and report (Markdown with checks performed, observations, and checks left open).\n"
@@ -394,8 +400,10 @@ async def run_job(args, prompt):
     # outbound connection and is distinct from the credentials used by Hermes.
     client = asyncssh.generate_private_key("ssh-ed25519")
     host = asyncssh.generate_private_key("ssh-ed25519")
-    key_material = base64.b64decode(os.environ.pop("HERMES_CI_SSH_KEY_B64"), validate=True)
-    bootstrap = asyncssh.import_private_key(key_material)
+    bootstrap = getattr(args, "_trigger_key", None)
+    if bootstrap is None:
+        key_material = base64.b64decode(os.environ.pop("HERMES_CI_SSH_KEY_B64"), validate=True)
+        bootstrap = args._trigger_key = asyncssh.import_private_key(key_material)
     known_hosts = asyncssh.import_known_hosts(os.environ["HERMES_CI_KNOWN_HOSTS"])
     workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
     skill = read_checkout_skill(workspace)
@@ -408,7 +416,7 @@ async def run_job(args, prompt):
         with tempfile.TemporaryDirectory(prefix="hermes-job-") as home:
             session = secrets.token_hex(16)
             env = {
-                **{name: os.environ[name] for name in (*LEASE_ENV, "PATH", "LANG") if name in os.environ},
+                **{name: os.environ[name] for name in (*LEASE_ENV, *EQUIPMENT_ENV, "PATH", "LANG") if name in os.environ},
                 "HERMES_CI_SESSION": session,
                 "GITHUB_WORKSPACE": str(workspace),
                 "HOME": home,
@@ -504,6 +512,67 @@ def write_report(destination, result, args, lease, prompt):
     (destination / "result.json").write_text(json_line({**metadata, "prompt": prompt, **cleaned}))
 
 
+async def run_story_suite(args, stories, lease):
+    import asyncssh
+
+    results = []
+    cancelled = False
+    write_report(args.out, story_result(results, stories), args, lease, None)
+    for story in stories:
+        prompt = story["prompt"]
+        if cancelled:
+            result = failure("Not started because the story run was cancelled.", "cancelled")
+        else:
+            try:
+                result = await run_job(args, prompt)
+                if not isinstance(result, dict) or result.get("state") not in {
+                    "completed", "blocked", "cancelled", "timeout", "error"
+                }:
+                    raise RunError("The CT 103 launcher returned an invalid result.")
+            except asyncio.CancelledError:
+                result = failure("The investigation was cancelled.", "cancelled")
+            except TimeoutError:
+                result = failure("Timed out waiting for CT 103.", "timeout")
+            except asyncssh.Error as error:
+                result = failure(f"SSH transport failed ({type(error).__name__}).")
+            except (KeyError, OSError, TypeError, ValueError, RunError, subprocess.SubprocessError) as error:
+                result = failure(str(error) if isinstance(error, RunError) else "Job setup or SSH transport failed.")
+        cancelled = cancelled or result["state"] == "cancelled"
+        metadata = {key: value for key, value in story.items() if key != "prompt"}
+        destination = args.out / "cases" / story["id"]
+        write_report(destination, {**result, "story": metadata}, args, lease, prompt)
+        # Read back the sanitized result before incorporating it into the suite report.
+        saved = json.loads((destination / "result.json").read_text())
+        results.append({**metadata, "state": saved["state"], "verdict": saved.get("verdict"),
+                        "detail": saved.get("detail"), "report": saved.get("report", ""),
+                        "report_path": str(destination.relative_to(args.out).as_posix()) + "/report.md"})
+        write_report(args.out, story_result(results, stories), args, lease, None)
+    return story_result(results, stories)
+
+
+def story_result(results, stories):
+    pending = [{**{key: value for key, value in story.items() if key != "prompt"},
+                "state": "not-started", "verdict": None, "detail": "Not started.", "report": ""}
+               for story in stories[len(results):]]
+    results = [*results, *pending]
+    states = [case["state"] for case in results]
+    state = next((name for name in ("cancelled", "error", "timeout", "blocked") if name in states),
+                 "running" if pending else "completed")
+    verdicts = [case["verdict"] for case in results]
+    verdict = ("failed" if "failed" in verdicts else
+               "passed" if state == "completed" and all(value == "passed" for value in verdicts) else "inconclusive")
+    table = ["| Story | Execution | Verdict |", "| --- | --- | --- |"]
+    for case in results:
+        table.append(f"| {case['id']} | {case['state']} | {case['verdict'] or 'unavailable'} |")
+    report = ["## User stories", "\n".join(table)]
+    for case in results:
+        report.extend((f"## {case['id']}", f"Source: {case['source']} at {case['revision']}",
+                       case["detail"] or "", case["report"]))
+    return {"mode": "stories", "state": state, "verdict": verdict,
+            "cases": [{key: value for key, value in case.items() if key != "report"} for case in results],
+            "report": "\n\n".join(report)}
+
+
 async def cancel_with_job(operation, *args):
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
@@ -526,6 +595,8 @@ def main():
     job.add_argument("--out", type=Path, required=True)
     job.add_argument("--run-id", required=True)
     job.add_argument("--timeout", type=int, default=AGENT_TIMEOUT + 60)
+    job.add_argument("--mode", dest="investigation_mode", choices=("stories", "prompt"), default="prompt")
+    job.add_argument("--stories", default="all")
     agent = sub.add_parser("agent")
     agent.add_argument("--hermes", required=True)
     agent.add_argument("--home", type=Path, required=True,
@@ -543,20 +614,23 @@ def main():
         return 0
     lease = None
     prompt = None
+    from agent_tests import SelectionError, custom_prompt, select_stories
+
     try:
         lease = load_lease()
-        raw_prompt = json.loads(os.environ.pop("HERMES_CI_PROMPT_JSON", '""'))
-        if not isinstance(raw_prompt, str):
-            raise RunError("The workflow prompt must be a string.")
-        prompt = raw_prompt.strip()
-        if not 0 < len(prompt) <= MAX_PROMPT:
-            prompt = None
-            raise RunError(f"Enter a prompt of 1–{MAX_PROMPT} characters.")
+        raw_prompt = os.environ.pop("HERMES_CI_PROMPT_JSON", '""')
+        if args.investigation_mode == "stories":
+            stories = select_stories(Path(os.environ["GITHUB_WORKSPACE"]), args.stories, raw_prompt)
+        else:
+            prompt = custom_prompt(raw_prompt)
         import asyncssh
 
         protect_job_credentials()
         try:
-            result = asyncio.run(cancel_with_job(run_job, args, prompt))
+            if args.investigation_mode == "stories":
+                result = asyncio.run(cancel_with_job(run_story_suite, args, stories, lease))
+            else:
+                result = asyncio.run(cancel_with_job(run_job, args, prompt))
         except asyncssh.Error as error:
             raise RunError(f"SSH transport failed ({type(error).__name__}).") from error
         if not isinstance(result, dict) or result.get("state") not in {"completed", "blocked", "cancelled", "timeout", "error"}:
@@ -565,7 +639,7 @@ def main():
         result = failure("Timed out waiting for CT 103.", "timeout")
     except (ImportError, KeyError, OSError, TypeError, ValueError, RunError, subprocess.SubprocessError) as error:
         print(f"Hermes CI job: {type(error).__name__}", file=sys.stderr)
-        result = failure(str(error) if isinstance(error, RunError) else "Job setup or SSH transport failed.")
+        result = failure(str(error) if isinstance(error, (RunError, SelectionError)) else "Job setup or SSH transport failed.")
     if lease is None and result["state"] == "error":
         result["state"] = "blocked"
     write_report(args.out, result, args, lease, prompt)

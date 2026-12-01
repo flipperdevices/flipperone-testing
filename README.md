@@ -9,6 +9,7 @@ diagnostics, and measurements on a selected device or build.
 - `tests/product` — product checks grouped by capability.
 - `src/fone_testing` — device and lab adapters, execution, and reporting.
 - `tests/framework` — unit and integration tests of the framework, using fake devices.
+- [`docs/agent-tests`](docs/agent-tests/README.md) — Markdown user stories verified by Hermes on a leased DUT.
 - `tools` — command-line utilities and standalone scripts.
 - [Documentation](docs/README.md) — strategy, product test goals, workflows, and technical instructions.
 
@@ -27,7 +28,7 @@ python3 -m pytest --collect-only tests/product
 
 Default pytest execution validates the framework without hardware.
 The pre-commit hook in `.githooks` runs the framework unit tests before each
-commit; CI runs only hardware workflows.
+commit; CI validates the framework and collects product cases without hardware.
 Product collection lists tests without preparing a device.
 See [environment setup](docs/automation/setup.md) for Windows baseline access
 and report dependencies.
