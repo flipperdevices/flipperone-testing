@@ -2,11 +2,15 @@
 
 import asyncio
 import base64
+from hashlib import sha256
+import io
 import json
 import os
 import signal
 from pathlib import Path
+import subprocess
 import sys
+import tarfile
 import tempfile
 from runpy import run_path
 import textwrap
@@ -15,7 +19,8 @@ import pytest
 
 
 SCRIPT = Path(__file__).resolve().parents[3] / "tools/hermes_ci.py"
-RELAY = run_path(str(SCRIPT))["relay_process"]
+CI = run_path(str(SCRIPT))
+RELAY = CI["relay_process"]
 
 
 def prepare_job(directory, place="fone02"):
@@ -32,6 +37,22 @@ def prepare_job(directory, place="fone02"):
         "HERMES_CI_PROMPT_JSON": json.dumps("Inspect the running version.\n`false` and $(false) are text."),
         "GITHUB_TOKEN": "simulation-only-token",
     }
+
+
+def make_skill_commit(directory):
+    skill = directory / CI["SKILL_PATH"]
+    (skill / "references").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Skill from the checkout\n")
+    (skill / "references/capture.md").write_text("Capture the screen via MCU RPC.\n")
+    git = ["git", "-C", str(directory)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", ".agents"], check=True)
+    subprocess.run([*git, "-c", "user.name=CI", "-c", "user.email=ci@example.test",
+                    "-c", "commit.gpgSign=false", "commit", "-qm", "Pin CI skill"], check=True)
+    revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    # The transfer uses the committed tree even if a command altered the checkout.
+    (skill / "SKILL.md").write_text("# Uncommitted copy\n")
+    return revision
 
 
 async def start_job(directory, env, timeout=40):
@@ -58,11 +79,12 @@ def test_different_dut_is_rejected_before_connecting(tmp_path):
 @pytest.mark.parametrize(("scenario", "state", "code"), [
     ("passed", "completed", 0), ("failed", "completed", 1),
     ("invalid", "error", 1), ("timeout", "timeout", 1),
-    ("cancel", "cancelled", 1), ("wrong-key", "error", 1),
+    ("cancel", "cancelled", 1), ("wrong-key", "error", 1), ("old-launcher", "error", 1),
 ])
 def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code):
     asyncssh = pytest.importorskip("asyncssh")
     env = prepare_job(tmp_path)
+    env["GITHUB_SHA"] = make_skill_commit(tmp_path)
     fake_hermes = tmp_path / "hermes"
     fake_hermes.write_text(f"#!{sys.executable}\n" + textwrap.dedent(f"""\
         import json
@@ -73,6 +95,10 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
         import time
 
         if sys.argv[1] == "gateway":
+            skill = Path(os.environ["HERMES_HOME"]) / "skills/flipperone-context"
+            assert (skill / "SKILL.md").read_text() == "# Skill from the checkout\\n"
+            assert (skill / "references/capture.md").read_text() == "Capture the screen via MCU RPC.\\n"
+            assert not (skill / "references/stale.md").exists()
             import socket
             sock = socket.socket(socket.AF_UNIX)
             path = str(Path(os.environ["HERMES_HOME"]) / "gateway.sock")
@@ -117,7 +143,15 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
         async def launch(request):
             assert request.command == "hermes-ci run"
             assert request.get_extra_info("username") == "hermes"
+            if scenario == "old-launcher":
+                await request.stdin.readline()
+                request.stdout.write(b'{"state":"error"}\n')
+                request.exit(0)
+                return
             with tempfile.TemporaryDirectory(prefix="fone-ci-", dir="/tmp") as home:
+                old_skill = Path(home) / "skills/flipperone-context/references"
+                old_skill.mkdir(parents=True)
+                (old_skill / "stale.md").write_text("The previously installed skill")
                 command = [
                     sys.executable, str(SCRIPT), "agent", "--hermes", str(fake_hermes),
                     "--home", home, "--timeout", "2" if scenario == "timeout" else "15",
@@ -161,9 +195,38 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
     assert result["place"] == "fone02"
     if state == "completed":
         assert result["verdict"] == scenario
+        assert result["skill_revision"] == env["GITHUB_SHA"]
+        assert len(result["skill_sha256"]) == 64
         assert result["report"] == "stdin works. F1 02 diagnostic evidence [redacted]"
     assert "simulated-dut-password" not in (tmp_path / "report/report.md").read_text()
     if scenario == "wrong-key":
         assert "HostKeyNotVerifiable" in result["detail"]
+    elif scenario == "old-launcher":
+        assert "must support checkout skill installation" in result["detail"]
     elif scenario != "cancel":
         assert "F1 02 diagnostic evidence" in (tmp_path / "report/tool-results.jsonl").read_text()
+
+@pytest.mark.parametrize("escape_entry", ["../outside.md", "linked.md"])
+def test_skill_install_refuses_unsafe_entries(tmp_path, escape_entry):
+    root = CI["SKILL_PATH"]
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        member = tarfile.TarInfo(str(root / escape_entry))
+        if escape_entry == "linked.md":
+            member.type = tarfile.SYMTYPE
+            member.linkname = "/outside"
+            tar.addfile(member)
+        else:
+            body = b"must stay inside the skill"
+            member.size = len(body)
+            tar.addfile(member, io.BytesIO(body))
+    previous = tmp_path / "skills/flipperone-context/SKILL.md"
+    previous.parent.mkdir(parents=True)
+    previous.write_text("Existing skill")
+    data = archive.getvalue()
+    with pytest.raises(CI["RunError"], match="invalid entry"):
+        CI["install_checkout_skill"](tmp_path, {
+            "skill_revision": "a" * 40, "skill_sha256": sha256(data).hexdigest(),
+            "archive": base64.b64encode(data).decode(),
+        })
+    assert previous.read_text() == "Existing skill"

@@ -6,15 +6,16 @@ created by fo-lab. The job must hold exactly one lease for `fone02`.
 The job environment includes the workspace, the lease paths and the
 DUT resources granted by fo-lab.
 
-## Select the MCU firmware
+## Select the full Nightly bundle
 
-Pass a full published dev MCU SHA in `mcu_revision`, or leave it empty to
-install the MCU from the latest successful Nightly bundle. The workflow
-prepares an MCU-only manifest, hands it to fo-lab and verifies the flash
-readback and runtime commit before starting Hermes. fo-lab returns the DUT
-to its Linux runtime using the existing installation. The Summary shows
-the selected and installed revisions. The artifact includes the manifest,
-provenance and preparation report in `firmware/`.
+Pass the Nightly bundle build number in `build_number`, or leave it empty
+to select the latest successful Nightly. Both Linux and MCU are pinned by
+that one bundle. fo-lab installs both components, boots Linux, and verifies
+their write receipts and runtime identities before starting Hermes.
+Installing the Linux bundle uses `data_policy=reset`, which resets the DUT's
+shared `/home` and settings. The managed lease records both components for
+baseline recovery. The artifact includes the manifest, provenance and
+preparation report in `firmware/`.
 
 As a first prompt, ask Hermes to check whether the Linux and MCU consoles
 respond and report their versions. The terminal runs with the permissions
@@ -25,11 +26,11 @@ of the job account. Prompt instructions are not a hardware write restriction.
 1. On CT 103, provision a separate Hermes data root such as
    `/home/hermes/.hermes-fone-ci` and configure its provider
    with `HERMES_HOME=/home/hermes/.hermes-fone-ci hermes model`.
-   Use this root only for the workflow launcher. Copy the full
-   `.agents/skills/flipperone-context/` directory from the reviewed
-   revision to the CI data root's `skills/flipperone-context/`. Keep its
-   references alongside `SKILL.md`. Record the installed source revision
-   alongside the launcher.
+   Use this root only for the workflow launcher. The job packages
+   `.agents/skills/flipperone-context/` from its checked-out commit and sends
+   it to the CT over the CI SSH connection. The CT launcher verifies and
+   replaces the skill directory before starting Hermes, including its
+   references and scripts. The report records its checkout revision.
 2. In that data root set `terminal.backend: ssh` and leave the remote host,
    port, key and working directory to the per-run launcher. Keep
    `terminal.credential_files` and `terminal.env_passthrough` empty.
@@ -107,8 +108,8 @@ terminated. fo-lab removes the job container and returns the lease.
 The dedicated workflow becomes available for direct dispatch once it is
 on the default branch. For a branch pilot, dispatch the registered
 `framework-validation.yml` workflow on the pilot branch and supply
-`fone02_prompt`. Supply `fone02_mcu_revision` to select a published MCU
-revision. The branch workflow calls the same F1 02 job. Leaving the prompt
+`fone02_prompt`. Supply `fone02_build_number` to select a specific Nightly
+bundle. The branch workflow calls the same F1 02 job. Leaving the prompt
 blank runs framework validation.
 
 For a local transport check, install the test requirements and

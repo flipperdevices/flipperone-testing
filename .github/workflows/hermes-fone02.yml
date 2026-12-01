@@ -7,8 +7,8 @@ on:
         description: What should Hermes investigate on F1 02?
         required: true
         type: string
-      mcu_revision:
-        description: Full published dev MCU commit. Leave blank for the latest successful Nightly.
+      build_number:
+        description: Nightly bundle build number. Leave blank for the latest successful Nightly.
         type: string
         default: ''
   workflow_call:
@@ -16,7 +16,7 @@ on:
       prompt:
         required: true
         type: string
-      mcu_revision:
+      build_number:
         type: string
         default: ''
     secrets:
@@ -33,7 +33,7 @@ concurrency:
 jobs:
   investigate:
     runs-on: [fone-lab]
-    timeout-minutes: 45
+    timeout-minutes: 110
     environment: hermes-fone02
     outputs:
       report: ${{ steps.report.outputs.available }}
@@ -44,7 +44,7 @@ jobs:
         FO_TAGS: agent
         FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
         FO_USB: probe,dut
-        FO_SUITE: mcu
+        FO_SUITE: integration
         FO_WAIT: "120"
     steps:
       - uses: actions/checkout@v7
@@ -55,16 +55,15 @@ jobs:
       - name: Install the SSH transport
         run: python3 -m pip install --disable-pip-version-check asyncssh==2.24.2
 
-      - name: Flash and verify the selected MCU firmware
+      - name: Install and verify the full Nightly bundle
         shell: bash
-        timeout-minutes: 25
+        timeout-minutes: 90
         env:
-          MCU_REVISION: ${{ inputs.mcu_revision }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
-          python3 tools/prepare_hermes_mcu.py \
-            --revision "$MCU_REVISION" \
-            --output "$RUNNER_TEMP/hermes-report/firmware" \
-            --github-summary "$GITHUB_STEP_SUMMARY"
+          set -- --output "$RUNNER_TEMP/hermes-report/firmware" --github-summary "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$BUILD_NUMBER" ]]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
+          python3 tools/prepare_hermes_bundle.py "$@"
 
       - name: Run Hermes in the leased job environment
         shell: bash

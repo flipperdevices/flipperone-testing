@@ -6,18 +6,26 @@ import asyncio
 import base64
 import ctypes
 import fcntl
+from hashlib import sha256
 from html import escape
+import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import secrets
 import signal
+import subprocess
 import sys
+import tarfile
 import tempfile
 
 
 DUT = "fone02"
 COMMAND = "hermes-ci run"
+SKILL_NAME = "flipperone-context"
+SKILL_PATH = PurePosixPath(".agents/skills") / SKILL_NAME
+SKILL_PROTOCOL = 2
+MAX_SKILL_ARCHIVE = 128 * 1024
 AGENT_TIMEOUT = 600
 MAX_PROMPT = 8_000
 MAX_REPORT = 24_000
@@ -45,6 +53,70 @@ def failure(message, state="error"):
 
 def json_line(value):
     return json.dumps(value, ensure_ascii=True) + "\n"
+
+
+def read_checkout_skill(workspace):
+    revision = subprocess.check_output(
+        ["git", "-C", str(workspace), "rev-parse", "HEAD"], text=True, timeout=10,
+    ).strip()
+    if os.environ.get("GITHUB_SHA", revision) != revision:
+        raise RunError("The checked-out skill revision does not match the workflow run.")
+    archive = subprocess.check_output(
+        ["git", "-C", str(workspace), "archive", "--format=tar", revision, str(SKILL_PATH)], timeout=15,
+    )
+    if len(archive) > MAX_SKILL_ARCHIVE:
+        raise RunError("The Flipper Context archive exceeds the transfer limit.")
+    return {"skill_revision": revision, "skill_sha256": sha256(archive).hexdigest(),
+            "archive": base64.b64encode(archive).decode()}
+
+
+def install_checkout_skill(home, skill):
+    archive = base64.b64decode(skill["archive"], validate=True)
+    identity = {key: skill[key] for key in ("skill_revision", "skill_sha256")}
+    revision = identity["skill_revision"]
+    if (len(archive) > MAX_SKILL_ARCHIVE or sha256(archive).hexdigest() != identity["skill_sha256"]
+            or len(revision) != 40 or any(char not in "0123456789abcdef" for char in revision)):
+        raise RunError("Invalid Flipper Context archive or revision.")
+
+    skills = home / "skills"
+    if skills.is_symlink():
+        raise RunError("The Hermes skills directory must not be a symlink.")
+    skills.mkdir(mode=0o700, exist_ok=True)
+    destination = skills / SKILL_NAME
+    if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+        raise RunError("The installed Flipper Context path is not a directory.")
+
+    with tempfile.TemporaryDirectory(dir=skills, prefix=".ci-skill-") as directory:
+        stage = Path(directory) / SKILL_NAME
+        stage.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as contents:
+            for member in contents:
+                member_path = PurePosixPath(member.name)
+                if member.isdir():
+                    continue
+                if (not member.isfile() or not 0 <= member.size <= len(archive)
+                        or not member_path.is_relative_to(SKILL_PATH) or ".." in member_path.parts):
+                    raise RunError("The Flipper Context archive contains an invalid entry.")
+                relative = member_path.relative_to(SKILL_PATH)
+                if any(part.startswith(".") for part in relative.parts) and str(relative) != ".env.example":
+                    raise RunError("The Flipper Context archive contains an unexpected hidden file.")
+                target = stage / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as file:
+                    file.write(contents.extractfile(member).read())
+        if not (stage / "SKILL.md").is_file():
+            raise RunError("The Flipper Context archive is missing SKILL.md.")
+
+        previous = Path(directory) / "previous"
+        if destination.exists():
+            destination.rename(previous)
+        try:
+            stage.rename(destination)
+        except OSError:
+            if previous.exists():
+                previous.rename(destination)
+            raise
+    return identity
 
 
 async def stop_process(process):
@@ -206,6 +278,7 @@ async def run_agent(args, request):
 
         if await gateway_ready(args.home):
             raise RunError("The dedicated Hermes home already has a running gateway.")
+        skill = install_checkout_skill(args.home, request["skill"]) if "skill" in request else {}
         gateway = await asyncio.create_subprocess_exec(
             args.hermes, "gateway", "run", "--quiet",
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
@@ -213,7 +286,7 @@ async def run_agent(args, request):
         )
         try:
             await wait_for_gateway(args.home, gateway)
-            return await run_turn(args, prompt, env)
+            return {**await run_turn(args, prompt, env), **skill}
         finally:
             await stop_process(gateway)
 
@@ -221,7 +294,7 @@ async def run_agent(args, request):
 async def run_turn(args, prompt, env):
     process = await asyncio.create_subprocess_exec(
         args.hermes, "chat", "--oneshot", "--query-file", str(prompt), "--format", "stream-json",
-        "--toolsets", "terminal,file", "--skills", "flipperone-context", "--max-turns", "20",
+        "--toolsets", "terminal,file", "--skills", SKILL_NAME, "--max-turns", "20",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         start_new_session=True, limit=MAX_MESSAGE, env=env,
     )
@@ -247,6 +320,11 @@ async def agent_entry(args):
         )
         try:
             request = json.loads(await asyncio.wait_for(reader.readline(), 15))
+            if request == {"skill_protocol": SKILL_PROTOCOL}:
+                print(json_line(request), end="", flush=True)
+                request = json.loads(await asyncio.wait_for(reader.readline(), 15))
+                if "skill" not in request:
+                    raise RunError("The job did not send its checkout skill.")
             session = asyncio.create_task(run_agent(args, request))
             disconnected = asyncio.create_task(reader.read(1))
             try:
@@ -320,6 +398,7 @@ async def run_job(args, prompt):
     bootstrap = asyncssh.import_private_key(key_material)
     known_hosts = asyncssh.import_known_hosts(os.environ["HERMES_CI_KNOWN_HOSTS"])
     workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+    skill = read_checkout_skill(workspace)
     async with asyncssh.connect(
         os.environ["HERMES_CI_HOST"], port=int(os.environ.get("HERMES_CI_PORT", "22")),
         username="hermes", client_keys=[bootstrap],
@@ -348,19 +427,33 @@ async def run_job(args, prompt):
             ) as shell:
                 listener = await connection.forward_remote_port("127.0.0.1", 0, "127.0.0.1", shell.get_port())
                 async with listener, connection.create_process(COMMAND) as channel:
-                    channel.stdin.write(json_line({
+                    hello = {"skill_protocol": SKILL_PROTOCOL}
+                    channel.stdin.write(json_line(hello))
+                    await channel.stdin.drain()
+                    ready = await asyncio.wait_for(channel.stdout.readline(), 15)
+                    if not ready or json.loads(ready) != hello:
+                        raise RunError("The CT 103 launcher must support checkout skill installation.")
+                    request = json_line({
                         "port": listener.get_port(),
                         "client_key": client.export_private_key().decode(),
                         "host_key": host.export_public_key().decode().strip(),
                         "session": session,
                         "cwd": str(workspace),
                         "prompt": prompt,
-                    }))
+                        "skill": skill,
+                    })
+                    if len(request.encode()) > MAX_MESSAGE:
+                        raise RunError("The prompt and checkout skill exceed the request limit.")
+                    channel.stdin.write(request)
                     await channel.stdin.drain()
                     reply = await asyncio.wait_for(channel.stdout.readline(), args.timeout)
                     if not reply:
                         raise RunError("The CT 103 launcher closed without a result.")
                     result = json.loads(reply)
+                    if result.get("state") == "completed" and any(
+                        result.get(key) != skill[key] for key in ("skill_revision", "skill_sha256")
+                    ):
+                        raise RunError("Hermes did not confirm the requested checkout skill.")
                     channel.stdin.write_eof()
                     await asyncio.wait_for(channel.wait(), 10)
                     if channel.exit_status != 0:
@@ -401,6 +494,8 @@ def write_report(destination, result, args, lease, prompt):
         f"**Execution** {cleaned['state']}  ",
         f"**Verdict** {cleaned.get('verdict', 'unavailable')}",
     ]
+    if cleaned.get("skill_revision"):
+        report.append(f"**Flipper Context revision** `{cleaned['skill_revision']}`")
     if prompt:
         quoted_prompt = "\n".join(f"> {escape(line)}" for line in prompt.splitlines())
         report.append(f"## Requested investigation\n\n{quoted_prompt}")
@@ -441,7 +536,7 @@ def main():
     if args.mode == "agent":
         try:
             result = asyncio.run(cancel_with_job(agent_entry, args))
-        except (KeyError, OSError, TypeError, ValueError, TimeoutError, RunError) as error:
+        except (KeyError, OSError, TypeError, ValueError, TimeoutError, RunError, tarfile.TarError) as error:
             print(f"Hermes CI launcher: {type(error).__name__}", file=sys.stderr)
             result = failure(str(error) if isinstance(error, RunError) else "Invalid request or launcher failure.")
         print(json_line(result), end="", flush=True)
@@ -468,7 +563,7 @@ def main():
             raise RunError("The CT 103 launcher returned an invalid result.")
     except TimeoutError:
         result = failure("Timed out waiting for CT 103.", "timeout")
-    except (ImportError, KeyError, OSError, TypeError, ValueError, RunError) as error:
+    except (ImportError, KeyError, OSError, TypeError, ValueError, RunError, subprocess.SubprocessError) as error:
         print(f"Hermes CI job: {type(error).__name__}", file=sys.stderr)
         result = failure(str(error) if isinstance(error, RunError) else "Job setup or SSH transport failed.")
     if lease is None and result["state"] == "error":
