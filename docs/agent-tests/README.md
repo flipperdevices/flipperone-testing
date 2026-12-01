@@ -26,6 +26,19 @@ in its instructions. In the branch pilot use `fone02_timeout_minutes`. The job
 installs one bundle and holds one DUT lease for the whole selection. Sessions
 share the DUT, so each story must restore its temporary changes before returning.
 
+During execution, announce preflight, setup, each scenario variant, cleanup and
+reporting with `python3 tools/agent_trace.py milestone PHASE LABEL`.
+The phase is `preflight`, `setup`, `execute`, `cleanup` or `report`.
+Use an explicit variant label, for example `wifi/client: 2.4 GHz WPA3`.
+These announcements describe intent; the execution journal separately records
+tool calls, arguments, returned data and SSH command outcomes.
+
+In the final report name the existing tests actually executed and any custom
+diagnostic scripts, and connect observations to their exact commands or paths.
+The artifact's `trace/index.html` contains the expandable action history.
+The verdict is explicitly an agent assessment, pending independent validation
+of acceptance criteria.
+
 Stories are loaded from the workflow's committed revision, just like the
 Flipper Context skill. Uncommitted and untracked files cannot enter a run.
 The report records each source path, commit and content SHA-256.

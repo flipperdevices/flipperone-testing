@@ -169,7 +169,7 @@ def test_each_story_has_a_report_and_failures_do_not_suppress_later_cases(launch
         # A partial report must never mark an unfinished selection as passed.
         partial = json.loads((args.out / "result.json").read_text())
         assert partial["verdict"] != "passed"
-        assert partial["cases"][1]["state"] == "not-started"
+        assert partial["cases"][1]["state"] == "running"
         return {"state": "completed", "verdict": "passed", "report": "AP verified"}
 
     monkeypatch.setattr(launcher, "run_job", run)
@@ -184,7 +184,7 @@ def test_each_story_has_a_report_and_failures_do_not_suppress_later_cases(launch
     assert "| Story | Execution | Verdict |\n| --- | --- | --- |" in result["report"]
 
 
-def test_cancellation_records_remaining_stories_without_starting_them(launcher, tmp_path, monkeypatch):
+def test_cancellation_records_remaining_stories_without_starting_them(launcher, tmp_path, monkeypatch, capsys):
     calls = []
 
     async def run(args, prompt):
@@ -200,3 +200,6 @@ def test_cancellation_records_remaining_stories_without_starting_them(launcher, 
     assert result["state"] == "cancelled"
     assert result["verdict"] == "inconclusive"
     assert [case["state"] for case in result["cases"]] == ["cancelled", "cancelled"]
+    progress = capsys.readouterr().out
+    assert "Story ap: starting" not in progress
+    assert "Story ap: not started (cancelled)" in progress

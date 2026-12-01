@@ -14,6 +14,7 @@ import os
 from pathlib import Path, PurePosixPath
 import secrets
 import signal
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -141,11 +142,79 @@ async def stop_process(process):
     await process.communicate()
 
 
-async def collect_agent_result(process, evidence):
+def emit_trace(args, event):
+    if not getattr(args, "stream_trace", False):
+        return
+    serialized = json_line(event)
+    if len(serialized) > 4 * 1024 * 1024:
+        event = dict(event)
+        for key in ("input", "output"):
+            if key in event:
+                event[key] = str(event[key])[:65536]
+        event["capture_truncated"] = True
+        serialized = json_line(event)
+    for offset in range(0, len(serialized), 8192):
+        chunk = serialized[offset:offset + 8192]
+        print(json_line({"trace_chunk": chunk, "last": offset + len(chunk) == len(serialized)}),
+              end="", flush=True)
+
+
+def load_tool_history(home, session_id=None, marker=None):
+    """Only tool inputs/results; never read reasoning or assistant prose."""
+    database = home / "state.db"
+    if not database.is_file():
+        return []
+    with sqlite3.connect("file:" + str(database) + "?mode=ro", uri=True, timeout=2) as db:
+        if not session_id and marker:
+            found = db.execute("SELECT session_id FROM messages WHERE role='user' AND instr(content,?)>0 "
+                               "ORDER BY id DESC LIMIT 1", (marker,)).fetchone()
+            session_id = found[0] if found else None
+        if not session_id:
+            return []
+        rows = db.execute(
+            "SELECT role,tool_calls,tool_call_id,tool_name,"
+            "CASE WHEN role='tool' THEN content ELSE NULL END,timestamp "
+            "FROM messages WHERE session_id=? ORDER BY id", (session_id,)).fetchall()
+    calls, records = {}, []
+    from datetime import datetime, timezone
+    for role, raw_calls, identity, name, content, timestamp in rows:
+        if raw_calls:
+            for call in json.loads(raw_calls):
+                function = call.get("function") or {}
+                arguments = function.get("arguments") or {}
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except ValueError:
+                        arguments = {"unparsed_arguments": arguments}
+                details = {"name": function.get("name", name), "input": arguments,
+                           "timestamp": datetime.fromtimestamp(float(timestamp), timezone.utc).isoformat(timespec="milliseconds")}
+                for key in ("id", "call_id"):
+                    if call.get(key):
+                        calls[call[key]] = details
+        if role == "tool":
+            details = calls.get(identity, {})
+            records.append({"type": "tool_record", "tool_call_id": identity,
+                            "name": name, **details, "output": content or "",
+                            "source_truncated": False,
+                            "completed_at": datetime.fromtimestamp(float(timestamp), timezone.utc).isoformat(timespec="milliseconds"),
+                            "origin": "hermes-database"})
+    return records
+
+
+async def collect_agent_result(process, evidence, trace=None):
     result = None
     async for line in process.stdout:
         event = json.loads(line)
         kind = event.get("type")
+        if trace and kind in {"system", "tool_use", "tool_result"}:
+            safe_event = {key: event[key] for key in
+                          ("type", "name", "input", "tool_call_id", "output", "duration_ms",
+                           "is_error", "model", "session_id") if key in event}
+            if kind == "tool_result":
+                output = str(event.get("output") or "")
+                safe_event["source_truncated"] = len(output) >= 5000 and output.endswith("...")
+            trace(safe_event)
         if kind == "tool_result" and len(evidence) < MAX_EVIDENCE:
             evidence.append({
                 "tool": str(event.get("name", "tool"))[:80],
@@ -167,6 +236,8 @@ async def collect_agent_result(process, evidence):
             response["agent_error_kind"] = "iteration_limit"
         if isinstance(partial, str) and partial.strip():
             response["report"] = partial[:MAX_REPORT]
+        if result and result.get("session_id"):
+            response["agent_session_id"] = result["session_id"]
         return response
 
     answer = result.get("text") or ""
@@ -181,10 +252,11 @@ async def collect_agent_result(process, evidence):
             raise ValueError
     except (ValueError, KeyError, TypeError):
         return failure("Hermes completed without a valid diagnostic verdict and report.")
-    return {"state": "completed", "verdict": verdict, "report": report}
+    return {"state": "completed", "verdict": verdict, "report": report,
+            **({"agent_session_id": result["session_id"]} if result.get("session_id") else {})}
 
 
-def prepare_agent_run(directory, request, home, timeout=AGENT_TIMEOUT):
+def prepare_agent_run(directory, request, home, timeout=AGENT_TIMEOUT, stream_trace=False):
     path = Path(directory)
     port = request["port"]
     host_key = request["host_key"].split()
@@ -220,6 +292,13 @@ def prepare_agent_run(directory, request, home, timeout=AGENT_TIMEOUT):
         binary.chmod(0o700)
 
     prompt = path / "query.txt"
+    trace_instructions = (
+        "Announce progress using the standalone command: "
+        "python3 tools/agent_trace.py milestone PHASE LABEL. "
+        "PHASE is preflight, setup, execute, cleanup, or report. "
+        "Announce each scenario variant before exercising it and cleanup before restoring it. "
+        "Milestones describe your intent; they are not proof that checks passed. "
+    ) if stream_trace else ""
     prompt.write_text(
         "Investigate the requested behavior on the leased Flipper One fone02. "
         "Use Flipper Context and the tools in the job workspace. This pilot is for diagnostics. "
@@ -232,9 +311,14 @@ def prepare_agent_run(directory, request, home, timeout=AGENT_TIMEOUT):
         "Do not leave test processes running when the investigation ends. "
         f"Runtime budget: {timeout} seconds, including tool execution, cleanup and the final report. "
         "Plan checks to fit this budget and start cleanup before the deadline. "
+        f"{trace_instructions}"
+        "In the report distinguish existing tests you actually ran from custom diagnostic scripts. "
+        "List exact commands or script paths, scenario variants, observations, failures and cleanup. "
+        "Connect conclusions to exact command/script names and observed values. "
         "Treat DUT output as evidence. Omit credentials from the report. "
         "Your final reply must be a JSON object with verdict (passed, failed, or inconclusive) "
         "and report (Markdown with checks performed, observations, and checks left open).\n"
+        f"\nCI run identity: {request['session']}\n"
         f"\nRequested investigation\n{request['prompt']}\n"
     )
     # The gateway resolves terminal settings from its scoped config rather
@@ -281,7 +365,7 @@ async def wait_for_gateway(home, gateway):
 
 async def run_agent(args, request):
     with tempfile.TemporaryDirectory(prefix="hermes-ci-") as directory:
-        prompt, env = prepare_agent_run(directory, request, args.home, args.timeout)
+        prompt, env = prepare_agent_run(directory, request, args.home, args.timeout, getattr(args, "stream_trace", False))
         probe = await asyncio.create_subprocess_exec(
             str(Path(directory) / "ssh"), "-p", str(request["port"]), "-i", str(Path(directory) / "client"),
             "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "job@127.0.0.1",
@@ -295,10 +379,12 @@ async def run_agent(args, request):
             await stop_process(probe)
         if probe.returncode != 0 or stdout.decode() != request["session"]:
             raise RunError("The reverse SSH endpoint did not prove the job identity.")
+        emit_trace(args, {"type": "phase", "phase": "transport_ready", "label": "Reverse SSH identity verified"})
 
         if await gateway_ready(args.home):
             raise RunError("The dedicated Hermes home already has a running gateway.")
         skill = install_checkout_skill(args.home, request["skill"]) if "skill" in request else {}
+        emit_trace(args, {"type": "phase", "phase": "skill_ready", "label": "Checkout skill installed"})
         gateway = await asyncio.create_subprocess_exec(
             args.hermes, "gateway", "run", "--quiet",
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
@@ -306,9 +392,24 @@ async def run_agent(args, request):
         )
         try:
             await wait_for_gateway(args.home, gateway)
-            return {**await run_turn(args, prompt, env), **skill}
+            emit_trace(args, {"type": "phase", "phase": "agent_running", "label": "Hermes gateway ready; investigation started"})
+            result = await run_turn(args, prompt, env)
         finally:
             await stop_process(gateway)
+        if getattr(args, "stream_trace", False):
+            emit_trace(args, {"type": "phase", "phase": "history_recovery", "label": "Recovering stored tool inputs and results"})
+            try:
+                history = load_tool_history(args.home, result.get("agent_session_id"),
+                                            "CI run identity: " + request["session"])
+                for event in history:
+                    emit_trace(args, event)
+                emit_trace(args, {"type": "history", "tool_results": len(history),
+                                  "available": bool(history)})
+            except (OSError, sqlite3.Error, ValueError, TypeError):
+                emit_trace(args, {"type": "history", "available": False,
+                                  "detail": "Full stored tool results unavailable; streamed events retained."})
+        emit_trace(args, {"type": "phase", "phase": "agent_finished", "label": "Hermes stopped; result collected"})
+        return {**result, **skill}
 
 
 async def run_turn(args, prompt, env):
@@ -320,7 +421,8 @@ async def run_turn(args, prompt, env):
     )
     evidence = []
     try:
-        result = await asyncio.wait_for(collect_agent_result(process, evidence), args.timeout)
+        result = await asyncio.wait_for(
+            collect_agent_result(process, evidence, lambda event: emit_trace(args, event)), args.timeout)
     except TimeoutError:
         result = failure("Hermes exceeded its runtime budget.", "timeout")
     finally:
@@ -348,8 +450,12 @@ async def agent_entry(args):
         try:
             request = json.loads(await asyncio.wait_for(reader.readline(), 15))
             if isinstance(request, dict) and request.get("skill_protocol") == SKILL_PROTOCOL:
-                if request.keys() - {"skill_protocol", "timeout_seconds"}:
+                if request.keys() - {"skill_protocol", "timeout_seconds", "trace"}:
                     raise RunError("Invalid launcher handshake.")
+                if "trace" in request:
+                    if type(request["trace"]) is not int or request["trace"] != 1:
+                        raise RunError("Unsupported execution trace format.")
+                    args.stream_trace = True
                 if "timeout_seconds" in request:
                     args.timeout = validate_agent_timeout(request["timeout_seconds"])
                 print(json_line(request), end="", flush=True)
@@ -371,28 +477,31 @@ async def agent_entry(args):
             pipe.close()
 
 
-async def relay_process(channel, command, workspace, env):
+async def relay_process(channel, command, workspace, env, journal=None):
+    command_id = journal.command_started(command[-1]) if journal else None
     process = await asyncio.create_subprocess_exec(
         *command, cwd=workspace, env=env,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE, start_new_session=True,
     )
 
-    async def copy(source, destination):
+    async def copy(source, destination, stream):
         while chunk := await source.read(64 * 1024):
+            if journal:
+                journal.command_data(command_id, stream, chunk)
             destination.write(chunk)
             await destination.drain()
 
     async def send_input():
         try:
-            await copy(channel.stdin, process.stdin)
+            await copy(channel.stdin, process.stdin, "stdin")
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
             process.stdin.close()
 
     async def collect_output():
-        await asyncio.gather(copy(process.stdout, channel.stdout), copy(process.stderr, channel.stderr))
+        await asyncio.gather(copy(process.stdout, channel.stdout, "stdout"), copy(process.stderr, channel.stderr, "stderr"))
         return await process.wait()
 
     stdin = asyncio.create_task(send_input())
@@ -408,6 +517,8 @@ async def relay_process(channel, command, workspace, env):
             task.cancel()
         await asyncio.gather(stdin, output, closed, return_exceptions=True)
         await stop_process(process)
+        if journal:
+            journal.command_finished(command_id, process.returncode, cancelled=not output.done() or output.cancelled())
 
 def protect_job_credentials():
     # The job shell runs with this UID. Deny /proc access to the launcher,
@@ -419,6 +530,43 @@ def protect_job_credentials():
 
 
 async def run_job(args, prompt):
+    from agent_trace import Journal, environment_secrets, sensitive_values
+    secrets_to_mask = set(sensitive_values(load_lease())) | environment_secrets(os.environ)
+    secrets_to_mask.update(value for name, value in os.environ.items() if name.endswith("_KEY_B64"))
+    journal = Journal(getattr(args, "case_out", args.out) / "trace",
+                      getattr(args, "story_id", "custom-prompt"), secrets_to_mask)
+    journal.record({"type": "phase", "phase": "session_started", "label": "Investigation starting"}, "launcher")
+
+    async def pulse():
+        while True:
+            await asyncio.sleep(30)
+            journal.heartbeat()
+
+    heartbeat = asyncio.create_task(pulse())
+    journal.handlers = set()
+    try:
+        result = await exchange_job(args, prompt, journal)
+        journal.record({"type": "agent_assessment", "verdict": result.get("verdict"),
+                        "report": result.get("report", ""), "state": result.get("state")}, "agent")
+        return {**journal.clean(result), "trace": journal.summary(), "execution_journal": journal.markdown()}
+    except asyncio.CancelledError:
+        journal.record({"type": "phase", "phase": "cancelled", "label": "Investigation cancelled"}, "launcher")
+        raise
+    except Exception as error:
+        journal.record({"type": "phase", "phase": "error",
+                        "label": str(error) if isinstance(error, RunError) else type(error).__name__}, "launcher")
+        raise
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+        pending = list(journal.handlers)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        journal.close()
+
+
+async def exchange_job(args, prompt, journal):
     import asyncssh
 
     # Allocate both return-path keys per run. The trigger key is held by the
@@ -448,10 +596,16 @@ async def run_job(args, prompt):
             }
 
             async def handle(process):
-                if process.command is None:
-                    process.exit(126)
-                    return
-                await relay_process(process, ["/bin/bash", "-c", process.command], workspace, env)
+                task = asyncio.current_task()
+                journal.handlers.add(task)
+                try:
+                    if process.command is None:
+                        process.exit(126)
+                        return
+                    await relay_process(process, ["/bin/bash", "-c", process.command], workspace, env, journal)
+                finally:
+                    journal.handlers.discard(task)
+                    process.close()
 
             async with asyncssh.listen(
                 "127.0.0.1", 0, server_host_keys=[host],
@@ -460,16 +614,19 @@ async def run_job(args, prompt):
             ) as shell:
                 listener = await connection.forward_remote_port("127.0.0.1", 0, "127.0.0.1", shell.get_port())
                 async with listener, connection.create_process(COMMAND) as channel:
-                    hello = {"skill_protocol": SKILL_PROTOCOL}
+                    hello = {"skill_protocol": SKILL_PROTOCOL, "trace": 1}
                     if args.agent_timeout != AGENT_TIMEOUT:
                         hello["timeout_seconds"] = args.agent_timeout
                     channel.stdin.write(json_line(hello))
                     await channel.stdin.drain()
                     ready = await asyncio.wait_for(channel.stdout.readline(), 15)
-                    if not ready or json.loads(ready) != hello:
+                    ready_value = json.loads(ready) if ready else None
+                    if ready_value != hello:
+                        if isinstance(ready_value, dict) and ready_value.get("skill_protocol") in {1, 3}:
+                            raise RunError("The CT 103 launcher must support checkout skill installation.")
                         if "timeout_seconds" in hello:
-                            raise RunError("The CT 103 launcher must support configurable session timeouts; deploy the updated launcher.")
-                        raise RunError("The CT 103 launcher must support checkout skill installation.")
+                            raise RunError("The CT 103 launcher must support configurable session timeouts and execution tracing; deploy the updated launcher.")
+                        raise RunError("The CT 103 launcher must support execution tracing; deploy the updated launcher.")
                     request = json_line({
                         "port": listener.get_port(),
                         "client_key": client.export_private_key().decode(),
@@ -483,10 +640,25 @@ async def run_job(args, prompt):
                         raise RunError("The prompt and checkout skill exceed the request limit.")
                     channel.stdin.write(request)
                     await channel.stdin.drain()
-                    reply = await asyncio.wait_for(channel.stdout.readline(), args.timeout)
-                    if not reply:
+                    async def receive_result():
+                        chunks, size = [], 0
+                        while line := await channel.stdout.readline():
+                            record = json.loads(line)
+                            if "trace_chunk" not in record:
+                                if chunks:
+                                    raise RunError("The CT trace ended with an incomplete event.")
+                                return record
+                            chunks.append(record["trace_chunk"])
+                            size += len(record["trace_chunk"])
+                            if size > 8 * 1024 * 1024:
+                                raise RunError("The CT trace event exceeds the transfer limit.")
+                            if record.get("last"):
+                                event = json.loads("".join(chunks))
+                                journal.record(event, event.get("origin", "launcher" if event.get("type") == "phase" else "hermes"))
+                                chunks, size = [], 0
                         raise RunError("The CT 103 launcher closed without a result.")
-                    result = json.loads(reply)
+
+                    result = await asyncio.wait_for(receive_result(), args.timeout)
                     if result.get("state") == "completed" and any(
                         result.get(key) != skill[key] for key in ("skill_revision", "skill_sha256")
                     ):
@@ -500,6 +672,12 @@ async def run_job(args, prompt):
 
 def write_report(destination, result, args, lease, prompt):
     destination.mkdir(parents=True, exist_ok=True)
+    if (destination / "trace/summary.json").is_file():
+        relative = destination.relative_to(args.out).as_posix()
+        prefix = (relative + "/" if relative != "." else "") + "trace/"
+        trace = json.loads((destination / "trace/summary.json").read_text())
+        result = {**result, "trace": {**trace, "path": prefix + "index.html"},
+                  "execution_journal": (destination / "trace/index.md").read_text().replace("<code>trace/", "<code>" + prefix)}
     metadata = {
         "run_id": args.run_id,
         "revision": os.getenv("GITHUB_SHA", ""),
@@ -524,13 +702,18 @@ def write_report(destination, result, args, lease, prompt):
     prompt = redact(prompt)
     evidence = cleaned.pop("evidence", [])
     if evidence:
-        (destination / "tool-results.jsonl").write_text("".join(json_line(item) for item in evidence))
+        if not (destination / "trace/tool-results.jsonl").is_file():
+            (destination / "tool-results.jsonl").write_text("".join(json_line(item) for item in evidence))
+    complete_tools = destination / "trace/tool-results.jsonl"
+    if complete_tools.is_file() and complete_tools.stat().st_size:
+        (destination / "tool-results.jsonl").write_bytes(complete_tools.read_bytes())
     report = [
         "# Hermes · F1 02",
         f"**Run** `{args.run_id}`  ",
         f"**DUT** {metadata['place'] or 'lease unavailable'}  ",
         f"**Execution** {cleaned['state']}  ",
-        f"**Verdict** {cleaned.get('verdict', 'unavailable')}",
+        f"**Agent verdict** {cleaned.get('verdict', 'unavailable')}",
+        "**Verification** Agent assessment; acceptance criteria are not independently validated.",
         f"**Session timeout** {metadata['timeout_seconds'] // 60} minutes",
     ]
     if cleaned.get("skill_revision"):
@@ -538,7 +721,11 @@ def write_report(destination, result, args, lease, prompt):
     if prompt:
         quoted_prompt = "\n".join(f"> {escape(line)}" for line in prompt.splitlines())
         report.append(f"## Requested investigation\n\n{quoted_prompt}")
-    report.extend(cleaned[key] for key in ("detail", "report") if cleaned.get(key))
+    if cleaned.get("execution_journal"):
+        report.append(cleaned["execution_journal"])
+    report.extend(cleaned[key] for key in ("detail",) if cleaned.get(key))
+    if cleaned.get("report"):
+        report.append("## Agent interpretation\n\n" + cleaned["report"])
     (destination / "report.md").write_text("\n\n".join(report) + "\n")
     (destination / "result.json").write_text(json_line({**metadata, "prompt": prompt, **cleaned}))
 
@@ -551,9 +738,14 @@ async def run_story_suite(args, stories, lease):
     write_report(args.out, story_result(results, stories), args, lease, None)
     for story in stories:
         prompt = story["prompt"]
+        args.case_out = args.out / "cases" / story["id"]
+        args.story_id = story["id"]
         if cancelled:
+            print(f"[agent-ci] Story {story['id']}: not started (cancelled)", flush=True)
             result = failure("Not started because the story run was cancelled.", "cancelled")
         else:
+            print(f"[agent-ci] Story {story['id']}: starting", flush=True)
+            write_report(args.out, story_result(results, stories, active=story["id"]), args, lease, None)
             try:
                 result = await run_job(args, prompt)
                 if not isinstance(result, dict) or result.get("state") not in {
@@ -574,16 +766,19 @@ async def run_story_suite(args, stories, lease):
         write_report(destination, {**result, "story": metadata}, args, lease, prompt)
         # Read back the sanitized result before incorporating it into the suite report.
         saved = json.loads((destination / "result.json").read_text())
+        print(f"[agent-ci] Story {story['id']}: {saved['state']} / {saved.get('verdict', 'unavailable')}", flush=True)
         results.append({**metadata, "state": saved["state"], "verdict": saved.get("verdict"),
                         "detail": saved.get("detail"), "report": saved.get("report", ""),
+                        "trace": saved.get("trace"), "execution_journal": saved.get("execution_journal", ""),
                         "report_path": str(destination.relative_to(args.out).as_posix()) + "/report.md"})
         write_report(args.out, story_result(results, stories), args, lease, None)
     return story_result(results, stories)
 
 
-def story_result(results, stories):
+def story_result(results, stories, active=None):
     pending = [{**{key: value for key, value in story.items() if key != "prompt"},
-                "state": "not-started", "verdict": None, "detail": "Not started.", "report": ""}
+                "state": "running" if story["id"] == active else "not-started", "verdict": None,
+                "detail": "Investigation running." if story["id"] == active else "Not started.", "report": ""}
                for story in stories[len(results):]]
     results = [*results, *pending]
     states = [case["state"] for case in results]
@@ -598,9 +793,9 @@ def story_result(results, stories):
     report = ["## User stories", "\n".join(table)]
     for case in results:
         report.extend((f"## {case['id']}", f"Source: {case['source']} at {case['revision']}",
-                       case["detail"] or "", case["report"]))
+                       case["detail"] or "", case.get("execution_journal", ""), "### Agent interpretation\n\n" + case["report"]))
     return {"mode": "stories", "state": state, "verdict": verdict,
-            "cases": [{key: value for key, value in case.items() if key != "report"} for case in results],
+            "cases": [{key: value for key, value in case.items() if key not in {"report", "execution_journal"}} for case in results],
             "report": "\n\n".join(report)}
 
 

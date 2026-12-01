@@ -117,7 +117,7 @@ jobs:
           HERMES_CI_KNOWN_HOSTS: ${{ vars.HERMES_CI_KNOWN_HOSTS }}
           HERMES_CI_SSH_KEY_B64: ${{ secrets.HERMES_CI_SSH_KEY_B64 }}
         run: |
-          exec python3 tools/hermes_ci.py job \
+          exec python3 -u tools/hermes_ci.py job \
             --run-id "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
             --mode "$AGENT_TEST_MODE" --stories "$AGENT_TEST_STORIES" \
             --timeout-minutes "$HERMES_CI_TIMEOUT_MINUTES" \
@@ -128,24 +128,30 @@ jobs:
         shell: bash
         run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json" "$RUNNER_TEMP/fone-wifi/id_ed25519"
 
-      - name: Publish the diagnostic summary
-        id: report
-        if: always()
-        shell: bash
-        run: |
-          report="$RUNNER_TEMP/hermes-report/report.md"
-          if [[ -s "$report" ]]; then
-            cat "$report" >> "$GITHUB_STEP_SUMMARY"
-            echo 'available=true' >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Attach the report and structured outcome
+      - name: Attach reports and execution journals
+        id: artifact
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: hermes-fone02-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/hermes-report/
           if-no-files-found: ignore
+
+      - name: Publish the diagnostic summary
+        id: report
+        if: always()
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+        run: |
+          report="$RUNNER_TEMP/hermes-report/report.md"
+          if [[ -s "$report" ]]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            if [[ -n "$ARTIFACT_URL" ]]; then
+              printf '\n[Download reports and execution journals](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          fi
 
   report-startup-failure:
     if: always() && needs.investigate.outputs.report != 'true'

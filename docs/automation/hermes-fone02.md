@@ -157,6 +157,60 @@ No inbound port mapping on the job container is required.
 
 ## End of a run
 
+### Execution journal and live progress
+
+The Actions log shows the current story, launcher milestones, tool starts and
+returns, SSH command completion and a heartbeat every 30 seconds. The heartbeat
+reports elapsed and idle time; it does not claim that a test passed.
+
+The agent announces preflight, setup, execution of each variant, cleanup and
+reporting using:
+
+~~~sh
+python3 tools/agent_trace.py milestone execute "wifi/client: 5 GHz WPA2"
+~~~
+
+These are marked as **agent-announced**. They describe the agent's intent.
+Launcher and job-executor records describe observed runtime events. Keeping
+these sources separate prevents a progress announcement from being mistaken
+for a successful check.
+
+Every story and custom prompt has a `trace/` directory:
+
+| File | Contents |
+| --- | --- |
+| `index.html` | Expandable tool calls, arguments, responses, milestones and captured SSH commands |
+| `events.jsonl` | Timestamped machine-readable events, including partial activity before failure |
+| `tool-results.jsonl` | All captured tool calls and responses, not just the first twelve |
+| `actions/` | Per-action JSON and redacted SSH command, stdin, stdout and stderr files |
+| `summary.json` | Counts, recovery coverage and capture-limit indicators |
+| `manifest.json` | SHA-256 of redacted artifact files for integrity checks; not an authenticity signature |
+
+The same complete tool records are copied to the story's `tool-results.jsonl`.
+Hermes's stream limits individual outputs to 5000 characters; the launcher
+recovers stored tool inputs and results from that CI session's database after
+the gateway stops. It excludes assistant prose and reasoning. If recovery is
+unavailable, streamed events remain, and truncated responses stay marked.
+SSH stdin/stdout/stderr are captured independently by the job executor.
+
+There are explicit capture bounds: 2 MiB per field or command stream, 32 MiB
+of payload per story, and a 4 MiB transfer-frame preparation limit. Reaching a
+limit is disclosed; action identities remain in the journal. Native tool
+truncation may also apply. Credentials are redacted before publication.
+
+The Summary separates the recorded journal from **Agent interpretation** and
+links the downloadable artifact. Download and unpack it to open `trace/index.html`
+(under `cases/<story-id>/` in stories mode).
+
+**A `passed` verdict remains the agent's assessment.** Capturing an executed
+command and its output does not independently validate the acceptance criteria
+or prove that the interpretation is correct. This phase adds observability;
+it does not add a deterministic product-result verifier.
+
+The job negotiates trace format 1 in the protocol-2 greeting. Update the CT
+launcher before using the tracing job revision. Existing jobs that do not
+request tracing retain the single-result protocol.
+
 The launcher holds one CI profile lock while the one-shot process is
 active. A successful process and a final verdict and report complete the
 investigation. A failed or inconclusive verdict makes the hardware job

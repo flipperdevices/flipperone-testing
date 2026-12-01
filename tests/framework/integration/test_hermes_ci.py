@@ -90,6 +90,7 @@ def test_different_dut_is_rejected_before_connecting(tmp_path):
     ("stories", "completed", 0), ("newer-launcher", "error", 1),
     ("custom-timeout", "completed", 0), ("stories-timeout", "completed", 0),
     ("fixed-timeout-launcher", "error", 1),
+    ("long-trace", "completed", 0), ("no-trace-launcher", "error", 1),
 ])
 def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code):
     asyncssh = pytest.importorskip("asyncssh")
@@ -146,13 +147,36 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
              '&& cat && printf "F1 02 diagnostic evidence"'],
             input="stdin works. ", text=True, capture_output=True, check=True, timeout=10,
         )
-        print(json.dumps({{"type": "tool_result", "output": result.stdout}}), flush=True)
+        print(json.dumps({{"type": "tool_use", "name": "terminal", "tool_call_id": "test-call",
+                          "input": {{"command": "read the lease and prove job identity"}}}}), flush=True)
+        print(json.dumps({{"type": "tool_result", "name": "terminal", "tool_call_id": "test-call",
+                          "output": result.stdout, "duration_ms": 10}}), flush=True)
+        if {scenario!r} == "long-trace":
+            import sqlite3
+            database = sqlite3.connect(Path(os.environ["HERMES_HOME"]) / "state.db")
+            database.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, "
+                             "tool_calls TEXT, tool_call_id TEXT, tool_name TEXT, content TEXT, timestamp REAL)")
+            for index in range(20):
+                identity = "trace-" + str(index)
+                arguments = {{"command": "check variant " + str(index)}}
+                call = {{"id": identity, "function": {{"name": "terminal", "arguments": json.dumps(arguments)}}}}
+                output = "x" * 12000 + " complete stored tail"
+                database.execute("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?)",
+                                 (index*2+1, "trace-session", "assistant", json.dumps([call]), None, None,
+                                  "ASSISTANT_PROSE_MUST_NOT_BE_EXPORTED", float(index*2+1)))
+                database.execute("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?)",
+                                 (index*2+2, "trace-session", "tool", None, identity, "terminal", output, float(index*2+2)))
+                print(json.dumps({{"type":"tool_use","name":"terminal","tool_call_id":identity,"input":arguments}}), flush=True)
+                print(json.dumps({{"type":"tool_result","name":"terminal","tool_call_id":identity,"output":output[:5000]+"..."}}), flush=True)
+            database.commit()
+            database.close()
         if {scenario!r} in ("timeout", "cancel"):
             Path(__file__).with_suffix(".pid").write_text(str(os.getpid()))
             time.sleep(60)
-        verdict = "passed" if {stories_mode!r} or {custom_timeout!r} else {scenario!r}
+        verdict = "passed" if {stories_mode!r} or {custom_timeout!r} or {scenario!r} == "long-trace" else {scenario!r}
         answer = json.dumps({{"verdict": verdict, "report": result.stdout + " simulated-dut-password"}})
-        print(json.dumps({{"type": "result", "exit_code": 0, "text": answer}}), flush=True)
+        print(json.dumps({{"type": "result", "exit_code": 0, "text": answer,
+                          "session_id": "trace-session" if {scenario!r} == "long-trace" else ""}}), flush=True)
     """))
     fake_hermes.chmod(0o700)
 
@@ -167,16 +191,21 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
         async def launch(request):
             assert request.command == "hermes-ci run"
             assert request.get_extra_info("username") == "hermes"
+            if scenario == "no-trace-launcher":
+                hello = json.loads(await request.stdin.readline())
+                request.stdout.write((json.dumps({"skill_protocol": 2}) + "\n").encode())
+                request.exit(0)
+                return
             if scenario == "fixed-timeout-launcher":
                 hello = json.loads(await request.stdin.readline())
-                assert hello == {"skill_protocol": 2, "timeout_seconds": 2400}
+                assert hello == {"skill_protocol": 2, "trace": 1, "timeout_seconds": 2400}
                 request.stdout.write((json.dumps({"state": "error", "detail": "Invalid request."}) + "\n").encode())
                 request.exit(0)
                 return
             # A protocol-2 peer must accept custom prompts and each story session.
             if scenario in ("old-launcher", "newer-launcher"):
                 hello = json.loads(await request.stdin.readline())
-                assert hello == {"skill_protocol": 2}
+                assert hello == {"skill_protocol": 2, "trace": 1}
                 incompatible = 1 if scenario == "old-launcher" else 3
                 request.stdout.write((json.dumps({"skill_protocol": incompatible}) + "\n").encode())
                 request.exit(0)
@@ -229,6 +258,14 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
     assert result["state"] == state, result
     assert result["place"] == "fone02"
     assert result["timeout_seconds"] == (2400 if custom_timeout else 600)
+    if scenario not in {"wrong-key", "old-launcher", "newer-launcher", "fixed-timeout-launcher", "no-trace-launcher"}:
+        directories = [tmp_path / "report/cases/ap", tmp_path / "report/cases/client"] if stories_mode else [tmp_path / "report"]
+        for directory in directories:
+            assert (directory / "trace/index.html").is_file()
+            trace = (directory / "trace/events.jsonl").read_text()
+            assert "command_started" in trace
+            assert "tool_result" in trace
+            assert "simulated-dut-password" not in trace
     if stories_mode:
         assert result["verdict"] == "passed"
         assert [case["id"] for case in result["cases"]] == ["ap", "client"]
@@ -241,7 +278,7 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
             assert saved["report"] == "stdin works. F1 02 diagnostic evidence [redacted]"
             assert (tmp_path / "report/cases" / case["id"] / "tool-results.jsonl").is_file()
     elif state == "completed":
-        assert result["verdict"] == ("passed" if custom_timeout else scenario)
+        assert result["verdict"] == ("passed" if custom_timeout or scenario == "long-trace" else scenario)
         assert result["skill_revision"] == env["GITHUB_SHA"]
         assert len(result["skill_sha256"]) == 64
         assert result["report"] == "stdin works. F1 02 diagnostic evidence [redacted]"
@@ -253,8 +290,19 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
     elif scenario == "fixed-timeout-launcher":
         assert "must support configurable session timeouts" in result["detail"]
         assert not (tmp_path / "report/tool-results.jsonl").exists()
+    elif scenario == "no-trace-launcher":
+        assert "must support execution tracing" in result["detail"]
     elif scenario not in ("cancel", "stories", "stories-timeout"):
         assert "F1 02 diagnostic evidence" in (tmp_path / "report/tool-results.jsonl").read_text()
+    if scenario == "long-trace":
+        assert result["trace"]["tool_calls"] == 21
+        assert result["trace"]["hydrated_tool_results"] == 20
+        assert result["trace"]["stream_truncated_results"] == 0
+        tools = [json.loads(line) for line in (tmp_path / "report/tool-results.jsonl").read_text().splitlines()]
+        assert len(tools) == 21
+        assert tools[-1]["output"].endswith("complete stored tail")
+        assert len(tools[-1]["output"]) > 12000
+        assert "ASSISTANT_PROSE_MUST_NOT_BE_EXPORTED" not in (tmp_path / "report/trace/index.html").read_text()
 
 
 @pytest.mark.parametrize("seconds", [0, -1, 7201, 600.5, True, "2400"])
