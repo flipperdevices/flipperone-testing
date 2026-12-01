@@ -67,7 +67,8 @@ jobs:
       stories: ${{ inputs.fone02_stories }}
       prompt: ${{ inputs.fone02_prompt }}
       build_number: ${{ inputs.fone02_build_number }}
-      timeout_minutes: ${{ inputs.fone02_timeout_minutes }}
+      # Dispatch can supply numbers as strings; preserve 0 for Python validation.
+      timeout_minutes: ${{ fromJSON(format('{0}', inputs.fone02_timeout_minutes) || '10') }}
     secrets:
       HERMES_CI_SSH_KEY_B64: ${{ secrets.HERMES_CI_SSH_KEY_B64 }}
       FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
