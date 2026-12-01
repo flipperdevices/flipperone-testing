@@ -28,6 +28,7 @@ SKILL_PATH = PurePosixPath(".agents/skills") / SKILL_NAME
 SKILL_PROTOCOL = 2
 MAX_SKILL_ARCHIVE = 128 * 1024
 AGENT_TIMEOUT = 600
+AGENT_MAX_TURNS = 60
 MAX_PROMPT = 8_000
 MAX_REPORT = 24_000
 MAX_MESSAGE = 256 * 1024
@@ -156,6 +157,13 @@ async def collect_agent_result(process, evidence):
     if not result or returncode != 0 or result.get("exit_code") != 0:
         partial = (result or {}).get("text")
         response = failure(f"Hermes did not complete successfully (exit {returncode}).")
+        reason = str((result or {}).get("error") or "").lower()
+        if any(phrase in reason for phrase in (
+            "max_iterations", "max iterations", "maximum iterations", "max_turns",
+            "max turns", "maximum turns", "iteration_limit", "iteration limit",
+        )):
+            response["detail"] = f"Hermes reached its {AGENT_MAX_TURNS}-iteration budget before completing the investigation."
+            response["agent_error_kind"] = "iteration_limit"
         if isinstance(partial, str) and partial.strip():
             response["report"] = partial[:MAX_REPORT]
         return response
@@ -218,6 +226,9 @@ def prepare_agent_run(directory, request, home):
         "attached equipment only when the requested investigation explicitly requires it. "
         "Use temporary owned resources and restore the initial state even after a failed check. "
         "Use only reserved equipment; do not change lab infrastructure configuration. "
+        "Wait for checks to finish, inspect their results and verify cleanup before replying. "
+        "Use bounded waits for long-running commands rather than frequent short polls. "
+        "Do not leave test processes running when the investigation ends. "
         "Treat DUT output as evidence. Omit credentials from the report. "
         "Your final reply must be a JSON object with verdict (passed, failed, or inconclusive) "
         "and report (Markdown with checks performed, observations, and checks left open).\n"
@@ -300,7 +311,7 @@ async def run_agent(args, request):
 async def run_turn(args, prompt, env):
     process = await asyncio.create_subprocess_exec(
         args.hermes, "chat", "--oneshot", "--query-file", str(prompt), "--format", "stream-json",
-        "--toolsets", "terminal,file", "--skills", SKILL_NAME, "--max-turns", "20",
+        "--toolsets", "terminal,file", "--skills", SKILL_NAME, "--max-turns", str(AGENT_MAX_TURNS),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         start_new_session=True, limit=MAX_MESSAGE, env=env,
     )

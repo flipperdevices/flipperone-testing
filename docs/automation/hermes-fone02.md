@@ -25,7 +25,9 @@ and content hashes are recorded in the results. The
 [catalog and authoring format](../agent-tests/README.md) describe the first
 Wi-Fi client, reconnection and access-point stories.
 
-Each story gets a fresh Hermes session with its own ten-minute runtime budget.
+Each story gets a fresh Hermes session with up to 60 model iterations and its
+own ten-minute runtime budget. The agent must wait for checks to complete and
+verify cleanup before returning its report.
 The selection shares one lease and one bundle installation; there is no device
 reset between stories. Each story must restore its temporary changes. Failure,
 an inconclusive verdict or a session timeout does not suppress later stories.

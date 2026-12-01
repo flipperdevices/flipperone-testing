@@ -123,6 +123,23 @@ def launcher(selection):
     return importlib.import_module("hermes_ci")
 
 
+@pytest.mark.parametrize("reason, limited", [("max_iterations", True), ("runtime_failure", False)])
+def test_agent_failure_keeps_partial_report_and_identifies_iteration_limit(launcher, reason, limited):
+    async def events():
+        yield json.dumps({"type": "result", "exit_code": 1, "error": reason,
+                          "text": "Checks remain unverified; cleanup was not confirmed."})
+
+    async def wait():
+        return 1
+
+    process = SimpleNamespace(stdout=events(), wait=wait)
+    result = asyncio.run(launcher.collect_agent_result(process, []))
+    assert result["state"] == "error"
+    assert "cleanup was not confirmed" in result["report"]
+    assert (result.get("agent_error_kind") == "iteration_limit") is limited
+    assert ("iteration budget" in result["detail"]) is limited
+
+
 @pytest.mark.parametrize("first, expected", [
     ({"state": "completed", "verdict": "passed"}, "passed"),
     ({"state": "completed", "verdict": "failed"}, "failed"),
