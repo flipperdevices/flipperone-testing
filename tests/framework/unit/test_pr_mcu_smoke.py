@@ -91,7 +91,7 @@ def test_source_rejects_a_different_target_or_commit_url(smoke_request, source, 
         smoke.verify_source(smoke_request, source.__getitem__)
 
 
-@pytest.mark.parametrize('schema,build,channel', [(2, 137, 'release-candidate'), (2, None, 'nightly'),
+@pytest.mark.parametrize('schema,build,channel', [(2, 137, 'release-candidate'), (3, 137, 'release-candidate'),
                                                   (3, None, 'nightly')])
 def test_pr_preparation_uses_exact_s3_uf2_and_pinned_linux(smoke_request, tmp_path, monkeypatch, conversion,
                                                            schema, build, channel):
@@ -115,7 +115,7 @@ def test_pr_preparation_uses_exact_s3_uf2_and_pinned_linux(smoke_request, tmp_pa
     expected = {'schema': 1, 'hardware': 'flipper-one',
                 'linux': {'sha256': 'f'*64, 'expect': {'BUILD_ID': '1371', 'kernel': 'kernel', 'profile': 'Desktop'}}}
     def resolve(client, build, **kwargs):
-        assert build == smoke_request['linux_build_number'] and kwargs == {'channel': channel}
+        assert build == 137 and kwargs == {'channel': channel}  # Never the latest build implicitly.
         return copy.deepcopy(expected), {'archive': {'verified_local': False}}
     monkeypatch.setattr(smoke.candidates, 'resolve', resolve)
     monkeypatch.setattr(smoke.candidates, 'download_archive', lambda archive, output: (output / 'bundle.tar.zst').write_bytes(b'linux'))
@@ -123,7 +123,14 @@ def test_pr_preparation_uses_exact_s3_uf2_and_pinned_linux(smoke_request, tmp_pa
     smoke.prepare(smoke_request, tmp_path / 'candidate')
     candidate = json.loads((tmp_path / 'candidate/candidate.json').read_text())
     provenance = json.loads((tmp_path / 'candidate/provenance.json').read_text())
-    assert candidate['linux'] == expected['linux']
+    if build is None:
+        # Only the MCU is written; the stand keeps the Linux it already has.
+        assert set(candidate) == {'schema', 'hardware', 'mcu'} and 'archive' not in provenance
+        assert not (tmp_path / 'candidate/bundle.tar.zst').exists()
+        assert 'not written' in (tmp_path / 'summary').read_text()
+    else:
+        assert candidate['linux'] == expected['linux']
+    assert provenance['mcu_pr']['pr_number'] == 99
     assert candidate['mcu']['expect']['rp2350_firmware_commit'] == 'aaaaaaa'
     assert provenance['mcu']['firmware']['url'] == smoke_request['uf2_url']
     assert downloads == [smoke_request['uf2_url'], smoke_request['table_url']]
@@ -146,6 +153,56 @@ def test_mcu_profile_rejects_an_unpinned_linux_baseline(tmp_path):
                                   started_at=None, timeout_seconds=60, profile='qualification-mcu'))
     with pytest.raises(Failure, match='pinned Linux'):
         suite.load_candidate()
+
+
+@pytest.mark.parametrize('profile,accepted', [('qualification-mcu-system', True), ('qualification-mcu-units', True),
+                                              ('qualification', False)])
+def test_only_an_mcu_pr_run_may_use_the_installed_linux(tmp_path, profile, accepted):
+    (tmp_path / 'candidate.json').write_text(json.dumps({'mcu': {}}))
+    (tmp_path / 'provenance.json').write_text(json.dumps({'mcu_pr': {'pr_number': 99}}))
+    suite = Suite(SimpleNamespace(output=tmp_path / 'output', candidate_dir=tmp_path,
+                                  started_at=None, timeout_seconds=60, profile=profile))
+    if not accepted:
+        with pytest.raises(Failure, match='pinned Linux'):
+            suite.load_candidate()
+        return
+    suite.load_candidate()
+    assert suite.expected is None  # Read from the stand by the installation.
+
+
+LINUX = {'BUILD_ID': '1371', 'kernel': 'kernel', 'profile': 'Desktop'}
+
+
+def mcu_only_preparation(tmp_path):
+    candidate = {'schema': 1, 'hardware': 'flipper-one',
+                 'mcu': {'format': 'uf2', 'sha256': 'a'*64, 'expect': {'rp2350_firmware_commit': 'aaaaaaa'}}}
+    prepared = {'ok': True, 'report': {'ok': True, 'state': 'linux', 'manifest': candidate,
+        'steps': [{'name': 'flash-mcu', 'result': {'verified': True, 'sha256': 'a'*64}}],
+        'versions': {'mcu': {'rp2350_firmware_commit': 'aaaaaaa'}, 'linux': dict(LINUX)}}}
+    initial = {'report': {'versions': {'linux': {**LINUX, 'BUILD_GIT': 'ignored'}}}}
+    for name, value in (('prepared.json', prepared), ('initial.json', initial), ('lease-summary.json', {'lease': 'L1'})):
+        (tmp_path / name).write_text(json.dumps(value))
+    return candidate, prepared, initial
+
+
+def test_mcu_only_preparation_keeps_the_installed_linux(tmp_path):
+    from fone_testing.domains.firmware.preparation import verified_preparation
+    candidate, prepared, initial = mcu_only_preparation(tmp_path)
+    assert verified_preparation(candidate, tmp_path, {'lease': 'L1'})[0] == initial
+    for change in (lambda: prepared['report']['versions']['linux'].update(BUILD_ID='1372'),
+                   lambda: prepared['report'].update(state='mcu'),
+                   lambda: prepared['report']['steps'].append({'name': 'flash-linux', 'result': {}}),
+                   lambda: prepared['report']['steps'][0]['result'].update(verified=False)):
+        candidate, prepared, initial = mcu_only_preparation(tmp_path)
+        change()
+        (tmp_path / 'prepared.json').write_text(json.dumps(prepared))
+        with pytest.raises(Failure):
+            verified_preparation(candidate, tmp_path, {'lease': 'L1'})
+    candidate, prepared, initial = mcu_only_preparation(tmp_path)
+    del initial['report']['versions']['linux']['kernel']
+    (tmp_path / 'initial.json').write_text(json.dumps(initial))
+    with pytest.raises(Failure, match='installed Linux'):
+        verified_preparation(candidate, tmp_path, {'lease': 'L1'})
 
 
 def led_tree(tmp_path):

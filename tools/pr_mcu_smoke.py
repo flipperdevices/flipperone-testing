@@ -99,16 +99,22 @@ def prepare(value, output):
         open_url = lambda url: io.BytesIO(images[url])
     tool = mcu.converter()
     require(value['table_sha256'] == tool['policy']['partition_table_sha256'], 'Unqualified MCU partition table')
-    # Resolve latest nightly only once; the selected build and hashes stay fixed
-    # for all subsequent downloads, preparation and checks in this run.
-    candidate, provenance = candidates.resolve(candidates.Client(), value['linux_build_number'],
-                                               channel=value['linux_channel'])
     output.mkdir(parents=True, exist_ok=True)
-    provenance['mcu_pr'] = {**value, 'source_repository': SOURCE,
-        'source_run_url': f"https://github.com/{SOURCE}/actions/runs/{value['run_id']}"}
-    candidates.write_json(output / 'provenance.json', provenance)
-    candidates.download_archive(provenance['archive'], output)
-    provenance['archive']['verified_local'] = True
+    source = {**value, 'source_repository': SOURCE,
+              'source_run_url': f"https://github.com/{SOURCE}/actions/runs/{value['run_id']}"}
+    if value['linux_build_number'] is None:
+        # No pinned build: only the MCU is written and the tests run against
+        # the Linux the stand already has, whose identity is read before the write.
+        candidate, provenance = {'schema': 1, 'hardware': 'flipper-one'}, {'schema': 1, 'mcu_pr': source}
+        linux = 'installed on the stand, not written'
+    else:
+        candidate, provenance = candidates.resolve(candidates.Client(), value['linux_build_number'],
+                                                   channel=value['linux_channel'])
+        provenance['mcu_pr'] = source
+        candidates.write_json(output / 'provenance.json', provenance)
+        candidates.download_archive(provenance['archive'], output)
+        provenance['archive']['verified_local'] = True
+        linux = f"pinned `{candidate['linux']['expect']}`"
     selected = {'revision': value['firmware_commit'], 'converter': tool,
         'firmware': {'url': value['uf2_url'], 'sha256': value['uf2_sha256'],
                      'size_bytes': value['uf2_size']},
@@ -121,7 +127,7 @@ def prepare(value, output):
     with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as stream:
         stream.write(f"MCU PR #{value['pr_number']} · `{value['firmware_commit']}`\n\n"
                      f"[Source build]({provenance['mcu_pr']['source_run_url']})\n\n"
-                     f"Pinned Linux: `{candidate['linux']['expect']}`\n\n")
+                     f"Linux: {linux}\n\n")
 
 
 def receipt(value, output):

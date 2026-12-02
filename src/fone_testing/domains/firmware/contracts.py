@@ -22,6 +22,24 @@ def check_prepare(candidate, response):
         raise Failure('fo-lab did not install the profiles the candidate lists: ' + ', '.join(profiles))
 
 
+def installed_linux(initial):
+    """Identity of the Linux the stand already runs, as fo-lab read it before any write."""
+    observed = initial.get('report', {}).get('versions', {}).get('linux', {})
+    identity = {key: observed.get(key) for key in ('BUILD_ID', 'kernel', 'profile')}
+    if any(not isinstance(value, str) or not value for value in identity.values()):
+        raise Failure('fo-lab did not report the identity of the installed Linux')
+    return identity
+
+
+def check_mcu_only_prepare(candidate, response, linux):
+    """An MCU-only write leaves the stand's own Linux running and unchanged."""
+    check_mcu_prepare(candidate, response)
+    report = response['report']
+    if report.get('state') != 'linux' or any(s.get('name') == 'flash-linux' for s in report.get('steps', [])):
+        raise Failure('MCU-only installation did not return to the installed Linux')
+    require_identity(linux, report.get('versions', {}).get('linux', {}))
+
+
 def check_mcu_prepare(candidate, response):
     report = response.get('report', {})
     writes = [step for step in report.get('steps', []) if step.get('name') == 'flash-mcu']

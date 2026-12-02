@@ -80,9 +80,14 @@ class Suite(RunContext):
         candidate_dir = Path(self.args.candidate_dir)
         self.candidate = read_json(candidate_dir / 'candidate.json')
         self.provenance = read_json(candidate_dir / 'provenance.json')
-        if 'linux' not in self.candidate:
+        if 'linux' in self.candidate:
+            self.expected = self.candidate['linux']['expect']
+        elif self.profile in MCU_PROFILES and 'mcu_pr' in self.provenance:
+            # An MCU PR build runs against the Linux the stand already has;
+            # installation reads that identity before the MCU write.
+            self.expected = None
+        else:
             raise Failure('Qualification requires an explicitly pinned Linux candidate')
-        self.expected = self.candidate['linux']['expect']
         if 'mcu' not in self.candidate:
             raise Failure('Nightly requires an explicitly selected MCU candidate')
         for name in ('candidate.json', 'provenance.json'):

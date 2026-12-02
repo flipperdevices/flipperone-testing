@@ -12,7 +12,7 @@ from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 from . import parsers
-from .contracts import check_mcu_prepare, check_prepare
+from .contracts import check_mcu_only_prepare, check_mcu_prepare, check_prepare, installed_linux
 
 
 class Firmware(Component):
@@ -75,6 +75,8 @@ class Firmware(Component):
         lease = read_lease()
         from .preparation import verified_preparation
         ctx.initial, _, _ = verified_preparation(ctx.candidate, directory, lease)
+        if 'linux' not in ctx.candidate:
+            ctx.expected = installed_linux(ctx.initial)
         ctx.network = network_from_lease(lease)
         for name in ('initial.json', 'prepared.json', 'lease-summary.json'):
             shutil.copyfile(directory / name, ctx.output / name)
@@ -85,9 +87,11 @@ class Firmware(Component):
         ctx = self.context
         candidate_dir = Path(ctx.args.candidate_dir)
         includes_linux = 'linux' in ctx.candidate
-        initial_state = 'linux' if includes_linux else 'mcu'
-        with self.step('Bring the DUT to its ' + initial_state + ' baseline state through fo-lab'):
-            ctx.initial = ctx.dut.lab._ready(initial_state, ctx.output / 'initial.json')
+        with self.step('Bring the DUT to its linux baseline state through fo-lab'):
+            ctx.initial = ctx.dut.lab._ready('linux', ctx.output / 'initial.json')
+        if not includes_linux:
+            # No Linux is written: every later identity check expects the one already installed.
+            ctx.expected = installed_linux(ctx.initial)
         mcu_path = candidate_dir / 'mcu-swd.uf2'
         with self.step('Verify the selected MCU image against its SHA-256'):
             if (mcu_path.is_symlink() or not mcu_path.is_file()
@@ -104,7 +108,7 @@ class Firmware(Component):
             if includes_linux:
                 check_prepare(ctx.candidate, prepared)
             else:
-                check_mcu_prepare(ctx.candidate, prepared)
+                check_mcu_only_prepare(ctx.candidate, prepared, ctx.expected)
             self.attach('Verified candidate installation', {
                 'expected': ctx.candidate,
                 'observed': prepared['report']['versions'],

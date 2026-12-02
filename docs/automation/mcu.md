@@ -144,13 +144,16 @@ attempt, full commit and system run (plus the UF2 hash for schema 2). Missing, s
 failed tests cannot pass the source check. Caller timeout/cancellation requests
 cancellation of its particular remote run; fo-lab owns cleanup/restoration.
 
-By default the Linux resolver selects the latest successful nightly once, with
-its coherence and 48-hour freshness policy. Its exact bundle number, manifests,
-runtime identities and hashes are pinned in provenance for the remainder of the
-run. A later publication cannot change the selected pair. MCU repository
-variable `FONE_MCU_LINUX_BUILD` optionally fixes an exact update-bundle build;
-`FONE_MCU_LINUX_CHANNEL` defaults to `nightly`. `release-candidate` requires an
-explicit build. The receiver ref is `FONE_SYSTEM_TESTS_REF` (normally `main`) and its workflow
+By default a PR run writes only the MCU and tests it against the Linux the
+stand already has (its fo-lab baseline). Installation reads that Linux identity
+before the MCU write; the installation report, every later identity check and
+the unit step require the same build, kernel and profile, and no Linux write.
+fo-lab then restores only the MCU after the lease. MCU repository variable
+`FONE_MCU_LINUX_BUILD` instead fixes an exact update-bundle build from
+`FONE_MCU_LINUX_CHANNEL` (default `nightly`; `release-candidate` requires an
+explicit build): that bundle is downloaded, written and verified as in nightly,
+and its number, manifests, identities and hashes are pinned in provenance.
+Nightly, not the PR run, covers the latest Linux. The receiver ref is `FONE_SYSTEM_TESTS_REF` (normally `main`) and its workflow
 is `FONE_SYSTEM_TESTS_WORKFLOW` (normally `pr-mcu-smoke.yml`). Before either draft
 PR is merged, use ref `ssecsd/issue-10-mcu-system-smoke` and workflow
 `nightly-mcu.yml`: that registered workflow accepts `mcu_request` and uses the

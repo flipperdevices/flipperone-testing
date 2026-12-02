@@ -3,7 +3,7 @@ from pathlib import Path
 
 from fone_testing.runtime.artifacts import read_json
 from fone_testing.runtime.errors import Failure
-from .contracts import check_prepare, check_mcu_prepare
+from .contracts import check_mcu_only_prepare, check_mcu_prepare, check_prepare, installed_linux
 
 
 def verified_preparation(candidate, directory, lease):
@@ -13,7 +13,10 @@ def verified_preparation(candidate, directory, lease):
             or binding['lease'] != lease.get('lease')):
         raise Failure('Prepared candidate belongs to a different or unknown lease')
     prepared = read_json(directory / 'prepared.json')
-    check_prepare(candidate, prepared)
-    check_mcu_prepare(candidate, prepared)
     initial = read_json(directory / 'initial.json')
+    if 'linux' in candidate:
+        check_prepare(candidate, prepared)
+        check_mcu_prepare(candidate, prepared)
+    else:
+        check_mcu_only_prepare(candidate, prepared, installed_linux(initial))
     return initial, prepared, binding
