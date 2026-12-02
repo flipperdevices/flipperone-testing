@@ -131,13 +131,16 @@ stage prepares its own pair and lease; another lease's preparation is rejected.
 MCU Build no longer schedules a separate hardware unit job for PRs. Non-PR unit
 runs keep their existing behavior.
 
-The caller sends source run/attempt, PR commit, immutable `firmware-f2` artifact
-ID and UF2/table hashes. The receiver validates the internal PR head, Build
-workflow and artifact ownership, ZIP/file hashes and qualified partition table.
+The caller sends source run/attempt, PR commit and the published UF2/table URLs
+(request schema 3). The receiver validates the internal PR head, Build workflow
+and publication, derives the only acceptable URLs from the PR branch and commit,
+downloads each image once and pins its size and SHA-256 in provenance. The
+partition table must match the converter's qualified hash. Schema 2 requests,
+which also carry caller-side hashes and sizes, remain accepted.
 The fo-lab converter validates layout and embedded commit before preparation.
 Both live firmware identities must match before product testing. The returned
 receipt binds system/unit outcomes and the report URL to that exact source run,
-attempt, full commit, UF2 hash and system run. Missing, skipped, cancelled or
+attempt, full commit and system run (plus the UF2 hash for schema 2). Missing, skipped, cancelled or
 failed tests cannot pass the source check. Caller timeout/cancellation requests
 cancellation of its particular remote run; fo-lab owns cleanup/restoration.
 

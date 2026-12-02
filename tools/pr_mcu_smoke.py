@@ -1,6 +1,7 @@
 """Prepare exact published MCU PR firmware with a pinned Linux candidate, without a DUT."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -32,11 +33,13 @@ def api(path):
 
 
 def validate_request(value):
-    require(isinstance(value, dict) and value.get('schema') == 2, 'Invalid MCU smoke request schema')
+    # Schema 3 sends image URLs only; the receiver pins what it downloads.
+    require(isinstance(value, dict) and value.get('schema') in (2, 3), 'Invalid MCU smoke request schema')
+    hashed = value['schema'] == 2
     for key in ('run_id', 'run_attempt', 'pr_number'):
         require(type(value.get(key)) is int and value[key] > 0, 'Invalid ' + key)
-    for key, size in (('firmware_commit', 40), ('source_sha', 40), ('uf2_sha256', 64),
-                      ('table_sha256', 64)):
+    hashes = (('uf2_sha256', 64), ('table_sha256', 64)) if hashed else ()
+    for key, size in (('firmware_commit', 40), ('source_sha', 40), *hashes):
         require(isinstance(value.get(key), str) and re.fullmatch('[0-9a-f]{' + str(size) + '}', value[key]),
                 'Invalid ' + key)
     require(value.get('request_id') == f"mcu-{value['run_id']}-{value['run_attempt']}", 'Invalid request ID')
@@ -51,7 +54,7 @@ def validate_request(value):
         require(not parsed.query and not parsed.fragment
                 and not any(part in ('.', '..') for part in parsed.path.split('/')), 'Invalid image path')
         size = value.get(field + '_size')
-        require(type(size) is int and 0 < size <= mcu.MAX_UF2_BYTES, 'Invalid ' + field + ' size')
+        require(not hashed or (type(size) is int and 0 < size <= mcu.MAX_UF2_BYTES), 'Invalid ' + field + ' size')
     return value
 
 
@@ -75,9 +78,25 @@ def verify_source(value, get=api):
                 'MCU image URL does not match the source PR and commit')
 
 
+def pin_images(value, open_url):
+    """Read each image once, bounded, and record the size and hash of what was read."""
+    images = {}
+    for field in ('uf2', 'table'):
+        with open_url(value[field + '_url']) as response:
+            body = response.read(mcu.MAX_UF2_BYTES + 1)
+        require(0 < len(body) <= mcu.MAX_UF2_BYTES, 'Invalid ' + field + ' size')
+        images[value[field + '_url']] = body
+        value[field + '_sha256'], value[field + '_size'] = hashlib.sha256(body).hexdigest(), len(body)
+    return images
+
+
 def prepare(value, output):
-    value = validate_request(value)
+    value = dict(validate_request(value))
     verify_source(value)
+    open_url = lambda url: urlopen(url, timeout=60)
+    if value['schema'] == 3:
+        images = pin_images(value, open_url)
+        open_url = lambda url: io.BytesIO(images[url])
     tool = mcu.converter()
     require(value['table_sha256'] == tool['policy']['partition_table_sha256'], 'Unqualified MCU partition table')
     # Resolve latest nightly only once; the selected build and hashes stay fixed
@@ -95,7 +114,7 @@ def prepare(value, output):
                      'size_bytes': value['uf2_size']},
         'partition_table': {'url': value['table_url'], 'sha256': value['table_sha256'],
                             'size_bytes': value['table_size']}}
-    candidate['mcu'] = mcu.download_image(selected, output, open_url=lambda url: urlopen(url, timeout=60))
+    candidate['mcu'] = mcu.download_image(selected, output, open_url=open_url)
     provenance['mcu'] = selected
     candidates.write_json(output / 'candidate.json', candidate)
     candidates.write_json(output / 'provenance.json', provenance)
@@ -107,9 +126,9 @@ def prepare(value, output):
 
 def receipt(value, output):
     validate_request(value)
-    result = {'schema': 2, 'request_id': value['request_id'], 'firmware_commit': value['firmware_commit'],
+    result = {'schema': value['schema'], 'request_id': value['request_id'], 'firmware_commit': value['firmware_commit'],
               'source_run_id': value['run_id'], 'source_run_attempt': value['run_attempt'],
-              'uf2_sha256': value['uf2_sha256'], 'table_sha256': value['table_sha256'],
+              **{key: value[key] for key in ('uf2_sha256', 'table_sha256') if key in value},
               'run_id': os.environ['GITHUB_RUN_ID'], 'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
               'test_outcome': os.environ['TEST_OUTCOME'], 'report_url': os.getenv('REPORT_URL', '')}
     result.update(system_outcome=os.environ['SYSTEM_OUTCOME'], units_outcome=os.environ['UNITS_OUTCOME'])

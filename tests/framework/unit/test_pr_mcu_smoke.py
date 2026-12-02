@@ -41,6 +41,19 @@ def test_request_rejects_ambiguous_identity(smoke_request, field, value):
         smoke.validate_request(smoke_request)
 
 
+HASHES = ('uf2_sha256', 'table_sha256', 'uf2_size', 'table_size')
+
+
+def test_schema_3_request_carries_no_image_hashes(smoke_request):
+    smoke_request['schema'] = 3
+    for field in HASHES:
+        del smoke_request[field]
+    assert smoke.validate_request(smoke_request) is smoke_request
+    smoke_request['schema'] = 2
+    with pytest.raises(ValueError):
+        smoke.validate_request(smoke_request)
+
+
 @pytest.fixture
 def source(smoke_request):
     return {
@@ -78,15 +91,20 @@ def test_source_rejects_a_different_target_or_commit_url(smoke_request, source, 
         smoke.verify_source(smoke_request, source.__getitem__)
 
 
-@pytest.mark.parametrize('build,channel', [(137, 'release-candidate'), (None, 'nightly')])
-def test_pr_preparation_uses_exact_s3_uf2_and_pinned_linux(smoke_request, tmp_path, monkeypatch, conversion, build, channel):
-    smoke_request.update(linux_build_number=build, linux_channel=channel)
+@pytest.mark.parametrize('schema,build,channel', [(2, 137, 'release-candidate'), (2, None, 'nightly'),
+                                                  (3, None, 'nightly')])
+def test_pr_preparation_uses_exact_s3_uf2_and_pinned_linux(smoke_request, tmp_path, monkeypatch, conversion,
+                                                           schema, build, channel):
+    smoke_request.update(schema=schema, linux_build_number=build, linux_channel=channel)
     selected, images, _, _ = conversion
     data = {smoke_request['uf2_url']: images['firmware'], smoke_request['table_url']: images['table']}
     for field in ('uf2', 'table'):
         body = data[smoke_request[field + '_url']]
         smoke_request[field + '_sha256'] = hashlib.sha256(body).hexdigest()
         smoke_request[field + '_size'] = len(body)
+    if schema == 3:
+        for field in HASHES:
+            del smoke_request[field]
     monkeypatch.setattr(smoke, 'verify_source', lambda value: None)
     downloads = []
     def open_url(url, timeout):
@@ -109,6 +127,13 @@ def test_pr_preparation_uses_exact_s3_uf2_and_pinned_linux(smoke_request, tmp_pa
     assert candidate['mcu']['expect']['rp2350_firmware_commit'] == 'aaaaaaa'
     assert provenance['mcu']['firmware']['url'] == smoke_request['uf2_url']
     assert downloads == [smoke_request['uf2_url'], smoke_request['table_url']]
+    assert provenance['mcu']['firmware']['sha256'] == hashlib.sha256(images['firmware']).hexdigest()
+    if schema == 3:
+        assert not set(HASHES) & set(smoke_request)  # The caller's request is left as sent.
+        data[smoke_request['table_url']] = b'another table'
+        with pytest.raises(ValueError, match='Unqualified MCU partition table'):
+            smoke.prepare(smoke_request, tmp_path / 'bad-candidate')
+        return
     smoke_request['uf2_sha256'] = 'f'*64
     with pytest.raises(ValueError, match='SHA-256 mismatch'):
         smoke.prepare(smoke_request, tmp_path / 'bad-candidate')
@@ -230,12 +255,20 @@ def test_receipt_returns_both_test_step_outcomes(smoke_request, tmp_path, monkey
     assert value['units_outcome'] == value['test_outcome'] == 'failure'
     assert value['request_id'] == smoke_request['request_id']
     assert value['run_attempt'] == 3 and value['table_sha256'] == smoke_request['table_sha256']
+    assert value['schema'] == 2
     uploaded = client.put_object.call_args.kwargs
     assert uploaded['Key'].endswith('/pr-mcu-smoke/789/3/mcu-smoke-result.json')
     assert uploaded['ContentType'] == 'application/json' and uploaded['IfNoneMatch'] == '*'
     assert json.loads(uploaded['Body']) == value
     verify.assert_called_once()
     assert verify.call_args.args[0].endswith('/pr-mcu-smoke/789/3/mcu-smoke-result.json')
+    smoke_request['schema'] = 3
+    for field in HASHES:
+        del smoke_request[field]
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '4')
+    smoke.receipt(smoke_request, tmp_path / 'result.json')
+    value = json.loads((tmp_path / 'result.json').read_text())
+    assert value['schema'] == 3 and not set(HASHES) & set(value)
 
 
 def test_led_success_checks_both_mcu_values_and_restores_the_register(tmp_path, monkeypatch):
