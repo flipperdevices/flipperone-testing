@@ -17,7 +17,7 @@ class FakeRouter:
         self.tables['/ipv6/firewall/filter']['*default'] = {'.id': '*default', 'dynamic': 'false'}
         self.calls = []
         self.sequence = 0
-        self.leases = set()
+        self.leases = {}
         self.event = event
         self.lose_create_reply = False
         self.fail_delete = False
@@ -70,7 +70,7 @@ class FakeRouter:
         operation, token = query['operation'], query['lease']
         owner = f'lab-wifi/lease/{token}/'
         if operation == 'acquire':
-            self.leases.add(token)
+            self.leases[token] = set()
             return {'ok': True}
         if token not in self.leases:
             return {'ok': False, 'error': 'lease unavailable'}
@@ -81,12 +81,25 @@ class FakeRouter:
                 for ident, row in list(table.items()):
                     if row.get('comment', '').startswith(owner):
                         del table[ident]
-            self.leases.remove(token)
+            del self.leases[token]
             return {'ok': True}
         menu = query['menu']
         fields = query.get('fields', {})
-        if operation == 'create':
-            fields = {**fields, 'comment': owner + query['resource']}
+        if operation in ('create', 'remove-owned'):
+            resource = query['resource']
+            tag = owner + resource
+            removed = self.leases[token]
+            if operation == 'remove-owned':
+                removed.add(resource)
+                for ident, row in list(self.tables[menu].items()):
+                    if row.get('comment') == tag:
+                        result = self(httpx.Request('DELETE', f'https://router.test/rest{menu}/{ident}'))
+                        if result.is_error:
+                            return {'ok': False, 'error': 'could not remove owned resource'}
+                return {'ok': True}
+            if resource in removed:
+                return {'ok': False, 'error': 'resource creation was cancelled'}
+            fields = {**fields, 'comment': tag}
             result = self(httpx.Request('PUT', 'https://router.test/rest' + menu, json=fields))
             return {'ok': True, 'id': result.json()['.id']}
         ident = query['id']

@@ -42,7 +42,8 @@ and a fresh nonce per exchange. Each reply must match the expected chunk.
   [RouterOS REST API](https://manual.mikrotik.com/docs/developer-guides/rest-api/)
 - Import [lease-watchdog.rsc](../../src/fone_testing/infrastructure/equipment/mikrotik/routeros/lease-watchdog.rsc)
   as a router administrator. It installs the shared script and a loopback
-  Netwatch entry. Install it before running leased Wi-Fi tests.
+  Netwatch entry. Update the installed watchdog to the version in this checkout
+  before running leased Wi-Fi tests.
 - Provide `FO_WIFI_REST_URL` and `FO_WIFI_REST_USER` as GitHub variables and
   `FO_WIFI_REST_PASSWORD` as a secret. For a private CA, provide the PEM as
   single-line base64 in `FO_WIFI_REST_CA_B64`.
@@ -57,8 +58,10 @@ The router gives each renewal 90 seconds. Its watchdog processes lease
 requests and resource changes in the same worker. A request to change a
 resource must carry its live lease ID and match the resource's ownership tag.
 
-Fixtures remove individual resources as they finish. The watchdog uses the
-same cleanup for normal release and expiry after a process crash. It disables
-owned Wi-Fi interfaces, then removes the lease's DHCP clients, firewall rules,
-VRFs and Wi-Fi interfaces. The DUT has a separate timer for its NetworkManager
-profile. The shared bridge and its DHCP leases have their own lifecycle.
+Fixtures ask the watchdog to remove individual resources as they finish. It
+remembers cancelled resource IDs until the lease ends so a delayed create
+cannot bring them back. The watchdog uses the same lease cleanup for normal
+release and expiry after a process crash. It disables owned Wi-Fi interfaces,
+then removes the lease's DHCP clients, firewall rules, VRFs and Wi-Fi interfaces.
+The DUT has a separate timer for its NetworkManager profile. The shared bridge
+and its DHCP leases have their own lifecycle.

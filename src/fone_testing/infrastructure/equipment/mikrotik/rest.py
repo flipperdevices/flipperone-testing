@@ -156,14 +156,22 @@ class MikroTik:
             record = self.create(menu, {**fields, 'comment': owner})
             yield record['.id']
         finally:
-            # Search by ownership even if a write completed without a reply.
             self.remove_owned(menu, owner)
 
     def remove_owned(self, menu: str, owner: str) -> None:
+        if self._lease_id is not None:
+            self._lease_request('remove-owned', menu=menu, resource=self._resource_id(owner))
+            return
         records = self.get(menu, params={'comment': owner, '.proplist': '.id,comment'})
         for record in records:
             if record.get('comment') == owner:
                 self.delete(f"{menu}/{record['.id']}")
+
+    def _resource_id(self, owner: str) -> str:
+        scope, _, resource = owner.rpartition('/')
+        if scope != f'{LEASE_OWNER_PREFIX}{self._lease_id}':
+            raise Failure('MikroTik resource does not belong to this Wi-Fi lease')
+        return resource
 
     def get(self, path: str, *, params: Mapping[str, str] | None = None) -> dict | list:
         return self._request('GET', path, params=params)
@@ -173,12 +181,7 @@ class MikroTik:
             return self._request('PUT', path, fields=fields)
         settings = dict(fields)
         owner = settings.pop('comment', None)
-        if owner is None:
-            resource = uuid4().hex
-        else:
-            scope, _, resource = owner.rpartition('/')
-            if scope != f'{LEASE_OWNER_PREFIX}{self._lease_id}':
-                raise Failure('MikroTik resource does not belong to this Wi-Fi lease')
+        resource = uuid4().hex if owner is None else self._resource_id(owner)
         reply = self._lease_request('create', menu=path, fields=settings, resource=resource)
         return {'.id': reply['id']}
 
