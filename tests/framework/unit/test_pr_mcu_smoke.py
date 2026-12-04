@@ -121,14 +121,16 @@ def test_source_accepts_the_named_artifact_instead_of_the_publication(smoke_requ
             smoke.verify_source(smoke_request, bad.__getitem__)
 
 
-def artifact_archive(smoke_request, firmware, table, components=None):
+def artifact_archive(smoke_request, firmware, table, components=None, build=None):
     uf2, table_name = (smoke_request[field + '_url'].rsplit('/', 1)[-1] for field in ('uf2', 'table'))
     names = {'firmware_uf2': uf2, 'partition_table': table_name, 'firmware_bin': 'flipper-one-mcu-f2-firmware-x.bin'}
     names.update(components or {})
+    manifest = {'target': 'f2', 'variant': 'firmware', 'suffix': 'x', 'components': names}
+    if build is not None:
+        manifest['schema'], manifest['build'] = 2, build
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as bundle:
-        bundle.writestr('manifest.json', json.dumps({'target': 'f2', 'variant': 'firmware',
-                                                     'suffix': 'x', 'components': names}))
+        bundle.writestr('manifest.json', json.dumps(manifest))
         bundle.writestr(uf2, firmware)
         bundle.writestr(table_name, table)
     return buffer.getvalue()
@@ -158,12 +160,54 @@ def test_artifact_must_carry_the_requested_images(smoke_request, monkeypatch):
             smoke.artifact_images(smoke_request, {'id': 7})
 
 
+IDENTITY = {'commit': 'aaaaaaa', 'branch': 'ssecsd/pr99', 'version': 'x', 'dirty': False, 'date': '2026-12-04'}
+
+
+def test_artifact_declares_the_commit_it_was_built_from(smoke_request, monkeypatch):
+    payload = artifact_archive(smoke_request, b'firmware', b'table', build=IDENTITY)
+    fake_github(monkeypatch, payload)
+
+    _, commit = smoke.artifact_images(smoke_request, {'id': 7})
+
+    assert commit == 'aaaaaaa'
+
+
+@pytest.mark.parametrize('build,match', [
+    ({**IDENTITY, 'commit': 'bbbbbbb'}, 'declares bbbbbbb, not a prefix of'),
+    ({**IDENTITY, 'commit': 'aaaaaa'}, "declares 'aaaaaa' as its commit"),
+    ({**IDENTITY, 'commit': 'not-a-hash'}, "declares 'not-a-hash' as its commit"),
+    ({**IDENTITY, 'dirty': True}, 'built from a modified tree'),
+    ({**IDENTITY, 'dirty': None}, 'built from a modified tree'),
+    ('aaaaaaa', 'states no build identity'),
+])
+def test_artifact_must_be_the_build_of_the_pinned_commit(smoke_request, monkeypatch, build, match):
+    payload = artifact_archive(smoke_request, b'firmware', b'table', build=build)
+    fake_github(monkeypatch, payload)
+
+    with pytest.raises(ValueError, match=match):
+        smoke.artifact_images(smoke_request, {'id': 7})
+
+
+@pytest.mark.parametrize('manifest', [
+    {'target': 'f2', 'variant': 'firmware', 'suffix': 'x'},
+    {'schema': 1, 'target': 'f2', 'variant': 'firmware', 'suffix': 'x', 'build': IDENTITY},
+    {'schema': '2', 'target': 'f2', 'variant': 'firmware', 'suffix': 'x', 'build': IDENTITY},
+])
+def test_artifact_without_a_stated_identity_is_still_accepted(smoke_request, manifest):
+    # Firmware from before the contract states no identity, so the image is searched instead.
+    assert smoke.declared_commit(manifest, 'a'*40) is None
+
+
 def test_preparation_pins_the_images_from_the_artifact(smoke_request, tmp_path, monkeypatch, conversion):
-    smoke_request.update(schema=3, artifact='mcu-f2-firmware', linux_build_number=None, linux_channel='nightly')
+    # The declared commit is not in the image, so preparing only succeeds by reading the
+    # manifest: reverting to the image scan fails here.
+    smoke_request.update(schema=3, artifact='mcu-f2-firmware', linux_build_number=None, linux_channel='nightly',
+                         firmware_commit='b'*40)
     for field in HASHES:
         del smoke_request[field]
     selected, images, _, _ = conversion
-    calls = fake_github(monkeypatch, artifact_archive(smoke_request, images['firmware'], images['table']))
+    calls = fake_github(monkeypatch, artifact_archive(smoke_request, images['firmware'], images['table'],
+                                                      build={**IDENTITY, 'commit': 'bbbbbbb'}))
     monkeypatch.setattr(smoke, 'verify_source', lambda value: {'id': 7, 'name': value['artifact']})
     monkeypatch.setattr(smoke, 'urlopen', lambda *args, **kwargs: pytest.fail('Fetched from the update server'))
     monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary'))
@@ -174,6 +218,8 @@ def test_preparation_pins_the_images_from_the_artifact(smoke_request, tmp_path, 
     provenance = json.loads((tmp_path / 'candidate/provenance.json').read_text())
     assert provenance['mcu']['firmware']['sha256'] == hashlib.sha256(images['firmware']).hexdigest()
     assert provenance['mcu']['partition_table']['sha256'] == hashlib.sha256(images['table']).hexdigest()
+    prepared = json.loads((tmp_path / 'candidate/candidate.json').read_text())
+    assert prepared['mcu']['expect']['rp2350_firmware_commit'] == 'bbbbbbb'
 
 
 @pytest.mark.parametrize('schema,build,channel', [(2, 137, 'release-candidate'), (3, 137, 'release-candidate'),

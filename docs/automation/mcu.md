@@ -137,9 +137,14 @@ the internal PR head, Build workflow and source, derives the only acceptable URL
 from the PR branch and commit, and reads both images from that artifact when the
 request names one: the archive is size-bounded, its signed download is followed
 without the API token, and the `manifest.json` inside it must name the same two
-published files. Without an artifact the URLs are the source and the `publish`
-job must have succeeded. Either way each image is read once and its size and
-SHA-256 pinned in provenance. The partition table must match the converter's
+published files and state the build identity the firmware compiled in (`schema`
+2, `build.commit` and `build.dirty`). That declared commit must be a prefix of
+the PR head and the tree must be clean. A manifest that states no identity,
+which is what firmware from before this contract produces, is accepted and the
+commit is read back out of the converted image instead; a published image, which
+has no manifest, is always read that way. Without an artifact the URLs are the
+source and the `publish` job must have succeeded. Either way each image is read once and its size
+and SHA-256 pinned in provenance. The partition table must match the converter's
 qualified hash. Schema 2 requests, which also carry caller-side hashes and sizes,
 remain accepted.
 The fo-lab converter validates layout and embedded commit before preparation.

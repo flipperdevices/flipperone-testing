@@ -184,6 +184,15 @@ def test_downloads_are_verified_before_delegation_and_atomic_publication(tmp_pat
     assert list(tmp_path.iterdir()) == [target]
 
 
+def test_a_declared_commit_replaces_the_search_through_the_image(tmp_path, conversion, monkeypatch):
+    # An artifact states the commit it was built from, so the image is not searched for it.
+    value, data, _, _ = conversion
+    monkeypatch.setattr(mcu, 'runtime_commit', lambda *args: pytest.fail('Scanned the image'))
+    result = mcu.download_image(value, tmp_path, open_url=lambda url: io.BytesIO(data[url]),
+                                declared_commit='aaaaaaa')
+    assert result['expect']['rp2350_firmware_commit'] == 'aaaaaaa'
+
+
 @pytest.mark.parametrize('field,bad', [('sha256', 'f'*64), ('firmware_sha256', 'f'*64),
     ('partition_table_sha256', 'f'*64), ('bytes', 999), ('flash_end', '0x20000000'),
     ('layout', 'unknown'), ('schema', 2)])
