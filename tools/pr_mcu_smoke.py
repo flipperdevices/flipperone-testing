@@ -6,15 +6,20 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
+import zipfile
 
 from fone_testing.domains.firmware import candidates, mcu
 from fone_testing.reporting.allure import publication
 from fone_testing.reporting.allure.config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
+from fone_testing.reporting.allure.history import GitHub
 
 SOURCE = 'flipperdevices/flipperone-mcu-firmware'
 FIRMWARE_BASE = 'https://update.flipperzero.one/builds/flipper-one-mcu/'
+ARTIFACT_NAME = re.compile(r'[A-Za-z0-9._-]{1,100}')
+MAX_MANIFEST_BYTES = 64 * 1024
 
 
 def require(ok, message):
@@ -47,6 +52,9 @@ def validate_request(value):
     build = value.get('linux_build_number')
     require((type(build) is int and build > 0)
             or (build is None and value['linux_channel'] == 'nightly'), 'Invalid linux_build_number')
+    artifact = value.get('artifact')
+    require(artifact is None or (isinstance(artifact, str) and ARTIFACT_NAME.fullmatch(artifact)),
+            'Invalid artifact')
     for field in ('uf2', 'table'):
         url = value.get(field + '_url')
         require(isinstance(url, str) and url.startswith(FIRMWARE_BASE), 'Invalid ' + field + ' URL')
@@ -58,6 +66,17 @@ def validate_request(value):
     return value
 
 
+def find_artifact(value, get=api):
+    """The run's artifact the request names, or None when it names none."""
+    if not value.get('artifact'):
+        return None
+    artifacts = get(f"/actions/runs/{value['run_id']}/artifacts?per_page=100")['artifacts']
+    matching = [artifact for artifact in artifacts
+                if artifact.get('name') == value['artifact'] and not artifact.get('expired')]
+    require(len(matching) == 1, 'Source firmware artifact is missing, expired or duplicated')
+    return matching[0]
+
+
 def verify_source(value, get=api):
     run = get(f"/actions/runs/{value['run_id']}")
     require(run['event'] == 'pull_request' and run['path'] == '.github/workflows/build.yml'
@@ -66,9 +85,12 @@ def verify_source(value, get=api):
     pr = get(f"/pulls/{value['pr_number']}")
     require(pr['state'] == 'open' and pr['head']['sha'] == value['firmware_commit']
             and pr['head']['repo']['full_name'] == SOURCE, 'PR is stale, closed or from a fork')
-    jobs = get(f"/actions/runs/{value['run_id']}/attempts/{value['run_attempt']}/jobs?per_page=100")['jobs']
-    require(any(job['name'] == 'publish' and job['conclusion'] == 'success' for job in jobs),
-            'Source firmware publication has not succeeded')
+    artifact = find_artifact(value, get)
+    if artifact is None:
+        # A request without an artifact is served from the publication, which must exist.
+        jobs = get(f"/actions/runs/{value['run_id']}/attempts/{value['run_attempt']}/jobs?per_page=100")['jobs']
+        require(any(job['name'] == 'publish' and job['conclusion'] == 'success' for job in jobs),
+                'Source firmware publication has not succeeded')
     branch = pr['head']['ref']
     base = FIRMWARE_BASE + quote(branch, safe='/') + '/'
     suffix = re.escape(quote(branch.replace('/', '_'), safe='')) + r'-[0-9]{8}-' + value['firmware_commit'][:8] + r'\.uf2'
@@ -76,6 +98,29 @@ def verify_source(value, get=api):
         url = value[field + '_url']
         require(url.startswith(base) and re.fullmatch(re.escape(base + prefix) + suffix, url),
                 'MCU image URL does not match the source PR and commit')
+    return artifact
+
+
+def artifact_images(value, artifact):
+    """Read the requested images out of the run's artifact, keyed by the URLs they were asked for as."""
+    client = GitHub(SOURCE, os.environ['MCU_PR_TEST_TOKEN'])
+    archive = client.get(f"actions/artifacts/{artifact['id']}/zip", archive=True)
+    uf2, table = (value[field + '_url'].rsplit('/', 1)[-1] for field in ('uf2', 'table'))
+    with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+        entries = {entry.filename: entry for entry in bundle.infolist()}
+        require(len(entries) == len(bundle.infolist()), 'Firmware artifact has duplicate entries')
+        require(set(entries) >= {uf2, table, 'manifest.json'}, 'Firmware artifact does not carry the images')
+        for name, limit in ((uf2, mcu.MAX_UF2_BYTES), (table, mcu.MAX_UF2_BYTES),
+                            ('manifest.json', MAX_MANIFEST_BYTES)):
+            require(entries[name].file_size <= limit and not stat.S_ISLNK(entries[name].external_attr >> 16),
+                    'Firmware artifact entry is invalid')
+        manifest = json.loads(bundle.read('manifest.json'))
+        # The manifest names what the artifact holds, so it has to agree with the URLs already
+        # checked against the PR branch and commit.
+        require(manifest.get('components', {}).get('firmware_uf2') == uf2
+                and manifest.get('components', {}).get('partition_table') == table,
+                'Firmware artifact does not match the requested images')
+        return {value['uf2_url']: bundle.read(uf2), value['table_url']: bundle.read(table)}
 
 
 def pin_images(value, open_url):
@@ -92,8 +137,11 @@ def pin_images(value, open_url):
 
 def prepare(value, output):
     value = dict(validate_request(value))
-    verify_source(value)
+    artifact = verify_source(value)
     open_url = lambda url: urlopen(url, timeout=60)
+    if artifact is not None:
+        sources = artifact_images(value, artifact)
+        open_url = lambda url: io.BytesIO(sources[url])
     if value['schema'] == 3:
         images = pin_images(value, open_url)
         open_url = lambda url: io.BytesIO(images[url])

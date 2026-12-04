@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
+import zipfile
 
 import pytest
 
@@ -89,6 +90,90 @@ def test_source_rejects_a_different_target_or_commit_url(smoke_request, source, 
     smoke_request['uf2_url'] = smoke_request['uf2_url'].replace(*replacement)
     with pytest.raises(ValueError, match='URL'):
         smoke.verify_source(smoke_request, source.__getitem__)
+
+
+def test_request_accepts_an_artifact_name(smoke_request):
+    smoke_request['artifact'] = 'mcu-f2-firmware'
+    assert smoke.validate_request(smoke_request) is smoke_request
+
+
+@pytest.mark.parametrize('artifact', ['', '../evil', 'mcu/f2', 'a' * 101, 7])
+def test_request_rejects_an_artifact_name_that_is_not_a_name(smoke_request, artifact):
+    smoke_request['artifact'] = artifact
+    with pytest.raises(ValueError, match='artifact'):
+        smoke.validate_request(smoke_request)
+
+
+ARTIFACT_PATH = '/actions/runs/123/artifacts?per_page=100'
+
+
+def test_source_accepts_the_named_artifact_instead_of_the_publication(smoke_request, source):
+    smoke_request['artifact'] = 'mcu-f2-firmware'
+    source['/actions/runs/123/attempts/2/jobs?per_page=100']['jobs'][0]['conclusion'] = 'failure'
+    artifact = {'id': 7, 'name': 'mcu-f2-firmware', 'expired': False}
+    source[ARTIFACT_PATH] = {'artifacts': [artifact]}
+    assert smoke.verify_source(smoke_request, source.__getitem__) == artifact  # No publication needed.
+    for artifacts in ([], [{'id': 7, 'name': 'mcu-f2-firmware', 'expired': True}],
+                      [{'id': 7, 'name': 'mcu-f1-firmware', 'expired': False}]):
+        bad = copy.deepcopy(source)
+        bad[ARTIFACT_PATH] = {'artifacts': artifacts}
+        with pytest.raises(ValueError, match='artifact'):
+            smoke.verify_source(smoke_request, bad.__getitem__)
+
+
+def artifact_archive(smoke_request, firmware, table, components=None):
+    uf2, table_name = (smoke_request[field + '_url'].rsplit('/', 1)[-1] for field in ('uf2', 'table'))
+    names = {'firmware_uf2': uf2, 'partition_table': table_name, 'firmware_bin': 'flipper-one-mcu-f2-firmware-x.bin'}
+    names.update(components or {})
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as bundle:
+        bundle.writestr('manifest.json', json.dumps({'target': 'f2', 'variant': 'firmware',
+                                                     'suffix': 'x', 'components': names}))
+        bundle.writestr(uf2, firmware)
+        bundle.writestr(table_name, table)
+    return buffer.getvalue()
+
+
+def fake_github(monkeypatch, payload):
+    calls = []
+
+    class FakeGitHub:
+        def __init__(self, repository, token):
+            assert repository == smoke.SOURCE and token == 'token'
+
+        def get(self, path, *, archive=False):
+            calls.append((path, archive))
+            return payload if archive else {'artifacts': [{'id': 7, 'name': 'mcu-f2-firmware'}]}
+
+    monkeypatch.setattr(smoke, 'GitHub', FakeGitHub)
+    monkeypatch.setenv('MCU_PR_TEST_TOKEN', 'token')
+    return calls
+
+
+def test_artifact_must_carry_the_requested_images(smoke_request, monkeypatch):
+    for components in ({'firmware_uf2': 'another.uf2'}, {'partition_table': 'another.uf2'}):
+        payload = artifact_archive(smoke_request, b'firmware', b'table', components)
+        fake_github(monkeypatch, payload)
+        with pytest.raises(ValueError, match='does not match the requested images'):
+            smoke.artifact_images(smoke_request, {'id': 7})
+
+
+def test_preparation_pins_the_images_from_the_artifact(smoke_request, tmp_path, monkeypatch, conversion):
+    smoke_request.update(schema=3, artifact='mcu-f2-firmware', linux_build_number=None, linux_channel='nightly')
+    for field in HASHES:
+        del smoke_request[field]
+    selected, images, _, _ = conversion
+    calls = fake_github(monkeypatch, artifact_archive(smoke_request, images['firmware'], images['table']))
+    monkeypatch.setattr(smoke, 'verify_source', lambda value: {'id': 7, 'name': value['artifact']})
+    monkeypatch.setattr(smoke, 'urlopen', lambda *args, **kwargs: pytest.fail('Fetched from the update server'))
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary'))
+
+    smoke.prepare(smoke_request, tmp_path / 'candidate')
+
+    assert calls == [('actions/artifacts/7/zip', True)]
+    provenance = json.loads((tmp_path / 'candidate/provenance.json').read_text())
+    assert provenance['mcu']['firmware']['sha256'] == hashlib.sha256(images['firmware']).hexdigest()
+    assert provenance['mcu']['partition_table']['sha256'] == hashlib.sha256(images['table']).hexdigest()
 
 
 @pytest.mark.parametrize('schema,build,channel', [(2, 137, 'release-candidate'), (3, 137, 'release-candidate'),
