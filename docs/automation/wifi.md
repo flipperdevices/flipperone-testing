@@ -40,6 +40,11 @@ and a fresh nonce per exchange. Each reply must match the expected chunk.
   `read,write,api,rest-api,test`. The payload scenarios also require
   `fetch=yes` in RouterOS Device Mode.
   [RouterOS REST API](https://manual.mikrotik.com/docs/developer-guides/rest-api/)
+- Generate the shared lab watchdog with
+  `python3 tools/render_wifi_watchdog.py > wifi-watchdog.rsc`. Import it as a
+  router administrator. The installer creates one script and one loopback
+  Netwatch entry. Install it before switching Flipper One or BusyBar fixtures
+  to the lease protocol.
 - Provide `FO_WIFI_REST_URL` and `FO_WIFI_REST_USER` as GitHub variables and
   `FO_WIFI_REST_PASSWORD` as a secret. For a private CA, provide the PEM as
   single-line base64 in `FO_WIFI_REST_CA_B64`.
@@ -49,12 +54,13 @@ For a local run with a DUT lease, pass `FONE_WIFI_URL`, `FONE_WIFI_USER`,
 
 ## Cleanup
 
-Fixtures remove resources carrying their exact
-`fo-system-testing/rest/` ownership comment. A station is disabled before its
-DHCP client, firewall and VRF are removed. The DUT uses its own cleanup timer
-for the temporary NetworkManager profile.
+Each pytest session acquires a router lease and renews it every 20 seconds.
+The router gives each renewal 90 seconds. Its watchdog processes lease
+requests and resource changes in the same worker. A request to change a
+resource must carry its live lease ID and match the resource's ownership tag.
 
-If a test process is killed before fixture teardown, check the router for
-resources with that ownership prefix. Confirm the run has ended before
-removing its resources. Disable a leftover station before removing its
-isolation rules and VRF.
+Fixtures remove individual resources as they finish. The watchdog uses the
+same cleanup for normal release and expiry after a process crash. It disables
+owned Wi-Fi interfaces, then removes the lease's DHCP clients, firewall rules,
+VRFs and Wi-Fi interfaces. The DUT has a separate timer for its NetworkManager
+profile. The shared bridge and its DHCP leases have their own lifecycle.

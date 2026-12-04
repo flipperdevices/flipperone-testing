@@ -17,6 +17,7 @@ class FakeRouter:
         self.tables['/ipv6/firewall/filter']['*default'] = {'.id': '*default', 'dynamic': 'false'}
         self.calls = []
         self.sequence = 0
+        self.leases = set()
         self.event = event
         self.lose_create_reply = False
         self.fail_delete = False
@@ -65,6 +66,39 @@ class FakeRouter:
             if all(self._wire(row.get(key)) == value for key, value in params.items() if key != '.proplist')
         ])
 
+    def _lease_command(self, query):
+        operation, token = query['operation'], query['lease']
+        owner = f'lab-wifi/lease/{token}/'
+        if operation == 'acquire':
+            self.leases.add(token)
+            return {'ok': True}
+        if token not in self.leases:
+            return {'ok': False, 'error': 'lease unavailable'}
+        if operation == 'renew':
+            return {'ok': True}
+        if operation == 'release':
+            for table in self.tables.values():
+                for ident, row in list(table.items()):
+                    if row.get('comment', '').startswith(owner):
+                        del table[ident]
+            self.leases.remove(token)
+            return {'ok': True}
+        menu = query['menu']
+        fields = query.get('fields', {})
+        if operation == 'create':
+            fields = {**fields, 'comment': owner + query['resource']}
+            result = self(httpx.Request('PUT', 'https://router.test/rest' + menu, json=fields))
+            return {'ok': True, 'id': result.json()['.id']}
+        ident = query['id']
+        row = self.tables[menu].get(ident)
+        if row is None and operation == 'delete':
+            return {'ok': True}
+        if row is None or not row.get('comment', '').startswith(owner):
+            return {'ok': False, 'error': 'resource belongs to another lease'}
+        method = 'PATCH' if operation == 'update' else 'DELETE'
+        result = self(httpx.Request(method, f'https://router.test/rest{menu}/{ident}', json=fields))
+        return {'ok': True} if not result.is_error else {'ok': False, 'error': 'Synthetic cleanup failure'}
+
     def __call__(self, request):
         path = request.url.path.removeprefix('/rest')
         menu, record = path.rsplit('/', 1) if path.rsplit('/', 1)[-1].startswith('*') else (path, None)
@@ -82,6 +116,9 @@ class FakeRouter:
                 data = self.dut.serve_fetch(target.hostname, target.port, nonce, int(index), fields['http-data'])
             return httpx.Response(200, json=[{'.section': '0', 'status': 'finished', 'data': data}])
         if request.method == 'PUT':
+            if menu == '/system/script':
+                reply = self._lease_command(json.loads(fields['source']))
+                fields = {**fields, 'source': ':return', 'comment': 'done/0/' + json.dumps(reply)}
             self.sequence += 1
             record = f'*{self.sequence:X}'
             row = {**fields, '.id': record}

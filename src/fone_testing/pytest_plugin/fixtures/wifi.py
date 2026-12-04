@@ -15,7 +15,7 @@ from fone_testing.infrastructure.equipment.mikrotik import MikroTik
 from fone_testing.runtime.errors import Failure
 
 
-@pytest.fixture
+@pytest.fixture(scope='session')
 def wifi_router():
     names = ('FONE_WIFI_URL', 'FONE_WIFI_USER', 'FONE_WIFI_PASSWORD')
     missing = [name for name in names if not os.environ.get(name)]
@@ -24,7 +24,7 @@ def wifi_router():
     url, username, password = (os.environ[name] for name in names)
     ca_b64 = os.getenv('FONE_WIFI_CA_B64')
     verify = ssl.create_default_context(cadata=base64.b64decode(ca_b64, validate=True).decode()) if ca_b64 else True
-    with MikroTik(url, username=username, password=password, verify=verify) as router:
+    with MikroTik(url, username=username, password=password, verify=verify) as router, router.leased():
         yield router
 
 

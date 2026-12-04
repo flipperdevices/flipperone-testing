@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import httpx
 
+from fone_testing.infrastructure.equipment.mikrotik.lease import RouterLease
 from fone_testing.runtime.errors import Failure
 
 
@@ -47,6 +48,7 @@ class MikroTik:
             auth=(username, password), timeout=timeout, verify=verify, transport=transport,
             trust_env=False,
         )
+        self._lease = None
 
     def __enter__(self):
         return self
@@ -56,6 +58,22 @@ class MikroTik:
 
     def close(self) -> None:
         self._client.close()
+
+    @contextmanager
+    def leased(self) -> Iterator[None]:
+        if self._lease is not None:
+            raise RuntimeError('MikroTik client already holds a Wi-Fi lease')
+        lease = RouterLease(self._request)
+        with lease.hold():
+            self._lease = lease
+            try:
+                yield
+            finally:
+                self._lease = None
+
+    def resource_owner(self) -> str:
+        prefix = self._lease.owner_prefix if self._lease else 'fo-system-testing/rest/'
+        return prefix + uuid4().hex
 
     @contextmanager
     def create_access_point(self, *, name: str, radio: str, bridge: str, ssid: str,
@@ -116,7 +134,7 @@ class MikroTik:
 
     @contextmanager
     def temporary_record(self, menu: str, fields: Mapping[str, object]) -> Iterator[str]:
-        owner = 'fo-system-testing/rest/' + uuid4().hex
+        owner = self.resource_owner()
         try:
             record = self.create(menu, {**fields, 'comment': owner})
             yield record['.id']
@@ -134,15 +152,35 @@ class MikroTik:
         return self._request('GET', path, params=params)
 
     def create(self, path: str, fields: Mapping[str, object]) -> dict:
+        if self._lease is not None:
+            self._lease.check()
+            settings = dict(fields)
+            owner = settings.pop('comment', self.resource_owner())
+            if not owner.startswith(self._lease.owner_prefix):
+                raise Failure('MikroTik resource does not belong to this Wi-Fi lease')
+            reply = self._lease.call('create', menu=path, fields=settings,
+                                     resource=owner.removeprefix(self._lease.owner_prefix))
+            return {'.id': reply['id']}
         return self._request('PUT', path, fields=fields)
 
     def update(self, path: str, fields: Mapping[str, object]) -> dict:
+        if self._lease is not None:
+            self._lease.check()
+            menu, ident = path.rsplit('/', 1)
+            return self._lease.call('update', menu=menu, id=ident, fields=dict(fields))
         return self._request('PATCH', path, fields=fields)
 
     def delete(self, path: str) -> None:
+        if self._lease is not None:
+            self._lease.check()
+            menu, ident = path.rsplit('/', 1)
+            self._lease.call('delete', menu=menu, id=ident)
+            return
         self._request('DELETE', path)
 
     def command(self, path: str, fields: Mapping[str, object], *, timeout: float = 10) -> dict | list:
+        if self._lease is not None:
+            self._lease.check()
         return self._request('POST', path, fields=fields, timeout=timeout)
 
     def _request(self, method, path, *, params=None, fields=None, **options):

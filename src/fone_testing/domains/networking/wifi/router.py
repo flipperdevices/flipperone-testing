@@ -43,13 +43,13 @@ class WifiRouter:
         for menu, owner in reversed(self._resources):
             try:
                 self.mikrotik.remove_owned(menu, owner)
-            except httpx.HTTPError as error:
+            except (Failure, httpx.HTTPError) as error:
                 errors.append(error)
         if errors:
             raise Failure('Could not remove temporary MikroTik station resources') from errors[0]
 
     def _create(self, menu, fields):
-        owner = 'fo-system-testing/rest/' + uuid4().hex
+        owner = self.mikrotik.resource_owner()
         self._resources.append((menu, owner))
         record = self.mikrotik.create(menu, {**fields, 'comment': owner})
         return f"{menu}/{record['.id']}"

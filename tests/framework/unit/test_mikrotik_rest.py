@@ -5,6 +5,8 @@ from types import MappingProxyType
 import httpx
 
 from fone_testing.infrastructure.equipment.mikrotik.rest import MikroTik
+from fone_testing.runtime.errors import Failure
+from tests.framework.fakes.wifi_rest import FakeRouter
 
 
 class MikroTikTests(unittest.TestCase):
@@ -71,6 +73,21 @@ class MikroTikTests(unittest.TestCase):
             with self.assertRaises(httpx.ReadTimeout):
                 router.create('/interface/wifi', {'name': 'test-ap'})
         self.assertEqual(timeouts, [2])
+
+    def test_leased_clients_cannot_mutate_each_others_resources(self):
+        fake = FakeRouter()
+        kwargs = {'username': 'test', 'password': 'test'}
+        with fake.connect('https://router.test', **kwargs) as first, fake.connect('https://router.test', **kwargs) as second:
+            with second.leased():
+                other = second.create('/interface/wifi', {'name': 'second'})['.id']
+                with first.leased():
+                    own = first.create('/interface/wifi', {'name': 'first'})['.id']
+                    with self.assertRaisesRegex(Failure, 'another lease'):
+                        first.delete('/interface/wifi/' + other)
+                    first.update('/interface/wifi/' + own, {'disabled': True})
+                    self.assertTrue(fake.records[own]['disabled'])
+                self.assertEqual(set(fake.records), {other})
+            self.assertFalse(fake.records)
 
 
 if __name__ == '__main__':
