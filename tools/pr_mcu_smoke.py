@@ -101,8 +101,29 @@ def verify_source(value, get=api):
     return artifact
 
 
+def declared_commit(manifest, revision):
+    """The commit the artifact's manifest declares, or None when it declares none.
+
+    The manifest is written by the build that produced the images, so its commit is the
+    revision they were compiled from. That beats looking for a hash in the image, where the
+    compiler is free to store the literal inside a longer string. A manifest from before
+    this contract states no identity, and then the caller falls back to the image.
+    """
+    schema = manifest.get('schema')
+    if type(schema) is not int or schema < 2:
+        return None
+    build = manifest.get('build')
+    require(isinstance(build, dict), 'Firmware artifact states no build identity')
+    commit = build.get('commit')
+    require(isinstance(commit, str) and re.fullmatch('[0-9a-f]{7,40}', commit),
+            f'Firmware artifact declares {commit!r} as its commit')
+    require(revision.startswith(commit), f'Firmware artifact declares {commit}, not a prefix of {revision}')
+    require(build.get('dirty') is False, 'Firmware artifact was built from a modified tree')
+    return commit
+
+
 def artifact_images(value, artifact):
-    """Read the requested images out of the run's artifact, keyed by the URLs they were asked for as."""
+    """Read the requested images and the declared commit out of the run's artifact."""
     client = GitHub(SOURCE, os.environ['MCU_PR_TEST_TOKEN'])
     archive = client.get(f"actions/artifacts/{artifact['id']}/zip", archive=True)
     uf2, table = (value[field + '_url'].rsplit('/', 1)[-1] for field in ('uf2', 'table'))
@@ -116,11 +137,12 @@ def artifact_images(value, artifact):
                     'Firmware artifact entry is invalid')
         manifest = json.loads(bundle.read('manifest.json'))
         # The manifest names what the artifact holds, so it has to agree with the URLs already
-        # checked against the PR branch and commit.
+        # checked against the PR branch and commit, and it has to come from this very run.
         require(manifest.get('components', {}).get('firmware_uf2') == uf2
                 and manifest.get('components', {}).get('partition_table') == table,
                 'Firmware artifact does not match the requested images')
-        return {value['uf2_url']: bundle.read(uf2), value['table_url']: bundle.read(table)}
+        return ({value['uf2_url']: bundle.read(uf2), value['table_url']: bundle.read(table)},
+                declared_commit(manifest, value['firmware_commit']))
 
 
 def pin_images(value, open_url):
@@ -139,8 +161,9 @@ def prepare(value, output):
     value = dict(validate_request(value))
     artifact = verify_source(value)
     open_url = lambda url: urlopen(url, timeout=60)
+    commit = None
     if artifact is not None:
-        sources = artifact_images(value, artifact)
+        sources, commit = artifact_images(value, artifact)
         open_url = lambda url: io.BytesIO(sources[url])
     if value['schema'] == 3:
         images = pin_images(value, open_url)
@@ -168,7 +191,7 @@ def prepare(value, output):
                      'size_bytes': value['uf2_size']},
         'partition_table': {'url': value['table_url'], 'sha256': value['table_sha256'],
                             'size_bytes': value['table_size']}}
-    candidate['mcu'] = mcu.download_image(selected, output, open_url=open_url)
+    candidate['mcu'] = mcu.download_image(selected, output, open_url=open_url, declared_commit=commit)
     provenance['mcu'] = selected
     candidates.write_json(output / 'candidate.json', candidate)
     candidates.write_json(output / 'provenance.json', provenance)

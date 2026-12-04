@@ -133,8 +133,13 @@ def runtime_commit(image, revision):
     return values.pop()
 
 
-def download_image(value, output, *, open_url):
-    """Bounded download, exact hashes, qualified A/B layout; no hardware access."""
+def download_image(value, output, *, open_url, declared_commit=None):
+    """Bounded download, exact hashes, qualified A/B layout; no hardware access.
+
+    An artifact states the commit it was built from, so a caller that read that
+    identity passes it as `declared_commit`. A published image states nothing, so
+    the commit is read back out of the converted image instead.
+    """
     output = Path(output)
     def fetch(spec):
         with open_url(spec['url']) as response:
@@ -163,7 +168,8 @@ def download_image(value, output, *, open_url):
         require(all(receipt.get(k) == v for k, v in expected.items()), 'MCU converter receipt mismatch')
     image_spec = {'sha256': expected['sha256'], 'size_bytes': len(image),
                   'filename': 'mcu-swd.uf2', 'verified_local': True,
-                  'runtime_commit': runtime_commit(image, value['revision']),
+                  'runtime_commit': runtime_commit(image, value['revision'])
+                  if declared_commit is None else declared_commit,
                   'layout': tool['policy']['layout'], 'data_start': tool['policy']['flash_end'],
                   'converter_sha256': tool['sha256']}
     spec = candidate_spec({**value, 'image': image_spec})
