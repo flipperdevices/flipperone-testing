@@ -215,3 +215,10 @@ def test_runtime_commit_uses_the_exact_embedded_source_prefix_across_pages():
     payload = b'\0aaaaaaa\0aaaaaaaa\0' + bytes(238)
     with pytest.raises(ValueError, match='ambiguous'):
         mcu.runtime_commit(uf2_block(payload), 'a'*40)
+
+
+def test_runtime_commit_accepts_the_commit_folded_into_the_build_name():
+    # The compiler stores a literal that is a suffix of another one once, so the
+    # commit of a branch-date-commit build name has no NUL terminator of its own.
+    payload = b'repetren_mcu-ui-rework-04122026-aaaaaaa\0' + bytes(216)
+    assert mcu.runtime_commit(uf2_block(payload), 'a'*40) == 'aaaaaaa'
