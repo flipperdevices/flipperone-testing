@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one Hermes session against the shell of a fo-lab GitHub job."""
+"""Run an agent session against the shell of a fo-lab GitHub job."""
 
 import argparse
 import asyncio
@@ -36,6 +36,7 @@ MAX_REPORT = 24_000
 MAX_MESSAGE = 256 * 1024
 MAX_EVIDENCE = 12
 VERDICTS = {"passed", "failed", "inconclusive"}
+AGENT_NAMES = {"hermes": "Hermes", "claude": "Claude Code"}
 LEASE_ENV = ("FO_LEASE", "FO_CONTROL", "FO_LOG_DIR")
 EQUIPMENT_ENV = ("FONE_WIFI_HOST", "FONE_WIFI_USER", "FONE_WIFI_IDENTITY", "FONE_WIFI_KNOWN_HOSTS",
                  "FONE_NETWORK_LINKS_CONFIG")
@@ -86,7 +87,7 @@ def install_checkout_skill(home, skill):
 
     skills = home / "skills"
     if skills.is_symlink():
-        raise RunError("The Hermes skills directory must not be a symlink.")
+        raise RunError("The skills directory must not be a symlink.")
     skills.mkdir(mode=0o700, exist_ok=True)
     destination = skills / SKILL_NAME
     if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
@@ -243,20 +244,24 @@ async def collect_agent_result(process, evidence, trace=None):
     answer = result.get("text") or ""
     if answer.startswith("```json\n") and answer.endswith("\n```"):
         answer = answer[len("```json\n"):-len("\n```")]
+    return diagnostic_result(answer, result.get("session_id"), "Hermes")
+
+
+def diagnostic_result(answer, session_id, agent_name):
     try:
-        review = json.loads(answer)
+        review = json.loads(answer) if isinstance(answer, str) else answer
         verdict, report = review["verdict"], review["report"]
         if verdict not in VERDICTS or not isinstance(report, str) or not report.strip():
             raise ValueError
         if len(report) > MAX_REPORT:
             raise ValueError
     except (ValueError, KeyError, TypeError):
-        return failure("Hermes completed without a valid diagnostic verdict and report.")
+        return failure(f"{agent_name} completed without a valid diagnostic verdict and report.")
     return {"state": "completed", "verdict": verdict, "report": report,
-            **({"agent_session_id": result["session_id"]} if result.get("session_id") else {})}
+            **({"agent_session_id": session_id} if session_id else {})}
 
 
-def prepare_agent_run(directory, request, home, timeout=AGENT_TIMEOUT, stream_trace=False):
+def prepare_agent_run(directory, request, home, timeout=AGENT_TIMEOUT, stream_trace=False, engine="hermes"):
     path = Path(directory)
     port = request["port"]
     host_key = request["host_key"].split()
@@ -335,8 +340,15 @@ def prepare_agent_run(directory, request, home, timeout=AGENT_TIMEOUT, stream_tr
         f"\nCI run identity: {request['session']}\n"
         f"\nRequested investigation\n{request['prompt']}\n"
     )
-    # The gateway resolves terminal settings from its scoped config rather
-    # than the one-shot client's environment.
+    env = {
+        **os.environ,
+        "PATH": f"{path}{os.pathsep}{os.environ['PATH']}",
+        "HERMES_CI_SSH_CONFIG": str(config),
+    }
+    if engine == "claude":
+        return prompt, env
+
+    # The Hermes gateway reads terminal settings from its scoped config.
     managed = path / "managed"
     managed.mkdir()
     terminal = {
@@ -345,14 +357,11 @@ def prepare_agent_run(directory, request, home, timeout=AGENT_TIMEOUT, stream_tr
         "credential_files": [], "env_passthrough": [],
     }
     (managed / "config.yaml").write_text(json_line({"terminal": terminal}))
-    env = {
-        **os.environ,
-        "PATH": f"{path}{os.pathsep}{os.environ['PATH']}",
+    env.update({
         "HERMES_HOME": str(home),
         "HERMES_MANAGED_DIR": str(managed),
         "HERMES_GATEWAY_NO_SUPERVISE": "1",
-        "HERMES_CI_SSH_CONFIG": str(config),
-    }
+    })
     env.pop("HERMES_TUI_GATEWAY_URL", None)
     return prompt, env
 
@@ -379,11 +388,13 @@ async def wait_for_gateway(home, gateway):
 
 async def run_agent(args, request):
     with tempfile.TemporaryDirectory(prefix="hermes-ci-") as directory:
-        prompt, env = prepare_agent_run(directory, request, args.home, args.timeout, getattr(args, "stream_trace", False))
+        prompt, env = prepare_agent_run(
+            directory, request, args.home, args.timeout, getattr(args, "stream_trace", False), args.engine,
+        )
+        ssh = [str(Path(directory) / "ssh"), "-p", str(request["port"]), "-i", str(Path(directory) / "client"),
+               "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "job@127.0.0.1"]
         probe = await asyncio.create_subprocess_exec(
-            str(Path(directory) / "ssh"), "-p", str(request["port"]), "-i", str(Path(directory) / "client"),
-            "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "job@127.0.0.1",
-            'printf "%s" "$HERMES_CI_SESSION"',
+            *ssh, 'printf "%s" "$HERMES_CI_SESSION"',
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             start_new_session=True, env=env,
         )
@@ -394,6 +405,14 @@ async def run_agent(args, request):
         if probe.returncode != 0 or stdout.decode() != request["session"]:
             raise RunError("The reverse SSH endpoint did not prove the job identity.")
         emit_trace(args, {"type": "phase", "phase": "transport_ready", "label": "Reverse SSH identity verified"})
+
+        if args.engine == "claude":
+            skill = install_checkout_skill(Path(directory), request["skill"])
+            emit_trace(args, {"type": "phase", "phase": "skill_ready", "label": "Checkout skill installed"})
+            emit_trace(args, {"type": "phase", "phase": "agent_running", "label": "Claude Code investigation started"})
+            result = await run_claude_turn(args, prompt, env, ssh)
+            emit_trace(args, {"type": "phase", "phase": "agent_finished", "label": "Claude Code stopped; result collected"})
+            return {**result, **skill}
 
         if await gateway_ready(args.home):
             raise RunError("The dedicated Hermes home already has a running gateway.")
@@ -444,6 +463,19 @@ async def run_turn(args, prompt, env):
     return {**result, "evidence": evidence}
 
 
+async def run_claude_turn(args, prompt, env, ssh):
+    try:
+        status, response = await args.run_claude(args, prompt, env, ssh, AGENT_MAX_TURNS, stop_process)
+    except TimeoutError:
+        return failure("Claude Code exceeded its runtime budget.", "timeout")
+    if response.get("subtype") == "error_max_turns":
+        return {**failure(f"Claude Code reached its {AGENT_MAX_TURNS}-turn budget."),
+                "agent_error_kind": "iteration_limit"}
+    if status or response.get("is_error") or response.get("subtype") != "success":
+        return failure(f"Claude Code did not complete successfully (exit {status}).")
+    return diagnostic_result(response.get("structured_output"), response.get("session_id"), "Claude Code")
+
+
 def validate_agent_timeout(timeout):
     if type(timeout) is not int or not 1 <= timeout <= MAX_AGENT_TIMEOUT:
         raise RunError(f"Session timeout must be an integer from 1 to {MAX_AGENT_TIMEOUT} seconds.")
@@ -456,7 +488,7 @@ async def agent_entry(args):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return failure("The dedicated Hermes profile already has an active job.", "blocked")
+            return failure("The CT 103 launcher already has an active job.", "blocked")
         reader = asyncio.StreamReader(limit=MAX_MESSAGE)
         pipe, _ = await asyncio.get_running_loop().connect_read_pipe(
             lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
@@ -464,8 +496,15 @@ async def agent_entry(args):
         try:
             request = json.loads(await asyncio.wait_for(reader.readline(), 15))
             if isinstance(request, dict) and request.get("skill_protocol") == SKILL_PROTOCOL:
-                if request.keys() - {"skill_protocol", "timeout_seconds", "trace", "reporting"}:
+                if request.keys() - {"skill_protocol", "timeout_seconds", "trace", "reporting", "engine"}:
                     raise RunError("Invalid launcher handshake.")
+                if "engine" in request:
+                    if request["engine"] != "claude" or not args.claude.is_file():
+                        raise RunError("Claude Code is unavailable on the CT 103 launcher.")
+                    from claude_ci import run_claude
+
+                    args.engine = "claude"
+                    args.run_claude = run_claude
                 if "trace" in request:
                     if type(request["trace"]) is not int or request["trace"] != 1:
                         raise RunError("Unsupported execution trace format.")
@@ -634,6 +673,8 @@ async def exchange_job(args, prompt, journal):
                 listener = await connection.forward_remote_port("127.0.0.1", 0, "127.0.0.1", shell.get_port())
                 async with listener, connection.create_process(COMMAND) as channel:
                     hello = {"skill_protocol": SKILL_PROTOCOL, "trace": 1, "reporting": 1}
+                    if args.engine == "claude":
+                        hello["engine"] = args.engine
                     if args.agent_timeout != AGENT_TIMEOUT:
                         hello["timeout_seconds"] = args.agent_timeout
                     channel.stdin.write(json_line(hello))
@@ -641,6 +682,8 @@ async def exchange_job(args, prompt, journal):
                     ready = await asyncio.wait_for(channel.stdout.readline(), 15)
                     ready_value = json.loads(ready) if ready else None
                     if ready_value != hello:
+                        if args.engine == "claude":
+                            raise RunError("The CT 103 launcher must acknowledge Claude Code support; deploy the updated launcher.")
                         if isinstance(ready_value, dict) and ready_value.get("skill_protocol") in {1, 3}:
                             raise RunError("The CT 103 launcher must support checkout skill installation.")
                         if "timeout_seconds" in hello:
@@ -682,7 +725,7 @@ async def exchange_job(args, prompt, journal):
                     if result.get("state") == "completed" and any(
                         result.get(key) != skill[key] for key in ("skill_revision", "skill_sha256")
                     ):
-                        raise RunError("Hermes did not confirm the requested checkout skill.")
+                        raise RunError("The launcher did not confirm the requested checkout skill.")
                     channel.stdin.write_eof()
                     await asyncio.wait_for(channel.wait(), 10)
                     if channel.exit_status != 0:
@@ -704,6 +747,7 @@ def write_report(destination, result, args, lease, prompt):
         "place": DUT if lease else None,
         "lease": lease["lease"] if lease else None,
         "timeout_seconds": getattr(args, "agent_timeout", AGENT_TIMEOUT),
+        "agent": getattr(args, "engine", "hermes"),
     }
     # The lease may carry DUT login data. Never copy the manifest to artifacts.
     network = (lease["duts"][0].get("network") or {}) if lease else {}
@@ -728,7 +772,7 @@ def write_report(destination, result, args, lease, prompt):
     if complete_tools.is_file() and complete_tools.stat().st_size:
         (destination / "tool-results.jsonl").write_bytes(complete_tools.read_bytes())
     report = [
-        "# Hermes · F1 02",
+        f"# {AGENT_NAMES[metadata['agent']]} · F1 02",
         f"**Run** `{args.run_id}`  ",
         f"**DUT** {metadata['place'] or 'lease unavailable'}  ",
         f"**Execution** {cleaned['state']}  ",
@@ -866,8 +910,11 @@ def main():
                      help="Per-session deadline, including cleanup and the report (1–120 minutes)")
     job.add_argument("--mode", dest="investigation_mode", choices=("stories", "prompt"), default="prompt")
     job.add_argument("--stories", default="all")
+    job.add_argument("--engine", choices=AGENT_NAMES, default="hermes")
     agent = sub.add_parser("agent")
     agent.add_argument("--hermes", required=True)
+    agent.add_argument("--claude", type=Path, default=Path.home() / ".local/bin/claude")
+    agent.set_defaults(engine="hermes")
     agent.add_argument("--home", type=Path, required=True,
                        help="Dedicated Hermes data root used only for CI jobs.")
     agent.add_argument("--timeout", type=int, default=AGENT_TIMEOUT)
@@ -876,8 +923,8 @@ def main():
     if args.mode == "agent":
         try:
             result = asyncio.run(cancel_with_job(agent_entry, args))
-        except (KeyError, OSError, TypeError, ValueError, TimeoutError, RunError, tarfile.TarError) as error:
-            print(f"Hermes CI launcher: {type(error).__name__}", file=sys.stderr)
+        except (ImportError, KeyError, OSError, TypeError, ValueError, TimeoutError, RunError, tarfile.TarError) as error:
+            print(f"Agent CI launcher: {type(error).__name__}", file=sys.stderr)
             result = failure(str(error) if isinstance(error, RunError) else "Invalid request or launcher failure.")
         print(json_line(result), end="", flush=True)
         return 0
@@ -910,7 +957,7 @@ def main():
     except TimeoutError:
         result = failure("Timed out waiting for CT 103.", "timeout")
     except (ImportError, KeyError, OSError, TypeError, ValueError, RunError, subprocess.SubprocessError) as error:
-        print(f"Hermes CI job: {type(error).__name__}", file=sys.stderr)
+        print(f"Agent CI job: {type(error).__name__}", file=sys.stderr)
         result = failure(str(error) if isinstance(error, (RunError, SelectionError)) else "Job setup or SSH transport failed.")
     if lease is None and result["state"] == "error":
         result["state"] = "blocked"

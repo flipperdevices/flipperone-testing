@@ -1,4 +1,4 @@
-name: Hermes · F1 02
+name: Claude Code · F1 02
 
 on:
   workflow_dispatch:
@@ -118,7 +118,7 @@ jobs:
           if [[ -n "$BUILD_NUMBER" ]]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
           python3 tools/prepare_hermes_bundle.py "$@"
 
-      - name: Run Hermes in the leased job environment
+      - name: Run Claude Code in the leased job environment
         shell: bash
         env:
           HERMES_CI_HOST: ${{ vars.HERMES_CI_HOST }}
@@ -127,6 +127,7 @@ jobs:
           HERMES_CI_SSH_KEY_B64: ${{ secrets.HERMES_CI_SSH_KEY_B64 }}
         run: |
           exec python3 -u tools/hermes_ci.py job \
+            --engine claude \
             --run-id "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
             --mode "$AGENT_TEST_MODE" --stories "$AGENT_TEST_STORIES" \
             --timeout-minutes "$HERMES_CI_TIMEOUT_MINUTES" \
@@ -167,7 +168,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: hermes-fone02-${{ github.run_id }}-${{ github.run_attempt }}
+          name: claude-fone02-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/hermes-report/
           if-no-files-found: ignore
 
@@ -195,13 +196,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Explain why there is no Hermes report
+      - name: Explain why there is no Claude Code report
         shell: bash
         env:
           INVESTIGATION_RESULT: ${{ needs.investigate.result }}
         run: |
           {
-            echo '# Hermes · F1 02'
+            echo '# Claude Code · F1 02'
             echo
             echo 'The hardware job ended before publishing a diagnostic report.'
             echo

@@ -282,7 +282,7 @@ class Journal:
                     f"<h1>Execution journal · {title}</h1>"
                     "<p><strong>The verdict is an agent assessment, not an independently verified result.</strong></p>"
                     "<p>launcher/job-executor records describe observed execution. Agent-announced milestones "
-                    "describe intent. Tool responses are as returned or stored by Hermes; native tool truncation may apply. "
+                    "describe intent. Tools can truncate responses before returning them to the agent. "
                     "stdin/stdout/stderr are captured separately for SSH commands. Credentials are redacted.</p>"
                     f"<p><strong>{summary['tool_calls']} tool calls</strong> · "
                     f"<strong>{summary['commands']} SSH commands</strong> · "

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       fone02_mode:
-        description: Validate the framework, run user stories, or send a custom prompt to Hermes
+        description: Validate the framework, run user stories, or send a custom prompt to Claude Code
         type: choice
         options: [framework, stories, prompt]
         default: framework
@@ -16,16 +16,16 @@ on:
         type: string
         default: all
       fone02_prompt:
-        description: Custom Hermes investigation (also selects prompt mode with the default framework choice)
+        description: Custom Claude Code investigation (also selects prompt mode with the default framework choice)
         required: false
         type: string
         default: ''
       fone02_build_number:
-        description: Nightly bundle build number for Hermes. Leave blank for the latest successful Nightly.
+        description: Nightly bundle build number. Leave blank for the latest successful Nightly.
         type: string
         default: ''
       fone02_timeout_minutes:
-        description: Hermes deadline per story or custom prompt, including cleanup and the report (1–120 minutes)
+        description: Claude Code deadline per story or custom prompt, including cleanup and the report (1–120 minutes)
         type: number
         default: 10
 
@@ -45,7 +45,7 @@ jobs:
         with:
           python-version: '3.12'
       - uses: ./.github/actions/setup-tests
-      - name: Install the Hermes integration test transport
+      - name: Install the agent integration test transport
         run: python3 -m pip install --disable-pip-version-check asyncssh==2.24.2
       - name: Validate framework behavior without hardware
         run: python3 -u -m pytest tests/framework -v --durations=10 --junitxml=test-results/framework.xml

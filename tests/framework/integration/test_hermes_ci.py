@@ -59,9 +59,9 @@ def make_skill_commit(directory):
     return revision
 
 
-async def start_job(directory, env, timeout=40, mode="prompt", timeout_minutes=10):
+async def start_job(directory, env, timeout=40, mode="prompt", timeout_minutes=10, engine="hermes"):
     command = [sys.executable, str(SCRIPT), "job", "--out", str(directory / "report"),
-               "--run-id", "173/2", "--mode", mode, "--timeout-minutes", str(timeout_minutes)]
+               "--run-id", "173/2", "--mode", mode, "--timeout-minutes", str(timeout_minutes), "--engine", engine]
     if timeout is not None:
         command.extend(["--timeout", str(timeout)])
     return await asyncio.create_subprocess_exec(
@@ -91,6 +91,7 @@ def test_different_dut_is_rejected_before_connecting(tmp_path):
     ("custom-timeout", "completed", 0), ("stories-timeout", "completed", 0),
     ("fixed-timeout-launcher", "error", 1),
     ("long-trace", "completed", 0), ("no-trace-launcher", "error", 1),
+    ("claude-passed", "completed", 0), ("claude-failed", "completed", 1), ("claude-old-launcher", "error", 1),
 ])
 def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code):
     asyncssh = pytest.importorskip("asyncssh")
@@ -179,6 +180,41 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
                           "session_id": "trace-session" if {scenario!r} == "long-trace" else ""}}), flush=True)
     """))
     fake_hermes.chmod(0o700)
+    if scenario.startswith("claude-"):
+        fake_claude = tmp_path / "claude"
+        fake_claude.write_text(f"#!{sys.executable}\n" + textwrap.dedent(f"""\
+            import json
+            import subprocess
+            import sys
+
+            def option(name):
+                return sys.argv[sys.argv.index(name) + 1]
+
+            assert option("--tools") == ""
+            assert option("--allowedTools") == "mcp__fone_job__job_shell"
+            assert "# Skill from the checkout" in option("--append-system-prompt")
+            assert "# Uncommitted copy" not in option("--append-system-prompt")
+            assert "Inspect the running version." in sys.stdin.read()
+            bridge = json.loads(option("--mcp-config"))["mcpServers"]["fone_job"]
+            command = (
+                'test -r "$FO_LEASE" && test "$PWD" = "$GITHUB_WORKSPACE" '
+                '&& test -z "$HERMES_CI_SSH_KEY_B64$GITHUB_TOKEN" '
+                '&& printf "F1 02 diagnostic evidence simulated-dut-password"'
+            )
+            reply = subprocess.run(
+                [bridge["command"], *bridge["args"]], input=json.dumps({{
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {{"name": "job_shell", "arguments": {{"command": command}}}},
+                }}) + "\\n", capture_output=True, text=True, timeout=10, check=True,
+            )
+            tool = json.loads(reply.stdout)["result"]
+            assert not tool["isError"]
+            assert tool["content"][0]["text"].startswith("Exit status: 0\\n")
+            print(json.dumps({{"type": "result", "subtype": "success", "is_error": False,
+                "structured_output": {{"verdict": {scenario.removeprefix('claude-')!r},
+                    "report": tool["content"][0]["text"].splitlines()[-1]}}}}))
+        """))
+        fake_claude.chmod(0o700)
 
     class ForwardOnlyFromLoopback(asyncssh.SSHServer):
         def server_requested(self, listen_host, listen_port):
@@ -191,6 +227,12 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
         async def launch(request):
             assert request.command == "hermes-ci run"
             assert request.get_extra_info("username") == "hermes"
+            if scenario == "claude-old-launcher":
+                hello = json.loads(await request.stdin.readline())
+                assert hello.pop("engine") == "claude"
+                request.stdout.write((json.dumps(hello) + "\n").encode())
+                request.exit(0)
+                return
             if scenario == "no-trace-launcher":
                 hello = json.loads(await request.stdin.readline())
                 request.stdout.write((json.dumps({"skill_protocol": 2}) + "\n").encode())
@@ -218,6 +260,9 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
                     sys.executable, str(SCRIPT), "agent", "--hermes", str(fake_hermes),
                     "--home", home, "--timeout", "2" if scenario == "timeout" else "15",
                 ]
+                if scenario.startswith("claude-"):
+                    command.extend(["--claude", str(fake_claude)])
+                    command[command.index("--hermes") + 1] = "/nonexistent/hermes"
                 await RELAY(request, command, tmp_path, os.environ)
 
         async with asyncssh.listen(
@@ -234,7 +279,8 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
             })
             process = await start_job(tmp_path, env, mode="stories" if stories_mode else "prompt",
                                       timeout=None if custom_timeout else 40,
-                                      timeout_minutes=40 if custom_timeout else 10)
+                                      timeout_minutes=40 if custom_timeout else 10,
+                                      engine="claude" if scenario.startswith("claude-") else "hermes")
             if scenario == "cancel":
                 async with asyncio.timeout(10):
                     while not fake_hermes.with_suffix(".pid").exists():
@@ -258,6 +304,20 @@ def test_reverse_ssh_session_reports_its_outcome(tmp_path, scenario, state, code
     assert result["state"] == state, result
     assert result["place"] == "fone02"
     assert result["timeout_seconds"] == (2400 if custom_timeout else 600)
+    if scenario.startswith("claude-"):
+        assert result["agent"] == "claude"
+        assert (tmp_path / "report/report.md").read_text().startswith("# Claude Code · F1 02")
+        if scenario == "claude-old-launcher":
+            assert "must acknowledge Claude Code support" in result["detail"]
+        else:
+            assert result["verdict"] == scenario.removeprefix("claude-")
+            assert result["skill_revision"] == env["GITHUB_SHA"]
+            assert result["report"] == "F1 02 diagnostic evidence [redacted]"
+            trace = (tmp_path / "report/trace/events.jsonl").read_text()
+            assert "command_started" in trace
+            assert "F1 02 diagnostic evidence" in trace
+            assert "simulated-dut-password" not in trace
+        return
     if scenario not in {"wrong-key", "old-launcher", "newer-launcher", "fixed-timeout-launcher", "no-trace-launcher"}:
         directories = [tmp_path / "report/cases/ap", tmp_path / "report/cases/client"] if stories_mode else [tmp_path / "report"]
         for directory in directories:
