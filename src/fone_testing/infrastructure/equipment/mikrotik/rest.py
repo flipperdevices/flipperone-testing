@@ -1,18 +1,25 @@
 """MikroTik Wi-Fi operations over RouterOS REST."""
 
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+import json
 from ssl import SSLContext
+from threading import Event, Thread
+from time import monotonic, sleep
 from uuid import uuid4
 
 import httpx
 
-from fone_testing.infrastructure.equipment.mikrotik.lease import RouterLease
 from fone_testing.runtime.errors import Failure
 
 
 WIFI_MENU = '/interface/wifi'
+LEASE_OWNER_PREFIX = 'lab-wifi/lease/'
+LEASE_REQUEST_MENU = '/system/script'
+LEASE_REQUEST_TIMEOUT = 8
+LEASE_TTL = 90
+HEARTBEAT_SECONDS = 20
 SECURITY = {
     'open': ('', 'disabled'), 'wpa2': ('wpa2-psk', 'allowed'), 'wpa3': ('wpa3-psk', 'required'),
     'wpa2-wpa3': ('wpa2-psk,wpa3-psk', 'allowed'), 'owe': ('owe', 'required'),
@@ -48,7 +55,8 @@ class MikroTik:
             auth=(username, password), timeout=timeout, verify=verify, transport=transport,
             trust_env=False,
         )
-        self._lease = None
+        self._lease_id = None
+        self._lease_deadline = 0.0
 
     def __enter__(self):
         return self
@@ -61,18 +69,26 @@ class MikroTik:
 
     @contextmanager
     def leased(self) -> Iterator[None]:
-        if self._lease is not None:
+        if self._lease_id is not None:
             raise RuntimeError('MikroTik client already holds a Wi-Fi lease')
-        lease = RouterLease(self._request)
-        with lease.hold():
-            self._lease = lease
+        self._lease_id = uuid4().hex
+        try:
+            self._extend_lease('acquire')
+            stopped = Event()
+            heartbeat = Thread(target=self._heartbeat, args=(stopped,), daemon=True)
+            heartbeat.start()
             try:
                 yield
             finally:
-                self._lease = None
+                stopped.set()
+                heartbeat.join()
+                self._lease_request('release')
+        finally:
+            self._lease_id = None
+            self._lease_deadline = 0.0
 
     def resource_owner(self) -> str:
-        prefix = self._lease.owner_prefix if self._lease else 'fo-system-testing/rest/'
+        prefix = f'{LEASE_OWNER_PREFIX}{self._lease_id}/' if self._lease_id else 'fo-system-testing/rest/'
         return prefix + uuid4().hex
 
     @contextmanager
@@ -152,36 +168,78 @@ class MikroTik:
         return self._request('GET', path, params=params)
 
     def create(self, path: str, fields: Mapping[str, object]) -> dict:
-        if self._lease is not None:
-            self._lease.check()
-            settings = dict(fields)
-            owner = settings.pop('comment', self.resource_owner())
-            if not owner.startswith(self._lease.owner_prefix):
-                raise Failure('MikroTik resource does not belong to this Wi-Fi lease')
-            reply = self._lease.call('create', menu=path, fields=settings,
-                                     resource=owner.removeprefix(self._lease.owner_prefix))
-            return {'.id': reply['id']}
-        return self._request('PUT', path, fields=fields)
+        if self._lease_id is None:
+            return self._request('PUT', path, fields=fields)
+        settings = dict(fields)
+        owner = settings.pop('comment', None)
+        prefix = f'{LEASE_OWNER_PREFIX}{self._lease_id}/'
+        if owner is not None and not owner.startswith(prefix):
+            raise Failure('MikroTik resource does not belong to this Wi-Fi lease')
+        resource = owner.removeprefix(prefix) if owner is not None else uuid4().hex
+        reply = self._lease_request('create', menu=path, fields=settings, resource=resource)
+        return {'.id': reply['id']}
 
     def update(self, path: str, fields: Mapping[str, object]) -> dict:
-        if self._lease is not None:
-            self._lease.check()
-            menu, ident = path.rsplit('/', 1)
-            return self._lease.call('update', menu=menu, id=ident, fields=dict(fields))
-        return self._request('PATCH', path, fields=fields)
+        if self._lease_id is None:
+            return self._request('PATCH', path, fields=fields)
+        menu, ident = path.rsplit('/', 1)
+        return self._lease_request('update', menu=menu, id=ident, fields=dict(fields))
 
     def delete(self, path: str) -> None:
-        if self._lease is not None:
-            self._lease.check()
+        if self._lease_id is None:
+            self._request('DELETE', path)
+        else:
             menu, ident = path.rsplit('/', 1)
-            self._lease.call('delete', menu=menu, id=ident)
-            return
-        self._request('DELETE', path)
+            self._lease_request('delete', menu=menu, id=ident)
 
     def command(self, path: str, fields: Mapping[str, object], *, timeout: float = 10) -> dict | list:
-        if self._lease is not None:
-            self._lease.check()
+        self._check_lease()
         return self._request('POST', path, fields=fields, timeout=timeout)
+
+    def _lease_request(self, operation, **fields):
+        if operation not in ('acquire', 'release'):
+            self._check_lease()
+        deadline = monotonic() + LEASE_REQUEST_TIMEOUT
+        message = self._request('PUT', LEASE_REQUEST_MENU, timeout=2, fields={
+            'name': 'fo-wifi-request-' + uuid4().hex,
+            'comment': 'pending/',
+            'policy': 'read',
+            'source': json.dumps({'operation': operation, 'lease': self._lease_id, **fields}),
+        })
+        path = LEASE_REQUEST_MENU + '/' + message['.id']
+        while monotonic() < deadline:
+            row = self._request('GET', path, params={'.proplist': 'comment'}, timeout=2)
+            status = row['comment']
+            if status.startswith('done/'):
+                reply = json.loads(status.split('/', 2)[2])
+                with suppress(httpx.HTTPError):
+                    self._request('DELETE', path, timeout=2)
+                if not reply['ok']:
+                    raise Failure('MikroTik ' + operation + ': ' + reply['error'])
+                return reply
+            sleep(0.1)
+        raise Failure('MikroTik Wi-Fi lease watchdog did not answer ' + operation)
+
+    def _check_lease(self):
+        if self._lease_id is not None and monotonic() + LEASE_REQUEST_TIMEOUT >= self._lease_deadline:
+            raise Failure('MikroTik Wi-Fi lease renewal is no longer confirmed')
+
+    def _extend_lease(self, operation):
+        started = monotonic()
+        self._lease_request(operation, ttl=LEASE_TTL)
+        self._lease_deadline = started + LEASE_TTL
+
+    def _heartbeat(self, stopped):
+        delay = HEARTBEAT_SECONDS
+        while not stopped.wait(delay):
+            try:
+                self._extend_lease('renew')
+            except (Failure, httpx.HTTPError):
+                if monotonic() + LEASE_REQUEST_TIMEOUT >= self._lease_deadline:
+                    return
+                delay = 2
+            else:
+                delay = HEARTBEAT_SECONDS
 
     def _request(self, method, path, *, params=None, fields=None, **options):
         url = self._url.copy_with(path='/rest/' + path.strip('/'))
