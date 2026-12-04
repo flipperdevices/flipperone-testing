@@ -5,12 +5,36 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      fone02_mode:
+        description: Validate the framework, run user stories, or send a custom prompt to Claude Code
+        type: choice
+        options: [framework, stories, prompt]
+        default: framework
+      fone02_stories:
+        description: all, or comma-separated story IDs (used in stories mode)
+        type: string
+        default: all
+      fone02_prompt:
+        description: Custom Claude Code investigation (also selects prompt mode with the default framework choice)
+        required: false
+        type: string
+        default: ''
+      fone02_build_number:
+        description: Nightly bundle build number. Leave blank for the latest successful Nightly.
+        type: string
+        default: ''
+      fone02_timeout_minutes:
+        description: Claude Code deadline per story or custom prompt, including cleanup and the report (1–120 minutes)
+        type: number
+        default: 10
 
 permissions:
   contents: read
 
 jobs:
   validate:
+    if: github.event_name != 'workflow_dispatch' || (inputs.fone02_mode == 'framework' && inputs.fone02_prompt == '')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -21,6 +45,8 @@ jobs:
         with:
           python-version: '3.12'
       - uses: ./.github/actions/setup-tests
+      - name: Install the agent integration test transport
+        run: python3 -m pip install --disable-pip-version-check asyncssh==2.24.2
       - name: Validate framework behavior without hardware
         run: python3 -u -m pytest tests/framework -v --durations=10 --junitxml=test-results/framework.xml
       - name: Collect product cases without preparing a device
@@ -32,3 +58,19 @@ jobs:
           name: framework-validation-${{ github.run_id }}-${{ github.run_attempt }}
           path: test-results/framework.xml
           if-no-files-found: ignore
+
+  hermes-fone02:
+    if: github.event_name == 'workflow_dispatch' && (inputs.fone02_mode != 'framework' || inputs.fone02_prompt != '')
+    uses: ./.github/workflows/hermes-fone02.yml
+    with:
+      mode: ${{ inputs.fone02_mode == 'framework' && 'prompt' || inputs.fone02_mode }}
+      stories: ${{ inputs.fone02_stories }}
+      prompt: ${{ inputs.fone02_prompt }}
+      build_number: ${{ inputs.fone02_build_number }}
+      # Dispatch can supply numbers as strings; preserve 0 for Python validation.
+      timeout_minutes: ${{ fromJSON(format('{0}', inputs.fone02_timeout_minutes) || '10') }}
+    secrets:
+      HERMES_CI_SSH_KEY_B64: ${{ secrets.HERMES_CI_SSH_KEY_B64 }}
+      FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+      QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+      QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

@@ -1,0 +1,210 @@
+name: Claude Code · F1 02
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Run Markdown user stories or a custom investigation
+        type: choice
+        options: [stories, prompt]
+        default: stories
+      stories:
+        description: all, or comma-separated story IDs (wifi/client, wifi/access-point)
+        type: string
+        default: all
+      prompt:
+        description: Custom investigation; required only in prompt mode
+        type: string
+        default: ''
+      build_number:
+        description: Nightly bundle build number. Leave blank for the latest successful Nightly.
+        type: string
+        default: ''
+      timeout_minutes:
+        description: Per-session deadline in minutes, including cleanup and the report (1–120)
+        type: number
+        default: 10
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: stories
+      stories:
+        type: string
+        default: all
+      prompt:
+        type: string
+        default: ''
+      build_number:
+        type: string
+        default: ''
+      timeout_minutes:
+        type: number
+        default: 10
+    secrets:
+      HERMES_CI_SSH_KEY_B64:
+        required: true
+      FO_WIFI_SSH_KEY_B64:
+        required: false
+      QA_AWS_ACCESS_KEY_ID:
+        required: true
+      QA_AWS_SECRET_ACCESS_KEY:
+        required: true
+    outputs:
+      report_url:
+        description: Verified agent HTML report in S3
+        value: ${{ jobs.investigate.outputs.report_url }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hermes-fone02
+  cancel-in-progress: false
+
+jobs:
+  investigate:
+    runs-on: [fone-lab]
+    timeout-minutes: 180
+    environment: hermes-fone02
+    env:
+      AGENT_TEST_MODE: ${{ inputs.mode }}
+      AGENT_TEST_STORIES: ${{ inputs.stories }}
+      HERMES_CI_PROMPT_JSON: ${{ toJSON(inputs.prompt) }}
+      HERMES_CI_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+      HAS_WIFI_IDENTITY: ${{ secrets.FO_WIFI_SSH_KEY_B64 != '' }}
+    outputs:
+      report: ${{ steps.report.outputs.available }}
+      report_url: ${{ steps.publish.outputs.report_url }}
+    container:
+      image: fo-test:runtime
+      env:
+        FO_DUTS: "1"
+        FO_TAGS: agent
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_USB: probe,dut
+        FO_SUITE: integration
+        FO_WAIT: "120"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-tests
+      - name: Install the SSH transport
+        run: python3 -m pip install --disable-pip-version-check asyncssh==2.24.2
+
+      - name: Validate and list selected investigations
+        run: |
+          python3 tools/agent_tests.py --mode "$AGENT_TEST_MODE" --stories "$AGENT_TEST_STORIES" \
+            --timeout-minutes "$HERMES_CI_TIMEOUT_MINUTES"
+
+      - uses: ./.github/actions/setup-wifi
+        if: env.HAS_WIFI_IDENTITY == 'true'
+        with:
+          key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+
+      - uses: ./.github/actions/setup-functional
+        with:
+          network_links_json: ${{ vars.FONE_NETWORK_LINKS_JSON }}
+
+      - name: Install and verify the full Nightly bundle
+        shell: bash
+        timeout-minutes: 90
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -- --output "$RUNNER_TEMP/hermes-report/firmware" --github-summary "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$BUILD_NUMBER" ]]; then set -- "$@" --build-number "$BUILD_NUMBER"; fi
+          python3 tools/prepare_hermes_bundle.py "$@"
+
+      - name: Run Claude Code in the leased job environment
+        shell: bash
+        env:
+          HERMES_CI_HOST: ${{ vars.HERMES_CI_HOST }}
+          HERMES_CI_PORT: ${{ vars.HERMES_CI_PORT || '22' }}
+          HERMES_CI_KNOWN_HOSTS: ${{ vars.HERMES_CI_KNOWN_HOSTS }}
+          HERMES_CI_SSH_KEY_B64: ${{ secrets.HERMES_CI_SSH_KEY_B64 }}
+        run: |
+          exec python3 -u tools/hermes_ci.py job \
+            --engine claude \
+            --run-id "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
+            --mode "$AGENT_TEST_MODE" --stories "$AGENT_TEST_STORIES" \
+            --timeout-minutes "$HERMES_CI_TIMEOUT_MINUTES" \
+            --out "$RUNNER_TEMP/hermes-report"
+
+      - name: Remove temporary network topology and Wi-Fi identity
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json" "$RUNNER_TEMP/fone-wifi/id_ed25519"
+
+      - name: Prepare the S3 report publisher
+        id: publisher
+        if: always()
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          if [[ ! -s "$RUNNER_TEMP/hermes-report/index.html" ]]; then exit 0; fi
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/fone-report-venv"
+          "$RUNNER_TEMP/fone-report-venv/bin/pip" install --disable-pip-version-check boto3==1.40.49
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+      - name: Publish the agent HTML report to S3
+        id: publish
+        if: always() && steps.publisher.outputs.ready == 'true'
+        timeout-minutes: 12
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: |
+          "$RUNNER_TEMP/fone-report-venv/bin/python" tools/publish_agent_report.py \
+            --input "$RUNNER_TEMP/hermes-report" \
+            --output "$RUNNER_TEMP/hermes-report/publication.json"
+
+      - name: Attach reports and execution journals
+        id: artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: claude-fone02-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hermes-report/
+          if-no-files-found: ignore
+
+      - name: Publish the diagnostic summary
+        id: report
+        if: always()
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          report="$RUNNER_TEMP/hermes-report/report.md"
+          if [[ -s "$report" ]]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            printf '\nHTML publication: **%s**\n' "$PUBLISH_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+            if [[ -n "$ARTIFACT_URL" ]]; then
+              printf '\n[Download reports and execution journals](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  report-startup-failure:
+    if: always() && needs.investigate.outputs.report != 'true'
+    needs: investigate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Explain why there is no Claude Code report
+        shell: bash
+        env:
+          INVESTIGATION_RESULT: ${{ needs.investigate.result }}
+        run: |
+          {
+            echo '# Claude Code · F1 02'
+            echo
+            echo 'The hardware job ended before publishing a diagnostic report.'
+            echo
+            echo "Hardware job result: $INVESTIGATION_RESULT. See the hardware job log for details."
+          } >> "$GITHUB_STEP_SUMMARY"

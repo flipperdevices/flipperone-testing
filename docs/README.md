@@ -12,6 +12,7 @@ and release workflows.
 - [Release cycle](release/cycle.md) — RC, release, and the [test report](release/report.md).
 - [Functional coverage](reference/functional-coverage.md) — what automated checks establish and which user scenarios remain.
 - [Automation](automation/README.md) — environment, execution profiles, lab setup, and reports.
+- [Agent user stories](agent-tests/README.md) — Markdown acceptance scenarios executed by Hermes.
 - [Reference](reference/README.md) — requirement sources, TestOps, terminology, and framework contracts.
 
 ## Tools and sources

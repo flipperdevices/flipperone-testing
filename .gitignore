@@ -9,3 +9,4 @@ fo-lab-tools.pyz
 /build/
 /dist/
 /workload-tools/
+.env
