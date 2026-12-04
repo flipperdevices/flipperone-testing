@@ -40,11 +40,9 @@ and a fresh nonce per exchange. Each reply must match the expected chunk.
   `read,write,api,rest-api,test`. The payload scenarios also require
   `fetch=yes` in RouterOS Device Mode.
   [RouterOS REST API](https://manual.mikrotik.com/docs/developer-guides/rest-api/)
-- Generate the shared lab watchdog with
-  `python3 tools/render_wifi_watchdog.py > wifi-watchdog.rsc`. Import it as a
-  router administrator. The installer creates one script and one loopback
-  Netwatch entry. Install it before switching Flipper One or BusyBar fixtures
-  to the lease protocol.
+- Import [lease-watchdog.rsc](../../src/fone_testing/infrastructure/equipment/mikrotik/routeros/lease-watchdog.rsc)
+  as a router administrator. It installs the shared script and a loopback
+  Netwatch entry. Install it before running leased Wi-Fi tests.
 - Provide `FO_WIFI_REST_URL` and `FO_WIFI_REST_USER` as GitHub variables and
   `FO_WIFI_REST_PASSWORD` as a secret. For a private CA, provide the PEM as
   single-line base64 in `FO_WIFI_REST_CA_B64`.
