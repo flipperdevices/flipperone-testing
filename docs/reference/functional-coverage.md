@@ -35,7 +35,7 @@ whether this testcase executes. An absent peer or service fails the selected
 case's setup or action; it does not create a success or a cascade of skips.
 
 Nightly qualifies one candidate with separate Linux and MCU leases. Together they
-select all 120 product parameter variants: 240 Linux executions and 23 MCU
+select all 121 product parameter variants: 241 Linux executions and 23 MCU
 executions including preparation and repeated checkpoints. Runtime baselines,
 profile catalog checks, Desktop/Minimal boot and rollback, physical MediaBox HDMI
 playback and both real user-update cases are mandatory. SD file verification is

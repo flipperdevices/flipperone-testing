@@ -8,8 +8,8 @@ infrastructure. TestOps labels classify results independently of source paths.
 
 Names used by external services must match their contracts: the `fo` CLI,
 fo-lab lease variables and paths, `fo-test:*` images, the workload runtime
-manifest kind, installed MikroTik resources and broker protocol, and the
-`FO_WIFI_SSH_KEY_B64` secret.
+manifest kind, installed MikroTik resources and RouterOS REST settings, and the
+`FO_WIFI_REST_PASSWORD` secret.
 
 ## Source layout
 
@@ -105,7 +105,8 @@ it hides ownership and makes unrelated code depend on one module.
 | MCU property framing | `platforms/mcu/parsers.py` |
 | Candidate installation contract | `domains/firmware/contracts.py` |
 | NetworkManager profile generation | `agents/linux/wifi.py` |
-| Temporary AP lifecycle and router scripts | `infrastructure/equipment/mikrotik/` |
+| RouterOS REST transport | `infrastructure/equipment/mikrotik/rest.py` |
+| Wi-Fi station isolation and payload exchange | `domains/networking/wifi/router.py` |
 | SSH execution, helper replies and command timeouts | `infrastructure/transports/commands.py` |
 | Lease file access and SSH connection validation | `infrastructure/lab/lease.py` |
 | Every `fo` command line sent to the fo-lab runner (state, prepare, upload, uart, wait) and their scrubbed reports | `infrastructure/lab/client.py` |

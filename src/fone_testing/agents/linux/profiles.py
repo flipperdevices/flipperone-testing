@@ -265,37 +265,66 @@ def canonical_entries(top, names):
     return sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
 
 
-def receive_media_stock(top, source, build, pack):
-    import re
+def receive_stock(top, source, build, pack, archive):
+    parent = top / '@stock-snapshots' / f'@Minimal_{build}_stock'
+    parent_ids = re.findall(r'^\s*(?:Received )?UUID:\s*([a-f0-9-]{36})$',
+                            output(['btrfs', 'subvolume', 'show', str(parent)]), re.M)
+    if archive.stat().st_size != pack['size'] or file_digest(archive) != pack['sha256']:
+        raise RuntimeError('Profile stock pack size or SHA-256 differs from the manifest')
+    header = run_command(['bash', '-o', 'pipefail', '-c',
+                          'zstd -dc -- "$1" | btrfs receive --dump | awk \'$1 == "snapshot" || $1 == "subvol"\'',
+                          'stock-header', str(archive)], timeout=30)['stdout'].splitlines()
+    if len(header) != 1:
+        raise RuntimeError('Profile stream must contain one incremental snapshot')
+    fields = header[0].split()
+    if (fields[:2] != ['snapshot', './' + source.name]
+            or not any('parent_uuid=' + uuid in fields for uuid in parent_ids)):
+        raise RuntimeError('Profile snapshot name or Minimal parent UUID does not match the DUT')
+    run_command(['receive-snapshot', '-y', str(archive)], timeout=65)
 
+
+def receive_media_stock(top, source, build, pack):
     filename = f'TV-Media-Box_{build}_stock_inc_pack.zst'
     url = pack['url']
     if (not re.fullmatch(r'https://dl-linux-images\.flipp\.dev/rootfs/[A-Za-z0-9=_-]+/' + re.escape(filename), url)
             or not re.fullmatch('[a-f0-9]{64}', pack['sha256'])
             or not 0 < pack['size'] <= 512 * 1024**2):
         raise ValueError('Invalid MediaBox stock download')
-    parent = top / '@stock-snapshots' / f'@Minimal_{build}_stock'
-    parent_ids = re.findall(r'^\s*(?:Received )?UUID:\s*([a-f0-9-]{36})$',
-                            output(['btrfs', 'subvolume', 'show', str(parent)]), re.M)
     with tempfile.TemporaryDirectory(prefix='fone-media-stock-', dir='/run') as directory:
         archive = Path(directory) / filename
         run_command(['curl', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
                      '--connect-timeout', '8', '--max-time', '70', '--max-filesize', str(pack['size']),
                      '-o', str(archive), url], timeout=75)
-        if archive.stat().st_size != pack['size'] or file_digest(archive) != pack['sha256']:
-            raise RuntimeError('MediaBox stock pack size or SHA-256 differs from the manifest')
-        header = run_command(['bash', '-o', 'pipefail', '-c',
-                              'zstd -dc -- "$1" | btrfs receive --dump | awk \'$1 == "snapshot" || $1 == "subvol"\'',
-                              'stock-header', str(archive)], timeout=30)['stdout'].splitlines()
-        if len(header) != 1:
-            raise RuntimeError('MediaBox stream must contain one incremental snapshot')
-        fields = header[0].split()
-        if (fields[:2] != ['snapshot', './' + source.name]
-                or not any('parent_uuid=' + uuid in fields for uuid in parent_ids)):
-            raise RuntimeError('MediaBox snapshot name or Minimal parent UUID does not match the DUT')
-        run_command(['receive-snapshot', '-y', str(archive)], timeout=65)
+        receive_stock(top, source, build, pack, archive)
     if output(['btrfs', 'property', 'get', str(source), 'ro']) != 'ro=true':
         raise RuntimeError('Received MediaBox stock is not read-only')
+
+
+def install_router_profile(request):
+    require_private_root()
+    start_budget(150)
+    build = os_release(ROOT).get('BUILD_ID', '')
+    archive = Path(request['archive'])
+    name = f'@Router_{build}_stock'
+    if (not re.fullmatch(r'[0-9]{1,9}', build)
+            or archive.name != f'Router_{build}_stock_inc_pack.zst'
+            or not re.fullmatch(r'/var/tmp/fone-nightly-[a-f0-9]{12}', str(archive.parent))):
+        raise ValueError('Router stock does not match the running rootfs')
+
+    def install(top):
+        if (top / '@Router').is_dir():
+            return {'created': False}
+        stock = top / '@stock-snapshots' / name
+        if not stock.exists():
+            receive_stock(top, stock, build, request['pack'], archive)
+        if (output(['btrfs', 'property', 'get', str(stock), 'ro']) != 'ro=true'
+                or os_release(stock).get('BUILD_ID') != build
+                or not (stock / 'usr/lib/systemd/systemd').is_file()):
+            raise RuntimeError('Router stock is not a read-only bootable root of the running build')
+        output(['create-profile', '-y', '@stock-snapshots/' + name, '@Router'], timeout=SLOW)
+        return {'created': True, 'build': build}
+
+    return on_top_level('UUID=' + root_identity()['uuid'], False, 'fone-router-stock-', install)
 
 
 def install_media_clip(target, clip, token):
@@ -586,6 +615,8 @@ def main(argv, stdin):
     try:
         if len(argv) == 1:
             value = snapshot()
+        elif argv[1:] == ['install-router']:
+            value = install_router_profile(json.load(stdin))
         elif len(argv) == 3 and argv[1] == 'live':
             value = live(argv[2], json.load(stdin))
         else:

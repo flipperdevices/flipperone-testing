@@ -30,7 +30,8 @@ observations. Code ownership is defined in [project architecture](architecture.m
 | `checkpoint` | Observation stage from the selected profile or `--fone-checkpoint` |
 | `devices` | One cached Linux inventory per controller/checkpoint |
 | `reporting` | Steps, selected attachments and secret registration |
-| `wifi_aps` | Function-scoped exclusive AP controller and cleanup |
+| `wifi_ap` | Function-scoped temporary REST AP factory and cleanup |
+| `wifi_peer` | REST station and payload exchange |
 | `wifi_client` | Alias for `dut.wifi` |
 
 Smoke preparation validates that one platform is selected and caches successful
@@ -39,7 +40,7 @@ case, within the explicit run budget. With `--fone-profile qualification`, `suit
 uses the qualification controller; its guard preserves phase order and acquires
 the runtime actually needed by each case. Earlier testcase outcomes never gate
 the next case.
-Each controller exposes the shared DUT API. `wifi_aps` owns temporary router
+Each controller exposes the shared DUT API. `wifi_ap` owns temporary router
 resources; DUT connection cleanup belongs to the Wi-Fi client. fo-lab owns final
 device baseline restoration for managed runs. Direct baseline access reads the
 current runtime without installing or restoring an image.

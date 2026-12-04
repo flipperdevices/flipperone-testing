@@ -42,85 +42,61 @@ on:
 
 jobs:
   linux:
-    if: inputs.suite == 'smoke' || inputs.suite == 'baseline'
-    runs-on: [fone-lab]
-    timeout-minutes: 15
-    container:
-      image: fo-test:runtime
-      env:
-        FO_DUTS: "1"
-        FO_TAGS: real
-        # All three control UARTs are required by fo state.
-        FO_UARTS: cpu-console,mcu-cli,probe-cli
-        FO_USB: dut
-        FO_SUITE: linux
-        FO_STATE: linux
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-tests
-      - name: Run the selected Linux product checks
-        env:
-          LINUX_SELECTION: ${{ inputs.suite == 'baseline' && 'device_baseline and not linux_smoke' || 'linux_smoke' }}
-          REPORT_SUITE: ${{ inputs.suite == 'baseline' && 'baseline-complement' || 'linux-smoke' }}
-        run: python3 -m fone_testing.reporting.allure.run --suite "$REPORT_SUITE" --results test-results --no-html --full-profile -- tests/product -m "$LINUX_SELECTION" -v -s --system-output test-results --junitxml=test-results/linux.xml
-      - name: Save readiness and test results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-linux
-          # fo-lab rejects environment values containing newlines, including INPUT_PATH.
-          path: test-results/
-
-      - name: Finish Allure report
-        if: always()
-        uses: ./.github/actions/allure-report
-        with:
-          suite: ${{ inputs.suite == 'baseline' && 'baseline-complement' || 'linux-smoke' }}
-          source_status: ${{ job.status }}
-          github_token: ${{ github.token }}
-          testops_token: ${{ secrets.ALLURE_TOKEN }}
-          testops_job_run_id: ${{ inputs.ALLURE_JOB_RUN_ID }}
-          testops_username: ${{ inputs.ALLURE_USERNAME }}
-          aws_access_key_id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
-          aws_secret_access_key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
-
-  wifi:
-    if: inputs.suite == 'wifi'
+    name: ${{ inputs.suite == 'wifi' && 'wifi' || 'linux' }}
+    if: inputs.suite != 'features'
+    env:
+      REPORT_SUITE: ${{ inputs.suite == 'baseline' && 'baseline-complement' || inputs.suite == 'wifi' && 'wifi-connectivity' || 'linux-smoke' }}
+      LINUX_SUITE: ${{ inputs.suite }}
     runs-on: [fone-lab]
     timeout-minutes: 30
     container:
       image: fo-test:runtime
       env:
-        FO_DUTS: '1'
+        FO_DUTS: "1"
         FO_TAGS: real
-        FO_UARTS: cpu-console,mcu-cli,probe-cli
-        FO_USB: dut
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_USB: probe,dut
         FO_SUITE: linux
         FO_STATE: linux
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-tests
-      - uses: ./.github/actions/setup-wifi
+      - uses: ./.github/actions/setup-functional
+        if: inputs.suite != 'baseline'
         with:
-          key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
-      - name: Run the shared Wi-Fi connectivity scenarios
-        run: python3 -m fone_testing.reporting.allure.run --suite wifi-connectivity --results test-results --no-html --full-profile -- tests/product/networking/wifi/test_connectivity.py -v --system-timeout-seconds 900 --system-output test-results
-      - name: Remove the Wi-Fi controller private key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/fone-wifi/id_ed25519"
-      - name: Save Wi-Fi results and diagnostics
+          network_links_json: ${{ vars.FONE_NETWORK_LINKS_JSON }}
+      - name: Run the selected Linux product checks
+        env:
+          FONE_WIFI_URL: ${{ vars.FO_WIFI_REST_URL }}
+          FONE_WIFI_USER: ${{ vars.FO_WIFI_REST_USER }}
+          FONE_WIFI_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}
+          FONE_WIFI_CA_B64: ${{ vars.FO_WIFI_REST_CA_B64 }}
+        run: |
+          wifi_tests=tests/product/networking/wifi
+          router_ap_tests=tests/product/networking/links/test_functional_links.py::TestFunctionalNetworkLinks::test_router_ap_payload_exchange
+          case "$LINUX_SUITE" in
+            smoke) set -- tests/product --linux-smoke-with "$wifi_tests" --linux-smoke-with "$router_ap_tests" ;;
+            wifi) set -- "$wifi_tests" "$router_ap_tests" ;;
+            baseline) set -- tests/product -m 'device_baseline and not linux_smoke' ;;
+          esac
+          python3 -m fone_testing.reporting.allure.run \
+            --suite "$REPORT_SUITE" --results test-results --no-html --full-profile -- \
+            "$@" -v -s --network-links-config "${FONE_NETWORK_LINKS_CONFIG:-}" \
+            --system-output test-results --junitxml=test-results/linux.xml
+      - name: Save readiness and test results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-wifi-${{ github.run_id }}
+          name: ${{ inputs.suite == 'wifi' && format('test-wifi-{0}', github.run_id) || 'test-linux' }}
+          # fo-lab rejects environment values containing newlines, including INPUT_PATH.
           path: test-results/
-          if-no-files-found: warn
+
       - name: Finish Allure report
         if: always()
         timeout-minutes: 10
         uses: ./.github/actions/allure-report
         with:
-          suite: wifi-connectivity
+          suite: ${{ env.REPORT_SUITE }}
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}
@@ -140,7 +116,7 @@ jobs:
       ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}
       ALLURE_USERNAME: ${{ inputs.ALLURE_USERNAME }}
     secrets:
-      FO_WIFI_SSH_KEY_B64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+      FO_WIFI_REST_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}
       ALLURE_TOKEN: ${{ secrets.ALLURE_TOKEN }}
       QA_AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
       QA_AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

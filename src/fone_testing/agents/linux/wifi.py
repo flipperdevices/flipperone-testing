@@ -249,7 +249,7 @@ def wait_link(request, expected):
                         'seconds': round(now - started, 3), 'device_state': device_state(interface)}
             if now >= deadline:
                 seen = observe_link(session)
-                raise WifiFailure(f'Wi-Fi link stayed up for {timeout} seconds after the access point was disabled',
+                raise WifiFailure(f'Wi-Fi link stayed up for {timeout} seconds after changing the access point',
                                   {'carrier': seen['carrier'], 'active_connection': seen['active_connection'],
                                    'bssid': seen['bssid'], 'device_state': device_state(interface)})
             time.sleep(0.2)

@@ -24,7 +24,7 @@ def link(request, dut, kind, access_point=None):
         topology.update(ssid=access_point['ssid'], band=access_point['band'],
                         wifi_interface=access_point['interface'])
     if topology.get('peer', {}).get('type') == 'mikrotik':
-        return NetworkLinks(dut.wifi.context, topology, router=request.getfixturevalue('wifi_aps'))
+        return NetworkLinks(dut.wifi.context, topology, router=request.getfixturevalue('wifi_peer'))
     return NetworkLinks(dut.wifi.context, topology)
 
 
@@ -52,6 +52,7 @@ class TestFunctionalNetworkLinks:
                              ids=['5ghz', '2ghz'])
     @allure.title('Router Wi-Fi AP serves its associated DHCP client and finite bidirectional traffic')
     def test_router_ap_payload_exchange(self, request, dut, reporting, band, name):
+        dut.profiles.ensure_router()
         access_point = AccessPoint(dut.wifi.context)
         try:
             access_point.set_country(COUNTRY)

@@ -1,7 +1,7 @@
 """Wi-Fi station transfer across an access point interruption, with fake devices only.
 
 Nothing here reaches a DUT or a router: the agent runs against recorded NetworkManager
-and command calls, the controller against FakeBroker and FakeStationDut.
+and command calls, the controller against FakeRouter and FakeStationDut.
 """
 import concurrent.futures
 from contextlib import contextmanager
@@ -20,12 +20,13 @@ from fone_testing.agents.linux import network_link
 from fone_testing.agents.linux import wifi as agent
 from fone_testing.domains.networking.wifi import client as wifi_client
 from fone_testing.domains.networking.wifi.client import PAYLOAD_BYTES, InterruptedTransfer, reference_digests
-from fone_testing.infrastructure.equipment.mikrotik import MikroTik, RouterError
+from fone_testing.domains.networking.wifi.router import WifiRouter
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext as Suite
 from fone_testing.runtime.errors import ConnectionLost, Failure
-from tests.framework.fakes.wifi import FakeBroker, FakeStationDut
+from tests.framework.fakes.wifi import FakeStationDut
+from tests.framework.fakes.wifi_rest import FakeRouter
 
 
 GATEWAY = '172.31.250.1'
@@ -208,22 +209,27 @@ def controller(path):
 
 
 @contextmanager
-def station_transfer(tmp_path, broker=None, log=None, **knobs):
-    """A real WifiClient and MikroTik over FakeBroker and FakeStationDut."""
+def station_transfer(tmp_path, fake=None, log=None, **knobs):
+    """A real WifiClient and REST transport over a fake router and DUT."""
     suite = controller(tmp_path)
     log = [] if log is None else log
-    broker = broker or FakeBroker()
-    dut = FakeStationDut(broker, log=log, **knobs)
+    fake = fake or FakeRouter()
+    dut = FakeStationDut(fake, log=log, **knobs)
     suite.shell = dut
-    with MikroTik(broker, register_secret=suite.reporting.register_secret) as router:
-        original = router.require_ap_exchange
+    with fake.connect('https://router.test', username='test', password='test') as rest:
+        router = WifiRouter(rest, suite.reporting.register_secret)
+        original = router.require_fetch
 
         def require():
             log.append('prerequisite')
-            return original()
-        router.require_ap_exchange = require
-        ap = router.create('FONE-transfer', passphrase=PASSPHRASE)
-        yield SimpleNamespace(suite=suite, broker=broker, dut=dut, router=router, ap=ap, log=log)
+            original()
+        router.require_fetch = require
+        with rest.create_access_point(name='fo-wifi-transfer', radio='wifi2', bridge='fo-wifi-test',
+                                      ssid='FONE-transfer', passphrase=PASSPHRASE) as access_point:
+            ap = wifi_client.WifiNetwork('FONE-transfer', 'wpa2', '2ghz', access_point.bssid,
+                                         GATEWAY, SUBNET, PASSPHRASE)
+            yield SimpleNamespace(suite=suite, fake=fake, dut=dut, router=router, ap=ap,
+                                  ap_id=access_point.id, log=log)
 
 
 def semantic(log):
@@ -237,10 +243,28 @@ def agent_calls(dut, mode=None):
             and call['argv'][3].endswith('/wifi_client.py') and call['argv'][4:5] == ([mode] if mode else [])]
 
 
+def test_rejoins_automatically_after_the_same_ap_recovers_its_original_ssid(tmp_path):
+    with station_transfer(tmp_path) as bench:
+        before, after = bench.suite.dut.wifi.reconnect_after_ssid_restore(
+            bench.ap, bench.ap_id, bench.router.mikrotik, temporary_ssid='FONE-renamed',
+        )
+        assert before.ssid == after.ssid == bench.ap.ssid
+        assert before.bssid == after.bssid == bench.ap.bssid
+        assert before.address != after.address
+        writes = [(path, fields) for verb, path, _, fields in bench.fake.calls if verb == 'PATCH']
+        assert writes == [(f'/interface/wifi/{bench.ap_id}', {'configuration.ssid': ssid})
+                          for ssid in ('FONE-renamed', bench.ap.ssid)]
+        assert bench.dut.exchanges == 0
+    assert [event for event in bench.log if event != 'upload'] == [
+        'begin hold', 'ap-renamed', 'wait-down', 'ap-enabled', 'wait-up', 'release',
+    ]
+    assert not bench.fake.records
+
+
 def test_transfer_passes_before_and_after_a_real_interruption(tmp_path):
     with station_transfer(tmp_path) as bench:
-        transfer = bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
-        assert bench.broker.owner == bench.router.token
+        transfer = bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
+        assert len(bench.fake.records) == 1
     assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'ap-disabled', 'wait-down',
                                    'ap-enabled', 'wait-up', 'exchange', 'release']
     assert isinstance(transfer, InterruptedTransfer)
@@ -257,7 +281,7 @@ def test_transfer_passes_before_and_after_a_real_interruption(tmp_path):
     # DHCP after the rejoin gave another address; the second exchange used it.
     assert first.address == transfer.before.address != transfer.after.address == second.address
     assert len(agent_calls(bench.dut, '--release')) == 1
-    assert bench.broker.owner is None and bench.broker.aps == {}
+    assert not bench.fake.records
     begins = agent_calls(bench.dut)
     assert len(begins) == 1
     for call in bench.dut.calls:
@@ -273,8 +297,8 @@ def run_failing(tmp_path, match, **knobs):
     """Run the scenario that must fail; returns the bench and the raised error."""
     with pytest.raises(Failure, match=match) as raised:
         with station_transfer(tmp_path, **knobs) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
-    assert bench.broker.owner is None and bench.broker.aps == {}
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
+    assert not bench.fake.records
     return bench, raised.value
 
 
@@ -332,9 +356,9 @@ def test_absent_session_after_a_held_begin_is_a_restoration_failure(tmp_path):
                 bench.dut.sessions.clear()
                 return release(request)
             bench.dut._release = expired
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
     assert raised.value.__cause__ is None
-    assert bench.broker.owner is None
+    assert not bench.fake.records
 
 
 def test_cleanup_failure_is_reported_with_the_scenario_failure(tmp_path):
@@ -348,14 +372,12 @@ def test_cleanup_failure_is_reported_with_the_scenario_failure(tmp_path):
     assert 'checksum' not in str(error)
 
 
-@pytest.mark.parametrize('flags,match', [({'ap_exchange': False}, 'ap-exchange operation.*docs/automation/wifi.md'),
-                                         ({'fetch': False}, 'Fetch enabled in RouterOS Device Mode')])
-def test_broker_without_ap_exchange_fails_before_touching_the_dut(tmp_path, flags, match):
-    with pytest.raises(RouterError, match=match):
-        with station_transfer(tmp_path, broker=FakeBroker(**flags)) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+def test_router_without_fetch_fails_before_touching_the_dut(tmp_path):
+    with pytest.raises(Failure, match='Fetch enabled in RouterOS Device Mode'):
+        with station_transfer(tmp_path, fake=FakeRouter(fetch=False)) as bench:
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
     assert bench.dut.calls == []
-    assert bench.broker.owner is None
+    assert not bench.fake.records
 
 
 class Clock(list):
@@ -384,13 +406,13 @@ def test_scenario_budget_expiry_fails_and_still_releases(tmp_path, monkeypatch, 
     monkeypatch.setattr(wifi_client, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda _: None))
     with pytest.raises(Failure, match=f'budget of 240 s exhausted before {stage}'):
         with station_transfer(tmp_path, log=clock) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
     events = semantic(clock)
     assert events[events.index(after) + 1:][-1:] == ['release']
     assert len(agent_calls(bench.dut, '--release')) == 1
     # The release is outside the budget: it keeps its own cap.
     assert agent_calls(bench.dut, '--release')[0]['timeout'] == 120
-    assert bench.broker.owner is None
+    assert not bench.fake.records
 
 
 @pytest.mark.parametrize('occurrence,stage', [(1, 'first exchange'), (2, 'second exchange')])
@@ -400,14 +422,14 @@ def test_exchange_that_ends_after_the_budget_fails_and_still_releases(tmp_path, 
     monkeypatch.setattr(wifi_client, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda _: None))
     with pytest.raises(Failure, match=f'budget of 240 s exhausted during the {stage}') as raised:
         with station_transfer(tmp_path, log=clock) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
     assert 'checksum' not in str(raised.value)
     events = semantic(clock)
     assert events.count('exchange') == occurrence
     # Nothing follows the late exchange except the release.
     assert events[-2:] == ['exchange', 'release']
     assert len(agent_calls(bench.dut, '--release')) == 1
-    assert bench.broker.owner is None
+    assert not bench.fake.records
 
 
 def test_files_left_on_the_dut_fail_the_case(tmp_path):
@@ -428,8 +450,8 @@ def lost_connection(tmp_path, match, *points):
     # let the next case reuse the stale DUT address.
     with pytest.raises(ConnectionLost, match=match) as raised:
         with station_transfer(tmp_path, connection_lost=points) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
-    assert bench.broker.owner is None and bench.broker.aps == {}
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
+    assert not bench.fake.records
     return bench, raised.value
 
 
@@ -458,9 +480,9 @@ def test_connection_lost_only_during_cleanup_is_connection_lost(tmp_path, point,
 def test_connection_lost_during_cleanup_wins_over_another_scenario_failure(tmp_path):
     with pytest.raises(ConnectionLost, match='stayed up.*restoration.*exit 255') as raised:
         with station_transfer(tmp_path, sticky_link=True, connection_lost={'--release'}) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
     assert type(raised.value.__cause__) is Failure and 'stayed up' in str(raised.value.__cause__)
-    assert bench.broker.owner is None
+    assert not bench.fake.records
 
 
 def test_failures_without_a_lost_connection_do_not_claim_one(tmp_path):
@@ -474,7 +496,7 @@ def test_stage_timeouts_are_capped_by_the_time_left(tmp_path, monkeypatch):
     clock = Clock('begin hold', 200)
     monkeypatch.setattr(wifi_client, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda _: None))
     with station_transfer(tmp_path, log=clock) as bench:
-        bench.suite.dut.wifi.transfer_across_interruption(bench.ap)
+        bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
     begin, down, up = (agent_calls(bench.dut, mode)[0] for mode in (None, '--wait-down', '--wait-up'))
     assert begin['timeout'] == 150
     assert json.loads(down['stdin'])['timeout'] == 30
@@ -672,30 +694,16 @@ def test_agent_wait_timeout_is_bounded(monkeypatch, tmp_path, timeout):
         agent.wait_link({'session': session, 'timeout': timeout}, 'down')
 
 
-def test_router_scripts_clean_the_exchange_rule_on_release_and_expiry():
-    routeros = Path(agent.__file__).parents[2] / 'infrastructure/equipment/mikrotik/routeros'
-    control = (routeros / 'control.rsc').read_text()
-    watchdog = (routeros / 'watchdog.rsc').read_text()
-    allowlist = next(line for line in control.splitlines() if 'do={:error "unknown operation"}' in line)
-    assert '$op="ap-exchange"' in allowlist
-    acquire = next(line for line in control.splitlines() if 'gateway="172.31.250.1"' in line)
-    assert '"ap_exchange"=true' in acquire and 'fetch=[/system device-mode get fetch]' in acquire
-    tag = ':local apxTag ("fo-system-testing/ap-exchange/" . $token)'
-    removal = '/ip firewall filter remove [find where comment=$apxTag]'
-    assert tag in control and tag in watchdog
-    # Release: inside the release-only block, before the lease state is cleared.
-    release = control[control.index(':if ($op="release") do={\n                    :set stage "ap-exchange-cleanup"'):]
-    release = release[:release.index('/tool netwatch set $timer comment="{\\"token\\":\\"\\"}"')]
-    assert removal in release
-    assert watchdog.index(removal) < watchdog.index('/tool netwatch set $timer comment=')
-    # The only accept the operation adds: replies on the test bridge, tagged for its lease.
-    rules = [line.strip() for line in control.splitlines() if 'comment=$apxTag' in line and ' add ' in line]
-    assert rules == ['/ip firewall filter add chain=input action=accept in-interface=fo-wifi-test '
-                     'connection-state=established,related comment=$apxTag '
-                     'place-before=[:pick [/ip firewall filter find where dynamic=no] 0]']
-    # The station fetch nightly exercises (control.rsc line 190 at 89442db) is unchanged.
-    station_fetch = (':local response [/tool fetch address=("@" . $vrfName) url=$url src-address=$src '
-                     'http-method=post http-data=[:pick $up 0 16384] '
-                     'http-header-field="Content-Type:application/octet-stream" http-max-redirect-count=0 '
-                     'idle-timeout=2s output=user as-value]')
-    assert '                        ' + station_fetch + '\n' in control
+def test_router_rest_removes_each_temporary_exchange_rule(tmp_path):
+    with station_transfer(tmp_path) as bench:
+        bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
+        assert set(bench.fake.tables['/ip/firewall/filter']) == {'*default'}
+        rules = [fields for method, path, _, fields in bench.fake.calls
+                 if method == 'PUT' and path == '/ip/firewall/filter']
+        assert len(rules) == 2
+        for rule in rules:
+            assert rule['in-interface'] == 'fo-wifi-test'
+            assert rule['connection-state'] == 'established,related'
+            assert rule['protocol'] == 'tcp'
+            assert rule['dst-address'] == GATEWAY
+            assert rule['place-before'] == '*default'

@@ -4,7 +4,7 @@ from unittest.mock import Mock
 import pytest
 
 from fone_testing.domains.applications.mediabox import HdmiAnalyzer, MediaBoxSmoke, paused_crc
-from fone_testing.domains.profiles.media_stock import media_stock_pack
+from fone_testing.domains.profiles.media_stock import profile_stock_pack
 from fone_testing.runtime.errors import Failure
 
 
@@ -40,7 +40,8 @@ def test_frozen_picture_fails_playback_and_still_stops_kodi():
     assert [call.args[0] for call in smoke.kodi.call_args_list] == ['menu', 'play', 'stop']
 
 
-def test_stock_download_is_pinned_to_the_running_rootfs_manifest():
+@pytest.mark.parametrize('profile', ['TV-Media-Box', 'Router'])
+def test_stock_download_is_pinned_to_the_running_rootfs_manifest(profile):
     names = ('tests', 'buildscripts', 'linux-mainline', 'linux-bsp', 'btrfs-tools', 'flipctl')
     revisions = {name: str(i) * 40 for i, name in enumerate(names, 1)}
     client = Mock()
@@ -48,11 +49,11 @@ def test_stock_download_is_pinned_to_the_running_rootfs_manifest():
         {'builds': [{'builderid': 11, 'buildid': 8590, 'number': 1305, 'complete': True, 'results': 0}]},
         {'properties': [{'got_revision': [revisions, 'Source']}]},
         {'build': {'builder': 'rootfs', 'number': 1305},
-         'files': [{'path': 'TV-Media-Box_1305_stock_inc_pack.zst', 'sha256': 'a' * 64, 'size': 47}]},
+         'files': [{'path': f'{profile}_1305_stock_inc_pack.zst', 'sha256': 'a' * 64, 'size': 47}]},
     ]
-    pack = media_stock_pack('1305', client)
+    pack = profile_stock_pack(profile, '1305', client)
     assert pack['sha256'] == 'a' * 64 and pack['size'] == 47
-    assert pack['url'].endswith('/TV-Media-Box_1305_stock_inc_pack.zst')
+    assert pack['url'].endswith(f'/{profile}_1305_stock_inc_pack.zst')
     assert client.json.call_args_list[-1].args == (pack['url'].rsplit('/', 1)[0] + '/manifest.json',)
 
 

@@ -1,170 +1,142 @@
 import json
-from dataclasses import replace
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 import tempfile
 from unittest import mock
 
-from tests.framework.fakes.wifi import FakeBroker
-from fone_testing.infrastructure.equipment.mikrotik import MikroTik, RouterError, SSHTransport
+import httpx
+
 from fone_testing.agents.linux import wifi as dut_client
-from fone_testing.infrastructure.equipment.mikrotik.client import ros_string
-from fone_testing.infrastructure.equipment.mikrotik.provision import render, render_upgrade, ssh_command
+from fone_testing.domains.networking.wifi.router import WifiRouter
+from fone_testing.pytest_plugin.fixtures.wifi import wifi_ap, wifi_router
+from fone_testing.runtime.errors import Failure
+from tests.framework.fakes.wifi_rest import FakeRouter
 
 
-class WifiControllerTests(unittest.TestCase):
-    def test_station_requires_the_expected_bssid_and_dhcp_server(self):
+class WifiRestFixtureTests(unittest.TestCase):
+    def test_station_checks_bssid_and_dhcp_and_removes_only_its_resources(self):
         for bssid, server, error in (
             ('02:00:00:00:00:AA', '192.168.88.1', None),
             ('02:00:00:00:00:02', '192.168.88.1', 'another BSSID'),
             ('02:00:00:00:00:AA', '192.168.88.2', 'another server'),
         ):
             with self.subTest(error=error):
-                broker = FakeBroker()
-                station = {'bssid': bssid, 'dhcp_server': server, 'address': '192.168.88.10/24'}
+                backing = FakeRouter()
+                backing.station_bssid = bssid
+                backing.station_dhcp = server
+                with backing.connect('https://router.test', username='test', password='test') as rest:
+                    router = WifiRouter(rest, lambda _: None)
+                    try:
+                        args = dict(band='2ghz', bssid='02:00:00:00:00:aa',
+                                    dhcp_server='192.168.88.1', security='open')
+                        if error:
+                            with self.assertRaisesRegex(Failure, error):
+                                router.connect_station('DUT AP', **args)
+                        else:
+                            station = router.connect_station('DUT AP', **args)
+                            self.assertEqual(station['bssid'], args['bssid'])
+                            result = router.station_exchange(port=40000, nonce='a' * 32)
+                            self.assertEqual(result['upload_bytes'], 262144)
+                            fetches = [fields for verb, path, _, fields in backing.calls
+                                       if (verb, path) == ('POST', '/tool/fetch')]
+                            self.assertEqual(len(fetches), 16)
+                            self.assertTrue(fetches[0]['address'].startswith('@fo-rest-vrf-'))
+                    finally:
+                        router.close()
+                self.assertEqual(backing.records, {})
+                self.assertEqual(set(backing.tables['/ip/vrf']), {'*main'})
+                self.assertEqual(set(backing.tables['/ip/firewall/filter']), {'*default'})
+                self.assertEqual(set(backing.tables['/ipv6/firewall/filter']), {'*default'})
+                self.assertEqual(backing.tables['/ip/dhcp-client'], {})
 
-                def transport(request):
-                    response = broker(request)
-                    if request['operation'] == 'acquire':
-                        response['result']['station'] = True
-                    if request['operation'] == 'station-status':
-                        response['result'] = station
-                    return response
+    def test_assigns_fresh_bssids_to_new_access_points(self):
+        backing = FakeRouter()
+        addresses = []
+        with backing.connect('https://router.test', username='test', password='test') as router:
+            for name in ('first', 'second'):
+                with router.create_access_point(name=name, ssid=name, radio='wifi2', bridge='test-bridge',
+                                                passphrase='test-password') as ap:
+                    self.assertRegex(ap.bssid, r'^02(?::[0-9a-f]{2}){5}$')
+                    addresses.append(ap.bssid)
+        self.assertEqual(len(set(addresses)), 2)
+        self.assertEqual(addresses, [fields.get('mac-address') for verb, _, _, fields in backing.calls
+                                     if verb == 'PUT'])
+        self.assertFalse(backing.records)
 
-                with MikroTik(transport) as router:
-                    args = dict(band='2ghz', bssid='02:00:00:00:00:aa',
-                                dhcp_server='192.168.88.1', security='open')
-                    if error:
-                        with self.assertRaisesRegex(RouterError, error):
-                            router.connect_station('DUT AP', **args)
-                    else:
-                        self.assertEqual(router.connect_station('DUT AP', **args)['bssid'], args['bssid'])
-                self.assertIsNone(broker.owner)
+    def test_removes_ap_when_router_returns_a_different_bssid(self):
+        backing = FakeRouter()
+        with backing.connect('https://router.test', username='test', password='test') as router:
+            create = router.create
 
-    def test_arbitrary_ssids_and_updates_are_owned_and_cleaned_after_failure(self):
-        broker, secrets = FakeBroker(), []
-        with self.assertRaisesRegex(AssertionError, 'test failed'):
-            with MikroTik(broker, register_secret=secrets.append) as router:
-                ap = router.create('"$;\\\nТест', passphrase='first password')
-                router.update(ap, ssid='new', hidden=True, enabled=False, passphrase='second password')
-                self.assertNotIn('second password', repr(ap))
-                self.assertEqual(router.status()['aps'], [ap.name])
-                raise AssertionError('test failed')
-        self.assertEqual(secrets, ['first password', 'second password'])
-        self.assertIsNone(broker.owner)
-        self.assertEqual(broker.aps, {})
-        self.assertEqual([q['operation'] for q in broker.calls],
-                         ['acquire', 'create', 'update', 'status', 'release'])
+            def substitute_address(menu, fields):
+                return create(menu, {**fields, 'mac-address': '06:00:00:00:00:01'})
 
-    def test_lost_acquire_or_create_response_does_not_leak_resources(self):
-        for operation in ('acquire', 'create'):
-            with self.subTest(operation=operation):
-                broker = FakeBroker()
-                broker.lose_response = operation
-                with self.assertRaises(RouterError):
-                    with MikroTik(broker) as router:
-                        router.create('test', security='open')
-                self.assertIsNone(broker.owner)
-                self.assertFalse(broker.aps)
+            with mock.patch.object(router, 'create', side_effect=substitute_address):
+                with self.assertRaisesRegex(Failure, 'did not confirm the assigned'):
+                    with router.create_access_point(name='unexpected', ssid='unexpected', radio='wifi2',
+                                                    bridge='test-bridge', passphrase='test-password'):
+                        self.fail('An AP with the wrong BSSID was returned')
+        self.assertFalse(backing.records)
 
-    def test_second_fixture_cannot_steal_or_release_live_lease(self):
-        broker = FakeBroker()
-        with MikroTik(broker) as first:
-            ap = first.create('owned', security='open')
-            with self.assertRaises(RouterError):
-                with MikroTik(broker):
-                    self.fail('A second lease was accepted')
-            self.assertEqual(broker.owner, first.token)
-            self.assertIn(ap.name, broker.aps)
+    def test_configures_same_access_point_and_cleans_up_after_renaming(self):
+        backing = FakeRouter()
+        with backing.connect('https://router.test', username='test', password='test') as router:
+            with router.create_access_point(name='before', radio='wifi2', bridge='test-bridge',
+                                            ssid='original', passphrase='initial-password', hidden=True) as ap:
+                configured = router.configure_access_point(
+                    ap.id, name='after', ssid='renamed', passphrase='changed-password', hidden=False,
+                )
+                self.assertEqual(configured, ap)
+                writes = [fields for verb, _, _, fields in backing.calls if verb == 'PATCH']
+                self.assertEqual(writes, [{
+                    'name': 'after', 'configuration.ssid': 'renamed', 'security.passphrase': 'changed-password',
+                    'configuration.hide-ssid': False,
+                }])
+                router.disable_access_point(ap.id)
+                with mock.patch.object(router, 'update'):
+                    with self.assertRaisesRegex(Failure, r'configuration\.ssid'):
+                        router.configure_access_point(ap.id, ssid='unconfirmed')
+                    with self.assertRaisesRegex(Failure, r'configuration\.hide-ssid'):
+                        router.configure_access_point(ap.id, hidden=True)
+                    with self.assertRaisesRegex(Failure, 'disabled'):
+                        router.enable_access_point(ap.id)
+        self.assertEqual(backing.records, {})
 
-    def test_rejects_foreign_aps_and_router_properties_before_transport(self):
-        broker = FakeBroker()
-        with MikroTik(broker) as router:
-            ap = router.create('owned', security='open')
-            before = len(broker.calls)
-            for changes in ({'master_interface': 'ether1'}, {'ssid': 'я' * 17}, {'hidden': 'yes'}):
-                with self.assertRaises(ValueError):
-                    router.update(ap, **changes)
-            with self.assertRaises(ValueError):
-                router.remove(replace(ap))
-            self.assertEqual(len(broker.calls), before)
+    def test_lost_ap_creation_response_removes_only_the_owned_interface(self):
+        backing = FakeRouter()
+        backing.records['*F'] = {'.id': '*F', 'name': 'foreign', 'comment': 'another test'}
+        backing.lose_create_reply = True
+        reporting = SimpleNamespace(register_secret=lambda _: None, step=lambda _: nullcontext())
+        with backing.connect('https://router.test', username='test', password='test') as rest:
+            with self.assertRaises(httpx.ReadTimeout):
+                with contextmanager(wifi_ap.__wrapped__)(rest, reporting) as create:
+                    create('test', security='open', passphrase='')
+        self.assertEqual(set(backing.records), {'*F'})
 
-    def test_cleanup_failure_is_visible_and_can_be_retried_after_deadline(self):
-        broker = FakeBroker()
-        router = MikroTik(broker).__enter__()
-        broker.fail_release = True
-        with self.assertRaisesRegex(RouterError, 'cleanup failure'):
+    def test_station_isolation_stays_in_place_if_disable_fails(self):
+        backing = FakeRouter()
+        with backing.connect('https://router.test', username='test', password='test') as rest:
+            router = WifiRouter(rest, lambda _: None)
+            router.connect_station('DUT AP', band='2ghz', bssid=backing.station_bssid,
+                                   dhcp_server=backing.station_dhcp, security='open')
+            with mock.patch.object(rest, 'update', side_effect=httpx.ReadTimeout('cannot disable station')):
+                with self.assertRaises(httpx.ReadTimeout):
+                    router.close()
+            self.assertTrue(backing.records)
+            self.assertEqual(len(backing.tables['/ip/vrf']), 2)
+            self.assertGreater(len(backing.tables['/ip/firewall/filter']), 1)
             router.close()
-        self.assertTrue(router.acquired)
-        broker.fail_release = False
-        router.close()
-        self.assertFalse(router.acquired)
+        self.assertFalse(backing.records)
+        self.assertEqual(set(backing.tables['/ip/vrf']), {'*main'})
 
-    def test_release_refused_during_the_watchdog_job_is_retried(self):
-        broker = FakeBroker()
-        router = MikroTik(broker).__enter__()
-        refusals = iter([True, True, False])
-        answer = broker.__call__
+    def test_missing_rest_configuration_is_an_error(self):
+        with mock.patch.dict('os.environ', {}, clear=True), self.assertRaisesRegex(Failure, 'FONE_WIFI_URL'):
+            next(wifi_router.__wrapped__())
 
-        def busy(request):
-            if request['operation'] == 'release' and next(refusals):
-                return {'request': request['request'], 'ok': False,
-                        'error': 'operation refused or failed at request-validation'}
-            return answer(request)
-        router.transport = busy
-        with mock.patch('fone_testing.infrastructure.equipment.mikrotik.client.time.sleep') as sleep:
-            router.close()
-        self.assertFalse(router.acquired)
-        self.assertEqual(sleep.call_count, 2)
 
-    def test_every_byte_is_escaped_before_routeros_parsing(self):
-        value = '"$;\\\nТест'
-        encoded = ros_string(value)
-        self.assertNotIn('$', encoded)
-        self.assertNotIn(';', encoded)
-        self.assertNotIn('\n', encoded)
-        decoded = bytes(int(v, 16) for v in encoded[1:-1].split('\\')[1:]).decode()
-        self.assertEqual(decoded, value)
-
-    def test_ssh_requires_pinned_host_and_matching_envelope_not_exit_zero(self):
-        transport = SSHTransport('192.0.2.1', 'ci', '/tmp/key', '/tmp/known_hosts')
-        q = {'request': 'abc', 'passphrase': 'never reveal me'}
-        for output in (b'script error: bad argument', b'FO_WIFI {"request":"foreign","ok":true}'):
-            with mock.patch('subprocess.run', return_value=SimpleNamespace(returncode=0, stdout=output)) as run:
-                with self.assertRaises(RouterError) as error:
-                    transport(q)
-                self.assertNotIn('never reveal me', str(error.exception))
-                argv = run.call_args.args[0]
-                self.assertIn('StrictHostKeyChecking=yes', argv)
-                self.assertNotIn('never reveal me', argv[-1])
-        output = b'FO_WIFI {"request":"abc","ok":true,"result":{}}'
-        with mock.patch('subprocess.run', return_value=SimpleNamespace(returncode=0, stdout=output)):
-            self.assertTrue(transport(q)['ok'])
-
-    def test_missing_infrastructure_fails_instead_of_skipping_mandatory_check(self):
-        with mock.patch.dict('os.environ', {}, clear=True), self.assertRaises(RouterError):
-            SSHTransport.from_environment()
-
-    def test_provision_is_render_only_and_limits_sources_to_individual_hosts(self):
-        key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakePublicKey test'
-        with self.assertRaises(ValueError):
-            render(key, ['0.0.0.0/0'])
-        setup = render(key, ['10.46.30.241/32'])
-        self.assertIn('policy=ssh,read', setup)
-        self.assertIn('address=10.46.30.241/32', setup)
-        self.assertNotIn('/system reset', setup)
-        self.assertNotIn('/interface wifi set wifi', setup)
-        command = ssh_command(setup)
-        self.assertNotIn('\n', command)
-        self.assertLess(len(command.encode()), 65536)
-        self.assertIn('/tool netwatch add name=fo-wifi-watchdog host=127.0.0.1', command)
-        self.assertNotIn('/system device-mode update', command)
-        upgrade = ssh_command(render_upgrade())
-        self.assertIn('Wi-Fi broker is busy', upgrade)
-        self.assertIn('source=$oldControl', upgrade)
-        self.assertNotIn('/user add', upgrade)
-
+class WifiAgentTests(unittest.TestCase):
     def test_dut_profile_escapes_ssid_and_preserves_control_route(self):
         ap = {'ssid': 'a\n[wifi-security]', 'passphrase': 'a b\\c"d ef', 'security': 'wpa3',
               'band': '5ghz', 'hidden': True, 'bssid': '02:00:00:00:00:01'}

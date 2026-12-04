@@ -1,5 +1,5 @@
 """Temporary Wi-Fi networks, independent of the DUT preparation controller."""
 
-from .client import AccessPoint, MikroTik, RouterError, SSHTransport
+from .rest import MikroTik
 
-__all__ = ['AccessPoint', 'MikroTik', 'RouterError', 'SSHTransport']
+__all__ = ['MikroTik']

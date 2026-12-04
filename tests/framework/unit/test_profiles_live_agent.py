@@ -13,11 +13,16 @@ from pathlib import Path
 import re
 import shutil
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from fone_testing.domains.firmware import candidates
+from fone_testing.domains.profiles import media_stock
 from fone_testing.domains.profiles.lifecycle import ProfileScenario
 from fone_testing.domains.profiles.operations import Profiles
+from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 
 
@@ -303,6 +308,86 @@ def stage(dut, action):
     request['target_uuid'] = dut.live('rollback', request)['subvolume']['UUID']
     assert action == 'cleanup'
     return request
+
+
+@pytest.mark.parametrize('stock_state', ['absent', 'present', 'writable'])
+def test_install_router_uses_only_matching_readonly_stock(dut, monkeypatch, stock_state):
+    stock = '@stock-snapshots/@Router_1299_stock'
+    archive = Path(f'/var/tmp/fone-nightly-{TOKEN[:12]}/Router_1299_stock_inc_pack.zst')
+    monkeypatch.setattr(dut.agent, 'ROOT', dut.volume / '@Desktop')
+    if stock_state != 'absent':
+        dut.copy(STOCK, stock, readonly=stock_state == 'present')
+    original_entry = dut.entry('@Desktop').read_bytes()
+
+    def receive(top, source, build, pack, uploaded):
+        assert (top, source, build, uploaded) == (dut.top, dut.top / stock, '1299', archive)
+        dut.copy(STOCK, stock, readonly=True)
+
+    receive_stock = Mock(side_effect=receive)
+    monkeypatch.setattr(dut.agent, 'receive_stock', receive_stock)
+    request = {'archive': str(archive), 'pack': {'size': 48}}
+    if stock_state == 'writable':
+        with pytest.raises(RuntimeError, match='read-only bootable root'):
+            dut.agent.install_router_profile(request)
+        assert not dut.changes()
+    else:
+        assert dut.agent.install_router_profile(request) == {'created': True, 'build': '1299'}
+        assert dut.subvolumes['@Router']['Parent UUID'] == dut.subvolumes[stock]['UUID']
+        assert dut.entry('@Router').is_file()
+    assert receive_stock.called == (stock_state == 'absent')
+    assert dut.entry('@Desktop').read_bytes() == original_entry
+    assert dut.booted == '@Desktop' and dut.settled()
+
+
+def test_router_installer_rejects_archive_from_another_build(dut, monkeypatch):
+    monkeypatch.setattr(dut.agent, 'ROOT', dut.volume / '@Desktop')
+    with pytest.raises(ValueError, match='does not match the running rootfs'):
+        dut.agent.install_router_profile({
+            'archive': f'/var/tmp/fone-nightly-{TOKEN[:12]}/Router_1300_stock_inc_pack.zst',
+        })
+    assert not dut.calls
+
+
+@pytest.mark.parametrize('state', ['installed', 'missing', 'upload-error', 'install-error'])
+def test_ensure_router_downloads_booted_build_and_removes_upload(monkeypatch, tmp_path, state):
+    archive = tmp_path / 'archive'
+    archive.write_bytes(b'packed stock')
+    pack = {'size': archive.stat().st_size, 'sha256': 'a' * 64, 'url': 'https://build.test/router'}
+    lookup = Mock(return_value=pack)
+    download = Mock(return_value=archive)
+    monkeypatch.setattr(media_stock, 'profile_stock_pack', lookup)
+    monkeypatch.setattr(candidates, 'download_archive', download)
+    monkeypatch.setattr(Profiles, 'snapshot', lambda self: {
+        'profiles': [{'name': '@Router'}] if state == 'installed' else [{'name': '@Desktop'}],
+    })
+    upload = Mock(side_effect=Failure('upload failed') if state == 'upload-error' else None)
+    result = {'status': 'passed', 'value': {'created': True}}
+    if state == 'install-error':
+        result = {'status': 'failed', 'error': 'create-profile failed'}
+    run = Mock(return_value=SimpleNamespace(returncode=int(state == 'install-error'),
+                                            stdout=json.dumps(result).encode()))
+    context = SimpleNamespace(expected={'BUILD_ID': '1299'}, remote=f'/var/tmp/fone-nightly-{TOKEN[:12]}',
+                              reporting=None, shell=SimpleNamespace(upload=upload, run=run))
+    profiles = Profiles(context)
+    if state == 'installed':
+        profiles.ensure_router()
+        lookup.assert_not_called()
+        run.assert_not_called()
+        return
+    if state.endswith('-error'):
+        with pytest.raises(Failure, match='upload failed|create-profile failed'):
+            profiles.ensure_router()
+    else:
+        profiles.ensure_router()
+    lookup.assert_called_once_with('Router', '1299')
+    assert download.call_args.args[0] == {**pack, 'size_bytes': pack['size']}
+    remote = context.remote + '/Router_1299_stock_inc_pack.zst'
+    upload.assert_called_once_with(remote, b'packed stock', 'upload-router-stock')
+    assert run.call_args.args[0] == ['rm', '-f', remote]
+    if state != 'upload-error':
+        installer = run.call_args_list[0]
+        assert installer.args[0][-1] == 'install-router'
+        assert json.loads(installer.kwargs['input']) == {'pack': pack, 'archive': remote}
 
 
 MODES = {'preflight': 'ro', 'create': 'rw', 'seed': 'ro', 'change': 'ro', 'runtime': 'ro',

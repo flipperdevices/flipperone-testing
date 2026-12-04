@@ -42,8 +42,8 @@ class NightlyState:
         wifi = os.getenv('FONE_NIGHTLY_WIFI_OUTCOME', 'success')
         self.prerequisites['wifi-control'] = {
             'status': 'passed' if wifi == 'success' else 'failed',
-            'source': 'workflow setup-wifi' if 'FONE_NIGHTLY_WIFI_OUTCOME' in os.environ else 'existing lease',
-            'reason': 'Wi-Fi controller preparation: ' + wifi,
+            'source': 'workflow Wi-Fi REST configuration' if 'FONE_NIGHTLY_WIFI_OUTCOME' in os.environ else 'existing lease',
+            'reason': 'Wi-Fi REST configuration: ' + wifi,
         }
 
     def begin(self, item):

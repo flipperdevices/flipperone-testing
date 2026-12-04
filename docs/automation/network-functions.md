@@ -41,24 +41,17 @@ at `/usr/local/libexec/fo-lab-network-link.py`. A change to the USB peer
 observation in `src/fone_testing/agents/linux/network_link.py` also needs to be
 applied to that helper before running against this host.
 
-The MikroTik broker can supply the AP peer. Use an upgraded broker and
-select `"peer":{"type":"mikrotik","security":"open"}` in the `ap` entry. Keep
-`interface`, `wifi_interface`, `address`, `subnet`, `ssid` and `band` for
-the DUT. If the AP uses a PSK, select its security mode and set `psk_env` to
-`FONE_TEST_AP_PSK` or a variable beginning with `FONE_TEST_AP_PSK_`. For an
-access point the profile configures itself, set `"psk_source":"dut"` instead:
-the test reads the key of the connection active on `wifi_interface` from the
-booted clone, so no lab credential is needed. That key is the product's shipped
-default: it is kept out of logs and attachments but not masked in the report,
-because the default is an ordinary word. The broker
-uses its existing wired SSH connection and joins the AP from an owned virtual station in a
-separate VRF. The AP must use the channel of the selected MikroTik radio. The
-station verifies the DUT BSSID and DHCP server, then exchanges 256 KiB in each
-direction in validated 16 KiB HTTP chunks. Release or lease expiry removes the
-station, DHCP client, VRF and its firewall rules.
-The payload check requires `fetch=yes` in RouterOS Device Mode. On a router
-with Fetch disabled, the station association and DHCP check still work, and
-`station_ping()` checks reachability through the isolated interface.
+MikroTik can supply the AP peer through RouterOS REST. Select
+`"peer":{"type":"mikrotik","security":"open"}` in the `ap` entry and configure
+the [REST user](wifi.md#administrator-setup). Keep `interface`, `wifi_interface`,
+`address`, `subnet`, `ssid` and `band` for the DUT. For a PSK network, set its
+security mode and use `psk_env` or `"psk_source":"dut"` for the profile's active
+connection. The helper keeps the passphrase out of reports.
+
+The router associates a virtual station in an isolated VRF, verifies the BSSID
+and DHCP server, then exchanges 256 KiB each way in verified 16 KiB HTTP chunks
+using Fetch. Fixture teardown removes the temporary station, DHCP client,
+firewall rules and VRF.
 
 The helpers create only a bounded TCP listener and temporary files under the
 run's DUT workspace. The listener expires after at most 35 seconds even if the

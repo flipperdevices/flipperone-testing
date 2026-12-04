@@ -1,6 +1,5 @@
 """Component contracts with fake transports; native reporting is checked too."""
 from contextlib import contextmanager
-from dataclasses import asdict
 import json
 from pathlib import Path
 import shlex
@@ -10,13 +9,12 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.framework.fakes.wifi import FakeBroker
 from fone_testing.runtime.context import RunContext as Suite
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.platforms.linux.client import LinuxIdentity
 from fone_testing.runtime.errors import ConnectionLost, Failure, LoadMonitoringFailed
-from fone_testing.infrastructure.equipment.mikrotik import MikroTik
+from fone_testing.domains.networking.wifi.client import WifiNetwork
 
 
 def controller(path):
@@ -116,7 +114,7 @@ def test_each_reboot_attempt_uses_its_own_transient_unit_after_request_failure(t
     assert all(value.startswith('--unit=fone-nightly-reboot-' + suite.run_id + '-') for value in units)
 
 
-def test_wifi_component_uses_owned_aps_and_sends_credentials_only_as_stdin(tmp_path):
+def test_wifi_component_sends_network_credentials_only_as_stdin(tmp_path):
     suite = controller(tmp_path)
     requests = []
     def run(argv, label, *, input, **kwargs):
@@ -129,15 +127,16 @@ def test_wifi_component_uses_owned_aps_and_sends_credentials_only_as_stdin(tmp_p
         return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'passed', 'connections': rows,
             'restoration': {'radio': 'enabled', 'autoconnect': 'yes',
                             'temporary_profiles_removed': len(rows)}}).encode())
-    with MikroTik(FakeBroker(), register_secret=suite.reporting.register_secret) as router, \
-            patch.object(suite.shell, 'upload') as upload, patch.object(suite.shell, 'run', side_effect=run):
-        ap = router.create('Example', passphrase='private-wifi-value')
+    ap = WifiNetwork('Example', 'wpa2', '2ghz', '02:00:00:00:00:01',
+                     '172.31.250.1', '172.31.250.0/24', passphrase='private-wifi-value')
+    suite.reporting.register_secret(ap.passphrase)
+    with patch.object(suite.shell, 'upload') as upload, patch.object(suite.shell, 'run', side_effect=run):
         connection = suite.dut.wifi.connect(ap)
         switched = suite.dut.wifi.switch(ap, ap)
         assert connection.bssid == ap.bssid
         assert len(switched) == 2
         assert upload.call_count == 1
-        assert '_controller' not in asdict(ap)
+        assert 'private-wifi-value' not in repr(ap)
     assert len(requests) == 2
     for argv, request in requests:
         assert 'private-wifi-value' not in json.dumps(argv)

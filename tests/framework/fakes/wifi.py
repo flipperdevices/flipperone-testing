@@ -1,4 +1,4 @@
-"""Stateful transport for client/fixture tests; no RouterOS or network access."""
+"""DUT shell fake for Wi-Fi transfer tests."""
 from contextlib import contextmanager
 import hashlib
 import json
@@ -7,7 +7,6 @@ import shlex
 import subprocess
 from types import SimpleNamespace
 
-from fone_testing.infrastructure.equipment.mikrotik import RouterError
 from fone_testing.runtime.errors import ConnectionLost, Failure
 from fone_testing.runtime.paths import AGENTS_ROOT
 
@@ -15,75 +14,6 @@ PAYLOAD_BYTES = 256 * 1024
 CHUNK_BYTES = 16 * 1024
 GATEWAY = '172.31.250.1'
 SESSION = re.compile(r'[0-9a-f]{32}')
-
-
-class FakeBroker:
-    def __init__(self, event=lambda _: None, *, ap_exchange=True, fetch=True):
-        self.owner = None
-        self.aps = {}
-        self.calls = []
-        self.event = event
-        self.lose_response = None
-        self.fail_release = False
-        # A broker installed before the ap-exchange upgrade does not advertise it.
-        self.ap_exchange = ap_exchange
-        self.fetch = fetch
-        # The station that associates with these APs (FakeStationDut binds itself).
-        self.station = None
-
-    def __call__(self, q):
-        self.calls.append(q.copy())
-        op = q['operation']
-        result = {}
-        if op == 'acquire' and self.owner is None:
-            self.owner = q['token']
-            result = {'gateway': GATEWAY, 'subnet': '172.31.250.0/24', 'schema': 1, 'fetch': self.fetch}
-            if self.ap_exchange:
-                result['ap_exchange'] = True
-            self.event('wifi-acquire')
-        elif op == 'release' and self.owner is None:
-            pass
-        elif self.owner != q['token']:
-            return {'request': q['request'], 'ok': False, 'error': 'foreign lease'}
-        elif op == 'release':
-            self.event('wifi-release')
-            if self.fail_release:
-                raise RouterError('Synthetic cleanup failure; watchdog remains armed')
-            self.owner = None
-            self.aps.clear()
-        elif op == 'create':
-            name = 'fone-wifi-' + q['request'][:8]
-            self.aps[name] = {**q, 'bssid': '02:00:00:00:00:' + f'{len(self.aps) + 1:02x}'}
-            result = {'name': name, 'bssid': self.aps[name]['bssid']}
-        elif op == 'update':
-            self.aps[q['name']].update(q)
-            # The broker returns the MAC of the same virtual interface.
-            result = {'name': q['name'], 'bssid': self.aps[q['name']]['bssid']}
-            if self.station is not None:
-                self.station.ap_updated(q['name'])
-        elif op == 'remove':
-            del self.aps[q['name']]
-        elif op == 'status':
-            result = {'aps': list(self.aps)}
-        elif op == 'ap-exchange':
-            # The same refusals the RouterOS script returns: fixed stage names only.
-            stage = None
-            if not self.ap_exchange:
-                stage = 'request-validation'
-            elif not self.fetch:
-                stage = 'ap-exchange-validation'
-            elif self.station is None:
-                stage = 'ap-exchange-client'
-            else:
-                stage = self.station.serve_fetch(q['address'], q['port'], q['nonce'])
-            if stage:
-                return {'request': q['request'], 'ok': False, 'error': 'operation refused or failed at ' + stage}
-            result = {'status': 'passed', 'nonce': q['nonce'], 'upload_bytes': PAYLOAD_BYTES,
-                      'download_bytes': PAYLOAD_BYTES, 'address': q['address']}
-        if op == self.lose_response:
-            self.lose_response = None
-            raise RouterError('Synthetic lost SSH response')
-        return {'ok': True, 'request': q['request'], 'result': result}
 
 
 def chunk_digests(nonce):
@@ -109,9 +39,9 @@ class FakeProcess:
 
 
 class FakeStationDut:
-    """The DUT shell of a Wi-Fi station transfer, bound to a FakeBroker.
+    """The DUT shell of a Wi-Fi station transfer, bound to a FakeRouter.
 
-    Association follows the broker: disabling the owned AP drops the station and
+    Association follows the router: disabling the owned AP drops the station and
     enabling it lets the held profile rejoin with a new DHCP address. Replies have
     the shapes of agents/linux/wifi.py and network_link.py. Each knob breaks one
     contract: ``corrupt`` holds (exchange, 'upload'|'download') pairs whose DUT digest
@@ -123,10 +53,10 @@ class FakeStationDut:
     call), ``cat`` or ``rm``.
     """
 
-    def __init__(self, broker, *, log=None, corrupt=(), sticky_link=False, never_returns=False,
+    def __init__(self, router, *, log=None, corrupt=(), sticky_link=False, never_returns=False,
                  fail_begin=False, fail_release=False, fail_remove=False, connection_lost=()):
-        broker.station = self
-        self.broker = broker
+        router.dut = self
+        self.router = router
         self.log = [] if log is None else log
         self.corrupt = set(corrupt)
         self.sticky_link = sticky_link
@@ -205,25 +135,33 @@ class FakeStationDut:
             if process.returncode is None:
                 process.returncode = -15
 
-    # Hooks called by FakeBroker.
+    # Hooks called by FakeRouter.
     def ap_updated(self, name):
         if self.network is None or name != self.network['name']:
             return
-        enabled = self.broker.aps[name]['enabled']
-        self.log.append('ap-enabled' if enabled else 'ap-disabled')
-        if not enabled and not self.sticky_link:
+        record = self.router.records[name]
+        enabled = not record['disabled']
+        original_ssid = record['configuration.ssid'] == self.network['ssid']
+        self.log.append('ap-renamed' if not original_ssid else 'ap-enabled' if enabled else 'ap-disabled')
+        available = enabled and original_ssid
+        if not available and not self.sticky_link:
             self.associated = False
-        elif enabled and not self.associated and not self.never_returns and self._held():
+        elif available and not self.associated and not self.never_returns and self._held():
             # NetworkManager re-activates the held autoconnect profile; DHCP may give another address.
             self.associated = True
             self.address = next(self.leases)
 
-    def serve_fetch(self, address, port, nonce):
+    def serve_fetch(self, address, port, nonce, index, data):
         if not self.associated or address != self.address:
             return 'ap-exchange-client'
         listener = self.listeners.get(port)
         if listener is None or listener['nonce'] != nonce or listener['process'].returncode is not None:
             return 'ap-exchange-fetch'
+        if data != (f'{nonce}u{index}:' * 512)[:CHUNK_BYTES]:
+            return 'ap-exchange-payload'
+        chunk = (f'{nonce}d{index}:' * 512)[:CHUNK_BYTES]
+        if index != 15:
+            return chunk
         self.exchanges += 1
         self.log.append('exchange')
         upload, download = chunk_digests(nonce)
@@ -235,7 +173,7 @@ class FakeStationDut:
                  'upload_sha256': upload, 'download_sha256': download}
         self.files[listener['path']] += json.dumps(final).encode() + b'\n'
         listener['process'].returncode = 0
-        return None
+        return chunk
 
     # Agent modes.
     @staticmethod
@@ -264,12 +202,14 @@ class FakeStationDut:
                                                  'nmcli failed with exit 4 (ip-configuration)',
                     'diagnostics': {'stage': 'connection 1: activation and DHCP'}}
         ap = request['aps'][0]
-        owned = self.broker.aps.get(ap['name'])
-        if (owned is None or owned['enabled'] is not True or owned['bssid'] != ap['bssid']
-                or owned['ssid'] != ap['ssid'] or owned['passphrase'] != ap['passphrase']):
+        candidates = [row for row in self.router.records.values() if row['mac-address'] == ap['bssid']]
+        owned = candidates[0] if len(candidates) == 1 else None
+        if (owned is None or owned['disabled'] or owned['configuration.ssid'] != ap['ssid']
+                or owned['security.passphrase'] != ap['passphrase']):
             return {'status': 'failed', 'error': 'WifiFailure: connection 1: directed SSID scan: '
                                                  'Requested Wi-Fi SSID/BSSID/band did not appear within 20 seconds'}
-        self.network = {key: ap[key] for key in ('name', 'ssid', 'security', 'band', 'bssid')}
+        self.network = {key: ap[key] for key in ('ssid', 'security', 'band', 'bssid')}
+        self.network['name'] = owned['.id']
         self.associated = True
         self.address = next(self.leases)
         self.sessions[session] = 'held'
@@ -304,7 +244,7 @@ class FakeStationDut:
         refused = self._session(request, 'up')
         if refused:
             return refused
-        if not self.associated or self.broker.aps[self.network['name']]['enabled'] is not True:
+        if not self.associated or self.router.records[self.network['name']]['disabled']:
             return {'status': 'failed',
                     'error': f'WifiFailure: Wi-Fi did not rejoin the same network within {request["timeout"]} seconds',
                     'diagnostics': {'carrier': '0', 'active_connection': '', 'bssid': '',

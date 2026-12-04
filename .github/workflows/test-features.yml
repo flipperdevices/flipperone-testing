@@ -49,7 +49,7 @@ on:
         type: string
         default: ''
     secrets:
-      FO_WIFI_SSH_KEY_B64:
+      FO_WIFI_REST_PASSWORD:
         required: false
       ALLURE_TOKEN:
         required: true
@@ -81,12 +81,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-tests
         id: setup
-      - uses: ./.github/actions/setup-wifi
-        if: inputs.scope != 'linux-profiles' && inputs.scope != 'user-update' && inputs.scope != 'mediabox-hdmi-smoke'
-        id: wifi
-        continue-on-error: true
-        with:
-          key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
       - uses: ./.github/actions/setup-functional
         if: inputs.scope != 'linux-profiles' && inputs.scope != 'user-update' && inputs.scope != 'mediabox-hdmi-smoke'
         id: topology
@@ -100,6 +94,10 @@ jobs:
           FO_TEST_LINUX_UPDATE_BUILD: ${{ inputs.linux_update_build }}
           FO_TEST_LINUX_UPDATE_SOURCE_BUILD: ${{ inputs.linux_update_source_build }}
           FEATURE_SCOPE: ${{ inputs.scope }}
+          FONE_WIFI_URL: ${{ vars.FO_WIFI_REST_URL }}
+          FONE_WIFI_USER: ${{ vars.FO_WIFI_REST_USER }}
+          FONE_WIFI_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}
+          FONE_WIFI_CA_B64: ${{ vars.FO_WIFI_REST_CA_B64 }}
         run: |
           budget_seconds=4800
           case "$FEATURE_SCOPE" in
@@ -136,9 +134,9 @@ jobs:
             "$@" \
             --system-timeout-seconds "$budget_seconds" --system-output test-results \
             --junitxml=test-results/features.xml -v
-      - name: Remove temporary topology and restricted Wi-Fi key
+      - name: Remove temporary topology
         if: always()
-        run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json" "$RUNNER_TEMP/fone-wifi/id_ed25519"
+        run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json"
       - name: Save native results and diagnostics
         if: always()
         uses: actions/upload-artifact@v7

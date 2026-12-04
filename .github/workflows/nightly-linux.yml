@@ -30,8 +30,8 @@ on:
         type: string
         default: ''
     secrets:
-      FO_WIFI_SSH_KEY_B64:
-        required: true
+      FO_WIFI_REST_PASSWORD:
+        required: false
       ALLURE_TOKEN:
         required: true
       QA_AWS_ACCESS_KEY_ID:
@@ -106,11 +106,16 @@ jobs:
           PYTHON
       - uses: ./.github/actions/setup-tests
         id: setup
-      - uses: ./.github/actions/setup-wifi
+      - name: Check Wi-Fi REST configuration
         id: wifi
         continue-on-error: true
-        with:
-          key_b64: ${{ secrets.FO_WIFI_SSH_KEY_B64 }}
+        env:
+          WIFI_CONFIGURED: ${{ vars.FO_WIFI_REST_URL != '' && vars.FO_WIFI_REST_USER != '' && secrets.FO_WIFI_REST_PASSWORD != '' }}
+        run: |
+          if [ "$WIFI_CONFIGURED" != true ]; then
+            echo "::error::Wi-Fi qualification requires FO_WIFI_REST_URL, FO_WIFI_REST_USER, and FO_WIFI_REST_PASSWORD"
+            exit 1
+          fi
       - uses: ./.github/actions/setup-functional
         id: topology
         continue-on-error: true
@@ -150,6 +155,10 @@ jobs:
         id: qualify
         env:
           FONE_NIGHTLY_WIFI_OUTCOME: ${{ steps.wifi.outcome }}
+          FONE_WIFI_URL: ${{ vars.FO_WIFI_REST_URL }}
+          FONE_WIFI_USER: ${{ vars.FO_WIFI_REST_USER }}
+          FONE_WIFI_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}
+          FONE_WIFI_CA_B64: ${{ vars.FO_WIFI_REST_CA_B64 }}
           FONE_NIGHTLY_TOOLS_OUTCOME: ${{ steps.tools.outcome }}
           FONE_NIGHTLY_REMOVABLE_MOUNT: ${{ vars.FONE_NIGHTLY_REMOVABLE_MOUNT }}
           FO_TEST_LINUX_UPDATE_SOURCE_BUILD: ${{ inputs.linux_update_source_build || vars.FONE_LINUX_UPDATE_SOURCE_BUILD }}
@@ -173,7 +182,7 @@ jobs:
           done
       - name: Remove temporary peer topology and Wi-Fi controller private key
         if: always()
-        run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json" "$RUNNER_TEMP/fone-wifi/id_ed25519"
+        run: rm -f "$RUNNER_TEMP/fone-functional/network-links.json"
       - name: Record workflow status
         if: always()
         env:

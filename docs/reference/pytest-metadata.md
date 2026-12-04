@@ -27,7 +27,7 @@ class TestWifiConnectivity:
     @allure.title('Wi-Fi connection: {security}, {band}')
     @pytest.mark.parametrize('band', ['2ghz', '5ghz'])
     @pytest.mark.parametrize('security', ['open', 'wpa2', 'wpa3'])
-    def test_wifi_connection(self, wifi_aps, dut, band, security, reporting):
+    def test_wifi_connection(self, wifi_ap, dut, band, security, reporting):
         ...
 ```
 

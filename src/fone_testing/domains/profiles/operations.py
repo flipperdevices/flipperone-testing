@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import tempfile
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
@@ -116,6 +117,36 @@ class Profiles(Component):
         self.attach('Product profile catalog and boot entries', value)
         return value
 
+
+    @step('Install the shipped Router profile for the running Linux build if missing')
+    def ensure_router(self):
+        if any(row['name'] == '@Router' for row in self.snapshot()['profiles']):
+            return
+
+        from fone_testing.domains.firmware.candidates import download_archive
+        from .media_stock import profile_stock_pack
+
+        ctx = self.context
+        build = str(ctx.expected.get('BUILD_ID') or '')
+        pack = profile_stock_pack('Router', build)
+        remote = f'{ctx.remote}/Router_{build}_stock_inc_pack.zst'
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                archive = download_archive({**pack, 'size_bytes': pack['size']}, directory)
+                ctx.shell.upload(remote, archive.read_bytes(), 'upload-router-stock')
+            source = (AGENTS_ROOT / 'profiles.py').read_text()
+            reply = ctx.shell.run(
+                ['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
+                 'python3', '-c', source, 'install-router'],
+                'install-router-profile', input=json.dumps({'pack': pack, 'archive': remote}).encode(),
+                timeout=180, check=False, script='profiles.py',
+            )
+            result = json_reply(reply.stdout, 'install-router-profile')
+            if reply.returncode or result.get('status') != 'passed':
+                raise Failure('Router profile installation failed: ' + str(result.get('error', 'unknown error')))
+            self.attach('Router profile installation', result['value'])
+        finally:
+            ctx.shell.run(['rm', '-f', remote], 'remove-router-stock-upload', timeout=15)
 
     def scenario(self, kind, *, media_smoke=False):
         from .lifecycle import profile_scenario
