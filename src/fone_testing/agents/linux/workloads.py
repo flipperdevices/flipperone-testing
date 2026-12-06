@@ -61,8 +61,20 @@ def timestamp():
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
 
 
+@contextmanager
+def file_error_path(path):
+    try:
+        yield
+    except OSError as error:
+        # Errors after opening a file can carry only the underlying errno.
+        if error.filename is None:
+            error.filename = os.fspath(path)
+        raise
+
+
 def read_text(path):
-    return Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    with file_error_path(path):
+        return Path(path).read_text(encoding="utf-8", errors="replace").strip()
 
 
 def boot_id():
@@ -203,7 +215,8 @@ class Monitor:
             frequency = policy / "scaling_cur_freq"
             if frequency.exists():
                 rows.append((when, self.stage, "cpu_frequency", policy.name, int(read_text(frequency)), "kHz"))
-        with (self.output / "telemetry.csv").open("a", newline="") as handle:
+        telemetry = self.output / "telemetry.csv"
+        with file_error_path(telemetry), telemetry.open("a", newline="") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             handle.seek(0, os.SEEK_END)
             writer = csv.writer(handle)

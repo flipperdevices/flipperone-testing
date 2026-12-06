@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -108,6 +109,39 @@ class DutRunnerTests(unittest.TestCase):
         with mock.patch.object(runner, "boot_id", return_value="unexpected"):
             with self.assertRaisesRegex(runner.StageFailure, "boot_id changed"):
                 runner.Monitor(self.root, "memory", "expected").sample()
+
+    def test_memory_result_identifies_the_failing_thermal_file(self):
+        sysfs = self.root / "sys"
+        temperature = sysfs / "class/thermal/thermal_zone0/temp"
+        temperature.parent.mkdir(parents=True)
+        temperature.write_text("42000")
+        temperature.with_name("type").write_text("soc")
+        runner.write_json(self.root / "baseline.json", {"status": "pass", "boot_id": "boot"})
+        read_text = Path.read_text
+        workload_started = False
+
+        def finish_workload(*args, **kwargs):
+            nonlocal workload_started
+            workload_started = True
+            return {}
+
+        def read_path(path, *args, **kwargs):
+            if workload_started and path == temperature:
+                raise OSError(errno.ENXIO, "No such device or address")
+            return read_text(path, *args, **kwargs)
+
+        stdout = io.StringIO()
+        with mock.patch.object(runner, "SYS", sysfs), mock.patch.object(runner, "boot_id", return_value="boot"), \
+                mock.patch.object(runner, "workload", side_effect=finish_workload), \
+                mock.patch.object(Path, "read_text", read_path), contextlib.redirect_stdout(stdout):
+            code = runner.main(["--output", str(self.root), "memory"])
+
+        self.assertEqual(code, 1)
+        result = json.loads((self.root / "memory.json").read_text())
+        self.assertEqual(json.loads(stdout.getvalue()), result)
+        self.assertIn("[Errno 6] No such device or address", result["error"])
+        self.assertIn(str(temperature), result["error"])
+        self.assertEqual(result["telemetry"]["error"], result["error"])
 
     def test_network_counters_preserve_missing_values_and_report_real_deltas(self):
         sysfs = self.root / "sys"
