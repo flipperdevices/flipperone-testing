@@ -5,6 +5,8 @@ from types import MappingProxyType
 import httpx
 
 from fone_testing.infrastructure.equipment.mikrotik.rest import MikroTik
+from fone_testing.runtime.errors import Failure
+from tests.framework.fakes.wifi_rest import FakeRouter
 
 
 class MikroTikTests(unittest.TestCase):
@@ -71,6 +73,60 @@ class MikroTikTests(unittest.TestCase):
             with self.assertRaises(httpx.ReadTimeout):
                 router.create('/interface/wifi', {'name': 'test-ap'})
         self.assertEqual(timeouts, [2])
+
+    def test_leased_clients_cannot_mutate_each_others_resources(self):
+        fake = FakeRouter()
+        kwargs = {'username': 'test', 'password': 'test'}
+        with fake.connect('https://router.test', **kwargs) as first, fake.connect('https://router.test', **kwargs) as second:
+            with second.leased():
+                other = second.create('/interface/wifi', {'name': 'second'})['.id']
+                with first.leased():
+                    own = first.create('/interface/wifi', {'name': 'first'})['.id']
+                    with self.assertRaisesRegex(Failure, 'another lease'):
+                        first.delete('/interface/wifi/' + other)
+                    first.update('/interface/wifi/' + own, {'disabled': True})
+                    self.assertTrue(fake.records[own]['disabled'])
+                self.assertEqual(set(fake.records), {other})
+            self.assertFalse(fake.records)
+
+    def test_create_with_lost_reply_is_cleaned_up_even_if_delivered_late(self):
+        menu = '/interface/wifi'
+        url = 'https://router.test'
+        credentials = {'username': 'test', 'password': 'test'}
+        for deliver_late in (False, True):
+            with self.subTest(deliver_late=deliver_late):
+                fake = FakeRouter()
+                delayed = []
+
+                def respond(request):
+                    if request.method == 'PUT' and request.url.path == '/rest/system/script':
+                        query = json.loads(json.loads(request.content)['source'])
+                        if query.get('fields', {}).get('name') == 'lost-ap':
+                            if deliver_late:
+                                delayed.append(request)
+                            else:
+                                fake(request)
+                            raise httpx.ReadTimeout('Lost create reply', request=request)
+                    return fake(request)
+
+                with (
+                    MikroTik(url, **credentials, transport=httpx.MockTransport(respond)) as first,
+                    fake.connect(url, **credentials) as second,
+                    first.leased(),
+                    second.leased(),
+                ):
+                    other = second.create(menu, {'name': 'other-ap', 'disabled': False})['.id']
+                    with self.assertRaises(httpx.ReadTimeout):
+                        with first.temporary_record(menu, {'name': 'lost-ap', 'disabled': False}):
+                            self.fail('Creation must report the timeout')
+                    first._extend_lease('renew')
+                    for request in delayed:
+                        fake(request)
+                    self.assertEqual(set(fake.records), {other})
+                    self.assertFalse(fake.records[other]['disabled'])
+                    with first.temporary_record(menu, {'name': 'next-ap'}) as next_ap:
+                        self.assertIn(next_ap, fake.records)
+                    self.assertEqual(set(fake.records), {other})
 
 
 if __name__ == '__main__':
