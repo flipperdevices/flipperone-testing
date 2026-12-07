@@ -24,6 +24,9 @@ UNITS = ('test_test_basic()\r\n..cb_overwrite_true_basic()\r\n.nvm_int32_set_get
          '.clay_duplicate_id_reports_details()\r\n...Consumed: 123 ms\r\nStatus: \x1b[32mPASSED\x1b[0m\r\n')
 POWER = ('state : charged\nBAT.level : 95%\nBAT.voltage : 8100 mV\nBAT.NTC : 30.5C\n'
          'USB.voltage : 5000 mV\ncharger.temperature : 35.0C\ncharger.enabled : 1\n')
+# Recorded from `power info` with Linux running: the shared power ICs answered some reads.
+POWER_ABSENT = ('state : charging\nBAT.level : 55%\nBAT.voltage : 7694 mV\nBAT.NTC : n/a\n'
+                'USB.voltage : 4962 mV\ncharger.temperature : n/a\ncharger.enabled : n/a\n')
 HEAP = 'Free heap size: 1000\nTotal heap size: 2000\nMinimum heap size: 900\nMaximum heap block: 500\n'
 
 
@@ -37,6 +40,15 @@ def test_finite_runtime_outputs_are_parsed_without_invented_passes():
     continuous_uptime(10, 610, 601)
 
 
+def test_a_reading_the_device_did_not_take_is_absent_not_invalid():
+    value = mcu_power.power(POWER_ABSENT)
+    assert mcu_power.measured(value, 'BAT.voltage') == 7694
+    assert mcu_power.measured(value, 'BAT.NTC') is None
+    assert mcu_power.measured(value, 'charger.temperature') is None
+    # Firmware before the absent-value support named the state it could not determine.
+    assert mcu_power.power(POWER_ABSENT.replace('charging', 'unknown'))['state'] == 'unknown'
+
+
 @pytest.mark.parametrize('parser,text', [
     (mcu_compute.heap, HEAP.replace('900', '0')), (mcu_compute.heap, HEAP.replace('500', '1500')),
     (mcu_compute.heap, HEAP + 'Free heap size: 1000\n'),
@@ -44,6 +56,7 @@ def test_finite_runtime_outputs_are_parsed_without_invented_passes():
     (mcu_power.power, POWER.replace('charger.enabled : 1', 'charger.enabled : 165')),
     (mcu_power.power, POWER.replace('charger.enabled : 1\n', '')),
     (mcu_power.power, POWER.replace('5000 mV', '5000C')), (mcu_power.power, POWER.replace('30.5C', 'nanC')),
+    (mcu_power.power, POWER.replace('95%', '95')), (mcu_power.power, POWER.replace('30.5C', 'N/A')),
     (mcu_boot.uptime, 'Uptime: 0h60m0s'), (mcu_boot.uptime, 'help'),
     (mcu_boot.desktop, 'no app is running'), (mcu_boot.desktop, 'running app: self_check'),
     (mcu_firmware.unit_tests, UNITS.replace('PASSED', 'FAILED')),

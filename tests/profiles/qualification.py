@@ -19,8 +19,13 @@ DEVICES = (
 MCU = 'tests/product/system/test_mcu_runtime.py::TestMcuRuntime::'
 # hmi_test is newer than the lab's baseline MCU firmware, so only candidate runs select it.
 MCU_DIAGNOSTICS = tuple(MCU + name for name in (
-    'test_thread_stack_headroom', 'test_power_readings_within_limits', 'test_cpu_control_apps_registered',
+    'test_thread_stack_headroom', 'test_cpu_control_apps_registered',
 )) + ('tests/product/controls/test_mcu_haptic.py::TestMcuHaptic',)
+# The power ICs are shared, so only a checkpoint with Linux stopped can read them.
+MCU_POWER = (
+    MCU + 'test_power_readings_within_limits',
+    'tests/product/power/test_mcu_standalone.py::TestMcuPowerBus',
+)
 INSTALL = 'tests/product/firmware/test_installation.py::'
 COMPUTE = 'tests/product/compute/'
 BOOT = 'tests/product/boot/test_recovery.py::'
@@ -55,8 +60,7 @@ MCU_STANDALONE = (
               requires=('mcu-standalone-ready',)),
     Selection('mcu-standalone', MCU_DIAGNOSTICS, 'mcu-standalone', requires=('mcu-standalone-ready',)),
     # Linux is stopped, so the MCU alone drives the shared power bus.
-    Selection('mcu-standalone', ('tests/product/power/test_mcu_standalone.py::TestMcuPowerBus',), 'mcu-standalone',
-              requires=('mcu-standalone-ready',)),
+    Selection('mcu-standalone', MCU_POWER, 'mcu-standalone', requires=('mcu-standalone-ready',)),
     # Restart Linux even when standalone preparation or an MCU check failed.
     Selection('mcu-standalone', (RUNTIME + 'test_linux_returns_after_mcu_standalone',),
               requires=('candidate-installed',), provides=('linux-online',)),

@@ -64,10 +64,10 @@ and interruption fail the completion gate. Candidate installation or write/readb
 verification failure also stops further hardware cases; unprepared hardware is
 never exercised merely to produce more testcase failures. Diagnostics still run.
 
-Linux tests require 241 executions, including 18 `functional-features` cases,
+Linux tests require 240 executions, including 18 `functional-features` cases,
 two real `user-update` cases and one `removable-file-integrity` case.
-MCU tests require 26 executions. Each job records its own phase counts and must
-satisfy its own completion gate. The combined local profile retains 263 executions.
+MCU tests require 25 executions. Each job records its own phase counts and must
+satisfy its own completion gate. The combined local profile retains 261 executions.
 Across the split profiles, installation and continuity observations repeat because
 the jobs use separate leases. Together they cover all product variants.
 

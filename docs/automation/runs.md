@@ -40,9 +40,9 @@ Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
 Nightly and Release Candidate run the complete product catalog: 120 parameter
-variants. The Linux job requires 241 executions; the MCU job requires 23.
+variants. The Linux job requires 240 executions; the MCU job requires 23.
 Repeated workload/reboot checkpoints and preparation checks account for the
-263 total executions. The combined local profile has 259 executions because
+261 total executions. The combined local profile has 259 executions because
 it shares installation and continuity observations in one lease.
 
 Linux qualification includes the read-only runtime checks, complete profile

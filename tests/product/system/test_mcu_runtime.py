@@ -13,10 +13,6 @@ STACK_HEADROOM_BYTES = 64
 CPU_CONTROL_APPS = ('cpu_app_start', 'cpu_app_maskrom')
 
 
-def reading(value, name):
-    return float(value[name].split()[0].rstrip('%C'))
-
-
 @allure.epic('Platform')
 @pytest.mark.fone_metadata(
     test_type='Functional',
@@ -54,11 +50,13 @@ class TestMcuRuntime:
     @pytest.mark.fone_metadata(component='Battery')
     @allure.title('Verify MCU battery and charger readings are within limits')
     def test_power_readings_within_limits(self, reporting, dut, checkpoint):
-        value = dut.power.status(checkpoint=checkpoint)
+        readings = dut.power.readings(checkpoint=checkpoint)
         for name, (low, high) in {'BAT.voltage': BATTERY_MV, 'BAT.NTC': BATTERY_C,
                                   'charger.temperature': CHARGER_C}.items():
             with reporting.step(f'Verify {name} is within {low}..{high}'):
-                assert low <= reading(value, name) <= high, f'{name} {value[name]} outside {low}..{high}'
+                reading = readings[name]
+                assert reading is not None, f'{name} not reported by the MCU'
+                assert low <= reading <= high, f'{name} {reading} outside {low}..{high}'
 
     @allure.feature('MCU applications')
     @allure.title('Verify the MCU registers the CPU control applications')
