@@ -62,12 +62,11 @@ Runtime identity must match the selected firmware and original hardware UID.
 Continuity comparisons use observations from the checkpoints selected by the profile.
 Missing output, timeout, incomplete embedded tests, or `FAILED` fail
 the corresponding check.
-`charger.enabled` must be `0` or `1`.
+`charger.enabled` must be `0` or `1`, and a reading the device did not take is reported as `n/a` rather than as a number.
 
-Runtime diagnostics check thread stack headroom (`top 0`), battery and
-charger readings (`power info`), and registration of the CPU control apps
-(`desktop list_apps`). The runtime tests and
-[board expectations](../../tests/product/board_expectations.py) define the limits.
+Runtime diagnostics check thread stack headroom (`top 0`) and registration of the CPU control apps (`desktop list_apps`).
+Battery and charger readings (`power info`) are checked at the standalone checkpoint only, because Linux drives the same power ICs.
+The runtime tests and [board expectations](../../tests/product/board_expectations.py) define the limits.
 
 The [haptic check](../../tests/product/controls/test_mcu_haptic.py) runs only in
 qualification because the lab baseline firmware predates `hmi_test`.

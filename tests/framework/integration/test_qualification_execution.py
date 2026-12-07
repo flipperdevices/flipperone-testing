@@ -263,7 +263,8 @@ class FakeSuite(run.Suite):
             text = text.replace('8000 mV', '0 mV')
         if mode == 'mcu-failed' and command == 'unit_tests': text = text.replace('PASSED','FAILED')
         if kwargs.get('checkpoint', 'before') in ('before', 'mcu-before'):
-            if mode == 'mcu-power-failed' and command == 'power info': text = text.replace('8000 mV', '0 mV')
+            if mode == 'mcu-heap-failed' and command == 'free':
+                text = text.replace('Minimum heap size: 900', 'Minimum heap size: 0')
             if mode == 'uptime-failed' and command == 'uptime': text = 'no uptime response'
             if mode == 'one-skipped' and command == 'desktop get_run_app': pytest.skip('Synthetic optional skip')
         return parser(text, *args)
@@ -425,7 +426,7 @@ class NativeNightly(unittest.TestCase):
     def test_native_collection_failure_gates_and_cleanup(self):
         for mode in ('passed', 'install-failed', 'missing-device', 'console-fault', 'rebooted',
                      'interrupted', 'maxfail', 'filtered', 'insufficient-budget', 'mcu-failed',
-                     'wifi-failed', 'wifi-cleanup-failed', 'mcu-power-failed', 'led-failed',
+                     'wifi-failed', 'wifi-cleanup-failed', 'mcu-heap-failed', 'led-failed',
                      'uptime-failed', 'baseline-failed', 'reboot-failed', 'one-skipped',
                      'filtered-case', 'provider-teardown-failed', 'tools-failed',
                      'wifi-setup-failed', 'tools-build-failed', 'cpu-failed',
@@ -453,8 +454,8 @@ class NativeNightly(unittest.TestCase):
                 self.assertFalse(any(row['name'] in run.REQUIRED_PHASES for row in native))
                 self.assertEqual(summary['status'], 'passed' if expected_pass else 'failed')
                 if mode == 'passed':
-                    self.assertEqual(len(checks), 263)
-                    self.assertEqual(len(native), 263)
+                    self.assertEqual(len(checks), 261)
+                    self.assertEqual(len(native), 261)
                     # The only cases not passed are the expected failures of a reported defect.
                     known = [row for row in native if row['status'] != 'passed']
                     self.assertEqual(len(known), 3)
@@ -524,7 +525,7 @@ class NativeNightly(unittest.TestCase):
                                              for label in row['labels']) for row in native), 5)
                     standalone = [row for row in checks if row['checkpoint'] == 'mcu-standalone']
                     self.assertEqual(len(standalone), 11)
-                    self.assertEqual(calls.count('mcu-power info'), 3)
+                    self.assertEqual(calls.count('mcu-power info'), 1)
                     self.assertEqual(calls.count('mcu-dmesg'), 3)
                     stop, start = calls.index('state-mcu-standalone'), calls.index('state-linux')
                     self.assertLess(stop, start)
@@ -579,7 +580,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertIn('reboot', calls)
                     cpu = next(row for row in summary['phases'] if row['name'] == 'cpu-stress')
                     self.assertEqual(cpu['status'], 'failed')
-                elif mode in ('mcu-power-failed', 'led-failed', 'cpu-failed', 'one-skipped'):
+                elif mode in ('mcu-heap-failed', 'led-failed', 'cpu-failed', 'one-skipped'):
                     self.assertIn('memory', calls)
                     self.assertEqual(calls.count('selftests'), 4)
                     self.assertIn('reboot', calls)
@@ -592,7 +593,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertNotIn('selftests', calls)
                     self.assertIn('wifi-connect', calls)
                     self.assertIn('after-reboot-devices', calls)
-                    self.assertEqual(calls.count('mcu-power info'), 3)
+                    self.assertEqual(calls.count('mcu-power info'), 1)
                 elif mode == 'tools-build-failed':
                     # A failed workflow status is not proof that a valid bundle
                     # is absent. Real installation validates staged checksums.
@@ -609,7 +610,7 @@ class NativeNightly(unittest.TestCase):
                     usb = next(row for row in native if row['fullName'].endswith('#test_dut_usb_returns_after_reboot'))
                     self.assertEqual(usb['status'], 'passed')
                 elif mode == 'filtered-case':
-                    self.assertEqual(len(checks), 262)
+                    self.assertEqual(len(checks), 260)
                     self.assertIn('cpu', calls)
                     self.assertIn('reboot', calls)
                     self.assertFalse(any(row['status'] == 'skipped' for row in checks))
@@ -627,7 +628,7 @@ class NativeNightly(unittest.TestCase):
                 elif mode == 'ssh-lost-after-reboot':
                     self.assertIn('state-linux', calls)
                     self.assertIn('after-reboot-devices', calls)
-                    self.assertEqual(calls.count('mcu-power info'), 3)
+                    self.assertEqual(calls.count('mcu-power info'), 1)
                     self.assertIn('usb-after-reboot', calls)
                 elif mode == 'last-teardown-failed':
                     self.assertEqual(checks[-1]['status'], 'failed')
@@ -669,7 +670,7 @@ class NativeNightly(unittest.TestCase):
                     self.assertNotIn('cpu', calls)
                     self.assertNotIn('before-devices', calls)
                     self.assertGreater(calls.count('state-linux'), 1)
-                    self.assertEqual(calls.count('mcu-power info'), 3)
+                    self.assertEqual(calls.count('mcu-power info'), 1)
                     self.assertNotIn('usb-after-reboot', calls)
                     self.assertTrue(any('runtime' in row.get('blocked_by', {}) for row in checks))
 
@@ -739,12 +740,12 @@ class NativeNightly(unittest.TestCase):
     def test_split_profiles_cover_every_combined_checkpoint_and_gate_completion(self):
         cases = {}
         runs = (
-            ('qualification', 'passed', 263),
-            ('qualification-linux', 'passed', 241),
-            ('qualification-linux', 'ufs-failed', 241),
-            ('qualification-linux', 'removable-failed', 241),
-            ('qualification-mcu', 'passed', 26),
-            ('qualification-mcu', 'filtered', 26),
+            ('qualification', 'passed', 261),
+            ('qualification-linux', 'passed', 240),
+            ('qualification-linux', 'ufs-failed', 240),
+            ('qualification-linux', 'removable-failed', 240),
+            ('qualification-mcu', 'passed', 25),
+            ('qualification-mcu', 'filtered', 25),
         )
         for profile, mode, count in runs:
             with self.subTest(profile=profile, mode=mode), tempfile.TemporaryDirectory() as directory:
@@ -783,7 +784,7 @@ class NativeNightly(unittest.TestCase):
         self.assertEqual(cases['qualification'], cases['qualification-linux'] | cases['qualification-mcu'])
 
     def test_units_gate_requires_preparation_but_allows_an_independent_product_failure(self):
-        for mode in ('passed', 'mcu-power-failed', 'install-failed'):
+        for mode in ('passed', 'mcu-heap-failed', 'install-failed'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory).resolve() / 'system'
                 proc = subprocess.run([sys.executable, '-c', FAKE_CONTROLLER, mode, str(output),
@@ -908,7 +909,7 @@ def test_new_full_catalog_failures_do_not_hide_other_cases(tmp_path, fault, case
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert run.read_json(output / 'summary.json')['status'] == 'failed'
     checks = run.read_json(output / 'native-checks.json')['checks']
-    assert len(checks) == 241
+    assert len(checks) == 240
     assert any(case in row['nodeid'] and row['status'] == 'failed' for row in checks)
     expected = {'test_mediabox_hdmi_smoke', 'test_create_change_rollback_return',
                 'test_release_update_boot_and_persistence', 'test_invalid_package_rejection_and_recovery',
@@ -924,7 +925,7 @@ def test_absent_sd_is_reported_as_a_skip_without_hiding_any_other_case(tmp_path)
     summary = run.read_json(output / 'summary.json')
     assert summary['status'] == 'passed'
     checks = run.read_json(output / 'native-checks.json')['checks']
-    assert len(checks) == 241
+    assert len(checks) == 240
     skipped = [row for row in checks if row['status'] == 'skipped']
     assert len(skipped) == 1
     assert skipped[0]['unavailable_resource'] == 'SD card'
