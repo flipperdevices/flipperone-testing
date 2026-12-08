@@ -18,12 +18,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from fone_testing.domains.firmware import candidates
-from fone_testing.domains.profiles import media_stock
-from fone_testing.domains.profiles.lifecycle import ProfileScenario
-from fone_testing.domains.profiles.operations import Profiles
+from fone_testing.infrastructure.builds import candidates
+from fone_testing.infrastructure.builds import profile_stock as media_stock
+from tests.product.profiles.session import ProfileScenario
+from fone_testing.platforms.linux.profiles import Profiles
 from fone_testing.runtime.errors import Failure
-from fone_testing.runtime.paths import AGENTS_ROOT
+from fone_testing.runtime.paths import LINUX_REMOTE_ROOT
 
 
 TOKEN, OTHER_TOKEN = 'a' * 32, 'b' * 32
@@ -38,9 +38,12 @@ SLOW_TOOLS = {'create-profile', 'create-snapshot', 'delete-profile', 'delete-sna
 
 def load_agent():
     """A private copy of the delivered file, so module state never leaks between tests."""
-    spec = importlib.util.spec_from_file_location('profiles_live_agent', AGENTS_ROOT / 'profiles.py')
+    spec = importlib.util.spec_from_file_location('tests.product.profiles._live_probe', Path(__file__).parents[2] / 'product/profiles/live_agent.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    io_spec = importlib.util.spec_from_file_location('fone_testing.platforms.linux.remote._profile_io', LINUX_REMOTE_ROOT / 'profiles.py')
+    module.device = importlib.util.module_from_spec(io_spec)
+    io_spec.loader.exec_module(module.device)
     return module
 
 
@@ -171,7 +174,7 @@ class Dut:
         with self.mountinfo.open('a') as stream:
             stream.write('99 25 0:23 / ' + str(directory) + ' rw,relatime - btrfs /dev/mmcblk0p3 rw\n')
         self.top = directory
-        self.agent.ROOT = directory / self.booted
+        self.agent.device.ROOT = directory / self.booted
         if self.mount == 'late':
             raise RuntimeError('mount timed out after 20.0 s: ')
         return 0, '', ''
@@ -235,7 +238,7 @@ class Dut:
     def tool_hostnamectl(self, argv):
         assert argv[1] == 'set-hostname'
         self.hostname = argv[2]
-        (self.agent.ROOT / 'etc/hostname').write_text(argv[2] + '\n')
+        (self.agent.device.ROOT / 'etc/hostname').write_text(argv[2] + '\n')
         return 0, '', ''
 
     def tool_sync(self, argv):
@@ -274,14 +277,15 @@ def dut(monkeypatch, tmp_path):
         raise AssertionError('A program was started without the bounded runner')
 
     monkeypatch.setattr(agent, 'Path', path)
-    monkeypatch.setattr(agent, 'run_command', dut.run_command)
-    monkeypatch.setattr(agent, 'MOUNT_PARENT', str(dut.run))
-    monkeypatch.setattr(agent, 'MOUNTINFO', str(dut.mountinfo))
+    monkeypatch.setattr(agent.device, 'Path', path)
+    monkeypatch.setattr(agent.device, 'run_command', dut.run_command)
+    monkeypatch.setattr(agent.device, 'MOUNT_PARENT', str(dut.run))
+    monkeypatch.setattr(agent.device, 'MOUNTINFO', str(dut.mountinfo))
     monkeypatch.setattr(agent.os, 'geteuid', lambda: dut.euid)
     monkeypatch.setattr(agent.os, 'readlink', readlink)
     monkeypatch.setattr(agent.shutil, 'which', lambda tool: None if tool in dut.missing_tools else '/usr/bin/' + tool)
-    monkeypatch.setattr(agent.subprocess, 'Popen', bypassed)
-    monkeypatch.setattr(agent.subprocess, 'check_output', bypassed)
+    monkeypatch.setattr(agent.device.subprocess, 'Popen', bypassed)
+    monkeypatch.setattr(agent.device.subprocess, 'check_output', bypassed)
     return dut
 
 
@@ -314,7 +318,7 @@ def stage(dut, action):
 def test_install_router_uses_only_matching_readonly_stock(dut, monkeypatch, stock_state):
     stock = '@stock-snapshots/@Router_1299_stock'
     archive = Path(f'/var/tmp/fone-nightly-{TOKEN[:12]}/Router_1299_stock_inc_pack.zst')
-    monkeypatch.setattr(dut.agent, 'ROOT', dut.volume / '@Desktop')
+    monkeypatch.setattr(dut.agent.device, 'ROOT', dut.volume / '@Desktop')
     if stock_state != 'absent':
         dut.copy(STOCK, stock, readonly=stock_state == 'present')
     original_entry = dut.entry('@Desktop').read_bytes()
@@ -324,14 +328,14 @@ def test_install_router_uses_only_matching_readonly_stock(dut, monkeypatch, stoc
         dut.copy(STOCK, stock, readonly=True)
 
     receive_stock = Mock(side_effect=receive)
-    monkeypatch.setattr(dut.agent, 'receive_stock', receive_stock)
+    monkeypatch.setattr(dut.agent.device, 'receive_stock', receive_stock)
     request = {'archive': str(archive), 'pack': {'size': 48}}
     if stock_state == 'writable':
         with pytest.raises(RuntimeError, match='read-only bootable root'):
-            dut.agent.install_router_profile(request)
+            dut.agent.device.install_router_profile(request)
         assert not dut.changes()
     else:
-        assert dut.agent.install_router_profile(request) == {'created': True, 'build': '1299'}
+        assert dut.agent.device.install_router_profile(request) == {'created': True, 'build': '1299'}
         assert dut.subvolumes['@Router']['Parent UUID'] == dut.subvolumes[stock]['UUID']
         assert dut.entry('@Router').is_file()
     assert receive_stock.called == (stock_state == 'absent')
@@ -340,9 +344,9 @@ def test_install_router_uses_only_matching_readonly_stock(dut, monkeypatch, stoc
 
 
 def test_router_installer_rejects_archive_from_another_build(dut, monkeypatch):
-    monkeypatch.setattr(dut.agent, 'ROOT', dut.volume / '@Desktop')
+    monkeypatch.setattr(dut.agent.device, 'ROOT', dut.volume / '@Desktop')
     with pytest.raises(ValueError, match='does not match the running rootfs'):
-        dut.agent.install_router_profile({
+        dut.agent.device.install_router_profile({
             'archive': f'/var/tmp/fone-nightly-{TOKEN[:12]}/Router_1300_stock_inc_pack.zst',
         })
     assert not dut.calls
@@ -369,16 +373,20 @@ def test_ensure_router_downloads_booted_build_and_removes_upload(monkeypatch, tm
     context = SimpleNamespace(expected={'BUILD_ID': '1299'}, remote=f'/var/tmp/fone-nightly-{TOKEN[:12]}',
                               reporting=None, shell=SimpleNamespace(upload=upload, run=run))
     profiles = Profiles(context)
+    from contextlib import nullcontext
+    from tests.device_fixtures import ensure_router_profile
+    reporting = SimpleNamespace(step=lambda _: nullcontext())
+    ensure = ensure_router_profile.__wrapped__(SimpleNamespace(linux=SimpleNamespace(profiles=profiles)), context.expected, reporting)
     if state == 'installed':
-        profiles.ensure_router()
+        ensure()
         lookup.assert_not_called()
         run.assert_not_called()
         return
     if state.endswith('-error'):
-        with pytest.raises(Failure, match='upload failed|create-profile failed'):
-            profiles.ensure_router()
+        with pytest.raises((Failure, AssertionError), match='upload failed|create-profile failed'):
+            ensure()
     else:
-        profiles.ensure_router()
+        ensure()
     lookup.assert_called_once_with('Router', '1299')
     assert download.call_args.args[0] == {**pack, 'size_bytes': pack['size']}
     remote = context.remote + '/Router_1299_stock_inc_pack.zst'
@@ -455,10 +463,10 @@ def test_whole_lifecycle_returns_the_device_to_its_original_state_through_minima
     for call in dut.calls:
         tool, help_only = call['argv'][0], call['argv'][1:] == ['--help']
         if tool == 'umount':
-            assert (call['timeout'], call['reserved']) == (agent.RELEASE_BUDGET, True)
+            assert (call['timeout'], call['reserved']) == (agent.device.RELEASE_BUDGET, True)
         else:
             assert call['reserved'] is False
-            assert call['timeout'] == (agent.SLOW if tool in SLOW_TOOLS and not help_only else agent.QUICK), call
+            assert call['timeout'] == (agent.device.SLOW if tool in SLOW_TOOLS and not help_only else agent.device.QUICK), call
     assert dut.changes() == WRITERS
 
 
@@ -716,19 +724,19 @@ def test_reply_envelope_of_the_command_line_is_unchanged(dut):
 @pytest.mark.parametrize('ignores_sigterm', [False, True])
 def test_tool_past_its_time_is_killed_with_its_descendants_and_reports_its_last_output(monkeypatch, ignores_sigterm):
     agent = load_agent()
-    monkeypatch.setattr(agent, 'TERM_GRACE', 0.3)
+    monkeypatch.setattr(agent.device, 'TERM_GRACE', 0.3)
     script = ('trap "" TERM; ' if ignores_sigterm else '') + (
         'yes "progress line" | head -n 5000; sleep 60 & echo "child=$!"; '
         'echo "Another flipper-btrfs operation is in progress; waiting" >&2; sleep 60')
     began = time.monotonic()
     with pytest.raises(RuntimeError) as failure:
-        agent.run_command(['sh', '-c', script], timeout=1)
+        agent.device.run_command(['sh', '-c', script], timeout=1)
     message = str(failure.value)
 
     assert time.monotonic() - began < 15
     assert message.startswith('sh timed out after 1.0 s: ')
     assert message.endswith('Another flipper-btrfs operation is in progress; waiting')
-    assert len(message) <= agent.ERROR_TAIL + 40, 'The host puts this text into the test failure'
+    assert len(message) <= agent.device.ERROR_TAIL + 40, 'The host puts this text into the test failure'
     child = int(re.search(r'child=(\d+)', message)[1])
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -743,32 +751,37 @@ def test_tool_past_its_time_is_killed_with_its_descendants_and_reports_its_last_
 def test_failed_tool_error_ends_with_its_own_diagnostics_and_warnings_do_not_pollute_parsed_output():
     agent = load_agent()
     with pytest.raises(RuntimeError) as failure:
-        agent.run_command(['sh', '-c', 'yes filler | head -n 5000; echo "Error: Mount failed: busy" >&2; exit 3'])
+        agent.device.run_command(['sh', '-c', 'yes filler | head -n 5000; echo "Error: Mount failed: busy" >&2; exit 3'])
     assert str(failure.value).startswith('sh exited 3: ') and str(failure.value).endswith('Error: Mount failed: busy')
-    assert len(str(failure.value)) <= agent.ERROR_TAIL + 20
+    assert len(str(failure.value)) <= agent.device.ERROR_TAIL + 20
 
-    assert agent.output(['sh', '-c', 'echo \'{"ok": true}\'; echo "WARNING: quota rescan" >&2']) == '{"ok": true}'
-    result = agent.run_command(['sh', '-c', 'echo degraded; exit 1'], check=False)
+    assert agent.device.output(['sh', '-c', 'echo \'{"ok": true}\'; echo "WARNING: quota rescan" >&2']) == '{"ok": true}'
+    result = agent.device.run_command(['sh', '-c', 'echo degraded; exit 1'], check=False)
     assert (result['returncode'], result['stdout'].strip()) == (1, 'degraded')
 
 
 def test_commands_share_one_budget_that_leaves_reserved_time_for_the_unmount():
     agent = load_agent()
-    agent.start_budget(0.5)
+    agent.device.start_budget(0.5)
     began = time.monotonic()
     with pytest.raises(RuntimeError, match=r'sleep timed out after 0\.[0-9] s'):
-        agent.run_command(['sleep', '30'], timeout=agent.SLOW)
+        agent.device.run_command(['sleep', '30'], timeout=agent.device.SLOW)
     assert time.monotonic() - began < 10
     with pytest.raises(RuntimeError, match='true was not started: the probe has used up its time budget'):
-        agent.run_command(['true'])
-    assert agent.run_command(['true'], timeout=agent.RELEASE_BUDGET, reserved=True)['returncode'] == 0
+        agent.device.run_command(['true'])
+    assert agent.device.run_command(['true'], timeout=agent.device.RELEASE_BUDGET, reserved=True)['returncode'] == 0
 
 
-def test_worst_case_run_ends_before_the_host_stops_waiting():
+def test_worst_case_run_ends_before_the_host_stops_waiting(tmp_path):
     agent = load_agent()
-    stop = agent.TERM_GRACE + agent.KILL_GRACE
-    release = agent.RELEASE_BUDGET + stop
-    for budget, caller in ((agent.LIVE_BUDGET, ProfileScenario._probe), (agent.CATALOG_BUDGET, Profiles.snapshot)):
-        host = int(re.search(r'timeout=(\d+)', inspect.getsource(caller))[1])
-        assert budget + stop + release < host, caller.__qualname__
-    assert agent.QUICK < agent.SLOW < agent.LIVE_BUDGET
+    stop = agent.device.TERM_GRACE + agent.device.KILL_GRACE
+    release = agent.device.RELEASE_BUDGET + stop
+    scenario = ProfileScenario(SimpleNamespace(reporting=None, known_hosts=tmp_path / 'hosts'), 'Desktop', lab=Mock())
+    scenario.helper.run = Mock(return_value={'exit_code': 0, 'status': 'passed', 'value': {}})
+    scenario._probe('runtime')
+    execution = scenario.helper.run.call_args.kwargs
+    assert agent.device.LIVE_BUDGET + stop + release < execution['seconds']
+    assert execution['seconds'] + execution['kill_after'] < execution['timeout']
+    snapshot_timeout = int(re.search(r'timeout=(\d+)', inspect.getsource(Profiles.snapshot))[1])
+    assert agent.device.CATALOG_BUDGET + stop + release < snapshot_timeout
+    assert agent.device.QUICK < agent.device.SLOW < agent.device.LIVE_BUDGET

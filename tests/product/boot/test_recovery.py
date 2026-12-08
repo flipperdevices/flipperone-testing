@@ -1,7 +1,11 @@
 """Product checks for boot."""
+from fone_testing.sdk import Dut
 import allure
 import pytest
 from tests.product.firmware.assertions import assert_linux_identity
+from tests.product.boot.assertions import completed_reboot
+from tests.product.boot.actions import reboot_linux
+from tests.workload_fixtures import PlannedReboot
 
 
 @allure.epic('Boot & Profiles')
@@ -20,11 +24,13 @@ from tests.product.firmware.assertions import assert_linux_identity
 )
 class TestLinuxBootContinuity:
     @allure.title('Verify Linux identity and boot continuity after stress')
-    def test_candidate_identity_and_boot_remain_unchanged(self, suite, reporting, dut):
+    def test_candidate_identity_and_boot_remain_unchanged(
+            self, linux_before_workloads, expected_linux_identity, reporting, dut: Dut):
         after = dut.linux.identity('after-stress')
-        assert_linux_identity(after, suite.expected, reporting)
+        assert_linux_identity(after, expected_linux_identity, reporting)
         with reporting.step('Verify Linux kept the boot ID recorded before the workloads'):
-            assert after.boot_id == suite.before.boot_id, 'Unexpected reboot during workloads'
+            assert linux_before_workloads is not None, 'No Linux identity recorded before workloads'
+            assert after.boot_id == linux_before_workloads.boot_id, 'Unexpected reboot during workloads'
 
 
 @allure.epic('Boot & Profiles')
@@ -43,9 +49,14 @@ class TestLinuxBootContinuity:
 )
 class TestLinuxRebootRecovery:
     @allure.title('Verify the candidate returns after a planned reboot')
-    def test_planned_reboot_returns_candidate(self, suite, reporting, dut):
-        # A failed continuity check must not let an earlier unexpected reboot count
-        # as this planned reboot. Capture the current boot immediately before it.
-        before_reboot = dut.linux.identity('before-reboot')
-        assert_linux_identity(before_reboot, suite.expected, reporting)
-        suite.after_reboot = dut.boot.reboot(suite.expected, before_reboot.boot_id)
+    def test_planned_reboot_returns_candidate(self, workload_observations, dut: Dut, expected_linux_identity, reporting):
+        observed = workload_observations.reboot = PlannedReboot()
+        try:
+            observed.before = dut.linux.identity('before-reboot')
+            assert_linux_identity(observed.before, expected_linux_identity, reporting)
+            observed.after = reboot_linux(dut.linux, observed.before.boot_id, reporting)
+        except Exception as error:
+            observed.error = str(error)
+            raise
+        after = completed_reboot(observed, reporting)
+        assert_linux_identity(after, expected_linux_identity, reporting)

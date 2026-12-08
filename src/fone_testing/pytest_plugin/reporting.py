@@ -11,7 +11,8 @@ import pytest
 
 from fone_testing.pytest_plugin.taxonomy import case_labels, case_metadata
 from fone_testing.runtime.paths import PROJECT_ROOT
-from fone_testing.reporting.evidence.sanitize import MAX_FILE, MIME, RAW_CAPTURE, Sanitizer, SanitizationError, parse_json, read_file, write_json
+from fone_testing.reporting.evidence.files import MAX_FILE, SanitizationError, parse_json, read_file, write_json
+from fone_testing.reporting.evidence.sanitize import MIME, RAW_CAPTURE, Sanitizer
 
 
 class Reporting:
@@ -23,12 +24,28 @@ class Reporting:
         self.sanitizer.register_secret(value)
 
     @contextmanager
-    def step(self, title):
+    def step(self, title, *, timing: tuple[int, int] | None = None):
         title = self.sanitizer.clean_text(title)
         if self.enabled:
-            import allure
-            with allure.step(title):
-                yield
+            from allure_commons import plugin_manager
+            from allure_commons._allure import StepContext
+            context = StepContext(title, {})
+            recorded = None
+            try:
+                with context:
+                    if timing is not None:
+                        for plugin in plugin_manager.get_plugins():
+                            logger = getattr(plugin, 'allure_logger', None)
+                            recorded = logger.get_item(context.uuid) if logger is not None else None
+                            if recorded is not None:
+                                recorded.start = timing[0]
+                                break
+                    yield
+            finally:
+                if recorded is not None:
+                    # The listener stamps stop when the context closes. Keep its
+                    # status/parent, replacing only the replay clock with DUT timing.
+                    recorded.stop = timing[1]
         else:
             yield
 
@@ -107,6 +124,21 @@ class Reporting:
         if self.enabled:
             import allure
             allure.attach(body, name=name, attachment_type=mime, extension=MIME[mime][1:])
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    yield
+    if 'after_teardown' not in (item.funcargs or {}) or not item.config._fone_reporting.enabled:
+        return
+    # Deferred assertions are part of this native case, including their time.
+    from allure_commons import plugin_manager
+    for plugin in plugin_manager.get_plugins():
+        logger = getattr(plugin, 'allure_logger', None)
+        result = logger.get_test(None) if logger is not None else None
+        if result is not None:
+            result.stop = round(time.time() * 1000)
+            break
 
 
 def pytest_addoption(parser):

@@ -5,7 +5,7 @@ from urllib.error import HTTPError
 
 import pytest
 
-from fone_testing.domains.profiles import update_source
+from fone_testing.infrastructure.builds import update_source
 
 
 def bundle(number, channel='release-candidate', result=0):
@@ -65,23 +65,25 @@ def test_source_resolution_rejects_non_numeric_targets_without_network(target):
 
 
 def test_user_update_pins_candidate_and_reuses_the_release_source(monkeypatch):
-    from tests.product.profiles.test_user_update import update_builds
+    from tests.product.profiles.conftest import update_builds, update_selection
     monkeypatch.delenv('FO_TEST_LINUX_UPDATE_BUILD', raising=False)
     monkeypatch.delenv('FO_TEST_LINUX_UPDATE_SOURCE_BUILD', raising=False)
     choose = Mock(return_value={'source': '100', 'target': '101'})
     monkeypatch.setattr(update_source, 'release_source', choose)
-    request = SimpleNamespace(config=SimpleNamespace(getoption=lambda name: None))
+    config = SimpleNamespace(getoption=lambda name: None)
     suite = SimpleNamespace(profile='qualification-linux', expected={'BUILD_ID': '101'})
     report = MagicMock()
-    assert update_builds.__wrapped__(request, suite, report) == ('100', '101')
-    assert update_builds.__wrapped__(request, suite, report) == ('100', '101')
+    selection = update_selection.__wrapped__(suite, config)
+    sources = {}
+    assert update_builds.__wrapped__(selection, suite, report, sources) == ('100', '101')
+    assert update_builds.__wrapped__(selection, suite, report, sources) == ('100', '101')
     choose.assert_called_once_with('101')
 
 
 def test_user_update_cannot_qualify_a_different_target(monkeypatch):
-    from tests.product.profiles.test_user_update import update_builds
+    from tests.product.profiles.conftest import update_selection
     monkeypatch.setenv('FO_TEST_LINUX_UPDATE_BUILD', '102')
-    request = SimpleNamespace(config=SimpleNamespace(getoption=lambda name: None))
+    config = SimpleNamespace(getoption=lambda name: None)
     suite = SimpleNamespace(profile='qualification-linux', expected={'BUILD_ID': '101'})
     with pytest.raises(pytest.fail.Exception, match='exact selected'):
-        update_builds.__wrapped__(request, suite, MagicMock())
+        update_selection.__wrapped__(suite, config)

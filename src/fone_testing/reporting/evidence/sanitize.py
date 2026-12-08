@@ -9,52 +9,15 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from fone_testing.reporting.evidence import redaction, strict_json
-from fone_testing.reporting.evidence.files import is_link, open_readonly, write_atomic
+from fone_testing.reporting.evidence import redaction
+from fone_testing.reporting.evidence.files import (
+    MAX_FILE, MAX_FILES, MAX_TOTAL, SanitizationError, is_link, parse_json, read_file, safe_attachment_path, write_atomic,
+)
 from fone_testing.reporting.evidence.redaction import REDACTED, SENSITIVE_KEY as SENSITIVE, scrub_json, scrub_text
 
-MAX_FILE = 8 * 1024 * 1024
-MAX_TOTAL = 64 * 1024 * 1024
-MAX_FILES = 4096
 VOLATILE = re.compile(r'^(?:run[ _-]?id|build[ _-]?id|rootfs|kernel|commit|version|lease|ready|environment)$', re.I)
 RAW_CAPTURE = re.compile(r'(?:raw[ _-]*(?:uart|serial|console)|(?:uart|serial|console)[ _-]*(?:raw|rx|tx|capture)|serial\.jsonl)', re.I)
 MIME = {'application/json': '.json', 'text/plain': '.txt', 'text/csv': '.csv', 'image/svg+xml': '.svg'}
-
-
-class SanitizationError(ValueError):
-    pass
-
-
-def safe_attachment_path(path, *, root=None, limit=MAX_FILE):
-    """Return a bounded regular file; refuse symlinks, including ancestors."""
-    path = Path(path).absolute()
-    if any(is_link(p) for p in (path, *path.parents)):
-        raise SanitizationError('Symlink evidence is not permitted')
-    if root is not None and path.parent != Path(root).absolute():
-        raise SanitizationError('Attachment must be a direct child of the results directory')
-    if not path.is_file() or not 0 <= path.stat().st_size <= limit:
-        raise SanitizationError('Evidence must be a bounded regular file')
-    return path
-
-
-def read_file(path, *, root=None, limit=MAX_FILE):
-    path = safe_attachment_path(path, root=root, limit=limit)
-    with os.fdopen(open_readonly(path), 'rb') as stream:
-        body = stream.read(limit + 1)
-    if len(body) > limit:
-        raise SanitizationError('Evidence exceeds its size limit')
-    return body
-
-
-def parse_json(body):
-    try:
-        return strict_json.loads(body)
-    except ValueError:
-        raise SanitizationError('Invalid JSON evidence') from None
-
-
-def write_json(path, value):
-    write_atomic(path, json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + '\n')
 
 
 class Sanitizer:
@@ -183,11 +146,12 @@ class Sanitizer:
         files = list(directory.iterdir())
         if len(files) > MAX_FILES:
             raise SanitizationError('Too many result files')
-        bodies, records = {}, {}
+        bodies, records, total = {}, {}, 0
         for path in files:
             body = read_file(path, root=directory)
             bodies[path.name] = body
-            if sum(map(len, bodies.values())) > MAX_TOTAL:
+            total += len(body)
+            if total > MAX_TOTAL:
                 raise SanitizationError('Results exceed the total size limit')
             if (re.fullmatch(r'[A-Za-z0-9_-]+-(?:result|container|perf)\.json', path.name)
                     or path.name in ('fone-run.json', 'fone-metrics.json')):

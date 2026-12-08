@@ -50,6 +50,37 @@ def run_pytest(tmp_path, source, *, run_id='10', checkpoint='before', suite='syn
     return result, results, records
 
 
+@pytest.mark.parametrize('offsets', [False, True])
+def test_dut_journal_keeps_measured_step_durations_in_native_allure(tmp_path, offsets):
+    result, directory, records = run_pytest(tmp_path, '''
+import time
+from fone_testing.reporting.journal import replay_journal
+
+def test_observed_steps(reporting):
+    with reporting.step('Observed helper invocation'):
+        started = time.time()
+        time.sleep(.060)
+        finished = time.time()
+        rows = [
+            {'title': 'Install', 'status': 'passed', 'seconds': .012},
+            {'title': 'Launch', 'status': 'failed', 'seconds': .020, 'error': 'No window'},
+        ]
+        if OFFSETS:
+            rows[0]['offset_seconds'], rows[1]['offset_seconds'] = .005, .030
+        replay_journal(reporting, rows, execution={'started_at': started, 'finished_at': finished})
+'''.replace('OFFSETS', repr(offsets)))
+    assert result.returncode == 0, result.stdout + result.stderr
+    case = records[0]
+    parent = case['steps'][0]
+    install, launch = parent['steps']
+    assert install['stop'] - install['start'] == 12
+    assert launch['stop'] - launch['start'] == 20
+    assert launch['start'] - install['start'] == (25 if offsets else 12)
+    assert parent['start'] <= install['start'] <= install['stop'] <= launch['start'] <= launch['stop'] <= parent['stop']
+    assert install['status'] == 'passed' and launch['status'] == 'broken'
+    assert case['status'] == 'passed'
+
+
 def test_native_adapter_preserves_assertion_and_setup_failures_without_capture(tmp_path):
     result, directory, records = run_pytest(tmp_path, '''
 import json, os, pytest
@@ -387,16 +418,16 @@ from fone_testing.runtime.errors import Failure
 @pytest.fixture
 def ctx(tmp_path, reporting):
     context = RunContext(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=300))
-    context.reporting = reporting
-    context.secrets.append('fresh-private-token')
+    context.resources.reporting = reporting
+    context.resources.secrets.append('fresh-private-token')
     return context
 
 def test_commands(ctx):
-    ctx.commands.run([sys.executable, '-c', 'print(1)'], 'print-one', timeout=20)
-    ctx.commands.run([sys.executable, '-c', 'raise SystemExit(3)'], 'tolerated', check=False)
+    ctx.resources.commands.run([sys.executable, '-c', 'print(1)'], 'print-one', timeout=20)
+    ctx.resources.commands.run([sys.executable, '-c', 'raise SystemExit(3)'], 'tolerated', check=False)
     with pytest.raises(Failure):
-        ctx.commands.run([sys.executable, '-c', 'raise SystemExit(4)', 'fresh-private-token'], 'refused')
-    with ctx.commands.background([sys.executable, '-c', 'pass'], 'listener', 30) as process:
+        ctx.resources.commands.run([sys.executable, '-c', 'raise SystemExit(4)', 'fresh-private-token'], 'refused')
+    with ctx.resources.commands.background([sys.executable, '-c', 'pass'], 'listener', 30) as process:
         process.wait()
 ''')
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -432,9 +463,9 @@ REPLY = b'{"status": "pass", "devices": {}, "diagnostics": {}}\\n'
 @pytest.fixture
 def ctx(tmp_path, reporting, monkeypatch):
     context = RunContext(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=300))
-    context.reporting = reporting
-    context.network = {'address': '192.0.2.10', 'username': 'fone', 'password': 'fresh-ssh-password'}
-    context.remote = '/var/tmp/fone-run'
+    context.resources.reporting = reporting
+    context.resources.network = {'address': '192.0.2.10', 'username': 'fone', 'password': 'fresh-ssh-password'}
+    context.resources.remote = '/var/tmp/fone-run'
     context.argv = []
     def run(argv, **options):
         context.argv.append(argv)
@@ -443,17 +474,17 @@ def ctx(tmp_path, reporting, monkeypatch):
     return context
 
 def test_commands(ctx):
-    ctx.dut.workloads.baseline()
-    ctx.dut.hardware.snapshot('before')
-    ctx.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
-                   'timeout', '--kill-after=75', '600', 'python3', ctx.remote + '/profile-features-1.py'],
+    ctx.dut.linux.workloads.baseline()
+    ctx.dut.linux.hardware.snapshot('before')
+    ctx.resources.shell.run(['sudo', '-n', 'unshare', '--mount', '--propagation', 'private',
+                   'timeout', '--kill-after=75', '600', 'python3', ctx.resources.remote + '/profile-features-1.py'],
                   'profiles-1')
     # What runs is unchanged: the whole wrapper still goes to the DUT.
     assert ctx.argv[0][:2] == ['sshpass', '-e']
     assert ctx.argv[0][-1].startswith('sudo -n env PATH=/var/tmp/fone-run/tools/bin:')
     assert all('fresh-ssh-password' not in part for argv in ctx.argv for part in argv)
     # The command log keeps the complete line.
-    log = (ctx.output / 'dut-baseline.log').read_text()
+    log = (ctx.resources.output / 'dut-baseline.log').read_text()
     assert log.startswith('COMMAND sshpass -e ssh -o StrictHostKeyChecking=') and '--output' in log
 ''')
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -508,15 +539,15 @@ SECRET = "it's-console-PW"
 @pytest.fixture
 def ctx(tmp_path, reporting):
     context = RunContext(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=300))
-    context.reporting = reporting
-    context.secrets.append(SECRET)
+    context.resources.reporting = reporting
+    context.resources.secrets.append(SECRET)
     return context
 
 def test_commands(ctx, tmp_path):
-    ctx.commands.run([sys.executable, '-c', 'pass', SECRET], 'typed')
-    ctx.commands.run([sys.executable, '-c', 'pass'], 'shown', shown=['type', SECRET], via=['fo uart cpu-console'])
-    ctx.commands.transfer([sys.executable, '-c', 'print("payload")', SECRET], 'copied')
-    with ctx.commands.background([sys.executable, '-c', 'print("served")', SECRET], 'listener', 30) as process:
+    ctx.resources.commands.run([sys.executable, '-c', 'pass', SECRET], 'typed')
+    ctx.resources.commands.run([sys.executable, '-c', 'pass'], 'shown', shown=['type', SECRET], via=['fo uart cpu-console'])
+    ctx.resources.commands.transfer([sys.executable, '-c', 'print("payload")', SECRET], 'copied')
+    with ctx.resources.commands.background([sys.executable, '-c', 'print("served")', SECRET], 'listener', 30) as process:
         process.wait()
     for label, output in (('typed', ''), ('copied', 'payload'), ('listener', 'served')):
         log = (tmp_path / (label + '.log')).read_text()

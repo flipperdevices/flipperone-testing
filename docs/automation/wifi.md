@@ -24,7 +24,7 @@ the configured SSID and BSSID before connecting the DUT. The DUT requests a
 directed scan for exactly that network and checks its address, gateway and
 management route.
 
-The [router operations](../../src/fone_testing/domains/networking/wifi/router.py)
+The [router operations](../../src/fone_testing/infrastructure/equipment/mikrotik/wifi.py)
 use REST to manage association, virtual interfaces, and temporary firewall rules.
 Both payload scenarios call RouterOS Fetch over REST, with 16 chunks of 16 KiB
 and a fresh nonce per exchange. Each reply must match the expected chunk.

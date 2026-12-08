@@ -37,11 +37,11 @@ Use records from the same source revision and run.
 
 | Source | Information |
 | --- | --- |
-| [Profile descriptor](../../tests/profiles/qualification.py) and test markers | Selected checks, parametrization, checkpoints, and prerequisites |
+| [Profile descriptor](../../tests/profiles/qualification.py) and test markers | Selected checks, parametrization, checkpoints, and required runtime |
 | [Pytest collection](../automation/runs.md#inspect-selected-tests) | Resolved items for the requested selection, before execution |
 | `fone-run.json` and native Allure results | Execution boundaries, item results, parameters, and evidence |
-| `native-checks.json` for qualification | Expected phase counts, recorded checks, dependencies, and blocking reasons |
-| `summary.json` and `nightly.xml` for qualification | Phase completion; the JSON also records workload parameters and budgets |
+| `native-checks.json` for qualification | Resolved node IDs by phase (`plan`), recorded checks, required runtime, and blocking reasons |
+| `summary.json` and `nightly.xml` for qualification | Phase completion; the JSON also records declared workload parameters and budgets |
 
 Compare selection with actual execution when assessing a run.
 A collected item has no execution result until it runs.
@@ -55,7 +55,7 @@ the failed or incomplete profile result.
 
 The [profile descriptor](../../tests/profiles/qualification.py) selects domain
 and preparation checks. [Completion policy](../../src/fone_testing/execution/qualification_state.py)
-defines expected phase completion.
+compares the collected plan with actual testcase outcomes.
 The adapter records execution in `native-checks.json`; the controller
 retains phase outcomes in `summary.json` and `nightly.xml`.
 All mandatory items must complete: pass, or end as an expected failure of a
@@ -63,13 +63,24 @@ reported defect. Filtering, missing items, mandatory skips, preparation failures
 and interruption fail the completion gate. Candidate installation or write/readback
 verification failure also stops further hardware cases; unprepared hardware is
 never exercised merely to produce more testcase failures. Diagnostics still run.
+Each qualification ends with the product console-diagnostics case. It asserts
+against a fresh lease-bound snapshot after fixture finalizers and controller
+collection, using the explicit `after_teardown` fixture. A late fault updates the
+same native case, phase and qualification result. Existing cleanup failures are
+preserved if a final assertion also fails. Evidence collection itself does not
+choose this product verdict. Both split MCU jobs select the diagnostic case for
+their observation window.
 
-Linux tests require 240 executions, including 18 `functional-features` cases,
-two real `user-update` cases and one `removable-file-integrity` case.
-MCU tests require 25 executions. Each job records its own phase counts and must
-satisfy its own completion gate. The combined local profile retains 261 executions.
-Across the split profiles, installation and continuity observations repeat because
-the jobs use separate leases. Together they cover all product variants.
+The adapter captures the mandatory plan before pytest and TestOps filters,
+including every parameter variant and checkpoint. Completion checks node IDs
+and their phases, so another execution cannot replace a missing check merely
+by keeping the same total. Counts in the artifact are derived from this plan.
+An incomplete run lists unfinished and unexpected node IDs in its
+`native-coverage` summary. Each split job checks its own plan; installation and
+continuity observations repeat because those jobs use separate leases.
+The final completion gate sets the run's exit status after testcase teardown.
+A missing check or failed evidence gate is reported at run level, without
+assigning that failure to the last executed product case.
 
 Every functional or user-update case re-reads live Linux build/kernel/profile
 and MCU identity before its action. A mismatched image fails that case's setup
@@ -87,12 +98,22 @@ it does not count as a passed storage check. Present but unusable/ambiguous medi
 an invalid explicit mount, CRC, transport and cleanup failures still fail the gate.
 The agent never formats or repartitions storage.
 
-Profile selections declare `requires` and `provides`; the adapter attaches
-`nightly_requires(*names)` and `nightly_provides(*names)` to the selected items.
-These markers document the execution plan. Provider call and teardown outcomes
-are recorded as diagnostics; they never gate another testcase. Each operation
-validates the inputs and resources it actually needs. An identity assertion or a
-provider cleanup failure therefore cannot suppress unrelated feature checks.
+Each profile selection declares its `runtime`: `linux`, `mcu`,
+`mcu-standalone`, or `None` for checks that perform their own transition or need
+no device runtime. The adapter records it in each check in `native-checks.json`
+(schema 2). A checkpoint names an observation stage; runtime selects readiness.
+Each operation validates the inputs and resources it actually needs. An earlier
+product assertion or cleanup failure never substitutes for the current resource
+state and cannot suppress unrelated checks. If restoration fails after a profile
+scenario changed the DUT, the controller is quarantined: later cases cannot use
+an unconfirmed device state. Finalization still restores the host-side deadline
+and known-hosts selection.
+
+Recorded workload arguments and budgets are checked against the declared
+configuration before metrics are published. A conflicting CPU, RAM, storage or
+network parameter fails reporting with the field and both values. Missing
+evidence stays missing; it does not invent an executed configuration. When no
+declaration is available, recorded parameters determine the metric history scope.
 
 SSH exit 255 discards the cached Linux address. The next Linux case attempts
 bounded state-only readiness and reloads the lease. Standalone MCU cases likewise
@@ -111,11 +132,10 @@ operations; deadline exhaustion is a setup failure, not a skip. Evidence collect
 period. Planned reboot records the current boot ID immediately before restart
 so an earlier unexpected reboot cannot satisfy the check.
 
-The workflow passes Wi-Fi setup and tool-build outcomes to qualification. Failed
-Wi-Fi setup and tool-build outcomes remain diagnostics; each Wi-Fi scenario
-acquires its own controller resources and tool installation validates the actual
-bundle. Missing resources fail their own cases rather than producing cascade
-skips. A failed bundle preflight remains a mandatory failure. Selection, firmware
+Wi-Fi setup has its own workflow outcome; each Wi-Fi scenario acquires its
+controller resources. The tool-build outcome is checked by the mandatory bundle
+preflight, and tool installation validates the actual staged bundle. Missing
+resources fail their own cases rather than producing cascade skips. Selection, firmware
 download/verification and the test environment must succeed before qualification
 starts.
 
@@ -161,8 +181,12 @@ profile selections does not change a case's history.
 - Functional `FO_SUITE` selects the Linux/MCU lease contract.
 - `fone_checkpoint(name)` or a `checkpoint` parameter distinguishes observations at
   different stages.
-- `--fone-workload-profile` identifies workload settings; the nightly launcher
-  derives it from the configured parameters.
+- `--fone-workload-profile` identifies workload settings. The test-owned
+  qualification configuration derives it from `tests/product/workload_parameters.py`;
+  measurement export uses the same identity function in `runtime/workload.py`.
+  Ethernet parallel stream count is included and checked against iperf's
+  `num_streams`. Earlier reports without that setting keep their recorded
+  identity; no stream count is inferred for missing evidence.
 - Run/build IDs, source versions and secrets are excluded from history comparison.
 
 Renaming a test or moving its source path can start a new history identity. Keep
@@ -188,7 +212,7 @@ recorded separately. Local rendering accepts `--history`.
 
 ## Measurements
 
-The [workload agent](../../src/fone_testing/agents/linux/workloads.py) saves stage
+The [workload agent](../../tests/product/workload_agent.py) saves stage
 JSON/logs, fio/iperf JSON and sampled temperature/frequency CSV. Integrity
 mismatches, incomplete required work, unexpected reboot and critical kernel
 signatures fail checks. The selftest parser rejects TAP failures and all-skipped
@@ -245,16 +269,23 @@ record. A shared fixture that did not pass stays on every test it served.
 `audit.json` lists each such container with the two tests that carry it.
 
 The standalone page has a 16 MiB limit. History is its only part that grows from
-run to run: when the page exceeds the limit, the report is rebuilt with the newer
+run to run. Final run diagnostics are collected after all teardown reports and
+deferred checks. Their Global Attachments are limited to compact JSON/SVG;
+`audit.json` lists tables and oversized diagnostics left in the complete evidence
+ZIP. Each inline diagnostic is bounded to 256 KiB and their total to 512 KiB.
+
+When the page exceeds its size limit, it is rebuilt with the newer
 half of the earlier launches, repeatedly if needed, and `audit.json` records how
 many launches were left out. Complete history stays in TestOps.
 
 Nightly reporting packages collected runner metadata/logs, text diagnostics under
 the DUT archive's `results/` tree, sanitized probe metadata/transcripts and native
-Allure records. Global Attachments contains `evidence-index.json` with
-sizes/SHA-256 and a downloadable `run-evidence.zip`; the archive holds the only
-copy of each diagnostic. Both are embedded in HTML; the report artifact also
-contains `evidence/`.
+Allure records. Test-owned diagnostic exports under `diagnostics/` are included,
+including the final leased-console snapshot collected after fixture teardown.
+The HTML links to `evidence/evidence-index.json` with sizes/SHA-256 and
+`evidence/run-evidence.zip`. These downloads live beside `report/index.html`
+in `report/evidence/`; full diagnostics are not embedded in the page.
+S3 publication verifies both downloads before publishing the HTML entry point.
 Firmware/tool binaries, the lease and host raw captures are excluded. Exceeding a
 size limit fails explicitly.
 

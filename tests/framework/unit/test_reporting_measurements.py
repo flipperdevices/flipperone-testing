@@ -5,9 +5,9 @@ from pathlib import Path
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-from fone_testing.reporting.allure.inputs import EvidenceError, SELFTESTS
+from fone_testing.reporting.allure.inputs import EvidenceError
+from tests.product.compute.selftests import SELFTESTS
 from fone_testing.reporting.allure.workload_metrics import collect_measurements
-from fone_testing.execution.profiles import REQUIRED_PHASES
 
 
 class NativeMeasurements(unittest.TestCase):
@@ -48,6 +48,8 @@ class NativeMeasurements(unittest.TestCase):
         self.json('candidate.json', {'linux': {'expect': {'BUILD_ID': '9999', 'kernel': 'new-kernel'}}})
         second = self.measured()
         self.assertEqual(first['profile_id'], second['profile_id'])
+        self.complete(streams=4)
+        self.assertNotEqual(first['profile_id'], self.measured()['profile_id'])
         self.complete(seconds=60)
         self.assertNotEqual(first['profile_id'], self.measured()['profile_id'])
         self.json('dut-evidence/results/cpu.json', {'argv': ['stress-ng', '--timeout', '120s']})
@@ -67,6 +69,37 @@ class NativeMeasurements(unittest.TestCase):
         result = self.measured()
         self.assertEqual(result['metrics'], [])
         self.assertEqual(len(result['missing']), 12)
+
+    def test_conflicting_workload_parameters_cannot_publish_metrics_under_the_declared_profile(self):
+        from tests.product.workload_parameters import WORKLOAD_PARAMETERS
+        from copy import deepcopy
+
+        for group, key, wrong in (
+            ('cpu', 'workers', 2), ('cpu', 'method', 'matrixprod'), ('cpu', 'verify', False),
+            ('memory', 'memtester_mib', 64), ('memory', 'memtester_iterations', 3),
+            ('memory', 'budget_seconds', 30), ('memory', 'vm_seconds', 20),
+            ('memory', 'vm_workers', 4), ('memory', 'vm_total_mib', 256), ('memory', 'verify', False),
+            ('storage', 'size_mib', 256), ('storage', 'verification', 'unknown'),
+            ('storage', 'budget_seconds', 30), ('network', 'seconds_per_direction', 30),
+            ('network', 'directions', ['forward']), ('network', 'streams', 4),
+        ):
+            with self.subTest(group=group, key=key):
+                self.complete()
+                self.json('dut-evidence/results/memory-stress.json', {'argv': [
+                    'stress-ng', '--vm', '2', '--vm-bytes', '512M', '--timeout', '45s', '--verify']})
+                memory = json.loads((self.root / 'dut-evidence/results/memory.json').read_text())
+                self.json('dut-evidence/results/memory.json', {**memory, 'budget_seconds': 60})
+                self.json('dut-evidence/results/storage.json', {'budget_seconds': 60, 'command': {
+                    'argv': ['fio', '--size=134217728', '--verify=crc32c']}})
+                summary = json.loads((self.root / 'summary.json').read_text())
+                summary['workload_parameters'] = deepcopy(WORKLOAD_PARAMETERS)
+                self.json('summary.json', summary)
+                measured = self.measured()
+                self.assertTrue(measured['metrics'])
+                summary['workload_parameters'][group][key] = wrong
+                self.json('summary.json', summary)
+                with self.assertRaisesRegex(EvidenceError, group):
+                    self.measured()
 
     def test_diagnostics_and_graph_are_sanitized_without_ingesting_raw_capture(self):
         self.complete()
@@ -118,13 +151,14 @@ class NativeMeasurements(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(value))
 
-    def complete(self, seconds=120, run_id='123', root=None):
+    def complete(self, seconds=120, run_id='123', root=None, streams=2):
         root = root or self.root
         self.json('summary.json', {'status': 'passed', 'started_at': 1792072502,
             'finished_at': 1792073163, 'github_run_id': run_id,
-            'workload_parameters': {'cpu': {'seconds': seconds, 'workers': 'all', 'method': 'all', 'verify': True}},
+            'workload_parameters': {'cpu': {'seconds': seconds, 'workers': 'all', 'method': 'all', 'verify': True},
+                                    'network': {'streams': streams}},
             'phases': [{'name': name, 'status': 'passed', 'seconds': seconds if name == 'cpu-stress' else 1}
-                       for name in REQUIRED_PHASES]}, root)
+                       for name in ('cpu-stress', 'memory-integrity', 'post-stress-health')]}, root)
         self.json('candidate.json', {'linux': {'expect': {'BUILD_ID': '1228', 'kernel': 'test-kernel', 'profile': 'Desktop'}}}, root)
         self.json('run-origin.json', {'run_id': run_id, 'url': 'https://github.com/example/repo/actions/runs/' + run_id}, root)
         for name in ('baseline', 'cpu', 'memory', 'storage', 'selftests', 'final-check'):
@@ -143,7 +177,7 @@ class NativeMeasurements(unittest.TestCase):
         self.json('dut-evidence/results/final-check.json', {'status': 'pass', 'dmesg_scope': 'since_baseline',
             'network_counters': {'delta': {'end0': {'rx_dropped': 89, 'rx_errors': 0}}}}, root)
         for direction in ('forward', 'reverse'):
-            self.json('iperf-' + direction + '.json', {'start': {'test_start': {'duration': 60}}, 'end': {
+            self.json('iperf-' + direction + '.json', {'start': {'test_start': {'duration': 60, 'num_streams': streams}}, 'end': {
                 'sum_received': {'bits_per_second': 940000000, 'seconds': 60},
                 'sum_sent': {'retransmits': 7}}}, root)
         for checkpoint in ('before', 'after-stress', 'after-reboot'):

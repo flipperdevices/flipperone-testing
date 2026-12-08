@@ -4,14 +4,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from fone_testing.domains.boot import parsers
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.errors import Failure
 
 
 def context(tmp_path):
     ctx = RunContext(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=600))
-    ctx.network = {'address': '192.0.2.1', 'username': 'old'}
+    ctx.resources.network = {'address': '192.0.2.1', 'username': 'old'}
     return ctx
 
 
@@ -22,7 +21,7 @@ def test_transitions_require_cpu_off_and_refresh_linux_access(tmp_path, monkeypa
     states = []
 
     def command(argv, label, **kwargs):
-        assert ctx.network is None
+        assert ctx.resources.network is None
         assert argv[:3] == ['fo', 'state', 'dut0']
         assert kwargs['timeout'] == 240
         state = argv[3]
@@ -34,13 +33,13 @@ def test_transitions_require_cpu_off_and_refresh_linux_access(tmp_path, monkeypa
             'uarts': dict.fromkeys(('cpu-console', 'mcu-cli', 'mcu-log', 'probe-cli'), {}),
             'usb': {'dut': {}}, 'network': {'address': '192.0.2.2', 'username': 'new'}}]}))
 
-    ctx.commands.run = command
-    ctx.dut.lab.switch_runtime('mcu-standalone')
-    assert ctx.network is None
-    assert ctx.desktop_parser is parsers.standalone_desktop
-    ctx.dut.lab.switch_runtime('linux')
-    assert ctx.desktop_parser is parsers.desktop
-    assert ctx.network == {'address': '192.0.2.2', 'username': 'new'}
+    ctx.resources.commands.run = command
+    ctx.lab.switch_runtime('mcu-standalone')
+    assert ctx.resources.network is None
+    assert ctx.resources.runtime_state == 'mcu-standalone'
+    ctx.lab.switch_runtime('linux')
+    assert ctx.resources.runtime_state == 'linux'
+    assert ctx.resources.network == {'address': '192.0.2.2', 'username': 'new'}
     assert states == ['mcu-standalone', 'linux']
     assert all('private-runtime-password' not in path.read_text()
                for path in tmp_path.glob('runtime-*.json'))
@@ -62,9 +61,9 @@ def test_failed_transition_cannot_reuse_old_report_or_ssh(tmp_path, failure):
         elif failure == 'command-failed':
             raise Failure('Synthetic command failure')
 
-    ctx.commands.run = command
+    ctx.resources.commands.run = command
     with pytest.raises((Failure, OSError, ValueError)):
-        ctx.dut.lab.switch_runtime('linux')
-    assert ctx.network is None
+        ctx.lab.switch_runtime('linux')
+    assert ctx.resources.network is None
     if failure in ('missing', 'partial', 'command-failed'):
         assert not path.exists()

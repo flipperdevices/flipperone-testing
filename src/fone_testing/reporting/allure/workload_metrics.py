@@ -1,22 +1,41 @@
 """Publish measured workload values, without inventing test results.
 
-The DUT remains a standard-library workload executor. Its bounded diagnostics
-are attached to the native pytest fixture that collected them; test outcomes
-come exclusively from pytest, not the archived-report converter.
+The DUT remains a standard-library workload executor. Run diagnostics are exported
+after the final pytest reports; outcomes come exclusively from pytest.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
+
+from fone_testing.reporting.evidence.sanitize import MIME
 
 from .measurements import Measurements, METRIC_KEYS, clean
+
+RUN_DIAGNOSTICS = Path('diagnostics/report')
+
+
+def write_run_diagnostics(results, attachments, sanitizer):
+    """Keep the final run observations separate from individual test outcomes."""
+    directory = Path(results) / RUN_DIAGNOSTICS
+    directory.mkdir(parents=True, exist_ok=False)
+    for name, content, mime in attachments:
+        if mime == 'application/json':
+            value = json.loads(content)
+            sanitizer.discover(value)
+            content = json.dumps(sanitizer.clean_json(value), ensure_ascii=False, allow_nan=False, indent=2).encode()
+        else:
+            text = content.decode('utf-8')
+            content = (sanitizer.clean_svg(text) if mime == 'image/svg+xml' else sanitizer.clean_text(text)).encode()
+        filename = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-') + MIME[mime]
+        (directory / filename).write_bytes(content)
 
 
 def collect_measurements(results, native_dir):
     exporter = Measurements(results)
     exporter.measurements()
     # Attach measured diagnostics to the native session; pytest owns outcomes.
-    selected_attachments = exporter.diagnostic_attachments()
     metrics = []
     for key in METRIC_KEYS:
         if key not in exporter.metric_values:
@@ -27,6 +46,7 @@ def collect_measurements(results, native_dir):
         scoped = exporter.profile_id + '.' + key
         metrics.append({'id': scoped, 'key': scoped, 'value': exporter.metric_values[key],
                         'start': exporter.start, 'stop': exporter.stop})
+    selected_attachments = exporter.diagnostic_attachments()
     directory = Path(native_dir)
     directory.mkdir(parents=True, exist_ok=True)
     value = clean({'schema': 1, 'profile_id': exporter.profile_id, 'metrics': metrics,

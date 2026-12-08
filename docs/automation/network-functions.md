@@ -3,10 +3,20 @@
 `tests/product/networking/links/test_functional_links.py` exercises an existing
 USB NCM link and an existing Router-profile Wi-Fi AP through an independent
 peer. Each case acquires fresh observations and exchanges 256 KiB in each
-direction, comparing distinct nonce-derived payloads. Linux peers also compare
-SHA-256 at both ends. The DUT socket and peer connection use the declared data
+direction, comparing distinct nonce-derived payloads and SHA-256 at both ends.
+The DUT socket and peer connection use the declared data
 paths. A failed preceding testcase is never used as an oracle or a reason to
 skip these scenarios.
+
+The scenario and acceptance assertions live together in
+[`test_functional_links.py`](../../tests/product/networking/links/test_functional_links.py).
+`NetworkLinks.connect(kind)` opens a bounded helper context and returns named
+`dut` and `peer` observations. The test checks their identities before calling
+`exchange()`, then checks endpoint status, the controller's fresh nonce, payload
+size, peer association and the available SHA-256 values. The client attaches the
+observations and exchange results and removes its helper on context exit,
+including after an assertion failure. Interface binding, reserved-peer selection,
+protocol framing and listener timeouts remain in the adapters and DUT helper.
 
 These equipment cases are mandatory in qualification's `functional-features`
 phase and also run independently. Qualification uses the same candidate and lease
@@ -38,7 +48,7 @@ Prepare the topology before running a case:
 
 On `fone-test-runner`, the reserved SSH account runs the host-installed helper
 at `/usr/local/libexec/fo-lab-network-link.py`. A change to the USB peer
-observation in `src/fone_testing/agents/linux/network_link.py` also needs to be
+observation in `src/fone_testing/platforms/linux/remote/network_link.py` also needs to be
 applied to that helper before running against this host.
 
 MikroTik can supply the AP peer through RouterOS REST. Select
@@ -48,9 +58,11 @@ the [REST user](wifi.md#administrator-setup). Keep `interface`, `wifi_interface`
 security mode and use `psk_env` or `"psk_source":"dut"` for the profile's active
 connection. The helper keeps the passphrase out of reports.
 
-The router associates a virtual station in an isolated VRF, verifies the BSSID
-and DHCP server, then exchanges 256 KiB each way in verified 16 KiB HTTP chunks
-using Fetch. Fixture teardown removes the temporary station, DHCP client,
+The router associates a virtual station in an isolated VRF and exchanges 256 KiB
+each way in 16 KiB HTTP chunks using Fetch. Helpers return the actual association,
+DHCP, route and payload observations; the product test verifies their expected
+values and checks that the association and lease survived the exchange.
+Fixture teardown removes the temporary station, DHCP client,
 firewall rules and VRF.
 
 The helpers create only a bounded TCP listener and temporary files under the

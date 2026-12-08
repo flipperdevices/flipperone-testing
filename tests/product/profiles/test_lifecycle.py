@@ -2,7 +2,7 @@
 import allure
 import pytest
 
-from fone_testing.domains.profiles.operations import Profiles
+from tests.product.helper_assertions import assert_helper_completed
 
 
 pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.fone_metadata(
@@ -15,8 +15,10 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.fone_metadata(
 @allure.epic('Boot & Profiles')
 @allure.feature('Profile creation and restoration')
 @allure.title('Create, snapshot, rename, restore and delete a genuine product profile')
-def test_profile_create_snapshot_restore_delete(suite, dut, reporting):
-    result = Profiles(suite).observe('profile-lifecycle')
+def test_profile_create_snapshot_restore_delete(profile_helper, reporting, verify_selected_candidate):
+    verify_selected_candidate()
+    reply = profile_helper({'action': 'profile-lifecycle'}, seconds=900, timeout=1000, reserve=1100)
+    result = assert_helper_completed(reply, reporting)
     with reporting.step('Verify profile identities, immutable restore point, data restoration and complete deletion'):
         assert result['created']['UUID'] == result['renamed']['UUID'], result
         assert 'readonly' in result['saved']['Flags'], result
@@ -31,8 +33,10 @@ def test_profile_create_snapshot_restore_delete(suite, dut, reporting):
 @allure.epic('Boot & Profiles')
 @allure.feature('Linux profile update and rollback')
 @allure.title('Update a real Linux profile to a newer build, preserve configuration and roll back')
-def test_linux_profile_update_and_rollback(suite, dut, reporting):
-    result = Profiles(suite).observe('linux-update')
+def test_linux_profile_update_and_rollback(profile_helper, linux_update_request, reporting, verify_selected_candidate):
+    verify_selected_candidate()
+    reply = profile_helper(linux_update_request, seconds=1700, timeout=1800, reserve=1900)
+    result = assert_helper_completed(reply, reporting)
     with reporting.step('Verify the new build, configuration migration, forced system replacement and rollback'):
         assert result['updated_origin'] == result['expected_origin'], result
         assert result['updated_origin'] != result['old_origin'], result

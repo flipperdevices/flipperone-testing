@@ -13,7 +13,7 @@ import json, os, sys
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-import fone_testing.domains.firmware.mcu as mcu
+import fone_testing.infrastructure.builds.mcu as mcu
 import fone_testing.pytest_plugin.fixtures.runtime as fixtures
 from fone_testing.runtime.prepared import PreparedDut
 from fone_testing.runtime.errors import ConnectionLost
@@ -39,8 +39,8 @@ Path(os.environ['FO_LEASE']).write_text(json.dumps(lease))
 class FakePrepared(PreparedDut):
     def __init__(self, args):
         super().__init__(args)
-        self.commands.run = self.command
-        self.shell.run = self.ssh
+        self.resources.commands.run = self.command
+        self.resources.shell.run = self.ssh
         self.prepare_attempts = 0
     def command(self, argv, label, **kwargs):
         with (output / 'calls.txt').open('a') as trace: trace.write(json.dumps(argv) + '\n')
@@ -70,10 +70,10 @@ class FakePrepared(PreparedDut):
     def ssh(self, command, label, **kwargs):
         if mode == 'ssh-reacquire':
             with (output / 'ssh-addresses.txt').open('a') as trace:
-                trace.write(label + ' ' + self.network['address'] + '\n')
+                trace.write(label + ' ' + self.resources.network['address'] + '\n')
             if label == 'default' and self.prepare_attempts == 1:
                 raise ConnectionLost('Synthetic temporary SSH exit 255')
-            assert self.network['address'] == lease['duts'][0]['network']['address']
+            assert self.resources.network['address'] == lease['duts'][0]['network']['address']
         if label.endswith('-inventory'):
             with (output / 'inventories.txt').open('a') as trace: trace.write(label + '\n')
             value = {'devices': inventory(), 'diagnostics': {}}

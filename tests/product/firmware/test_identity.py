@@ -22,7 +22,5 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.linux_smoke, pytes
     criticality='Core',
 )
 @allure.title('Verify the prepared Linux runtime identity')
-def test_prepared_linux_identity(suite, reporting, dut, checkpoint):
-    identity = dut.linux.identity(checkpoint)
-    suite.before = identity
-    assert_linux_identity(identity, suite.expected, reporting)
+def test_prepared_linux_identity(linux_identity, expected_linux_identity, reporting):
+    assert_linux_identity(linux_identity, expected_linux_identity, reporting)

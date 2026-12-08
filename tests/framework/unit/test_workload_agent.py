@@ -1,3 +1,4 @@
+from tests.product.compute.selftests import SELFTESTS
 import contextlib
 import errno
 import hashlib
@@ -522,12 +523,13 @@ class DutRunnerTests(unittest.TestCase):
                 runner.workload(args, None)
 
     def test_selftest_cannot_pass_by_skipping_every_case(self):
-        for relative in runner.SELFTESTS:
-            binary = self.root / relative
+        for relative in SELFTESTS:
+            binary = self.root / 'selftests' / relative
             binary.parent.mkdir(parents=True, exist_ok=True)
             binary.write_text("placeholder")
             binary.chmod(0o700)
-        args = SimpleNamespace(stage="selftests", output=self.root, selftest_dir=self.root, timeout=5)
+        (self.root / "manifest.json").write_text(json.dumps({"selftests": [{"path": "selftests/" + name} for name in SELFTESTS]}))
+        args = SimpleNamespace(stage="selftests", output=self.root, selftest_dir=self.root / 'selftests', timeout=5)
         def command(argv, timeout, logfile, monitor, **kwargs):
             Path(logfile).write_text("TAP version 13\n1..1\nok 1 feature # SKIP absent\n")
             return {"returncode": 0}

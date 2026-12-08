@@ -29,7 +29,7 @@ python3 -m pytest --collect-only -q -c pyproject.toml . --fone-profile qualifica
 Collection resolves selectors and parametrization without preparing a DUT.
 Use the selector from another execution command to inspect that set.
 The [qualification descriptor](../../tests/profiles/qualification.py)
-defines ordered selections, checkpoints, and declared resource relationships.
+defines ordered selections, checkpoints, and the runtime each selection needs.
 Earlier testcase outcomes never determine whether another testcase runs.
 Module markers and parametrization define independent product selections.
 
@@ -39,11 +39,10 @@ Repeated checkpoints count as executions of the same case.
 Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
-Nightly and Release Candidate run the complete product catalog: 120 parameter
-variants. The Linux job requires 240 executions; the MCU job requires 23.
-Repeated workload/reboot checkpoints and preparation checks account for the
-261 total executions. The combined local profile has 259 executions because
-it shares installation and continuity observations in one lease.
+Nightly and Release Candidate run the complete product catalog. Linux and MCU
+profiles share test bodies and repeat observations at their declared checkpoints.
+Use collection to inspect the current selection; qualification records the
+resolved plan and actual execution in `native-checks.json`.
 
 Linux qualification includes the read-only runtime checks, complete profile
 catalog and Desktop/Minimal boot/rollback scenarios, MediaBox HDMI playback,
@@ -51,7 +50,7 @@ real user updates and corrupt-package recovery. The HDMI receiver must be
 leased as `hdmi-rx`. SD write/read verification runs when media is available; see
 [storage preparation](../product/compute-storage.md).
 
-`suite=baseline` in `test-linux.yml` remains a focused rerun of the four
+`suite=baseline` in `test-linux.yml` remains a focused rerun of the
 `device_baseline and not linux_smoke` checks: RAM accounting, battery capacity,
 service-manager state and host/DUT USB identity. Wi-Fi association and IPv4
 readiness are already covered by the controlled Wi-Fi connection tests, so
@@ -173,7 +172,7 @@ The Wi-Fi file includes the station transfer case, so `suite=wifi` runs it with 
 ## Candidate qualification
 
 The [profile descriptor](../../tests/profiles/qualification.py) defines selection
-and resource relationships; [completion rules](../reference/result-contract.md#qualification-completion)
+and runtime readiness; [completion rules](../reference/result-contract.md#qualification-completion)
 define success. The controller coordinates installation, state transitions,
 and execution within each suite's lease.
 
@@ -279,9 +278,11 @@ See [workload preparation](workloads.md) and [MCU installation](mcu.md).
 
 ## Workload profile
 
-[profiles.py](../../src/fone_testing/execution/profiles.py) defines the workload
-profile, parameters, phase order, and CPU admission budget.
-The controller records those parameters and budgets in `summary.json`.
+[workload_parameters.py](../../tests/product/workload_parameters.py) defines the
+selected workload settings. The tests and standalone DUT program use the same
+module. [qualification.py](../../tests/profiles/qualification.py) selects the
+checks, order and admission budgets; `execution` coordinates that selection.
+The controller records the supplied settings and budgets in `summary.json`.
 
 | Workload | Completion criterion |
 | --- | --- |

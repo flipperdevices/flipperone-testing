@@ -5,7 +5,8 @@ scenarios and both real user-update cases. They install Minimal alongside Deskto
 Router and TV-Media-Box. The expected current profile comes from the pinned candidate.
 
 For a focused GitHub Actions rerun, run `test-features` with `scope=linux-profiles`.
-It expects the managed lease to start in Desktop and runs all four cases.
+It expects the managed lease to start in Desktop and selects the catalog and
+profile boot/rollback scenarios.
 
 The first two read-only cases compare the expected product profile with the
 mounted Btrfs root/catalog and require a complete kernel/initrd boot entry for

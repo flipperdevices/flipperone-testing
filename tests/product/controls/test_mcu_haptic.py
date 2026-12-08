@@ -1,4 +1,5 @@
 """Acceptance of a haptic request by the MCU service; no physical feedback measurement."""
+from fone_testing.sdk import Dut
 import allure
 import pytest
 
@@ -24,8 +25,9 @@ HAPTIC_EFFECT = 47  # DRV2605L Buzz 1, 100 %
 )
 class TestMcuHaptic:
     @allure.title('Verify the MCU haptic service accepts an effect request')
-    def test_haptic_request_accepted(self, reporting, dut, checkpoint):
+    def test_haptic_request_accepted(self, reporting, dut: Dut, checkpoint, begin_mcu_observations):
+        begin_mcu_observations()
         # RET: 0 confirms initialization and enqueueing, not I2C playback completion or vibration.
-        result = dut.firmware.haptic(HAPTIC_EFFECT, 300, checkpoint=checkpoint)
+        result = dut.mcu.haptic(HAPTIC_EFFECT, 300, checkpoint=checkpoint)
         with reporting.step('Verify the MCU accepted the request with RET: 0'):
             assert result['status'] == 0, f'MCU haptic test reported RET: {result["status"]}'

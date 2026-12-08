@@ -1,6 +1,9 @@
+from fone_testing.sdk import Dut, Lab
+from tests.product.boot.actions import reboot_linux
 """Product checks for system."""
 import allure
 import pytest
+from tests.product.firmware.assertions import assert_linux_identity
 
 pytestmark = pytest.mark.fone_platform('linux')
 
@@ -21,9 +24,13 @@ pytestmark = pytest.mark.fone_platform('linux')
 )
 class TestUsbRecovery:
     @allure.title('Verify the DUT USB device returns after reboot')
-    def test_dut_usb_returns_after_reboot(self, reporting, dut):
+    def test_dut_usb_returns_after_reboot(self, reporting, dut: Dut, lab: Lab, expected_linux_identity):
         before = dut.linux.identity('before-usb-reboot')
-        after = dut.boot.reboot(before.as_dict(), before.boot_id)
+        assert_linux_identity(before, expected_linux_identity, reporting)
+        after = reboot_linux(dut.linux, before.boot_id, reporting)
+        assert_linux_identity(after, expected_linux_identity, reporting)
         with reporting.step('Verify this USB scenario completed its own Linux reboot'):
             assert after.boot_id != before.boot_id, 'USB recovery requires a completed fresh reboot'
-        dut.lab.wait_usb()
+        enumerated = lab.wait_usb()
+        with reporting.step('Verify the host enumerated the leased DUT USB device within 30 s'):
+            assert enumerated.returncode == 0, 'Host USB enumeration did not return after reboot'

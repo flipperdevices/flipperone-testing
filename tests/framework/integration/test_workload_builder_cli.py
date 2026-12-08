@@ -1,4 +1,6 @@
 import os
+import json
+from tests.product.compute.selftests import SPEC, SELFTESTS
 from pathlib import Path
 import signal
 import subprocess
@@ -24,7 +26,7 @@ class BuildToolsTests(unittest.TestCase):
                 builder.main(["--assemble-prepared", str(compact), "--runtime-bundle", str(runtime),
                               "--output", str(assembled)])
             self.assertEqual({p.relative_to(compact).as_posix() for p in compact.rglob("*") if p.is_file()},
-                             builder.PREPARED_FILES | {"SHA256SUMS"})
+                             builder.prepared_files(json.loads((compact / 'manifest.json').read_text())) | {"SHA256SUMS"})
             self.assertFalse(any((compact / name).exists() for name in builder.RUNTIME_PREFIXES))
             full_manifest, full_sums = builder.verify_bundle(full)
             result_manifest, result_sums = builder.verify_bundle(assembled)
@@ -38,7 +40,7 @@ class BuildToolsTests(unittest.TestCase):
     def test_in_job_rebuilds_selected_selftests_and_reuses_verified_runtime(self):
         with tempfile.TemporaryDirectory() as directory:
             args, output, installed = job_fixture(Path(directory).resolve())
-            def build(root, archive, work, jobs):
+            def build(root, archive, work, jobs, *, specification):
                 self.assertEqual(jobs, 2)
                 self.assertEqual(archive.read_bytes(), b"fixture source archive")
                 return fake_selftests(root, b"new")
@@ -54,7 +56,7 @@ class BuildToolsTests(unittest.TestCase):
             self.assertEqual(manifest["kernel_revision"], "c" * 40)
             self.assertEqual(manifest["runtime_source_manifest_sha256"], builder.sha256(args.runtime_bundle / "manifest.json"))
             self.assertEqual(manifest["build_mode"], "unprivileged-job")
-            self.assertEqual(len(manifest["selftests"]), 4)
+            self.assertEqual(len(manifest["selftests"]), len(SELFTESTS))
             self.assertEqual((output / "selftests/rseq/basic_test").read_bytes(), elf() + b"new")
             self.assertEqual((output / "packages/runtime.deb").read_bytes(), b"fixture package")
             self.assertEqual((output / "bin/fio").stat().st_mode & 0o777, 0o755)
@@ -114,8 +116,8 @@ def source(args,staging):
     path.write_bytes(b'fixture archive')
     return path,1700000000
 builder.source_archive=source
-builder.build_selftests=lambda *args:builder.run([sys.executable,'-c',{child!r}],timeout=10)
-args=SimpleNamespace(timeout=60,jobs=2,runtime_bundle=Path({str(args.runtime_bundle)!r}),
+builder.build_selftests=lambda *args, **kwargs:builder.run([sys.executable,'-c',{child!r}],timeout=10)
+args=SimpleNamespace(timeout=60,jobs=2,selftest_spec=Path({str(SPEC)!r}),runtime_bundle=Path({str(args.runtime_bundle)!r}),
     toolchain_metadata=Path({str(args.toolchain_metadata)!r}),
     debian_snapshot={builder.DEFAULT_SNAPSHOT!r},kernel_revision={'c'*40!r})
 try:

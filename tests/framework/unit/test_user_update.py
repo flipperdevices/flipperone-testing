@@ -15,16 +15,17 @@ from unittest.mock import Mock
 import pytest
 import sys
 
-from fone_testing.agents.linux import profiles, profile_features
-from fone_testing.domains.profiles.user_update import UserUpdateScenario
-from fone_testing.runtime.paths import AGENTS_ROOT
+from tests.product.profiles import live_agent as profiles
+from fone_testing.platforms.linux.remote import profiles as device
+from tests.product.profiles.update_session import UserUpdateScenario
+from fone_testing.runtime.paths import LINUX_REMOTE_ROOT, PACKAGE_ROOT
 
 
 @pytest.fixture
 def agent(monkeypatch, tmp_path):
-    monkeypatch.setitem(sys.modules, 'profiles', profiles)
-    monkeypatch.setitem(sys.modules, 'profile_features', profile_features)
-    spec = importlib.util.spec_from_file_location('user_update_agent', AGENTS_ROOT / 'user_update.py')
+    monkeypatch.setitem(sys.modules, 'profiles', device)
+    monkeypatch.setitem(sys.modules, 'live_agent', profiles)
+    spec = importlib.util.spec_from_file_location('user_update_agent', Path(__file__).parents[2] / 'product/profiles/user_update.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.SCRATCH = str(tmp_path)
@@ -54,7 +55,7 @@ def test_invalid_package_uses_real_digest_and_keeps_manifest_unchanged(agent, mo
     def download(argv, **kwargs):
         Path(argv[argv.index('-o') + 1]).write_bytes(payload)
         return ''
-    monkeypatch.setattr(agent.profile, 'output', download)
+    monkeypatch.setattr(agent.device, 'output', download)
     calls = []
     def updater(argv, **kwargs):
         calls.append(argv)
@@ -68,7 +69,7 @@ def test_invalid_package_uses_real_digest_and_keeps_manifest_unchanged(agent, mo
         assert received[-1] == payload[-1] ^ 1
         assert len(received) == len(payload)
         return {'returncode': 1, 'stdout': 'Removed incomplete stock', 'stderr': 'checksum failed'}
-    monkeypatch.setattr(agent.profile, 'run_command', updater)
+    monkeypatch.setattr(agent.device, 'run_command', updater)
     result = agent.reject(scenario)
     assert result['before'] == before and result['after'] == after
     assert result['package'] == pack and result['manifest'] == manifest
@@ -81,9 +82,9 @@ def test_bad_original_download_never_reaches_the_product_updater(agent, monkeypa
     pack = {'path': 'Minimal_1200_stock_pack.zst', 'size': 4, 'sha256': '0' * 64}
     monkeypatch.setattr(agent.profile, 'require_booted_clone', lambda _: None)
     monkeypatch.setattr(agent, 'invalid_candidate', lambda _: ('https://example.invalid/', {'build': {'number': 1200}}, pack))
-    monkeypatch.setattr(agent.profile, 'output', lambda argv, **_: Path(argv[argv.index('-o') + 1]).write_bytes(b'bad!'))
+    monkeypatch.setattr(agent.device, 'output', lambda argv, **_: Path(argv[argv.index('-o') + 1]).write_bytes(b'bad!'))
     command = Mock(side_effect=AssertionError('Updater must not run'))
-    monkeypatch.setattr(agent.profile, 'run_command', command)
+    monkeypatch.setattr(agent.device, 'run_command', command)
     with pytest.raises(RuntimeError, match='Original published package'):
         agent.reject(scenario)
     command.assert_not_called()
@@ -109,13 +110,13 @@ def test_rejection_selects_a_missing_real_build_on_the_target_channel(agent, mon
 def test_invalid_build_pairs_fail_before_remote_mutation(tmp_path, source, target):
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None))
     with pytest.raises(ValueError):
-        UserUpdateScenario(context, source, target)
+        UserUpdateScenario(context, source, target, lab=Mock())
 
 
 def test_nonzero_update_still_records_changed_clone_for_cleanup(tmp_path):
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
                               network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None)
-    scenario = UserUpdateScenario(context, '1199', '1200')
+    scenario = UserUpdateScenario(context, '1199', '1200', lab=Mock())
     scenario._probe = Mock(return_value={'command': {'returncode': 1},
                                         'target': {'name': scenario.request['token'], 'subvolume': {'UUID': 'changed'}}})
     scenario.update()
@@ -127,23 +128,23 @@ def test_new_profile_gets_helper_files_before_its_first_observation(tmp_path):
     calls = []
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
         network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None,
-        shell=SimpleNamespace(upload=lambda *args: calls.append('upload'),
+        shell=SimpleNamespace(upload=lambda *args, **kwargs: calls.append('upload'),
                               run=lambda *args, **kwargs: calls.append('run') or SimpleNamespace(
                                   returncode=0, stdout=b'{"status":"passed","value":{}}')))
-    scenario = UserUpdateScenario(context, '1199', '1200')
+    scenario = UserUpdateScenario(context, '1199', '1200', lab=Mock())
     scenario._probe('observe')
     assert calls == ['upload', 'upload', 'upload', 'run']
 
 
 def test_finalizer_runs_on_product_assertion_failure(monkeypatch, tmp_path):
-    from fone_testing.domains.profiles import user_update
+    from tests.product.profiles import update_session as user_update
     context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts',
                               shell=SimpleNamespace(run=Mock()))
     scenario = SimpleNamespace(begin=Mock(), restore=Mock(), old_hosts=context.known_hosts,
                                remote='/var/tmp/owned-update', step=lambda _: nullcontext())
-    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: scenario)
+    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args, **kwargs: scenario)
     with pytest.raises(AssertionError, match='product failed'):
-        with user_update.user_update_scenario(context, '1199', '1200'):
+        with user_update.user_update_scenario(context, '1199', '1200', lab=Mock()):
             raise AssertionError('product failed')
     scenario.restore.assert_called_once()
     context.shell.run.assert_called_once_with(['sudo', '-n', 'rm', '-rf', scenario.remote],
@@ -162,7 +163,7 @@ def test_cleanup_restores_only_byte_identical_original_boot_entry_names(agent, m
     monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'writers.lock'))
     monkeypatch.setattr(agent.profile, 'cleanup', lambda _, **__: {})
     monkeypatch.setattr(agent, 'require_original', lambda _: None)
-    monkeypatch.setattr(agent, 'verify_cleanup', lambda *_: None)
+    monkeypatch.setattr(agent, 'verify_cleanup', lambda *_, **kwargs: None)
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
     monkeypatch.setattr(agent, 'connections', lambda _: {})
     monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'absent-home-fixture')
@@ -201,11 +202,11 @@ def test_missing_release_is_bootstrapped_only_on_a_disposable_clone(agent, monke
             assert argv[-2:] == ['1199', s.name]
             assert s.original['source'] == '@stock-snapshots/@Desktop_1199_stock'
     monkeypatch.setattr(agent.profile, 'create', create)
-    monkeypatch.setattr(agent.profile, 'output', output)
+    monkeypatch.setattr(agent.device, 'output', output)
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
     monkeypatch.setattr(agent, 'connections', lambda _: {})
     release = {'build': '1199', 'subvolume': {'UUID': 'release'}}
-    monkeypatch.setattr(agent, 'source_stock', lambda *_: release)
+    monkeypatch.setattr(agent, 'source_stock', lambda *_, **kwargs: release)
     monkeypatch.setattr(agent, 'describe', lambda _: {'subvolume': {'UUID': 'fresh-clone', 'Parent UUID': 'release'}})
     assert agent.create(s)['source_stock'] == release
     assert calls == [('create', request['original']['bootstrap_source']),
@@ -227,10 +228,10 @@ def test_updater_cannot_prune_an_unreferenced_preexisting_stock(agent, monkeypat
     def output(argv, **_):
         if argv[0] == 'create-profile': create_profile(argv[-2], argv[-1])
         return 'ro=true'
-    monkeypatch.setattr(agent.profile, 'output', output)
+    monkeypatch.setattr(agent.device, 'output', output)
     monkeypatch.setattr(agent.profile, 'create', lambda s: create_profile(s.original['source'], s.name))
     monkeypatch.setattr(agent, 'connections', lambda _: {})
-    monkeypatch.setattr(agent, 'source_stock', lambda *_: {'subvolume': {'UUID': 'release'}})
+    monkeypatch.setattr(agent, 'source_stock', lambda *_, **kwargs: {'subvolume': {'UUID': 'release'}})
     monkeypatch.setattr(agent, 'describe', lambda p: {'build': '1200', 'subvolume': {'UUID': p.name, 'Parent UUID': 'release'}})
     monkeypatch.setattr(agent.profile, 'require_booted_clone', lambda _: None)
     monkeypatch.setattr(agent, 'observation', lambda _: {})
@@ -239,7 +240,7 @@ def test_updater_cannot_prune_an_unreferenced_preexisting_stock(agent, monkeypat
         for p in stocks:
             if p.name.split('_')[-2] not in used: shutil.rmtree(p)
         return {'returncode': 0, 'stdout': '', 'stderr': ''}
-    monkeypatch.setattr(agent.profile, 'run_command', updater)
+    monkeypatch.setattr(agent.device, 'run_command', updater)
     agent.create(scenario)
     agent.update(scenario)
     assert all(p.is_dir() for p in stocks), 'Updater pruned a pre-existing stock'
@@ -261,7 +262,7 @@ def test_desktop_fixture_restores_original_shared_home_bytes_and_mode(agent, mon
     def write_setting(argv, **_):
         config.parent.mkdir(exist_ok=True)
         config.write_bytes(b'[KDE]\nSingleClick=true\n')
-    monkeypatch.setattr(agent.profile, 'output', write_setting)
+    monkeypatch.setattr(agent.device, 'output', write_setting)
     agent.seed_desktop(scenario)
     assert b'SingleClick=true' in config.read_bytes()
     assert agent.restore_desktop(scenario)
@@ -279,7 +280,7 @@ def test_windows_password_transport_is_rejected_before_mutation(tmp_path):
         network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None,
         shell=SimpleNamespace(plink='plink.exe'))
     with pytest.raises(Exception, match='Windows password/PuTTY is unsupported'):
-        UserUpdateScenario(context, '1190', '1200')
+        UserUpdateScenario(context, '1190', '1200', lab=Mock(), local=True)
 
 
 def test_shortened_host_budget_never_launches_a_remote_updater(tmp_path):
@@ -289,21 +290,21 @@ def test_shortened_host_budget_never_launches_a_remote_updater(tmp_path):
         network={'username': 'user'}, remote='/var/tmp/fone-test', reporting=None,
         shell=shell, remaining=lambda limit: min(limit, 500))
     with pytest.raises(Exception, match='full user-update probe'):
-        UserUpdateScenario(context, '1190', '1200')._probe('update')
+        UserUpdateScenario(context, '1190', '1200', lab=Mock())._probe('update')
     shell.run.assert_not_called()
 
 
 def test_expired_case_keeps_cleanup_allowance_until_probe_removal(monkeypatch, tmp_path):
-    from fone_testing.domains.profiles import user_update
+    from tests.product.profiles import update_session as user_update
     context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts')
     def remove(*_, **__):
         assert context.deadline > time.time() + 15
     context.shell = SimpleNamespace(run=remove)
     scenario = SimpleNamespace(begin=Mock(), restore=Mock(), old_hosts=context.known_hosts,
                                remote='/var/tmp/owned-update', step=lambda _: nullcontext())
-    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: scenario)
+    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args, **kwargs: scenario)
     with pytest.raises(AssertionError, match='original failure'):
-        with user_update.user_update_scenario(context, '1190', '1200'):
+        with user_update.user_update_scenario(context, '1190', '1200', lab=Mock()):
             raise AssertionError('original failure')
     assert context.deadline == 100
 
@@ -355,12 +356,12 @@ def test_failed_rejection_probe_still_cleans_stocks_of_its_actual_alternate_buil
     monkeypatch.setattr(agent.profile, 'require_booted_clone', lambda _: None)
     monkeypatch.setattr(agent, 'invalid_candidate', lambda _: ('https://example.invalid/', manifest, pack))
     monkeypatch.setattr(agent, 'observation', lambda _: {})
-    monkeypatch.setattr(agent.profile, 'output', lambda argv, **_: Path(argv[argv.index('-o') + 1]).write_bytes(payload))
+    monkeypatch.setattr(agent.device, 'output', lambda argv, **_: Path(argv[argv.index('-o') + 1]).write_bytes(payload))
     def updater(*_, **__):
         assert agent.read_state(scenario)['rejection_build'] == '1198'
         partial.mkdir(parents=True)
         raise RuntimeError('probe failed before returning a receipt')
-    monkeypatch.setattr(agent.profile, 'run_command', updater)
+    monkeypatch.setattr(agent.device, 'run_command', updater)
     with pytest.raises(RuntimeError, match='before returning'):
         agent.reject(scenario)
     scenario.original['entry_names'] = {}
@@ -368,10 +369,10 @@ def test_failed_rejection_probe_still_cleans_stocks_of_its_actual_alternate_buil
     monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'writer.lock'))
     monkeypatch.setattr(agent.profile, 'cleanup', lambda _, **__: {})
     monkeypatch.setattr(agent, 'require_original', lambda _: None)
-    monkeypatch.setattr(agent, 'verify_cleanup', lambda *_: None)
+    monkeypatch.setattr(agent, 'verify_cleanup', lambda *_, **kwargs: None)
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {str(p.relative_to(scenario.top)): {}
                                                            for p in partial.parent.iterdir()})
-    monkeypatch.setattr(agent.profile, 'output', lambda argv, **_: shutil.rmtree(scenario.top / argv[-1]))
+    monkeypatch.setattr(agent.device, 'output', lambda argv, **_: shutil.rmtree(scenario.top / argv[-1]))
     monkeypatch.setattr(agent, 'connections', lambda _: {})
     monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'absent-fixture')
     scenario.sentinel.write_text('original-' + scenario.token + '\n')
@@ -411,16 +412,16 @@ def test_successful_update_requests_a_new_kernel_boot_even_for_compatible_kernel
     monkeypatch.setattr(product, 'active', Mock())
     monkeypatch.setattr(product, 'restored', Mock())
     monkeypatch.setattr(product, 'verify_persistence', Mock())
-    dut = SimpleNamespace(profiles=SimpleNamespace(user_update=lambda *_: nullcontext(scenario)))
+    dut = SimpleNamespace(linux=SimpleNamespace(profiles=SimpleNamespace(user_update=lambda *_, **kwargs: nullcontext(scenario))))
     product.TestUserUpdate().test_release_update_boot_and_persistence(
-        dut, ('1190', '1200'), SimpleNamespace(step=lambda _: nullcontext()))
+        dut, dut.linux.profiles.user_update, ('1190', '1200'), SimpleNamespace(step=lambda _: nullcontext()), lambda: None)
     assert boot_calls == [False, True]
 
 
 def test_mismatched_passwd_home_is_rejected_before_shared_writes(agent, monkeypatch, tmp_path, scenario):
     home = tmp_path / 'home/user'
     home.mkdir(parents=True)
-    monkeypatch.setattr(agent.profile, 'ROOT', tmp_path)
+    monkeypatch.setattr(agent.device, 'ROOT', tmp_path)
     monkeypatch.setattr(agent.pwd if hasattr(agent, 'pwd') else __import__('pwd'), 'getpwnam',
                         lambda _: SimpleNamespace(pw_dir=str(tmp_path / 'actual-home')))
     with pytest.raises(RuntimeError, match='passwd home'):
@@ -433,7 +434,7 @@ def test_release_requery_failure_keeps_original_sentinel(agent, monkeypatch, sce
     def initial_clone(s):
         s.sentinel.write_text('original-' + s.token + '\n')
     monkeypatch.setattr(agent.profile, 'create', initial_clone)
-    monkeypatch.setattr(agent.profile, 'output', lambda *_, **__: '')
+    monkeypatch.setattr(agent.device, 'output', lambda *_, **__: '')
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
     queries = Mock(side_effect=[{}, RuntimeError('source query failed')])
     monkeypatch.setattr(agent, 'source_stock', queries)
@@ -445,8 +446,8 @@ def test_release_requery_failure_keeps_original_sentinel(agent, monkeypatch, sce
 def test_pristine_clone_creation_reuses_only_verified_sentinel(agent, monkeypatch, scenario):
     scenario.original['source'] = 'release-stock'
     scenario.sentinel.write_text('original-' + scenario.token + '\n')
-    monkeypatch.setattr(agent.profile, 'output', lambda *_, **__: '')
-    monkeypatch.setattr(agent.profile, 'inspect', lambda *_: {})
+    monkeypatch.setattr(agent.device, 'output', lambda *_, **__: '')
+    monkeypatch.setattr(agent.profile, 'inspect', lambda *_, **kwargs: {})
     agent.profile.create(scenario, preserve_sentinel=True)
     assert scenario.sentinel.exists()
     scenario.sentinel.write_text('wrong')
@@ -461,7 +462,7 @@ def test_wrong_parent_with_matching_release_build_is_rejected(agent, monkeypatch
     monkeypatch.setattr(agent.profile, 'create', lambda _: None)
     monkeypatch.setattr(agent, 'protect_stocks', lambda _: None)
     monkeypatch.setattr(agent, 'connections', lambda _: {})
-    monkeypatch.setattr(agent, 'source_stock', lambda *_: {'build': '1190', 'subvolume': {'UUID': 'release'}})
+    monkeypatch.setattr(agent, 'source_stock', lambda *_, **kwargs: {'build': '1190', 'subvolume': {'UUID': 'release'}})
     monkeypatch.setattr(agent, 'describe', lambda _: {'build': '1190', 'subvolume': {
         'UUID': 'clone', 'Parent UUID': 'another-root'}})
     with pytest.raises(RuntimeError, match='does not descend'):
@@ -473,13 +474,13 @@ def test_delete_failure_does_not_skip_shared_home_restore_or_erase_receipts(
         agent, monkeypatch, scenario, tmp_path, desktop_fails):
     scenario.original['subvolume'] = {'UUID': 'original'}
     scenario.sentinel.write_text('original-' + scenario.token + '\n')
-    monkeypatch.setattr(agent.profile, 'subvolume', lambda _: {'UUID': 'original'})
+    monkeypatch.setattr(agent.device, 'subvolume', lambda _: {'UUID': 'original'})
     config = tmp_path / 'home/.config/kdeglobals'
     config.parent.mkdir(parents=True)
     config.write_bytes(b'original desktop')
     fixture = config.parent.parent / 'owned.txt'
     monkeypatch.setattr(agent, 'home_file', lambda _: fixture)
-    monkeypatch.setattr(agent.profile, 'output', lambda *_, **__: config.write_bytes(b'modified'))
+    monkeypatch.setattr(agent.device, 'output', lambda *_, **__: config.write_bytes(b'modified'))
     agent.write_state(scenario, {})
     agent.seed_desktop(scenario)
     fixture.write_text('owned data')
@@ -501,7 +502,7 @@ def test_delete_failure_does_not_skip_shared_home_restore_or_erase_receipts(
 
 def test_shared_home_restore_requires_exact_original_uuid(agent, monkeypatch, scenario):
     scenario.original['subvolume'] = {'UUID': 'original'}
-    monkeypatch.setattr(agent.profile, 'subvolume', lambda _: {'UUID': 'replacement'})
+    monkeypatch.setattr(agent.device, 'subvolume', lambda _: {'UUID': 'replacement'})
     restore = Mock()
     monkeypatch.setattr(agent, 'restore_desktop', restore)
     with pytest.raises(RuntimeError, match='exact original'):
@@ -511,14 +512,14 @@ def test_shared_home_restore_requires_exact_original_uuid(agent, monkeypatch, sc
 
 @pytest.mark.parametrize('fallback', [False, True])
 def test_direct_recovery_retries_with_only_established_scenario_keys(monkeypatch, tmp_path, fallback):
-    from fone_testing.domains.profiles import user_update
+    from tests.product.profiles import update_session as user_update
     from fone_testing.runtime.errors import ConnectionLost
     hosts, clone_hosts = tmp_path / 'hosts', tmp_path / 'clone_hosts'
     hosts.write_text('dut ssh-ed25519 original-key\n')
     clone_hosts.write_text('dut ssh-ed25519 clone-key\n')
     context = SimpleNamespace(known_hosts=clone_hosts, output=tmp_path, deadline=time.time() + 200,
         args=SimpleNamespace(dut_host='dut'), network={'username': 'user'}, remote='/var/tmp/owned', reporting=None, shell=SimpleNamespace())
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=Mock(), local=True)
     s.old_hosts = hosts
     s.hosts = {'original': hosts, 'clone': clone_hosts}
     s.original = {'name': '@Original', 'name_new': '@Owned', 'filesystem_uuid': 'fs', 'subvolume': {'UUID': 'original'}}
@@ -569,7 +570,7 @@ def test_disconnected_writer_is_drained_before_restore_can_boot(tmp_path, monkey
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
         network={'username': 'user'}, remote='/var/tmp/test', reporting=None, remaining=lambda n: n,
         shell=SimpleNamespace(upload=Mock(), run=run))
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=Mock())
     s.last = {'boot_id': '00000000-0000-0000-0000-000000000001'}
     s.original = {'name': '@Original', 'name_new': '@Owned', 'subvolume': {'UUID': 'original'},
                   'guard': {}, 'catalog': {}, 'entries': {}}
@@ -595,7 +596,7 @@ def test_unconfirmed_remote_writer_blocks_boot_and_cleanup(tmp_path, monkeypatch
         network={'username': 'user'}, remote='/var/tmp/test', reporting=None,
         shell=SimpleNamespace(run=lambda *_, **__: SimpleNamespace(returncode=1,
             stdout=b'{"status":"failed","error":"cgroup still populated"}')))
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=Mock())
     s.mutated = True
     s.pending['owned.service'] = 'boot'
     monkeypatch.setattr(s, '_drain_pending', s._stop_pending)
@@ -613,7 +614,7 @@ def test_unconfirmed_remote_writer_blocks_boot_and_cleanup(tmp_path, monkeypatch
 
 @pytest.mark.parametrize('kind', ['update', 'boot'])
 def test_control_fences_late_launch_and_checks_descendants_after_stop(monkeypatch, tmp_path, kind):
-    spec = importlib.util.spec_from_file_location('update_control', AGENTS_ROOT / 'user_update_control.py')
+    spec = importlib.util.spec_from_file_location('update_control', LINUX_REMOTE_ROOT / 'user_update_control.py')
     control = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(control)
     monkeypatch.setattr(control, 'Path', lambda p: tmp_path / p.lstrip('/'))
@@ -641,7 +642,7 @@ def test_control_fences_late_launch_and_checks_descendants_after_stop(monkeypatc
 
 def test_cleanup_allowance_covers_every_owned_deletion(agent, monkeypatch, scenario):
     monkeypatch.setattr(agent, 'require_original', lambda _: None)
-    monkeypatch.setattr(agent, 'verify_cleanup', lambda *_: None)
+    monkeypatch.setattr(agent, 'verify_cleanup', lambda *_, **kwargs: None)
     names = {scenario.name + '_keep_' + str(n): {} for n in range(5)}
     names.update({scenario.name: {}, scenario.name + '_old_1': {},
                   '@snapshots/' + scenario.name + '_123_fone-' + scenario.token: {},
@@ -649,7 +650,7 @@ def test_cleanup_allowance_covers_every_owned_deletion(agent, monkeypatch, scena
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: names)
     plan = agent.cleanup_plan(scenario)
     assert len(plan['owned']) == 8 and len(plan['stocks']) == 1
-    assert plan['budget'] == 180 + 9 * agent.profile.SLOW
+    assert plan['budget'] == 180 + 9 * agent.device.SLOW
     assert plan['budget'] > 5 * 40 + 180
     scenario.request['cleanup_plan'] = plan
     names[scenario.name + '_keep_9999'] = {}
@@ -675,7 +676,7 @@ def test_host_cleanup_timeout_includes_planned_work_and_drain(tmp_path, monkeypa
     context = SimpleNamespace(deadline=time.time() + 1, known_hosts=tmp_path / 'hosts',
         args=SimpleNamespace(dut_host=None), network={'username': 'user'}, remote='/var/tmp/owned',
         reporting=None, shell=SimpleNamespace(upload=Mock(), run=run))
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=Mock())
     s.last = {'boot_id': '00000000-0000-0000-0000-000000000001'}
     s._probe('cleanup')
     assert ('user-update-cleanup', 670) in calls
@@ -683,7 +684,7 @@ def test_host_cleanup_timeout_includes_planned_work_and_drain(tmp_path, monkeypa
 
 
 def test_cleanup_disconnect_drains_writer_before_finalizer_removes_helpers(monkeypatch, tmp_path):
-    from fone_testing.domains.profiles import user_update
+    from tests.product.profiles import update_session as user_update
     from fone_testing.runtime.errors import ConnectionLost
     calls = []
     context = SimpleNamespace(deadline=100, known_hosts=tmp_path / 'hosts',
@@ -696,9 +697,9 @@ def test_cleanup_disconnect_drains_writer_before_finalizer_removes_helpers(monke
     s = SimpleNamespace(begin=Mock(), restore=Mock(side_effect=ConnectionLost('cleanup disconnected')),
         old_hosts=context.known_hosts, remote='/var/tmp/owned-update', step=lambda _: nullcontext(),
         pending=pending, _drain_pending=drain)
-    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: s)
+    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args, **kwargs: s)
     with pytest.raises(ConnectionLost, match='cleanup disconnected'):
-        with user_update.user_update_scenario(context, '1190', '1200'):
+        with user_update.user_update_scenario(context, '1190', '1200', lab=Mock()):
             pass
     assert calls == ['drain-cleanup', 'remove-probes']
     assert context.deadline == 100
@@ -708,7 +709,7 @@ def test_cleanup_catalog_mismatch_retains_recovery_receipts(agent, monkeypatch, 
     scenario.original.update(subvolume={'UUID': 'original'}, entry_names={}, guard={}, entries=[], update_guard={})
     scenario.sentinel.write_text('original-' + scenario.token + '\n')
     agent.write_state(scenario, {})
-    monkeypatch.setattr(agent.profile, 'subvolume', lambda _: scenario.original['subvolume'])
+    monkeypatch.setattr(agent.device, 'subvolume', lambda _: scenario.original['subvolume'])
     monkeypatch.setattr(agent.profile, 'cleanup', lambda *_, **__: {'guard': {'changed': True}, 'entries': []})
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
     monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'lock'))
@@ -727,7 +728,7 @@ def test_prelaunch_create_failure_preserves_original_error_without_restoring(tmp
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
         network={'username': 'user'}, remote='/var/tmp/test', reporting=None,
         remaining=lambda n: 1, shell=SimpleNamespace(upload=uploads, run=Mock()))
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=Mock())
     with pytest.raises(Exception, match='upload failed|full user-update probe'):
         s.create()
     assert s.mutated is False
@@ -740,8 +741,8 @@ def test_rejection_observation_includes_boot_entries_for_missing_roots(agent, mo
     entries = scenario.top / 'boot/loader/entries'
     entries.mkdir(parents=True)
     monkeypatch.setattr(agent.profile, 'runtime', lambda _: {'fsroot': '/@Original'})
-    monkeypatch.setattr(agent.profile, 'profile_state', lambda *_: {})
-    monkeypatch.setattr(agent.profile, 'output', lambda *_: '')
+    monkeypatch.setattr(agent.profile, 'profile_state', lambda *_, **kwargs: {})
+    monkeypatch.setattr(agent.device, 'output', lambda *_, **kwargs: '')
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
     monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'fixture')
     monkeypatch.setattr(agent, 'connections', lambda _: {})
@@ -760,7 +761,7 @@ def test_orphan_left_by_delete_keeps_cleanup_receipts(agent, monkeypatch, scenar
     entries = scenario.top / 'boot/loader/entries'
     entries.mkdir(parents=True)
     (entries / 'test-clone-leftover.conf').write_text('options rootflags=subvol=' + scenario.name + '\n')
-    monkeypatch.setattr(agent.profile, 'subvolume', lambda _: scenario.original['subvolume'])
+    monkeypatch.setattr(agent.device, 'subvolume', lambda _: scenario.original['subvolume'])
     monkeypatch.setattr(agent.profile, 'cleanup', lambda *_, **__: {'guard': {}, 'entries': []})
     monkeypatch.setattr(agent.profile, 'inventory', lambda _: {})
     monkeypatch.setattr(agent, 'LOCK', str(tmp_path / 'lock'))
@@ -774,10 +775,10 @@ def test_orphan_left_by_delete_keeps_cleanup_receipts(agent, monkeypatch, scenar
 
 @pytest.mark.parametrize('reconnects', [True, False])
 def test_persistence_observation_waits_for_baseline_wifi_but_is_bounded(monkeypatch, tmp_path, reconnects):
-    from fone_testing.domains.profiles import user_update
+    from tests.product.profiles import update_session as user_update
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
         network={'username': 'user'}, remote='/var/tmp/test', reporting=None, deadline=1000)
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=Mock())
     clock = [0]
     monkeypatch.setattr(user_update.time, 'time', lambda: clock[0])
     monkeypatch.setattr(user_update.time, 'sleep', lambda n: clock.__setitem__(0, clock[0] + n))
@@ -848,10 +849,11 @@ def test_managed_recovery_refreshes_failed_handover_network_without_reset(monkey
     hosts.write_text('dut ssh-ed25519 known-key\n')
     context = SimpleNamespace(known_hosts=hosts, output=tmp_path, deadline=time.time() + 200,
         args=SimpleNamespace(dut_host=None), network={'username': 'user'}, remote='/var/tmp/test', reporting=None)
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=Mock())
     lab = Lab(context)
     lab.switch_runtime = Mock(side_effect=AssertionError('May not reset before draining writers'))
-    context.dut = SimpleNamespace(lab=lab)
+    context.lab = lab
+    s.lab = context.lab
     context.network = None  # Lab.switch_runtime clears this before a failed handover.
     s.pending['owned'] = 'boot'
     def drain():
@@ -865,10 +867,10 @@ def test_managed_recovery_refreshes_failed_handover_network_without_reset(monkey
 
 
 def test_boot_host_keys_are_pinned_before_any_handover(monkeypatch, tmp_path):
-    from fone_testing.domains.profiles.lifecycle import ProfileScenario
+    from tests.product.profiles.session import ProfileScenario
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', output=tmp_path, deadline=time.time() + 200,
         args=SimpleNamespace(dut_host=None), network={'username': 'user'}, remote='/var/tmp/test', reporting=None)
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=Mock())
     monkeypatch.setattr(s, '_probe', lambda action: {'subvolume_uuid': 'clone', 'host_keys': ['ssh-ed25519 YWJj']})
     def boot(self, name, subvolume, *, cold=False):
         assert self.hosts['clone'].read_text() == '* ssh-ed25519 YWJj\n'
@@ -889,12 +891,12 @@ def test_boot_key_probe_exports_only_public_keys_from_verified_root(agent, monke
     ssh.mkdir(parents=True)
     (ssh / 'ssh_host_ed25519_key').write_text('PRIVATE MUST STAY ON DUT')
     (ssh / 'ssh_host_ed25519_key.pub').write_text('ssh-ed25519 YWJj comment\n')
-    monkeypatch.setattr(agent.profile, 'subvolume', lambda p: {'UUID': 'original' if p == scenario.origin else 'clone'})
+    monkeypatch.setattr(agent.device, 'subvolume', lambda p: {'UUID': 'original' if p == scenario.origin else 'clone'})
     generate = Mock()
-    monkeypatch.setattr(agent.profile, 'output', generate)
+    monkeypatch.setattr(agent.device, 'output', generate)
     value = agent.prepare_boot(scenario)
     assert value == {'subvolume_uuid': 'clone', 'host_keys': ['ssh-ed25519 YWJj']}
-    generate.assert_called_once_with(['ssh-keygen', '-A', '-f', str(scenario.target)], timeout=agent.profile.SLOW)
+    generate.assert_called_once_with(['ssh-keygen', '-A', '-f', str(scenario.target)], timeout=agent.device.SLOW)
     assert 'PRIVATE' not in json.dumps(value)
     scenario.request['boot_uuid'] = 'replacement'
     with pytest.raises(RuntimeError, match='identity changed'):
@@ -916,7 +918,7 @@ def test_queued_boot_is_fenced_and_drained_before_recovery_observes_original(tmp
         return SimpleNamespace(returncode=0, stdout=b'{"status":"passed","value":{"stopped":true}}')
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
         network={'username': 'user'}, remote='/var/tmp/test', reporting=None, shell=SimpleNamespace(run=run))
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=getattr(context, 'lab', Mock()))
     s.mutated = True
     s.last = {'boot_id': 'boot'}
     s.original = {'name': '@Original', 'subvolume': {'UUID': 'original'}, 'guard': {}, 'catalog': {}, 'entries': {}}
@@ -940,14 +942,15 @@ def test_queued_boot_is_fenced_and_drained_before_recovery_observes_original(tmp
 def test_rediscovery_cannot_reset_before_pending_boot_is_drained(tmp_path, monkeypatch):
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
         network={'username': 'user', 'address': '192.0.2.1'}, remote='/var/tmp/test', reporting=None)
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=getattr(context, 'lab', Mock()))
     s.original = {'network_link': {'ifname': 'eth0'}}
     events = []
     monkeypatch.setattr(s, '_drain_pending', lambda: events.append('drain'))
     def discover(network, link):
         events.append('console-network');return network
-    context.dut = SimpleNamespace(lab=SimpleNamespace(discover_network=discover,
-        switch_runtime=Mock(side_effect=AssertionError('No managed reset may be requested'))))
+    context.lab = SimpleNamespace(discover_network=discover,
+        switch_runtime=Mock(side_effect=AssertionError('No managed reset may be requested')))
+    s.lab = context.lab
     s._rediscover()
     assert events == ['drain', 'console-network']
 
@@ -961,8 +964,9 @@ def test_failed_managed_state_can_recover_when_lease_temporarily_omits_network(m
     context = SimpleNamespace(known_hosts=hosts, output=tmp_path, deadline=time.time() + 120,
         args=SimpleNamespace(dut_host=None), network={'username': 'user', 'address': '192.0.2.1'},
         remote='/var/tmp/test', reporting=None)
-    s = UserUpdateScenario(context, '1190', '1200')
-    context.dut = SimpleNamespace(lab=Lab(context))
+    s = UserUpdateScenario(context, '1190', '1200', lab=getattr(context, 'lab', Mock()))
+    context.lab = Lab(context)
+    s.lab = context.lab
     context.network = None
     def inspect():
         assert context.network['address'] == '192.0.2.1'
@@ -977,7 +981,7 @@ def test_begin_pins_original_public_keys_for_recovery_at_a_changed_address(tmp_p
     context = SimpleNamespace(known_hosts=original_hosts, output=tmp_path, deadline=time.time() + 2000,
         args=SimpleNamespace(dut_host=None), network={'username': 'user'}, remote='/var/tmp/test',
         reporting=None, remaining=lambda n: n)
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=getattr(context, 'lab', Mock()))
     original = {'subvolume': {'UUID': 'original'}, 'runtime': {'boot_id': 'boot'},
                 'host_keys': ['ssh-ed25519 YWJj']}
     monkeypatch.setattr(s, '_probe', lambda _: original)
@@ -1009,7 +1013,7 @@ def test_manifest_timeout_retries_without_reusing_a_partial_response(agent, monk
         {'returncode': 28, 'stdout': '{"partial":', 'stderr': 'Operation timed out'},
         {'returncode': 0, 'stdout': '{"build":{"number":1200}}', 'stderr': ''},
     ])
-    monkeypatch.setattr(agent.profile, 'run_command', fetch)
+    monkeypatch.setattr(agent.device, 'run_command', fetch)
     pause = Mock()
     monkeypatch.setattr(agent.time, 'sleep', pause)
     assert agent.metadata('https://example.invalid/manifest.json') == {'build': {'number': 1200}}
@@ -1026,7 +1030,7 @@ def test_manifest_timeout_retries_without_reusing_a_partial_response(agent, monk
 ])
 def test_manifest_failures_remain_failures_after_bounded_retries(agent, monkeypatch, code, stderr, attempts):
     fetch = Mock(return_value={'returncode': code, 'stdout': '', 'stderr': stderr})
-    monkeypatch.setattr(agent.profile, 'run_command', fetch)
+    monkeypatch.setattr(agent.device, 'run_command', fetch)
     pause = Mock()
     monkeypatch.setattr(agent.time, 'sleep', pause)
     with pytest.raises(RuntimeError, match=f'curl exited {code}'):
@@ -1037,7 +1041,7 @@ def test_manifest_failures_remain_failures_after_bounded_retries(agent, monkeypa
 
 @pytest.mark.parametrize('kind', ['update', 'boot'])
 def test_stale_boot_receipt_does_not_skip_a_current_writer(agent, monkeypatch, tmp_path, kind):
-    spec = importlib.util.spec_from_file_location('update_control_stale', AGENTS_ROOT / 'user_update_control.py')
+    spec = importlib.util.spec_from_file_location('update_control_stale', LINUX_REMOTE_ROOT / 'user_update_control.py')
     control = importlib.util.module_from_spec(spec); spec.loader.exec_module(control)
     monkeypatch.setattr(control, 'Path', lambda p: tmp_path / p.lstrip('/'))
     unit = 'fone-user-' + kind + '-' + 'a' * 32 + '-' + 'b' * 32 + '.service'
@@ -1066,10 +1070,10 @@ def test_seed_validates_exact_token_contents_after_snapshot(agent, monkeypatch, 
                 'removed.conf': 'keep-' + scenario.token + '\n', 'added.conf': None}
     observed = {k: None for k in expected} if missing else expected
     monkeypatch.setattr(agent.profile, 'seed', lambda _: {'snapshot': 'owned'})
-    monkeypatch.setattr(agent.profile, 'profile_state', lambda *_: observed)
+    monkeypatch.setattr(agent.profile, 'profile_state', lambda *_, **kwargs: observed)
     desktop, nm = Mock(), Mock()
     monkeypatch.setattr(agent, 'seed_desktop', desktop)
-    monkeypatch.setattr(agent.profile, 'output', nm)
+    monkeypatch.setattr(agent.device, 'output', nm)
     monkeypatch.setattr(agent, 'home_file', lambda _: tmp_path / 'fixture')
     monkeypatch.setattr(agent, 'observation', lambda _: {'config': observed})
     if missing:
@@ -1082,8 +1086,8 @@ def test_seed_validates_exact_token_contents_after_snapshot(agent, monkeypatch, 
 
 
 def test_unconfirmed_shutdown_quarantines_shared_controller_before_next_case(monkeypatch, tmp_path):
-    from fone_testing.domains.profiles import user_update
-    from fone_testing.domains.profiles.lifecycle import ProfileScenario
+    from tests.product.profiles import update_session as user_update
+    from tests.product.profiles.session import ProfileScenario
     from fone_testing.infrastructure.lab.client import Lab
     from fone_testing.pytest_plugin.fixtures.runtime import suite
     from fone_testing.runtime.errors import Failure
@@ -1095,21 +1099,21 @@ def test_unconfirmed_shutdown_quarantines_shared_controller_before_next_case(mon
         _drain_pending=Mock(side_effect=Failure('cannot confirm shutdown')), pending=pending,
         old_hosts=context.known_hosts, remote='/var/tmp/owned', step=lambda _: nullcontext())
     actual = user_update.UserUpdateScenario
-    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args: owner)
+    monkeypatch.setattr(user_update, 'UserUpdateScenario', lambda *args, **kwargs: owner)
     with pytest.raises(Failure, match='cannot confirm shutdown'):
-        with user_update.user_update_scenario(context, '1190', '1200'):
+        with user_update.user_update_scenario(context, '1190', '1200', lab=getattr(context, 'lab', Mock())):
             pass
     assert context.quarantined
-    assert context.user_update_recovery is owner and owner.pending
+    assert owner.pending
     context.shell.run.assert_not_called()
     with pytest.raises(Failure, match='quarantined'):
-        actual(context, '1190', '1200')
+        actual(context, '1190', '1200', lab=Mock())
     with pytest.raises(Failure, match='quarantined'):
-        ProfileScenario(context, 'Desktop')
+        ProfileScenario(context, 'Desktop', lab=getattr(context, 'lab', Mock()))
     with pytest.raises(Failure, match='quarantined'):
         Lab(context).switch_runtime('linux')
     with pytest.raises(pytest.exit.Exception):
-        suite.__wrapped__(context, None)
+        suite.__wrapped__(SimpleNamespace(resources=context), None)
     context.prepare.assert_not_called();context.commands.run.assert_not_called()
 
 
@@ -1117,7 +1121,7 @@ def test_preexisting_scenario_cannot_launch_after_shared_quarantine(tmp_path):
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host=None),
         network={'username': 'user'}, remote='/var/tmp/test', reporting=None,
         shell=SimpleNamespace(upload=Mock(), run=Mock()))
-    s = UserUpdateScenario(context, '1190', '1200')
+    s = UserUpdateScenario(context, '1190', '1200', lab=getattr(context, 'lab', Mock()))
     context.quarantined = 'other writer shutdown unconfirmed'
     with pytest.raises(Exception, match='quarantined'):
         s._probe('update')
@@ -1131,7 +1135,7 @@ import os,signal,sys,time
 from pathlib import Path
 from types import SimpleNamespace
 from contextlib import nullcontext
-from fone_testing.domains.profiles import user_update
+from tests.product.profiles import update_session as user_update
 root=Path(sys.argv[1]);when=sys.argv[2]
 def event(text):
  with (root/'events').open('a') as f:f.write(text+'\n')
@@ -1148,23 +1152,23 @@ class Scenario:
   if when=='cleanup':
    (root/'ready').write_text('ready')
    end=time.time()+4
-   while not getattr(ctx,'user_update_interrupted',False) and time.time()<end:time.sleep(.01)
+   while not getattr(ctx,'interrupted',False) and time.time()<end:time.sleep(.01)
   os.kill(os.getpid(),signal.SIGTERM)  # Repeated TERM during cleanup must be ignored.
   event('restore')
-user_update.UserUpdateScenario=lambda *_:Scenario()
+user_update.UserUpdateScenario=lambda *_, **kwargs:Scenario()
 try:
- with user_update.user_update_scenario(ctx,'1190','1200'):
+ with user_update.user_update_scenario(ctx,'1190','1200', lab=None):
   event('body')
   if when=='body':
    (root/'ready').write_text('ready');time.sleep(60)
 except SystemExit:
  assert signal.getsignal(signal.SIGTERM) is prior
- assert ctx.user_update_interrupted and not ctx.user_update_cleanup_active
+ assert ctx.interrupted and not ctx.cleanup_active
  assert ctx.deadline>time.time()+3000
  event('finished')
  raise
 """
-    env = {**os.environ, 'PYTHONPATH': str(AGENTS_ROOT.parents[2])}
+    env = {**os.environ, 'PYTHONPATH': str(PACKAGE_ROOT.parent)}
     process = subprocess.Popen([sys.executable, '-c', script, str(tmp_path), when], env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
@@ -1183,9 +1187,9 @@ except SystemExit:
 
 
 def test_preexisting_profile_cannot_boot_a_quarantined_controller(tmp_path):
-    from fone_testing.domains.profiles.lifecycle import ProfileScenario
+    from tests.product.profiles.session import ProfileScenario
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', reporting=None, shell=SimpleNamespace(run=Mock()))
-    s = ProfileScenario(context, 'Desktop')
+    s = ProfileScenario(context, 'Desktop', lab=getattr(context, 'lab', Mock()))
     context.quarantined = 'writer shutdown unconfirmed'
     with pytest.raises(Exception, match='quarantined'):
         s.boot('@Owned', {'UUID': 'clone'})
@@ -1195,12 +1199,12 @@ def test_preexisting_profile_cannot_boot_a_quarantined_controller(tmp_path):
 def test_shared_home_restores_even_when_inventory_planning_fails(agent, monkeypatch, scenario, tmp_path):
     scenario.original['subvolume'] = {'UUID': 'original'}
     scenario.sentinel.write_text('original-' + scenario.token + '\n')
-    monkeypatch.setattr(agent.profile, 'subvolume', lambda _: scenario.original['subvolume'])
+    monkeypatch.setattr(agent.device, 'subvolume', lambda _: scenario.original['subvolume'])
     home = tmp_path / 'home';home.mkdir()
     config = home / '.config/kdeglobals';config.parent.mkdir();config.write_text('original bytes')
     fixture = home / 'owned';monkeypatch.setattr(agent, 'home_file', lambda _: fixture)
     agent.write_state(scenario, {})
-    monkeypatch.setattr(agent.profile, 'output', lambda *_, **__: config.write_text('changed bytes'))
+    monkeypatch.setattr(agent.device, 'output', lambda *_, **__: config.write_text('changed bytes'))
     agent.seed_desktop(scenario);fixture.write_text('owned data')
     inventory = Mock(side_effect=RuntimeError('inventory unavailable'))
     monkeypatch.setattr(agent.profile, 'inventory', inventory)
@@ -1218,7 +1222,7 @@ def test_domain_restores_home_before_cleanup_plan_query(tmp_path, monkeypatch):
     from fone_testing.runtime.errors import Failure
     context = SimpleNamespace(known_hosts=tmp_path / 'hosts', args=SimpleNamespace(dut_host='dut'),
         network={'username': 'user'}, remote='/var/tmp/test', reporting=None, shell=SimpleNamespace())
-    s = UserUpdateScenario(context, '1190', '1200');s.mutated=True
+    s = UserUpdateScenario(context, '1190', '1200', lab=getattr(context, 'lab', Mock()));s.mutated=True
     s.original={'name':'@Original','subvolume':{'UUID':'original'}}
     monkeypatch.setattr(s, '_drain_pending', lambda: None)
     monkeypatch.setattr(s, '_rediscover', lambda: None)
@@ -1236,13 +1240,13 @@ def test_domain_restores_home_before_cleanup_plan_query(tmp_path, monkeypatch):
 
 
 def test_final_probe_removal_uses_original_pins_until_outer_finally(monkeypatch, tmp_path):
-    from fone_testing.domains.profiles import user_update
+    from tests.product.profiles import update_session as user_update
     old = tmp_path / 'old_hosts';old.write_text('old-address ssh-ed25519 original-key\n')
     pinned = tmp_path / 'pinned';pinned.write_text('* ssh-ed25519 original-key\n')
     context = SimpleNamespace(known_hosts=old, output=tmp_path, deadline=time.time()+4000,
         args=SimpleNamespace(dut_host='new-address'), network={'username':'user','address':'new-address'},
         remote='/var/tmp/test', reporting=None, shell=SimpleNamespace())
-    s=UserUpdateScenario(context,'1190','1200')
+    s=UserUpdateScenario(context,'1190','1200', lab=getattr(context, 'lab', Mock()))
     s.original={'subvolume':{'UUID':'original'}};s.hosts['original']=pinned
     s.begin=Mock()
     def restore():
@@ -1255,8 +1259,8 @@ def test_final_probe_removal_uses_original_pins_until_outer_finally(monkeypatch,
         assert context.ssh_strict_host_keys is True
         assert pinned.read_text().startswith('* ')
     context.shell.run=remove
-    monkeypatch.setattr(user_update,'UserUpdateScenario',lambda *_:s)
-    with user_update.user_update_scenario(context,'1190','1200'):pass
+    monkeypatch.setattr(user_update,'UserUpdateScenario',lambda *_, **kwargs:s)
+    with user_update.user_update_scenario(context,'1190','1200', lab=getattr(context, 'lab', Mock())):pass
     assert context.known_hosts==old and context.ssh_strict_host_keys is False
 
 
@@ -1264,7 +1268,7 @@ def test_managed_boot_drains_via_console_before_dhcp_rediscovery(tmp_path, monke
     events=[]
     context=SimpleNamespace(known_hosts=tmp_path/'hosts', args=SimpleNamespace(dut_host=None),
         network={'username':'user','address':'192.0.2.1','password':'private'},remote='/var/tmp/test',reporting=None)
-    s=UserUpdateScenario(context,'1190','1200')
+    s=UserUpdateScenario(context,'1190','1200', lab=getattr(context, 'lab', Mock()))
     unit='fone-user-boot-'+'a'*32+'-'+'b'*32+'.service';s.pending[unit]='boot'
     def console(source, network, timeout):
         assert unit in source and network['address']=='192.0.2.1'
@@ -1275,8 +1279,9 @@ def test_managed_boot_drains_via_console_before_dhcp_rediscovery(tmp_path, monke
         assert not s.pending
         events.append('console-network')
         return {**network,'address':'192.0.2.2'}
-    context.dut=SimpleNamespace(lab=SimpleNamespace(console_probe=console,discover_network=rediscover,
-        switch_runtime=Mock(side_effect=AssertionError('No reset is permitted'))))
+    context.lab=SimpleNamespace(console_probe=console,discover_network=rediscover,
+        switch_runtime=Mock(side_effect=AssertionError('No reset is permitted')))
+    s.lab = context.lab
     monkeypatch.setattr(s,'_stop_pending',Mock(side_effect=AssertionError('Must not use stale SSH before draining')))
     s._rediscover()
     assert events==['console-stop','console-network']
@@ -1287,7 +1292,7 @@ def test_managed_readiness_failure_does_not_skip_original_home_restoration(monke
     from fone_testing.runtime.errors import Failure
     context=SimpleNamespace(known_hosts=tmp_path/'hosts',args=SimpleNamespace(dut_host=None),
         network={'username':'user'},remote='/var/tmp/test',reporting=None)
-    s=UserUpdateScenario(context,'1190','1200');s.mutated=True
+    s=UserUpdateScenario(context,'1190','1200', lab=getattr(context, 'lab', Mock()));s.mutated=True
     s.original={'name':'@Original','subvolume':{'UUID':'original'},'guard':{},'catalog':{},'entries':{}}
     monkeypatch.setattr(s,'_drain_pending',lambda:None)
     monkeypatch.setattr(s,'_rediscover',Mock(side_effect=Failure('state failed')))
@@ -1308,7 +1313,7 @@ def test_retry_cannot_launch_while_the_same_scenario_has_an_unconfirmed_writer(t
     context=SimpleNamespace(known_hosts=tmp_path/'hosts',args=SimpleNamespace(dut_host=None),
         network={'username':'user'},remote='/var/tmp/test',reporting=None,
         shell=SimpleNamespace(run=Mock(),upload=Mock()))
-    s=UserUpdateScenario(context,'1190','1200');s.pending['owned.service']='boot'
+    s=UserUpdateScenario(context,'1190','1200', lab=getattr(context, 'lab', Mock()));s.pending['owned.service']='boot'
     with pytest.raises(Exception,match='Drain the pending'):
         s._probe('update')
     context.shell.run.assert_not_called();context.shell.upload.assert_not_called()
@@ -1319,11 +1324,12 @@ def test_console_discovered_address_is_not_replaced_by_a_stale_lease(monkeypatch
     context=SimpleNamespace(known_hosts=hosts,output=tmp_path,deadline=time.time()+120,
         args=SimpleNamespace(dut_host=None),network={'username':'user','address':'192.0.2.1'},
         remote='/var/tmp/test',reporting=None)
-    s=UserUpdateScenario(context,'1190','1200');s.console_network=True
+    s=UserUpdateScenario(context,'1190','1200', lab=getattr(context, 'lab', Mock()));s.console_network=True
     s.last_network={**context.network,'address':'192.0.2.2'}
     def refresh():
         context.network={'username':'user','address':'192.0.2.1'};return context.network
-    context.dut=SimpleNamespace(lab=SimpleNamespace(refresh_network=refresh))
+    context.lab=SimpleNamespace(refresh_network=refresh)
+    s.lab = context.lab
     assert s._trusted_recovery(lambda:context.network['address'])=='192.0.2.2'
 
 
@@ -1340,7 +1346,7 @@ def test_preflight_records_the_current_leased_network_interface(agent,monkeypatc
     def ip_output(argv):
         assert argv == ['ip', '-j', 'address', 'show']  # -4 suppresses the link's MAC.
         return json.dumps(rows)
-    monkeypatch.setattr(agent.profile,'output',ip_output)
+    monkeypatch.setattr(agent.device,'output',ip_output)
     monkeypatch.setattr(agent,'public_host_keys',lambda _:['ssh-ed25519 YWJj'])
     monkeypatch.setattr(agent,'connections',lambda _: {})
     monkeypatch.setattr(agent,'entry_fingerprints',lambda _: {})

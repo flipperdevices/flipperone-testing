@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
+/.env
 ready.json
 test-results/
 fo-lab-tools.pyz

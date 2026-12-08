@@ -1,13 +1,39 @@
 """State-only preparation and shared observations for one leased DUT."""
 from types import SimpleNamespace
+from collections.abc import Callable, Iterator
+from fone_testing.runtime.context import RunContext
+from fone_testing.sdk import Dut, Lab, DeviceResources
 import pytest
 from fone_testing.runtime.prepared import PreparedDut, smoke_state
 from fone_testing.runtime.local import LocalDut
 from fone_testing.runtime.errors import ConnectionLost
 
+AfterTeardown = Callable[[Callable[[], None]], None]
+_FINAL_CHECKS = pytest.StashKey[list[Callable[[], None]]]()
+
+
+@pytest.fixture
+def after_teardown(request) -> AfterTeardown:
+    """Explicitly check final evidence after this case's fixture finalizers."""
+    checks = request.node.stash.setdefault(_FINAL_CHECKS, [])
+    return checks.append
+
+
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_runtest_teardown(item):
+    outcome = yield
+    for check in item.stash.get(_FINAL_CHECKS, []):
+        try:
+            check()
+        except BaseException as error:
+            if outcome.excinfo is None:
+                outcome.force_exception(error)
+            else:
+                outcome.excinfo[1].add_note('Final evidence check also failed: ' + str(error))
+
 
 @pytest.fixture(scope='session')
-def _suite_controller(request, reporting):
+def _suite_controller(request, reporting) -> Iterator[RunContext]:
     if getattr(request.config, '_fone_profile', None):
         yield request.getfixturevalue('nightly').suite
         return
@@ -27,7 +53,7 @@ def _suite_controller(request, reporting):
         controller = LocalDut(SimpleNamespace(output=request.config.getoption('--system-output'),
                                               started_at=None, timeout_seconds=request.config.getoption('--system-timeout-seconds'),
                                               dut_host=host))
-        controller.reporting = reporting
+        controller.resources.reporting = reporting
         try:
             with reporting.step('Connect to the current Linux runtime over SSH'):
                 controller.connect(host, request.config.getoption('--dut-user'),
@@ -39,21 +65,21 @@ def _suite_controller(request, reporting):
         return
     controller = PreparedDut(SimpleNamespace(output=request.config.getoption('--system-output'),
                                              started_at=None, timeout_seconds=request.config.getoption('--system-timeout-seconds')))
-    controller.reporting = reporting
+    controller.resources.reporting = reporting
     state = smoke_state(platform, request.config.getoption('--mcu-state'))
     controller._smoke_preparation = (platform, state)
     yield controller
 
 
 @pytest.fixture
-def suite(_suite_controller, reporting):
+def suite(_suite_controller: RunContext, reporting) -> RunContext:
     """Share successful preparation, never pytest's cached setup exception."""
     controller = _suite_controller
-    if getattr(controller, 'quarantined', None):
-        pytest.exit('DUT controller quarantined after unconfirmed user-update cleanup: '
-                    + str(controller.quarantined), returncode=1)
-    if getattr(controller, 'user_update_interrupted', False):
-        pytest.exit('User-update run interrupted; refusing another DUT case', returncode=143)
+    if getattr(controller.resources, 'quarantined', None):
+        pytest.exit('DUT controller quarantined after unconfirmed cleanup: '
+                    + str(controller.resources.quarantined), returncode=1)
+    if getattr(controller.resources, 'interrupted', False):
+        pytest.exit('Run interrupted; refusing another DUT case', returncode=143)
     preparation = getattr(controller, '_smoke_preparation', None)
     if preparation is not None and not getattr(controller, '_smoke_prepared', False):
         platform, state = preparation
@@ -73,14 +99,26 @@ def pytest_runtest_makereport(item, call):
         # transport or its old DHCP address. The next case acquires readiness
         # again; it never inherits this case's failed verdict or stale inventory.
         controller._smoke_prepared = False
-        controller.network = None
+        controller.resources.network = None
         controller._device_inventories = {}
 
 
 @pytest.fixture
-def dut(suite):
+def dut(suite: RunContext) -> Dut:
     """Product components composed over the suite's one prepared lease."""
     return suite.dut
+
+
+@pytest.fixture
+def lab(suite: RunContext) -> Lab:
+    """The leased bench, independent of the product clients."""
+    return suite.lab
+
+
+@pytest.fixture
+def environment(suite: RunContext) -> DeviceResources:
+    """Connections, output, budget and reporting for this run."""
+    return suite.resources
 
 
 @pytest.fixture
@@ -95,7 +133,7 @@ def devices(suite, dut, checkpoint):
     if not hasattr(suite, '_device_inventories'):
         suite._device_inventories = {}
     if checkpoint not in suite._device_inventories:
-        suite._device_inventories[checkpoint] = dut.hardware.snapshot(checkpoint)
+        suite._device_inventories[checkpoint] = dut.linux.hardware.snapshot(checkpoint)
     return suite._device_inventories[checkpoint]
 
 

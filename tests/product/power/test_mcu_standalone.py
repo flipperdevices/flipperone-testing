@@ -1,4 +1,5 @@
 """MCU ownership of the shared power bus while Linux is stopped."""
+from fone_testing.sdk import Dut
 import allure
 import pytest
 from tests.product import known_issues
@@ -26,8 +27,9 @@ pytestmark = pytest.mark.fone_platform('mcu')
 )
 class TestMcuPowerBus:
     @allure.title('Verify the MCU reaches the power devices on its main I2C bus')
-    def test_main_bus_devices(self, reporting, dut, checkpoint):
-        found = dut.firmware.i2c_devices('main', checkpoint=checkpoint)
+    def test_main_bus_devices(self, reporting, dut: Dut, checkpoint, begin_mcu_observations):
+        begin_mcu_observations()
+        found = dut.mcu.i2c_devices('main', checkpoint=checkpoint)
         with reporting.step('Verify the expander, PD controller, USB-C mux, fuel gauge and charger answered'):
             missing = {address: name for address, name in MCU_MAIN_BUS_DEVICES.items() if address not in found}
             if set(missing) == {USB_MUX}:

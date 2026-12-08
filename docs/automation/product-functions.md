@@ -6,7 +6,7 @@ its own observations and temporary state; it neither consumes the result of a
 previous case nor skips after another case fails. Missing software, equipment,
 artifact selection or execution budget fails that case's prerequisite.
 
-These 13 core feature cases are mandatory in nightly qualification's
+These core feature cases are mandatory in nightly qualification's
 `functional-features` phase. They run after workload and reboot observations,
 against the same selected candidate and lease. Before each new case, the guard
 reads Linux build/kernel/profile and MCU identity again; an earlier successful
@@ -184,6 +184,11 @@ FO_TEST_LINUX_UPDATE_SOURCE_BUILD=OLDER_ROOTFS_BUILD \
 python3 -m pytest tests/product/profiles/test_lifecycle.py::test_linux_profile_update_and_rollback \
   --system-timeout-seconds 2400 --system-output test-results/linux-update -v
 ```
+
+Both profile update variants also accept `--user-update-source-build` and
+`--user-update-target-build`; CLI options take precedence over the environment.
+Qualification pins the target to the selected candidate and rejects a different
+explicit target.
 
 Replace the symbolic build values with actual numeric rootfs builds. The source
 must be older than the target and publish the booted profile's kind and its

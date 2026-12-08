@@ -15,11 +15,11 @@ import shutil
 import subprocess
 import tempfile
 import time
-from urllib.parse import urlsplit
 import uuid
 
-from fone_testing.reporting.evidence import strict_json
-from fone_testing.reporting.evidence.sanitize import MAX_FILES, Sanitizer, parse_json, read_file, safe_attachment_path
+from fone_testing.reporting.evidence.files import MAX_FILES, parse_json, read_file, read_json, safe_attachment_path, write_json
+from fone_testing.reporting.evidence.sanitize import Sanitizer
+from .config import https_url
 
 MAX_BYTES = 96 * 1024 * 1024
 IDENTITY = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
@@ -27,14 +27,6 @@ CONTEXT_BYTES = 64 * 1024
 # Exit status of generate.mjs when the standalone page exceeds its size limit.
 OVERSIZED_REPORT = 3
 OUTCOMES = {'success', 'passed', 'failure', 'failed', 'cancelled', 'skipped', 'timed_out', 'not-run'}
-
-
-def read_json(path):
-    return strict_json.loads(safe_attachment_path(path).read_text())
-
-
-def write_json(path, value):
-    path.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
 
 
 def empty_passed_container(record):
@@ -149,13 +141,39 @@ def single_out_shared_fixtures(directory, records):
     return {'containers': len(moved), 'moved': moved}
 
 
-def https_url(value):
-    if not value:
-        return None
-    parsed = urlsplit(value)
-    if parsed.scheme != 'https' or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError('Report links must be HTTPS without credentials or query strings')
-    return value
+def run_diagnostics(results, output, sanitizer):
+    """Select compact final run observations; complete tables stay in the ZIP."""
+    from .workload_metrics import RUN_DIAGNOSTICS
+    source = Path(results) / RUN_DIAGNOSTICS
+    if not source.exists():
+        return [], []
+    paths = sorted(source.iterdir())
+    if source.is_symlink() or len(paths) > 16:
+        raise ValueError('Invalid run diagnostics directory')
+    output.mkdir()
+    selected, omitted, total = [], [], 0
+    for path in paths:
+        if not re.fullmatch(r'[a-z0-9-]+\.(?:json|svg|csv|txt)', path.name):
+            raise ValueError('Invalid run diagnostic filename')
+        body = read_file(path, root=source)
+        if path.suffix not in ('.json', '.svg'):
+            omitted.append({'name': path.name, 'reason': 'Complete table is available in the evidence ZIP'})
+            continue
+        if path.suffix == '.json':
+            value = parse_json(body)
+            sanitizer.discover(value)
+            body = json.dumps(sanitizer.clean_json(value), ensure_ascii=False, allow_nan=False, indent=2).encode()
+        else:
+            body = sanitizer.clean_svg(body.decode('utf-8')).encode()
+        # Consumers such as TestOps can read the sanitized file even when it
+        # exceeds the separate budget for embedding in the HTML.
+        (output / path.name).write_bytes(body)
+        if len(body) > 256 * 1024 or total + len(body) > 512 * 1024:
+            omitted.append({'name': path.name, 'reason': 'HTML diagnostic size budget; complete data is in the evidence ZIP'})
+            continue
+        total += len(body)
+        selected.append({'name': path.name, 'bytes': len(body)})
+    return selected, omitted
 
 
 def native_directories(root):
@@ -380,6 +398,7 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
         coalesced = coalesce_bookkeeping_containers(
             native, {record['uuid'] for record in records if isinstance(record.get('uuid'), str)})
         shared = single_out_shared_fixtures(native, records)
+        diagnostics, omitted_diagnostics = run_diagnostics(results, temporary / 'run-diagnostics', sanitizer)
         audit = {'schema': 1, 'source': 'native-pytest', 'suite': suite,
                  'profile_id': next(iter(profiles)) if len(profiles) == 1 else 'multiple',
                  'profile_ids': sorted(profiles), 'report_name': f'Flipper One · {suite} · run {run_id}',
@@ -391,6 +410,7 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                  'omitted_empty_passed_fixture_containers': omitted_containers,
                  'coalesced_bookkeeping_containers': coalesced,
                  'shared_fixture_containers': shared,
+                 'diagnostic_attachments': diagnostics, 'diagnostics_omitted_from_html': omitted_diagnostics,
                  'sessions': metadata, 'counts': dict(Counter(r.get('status', 'unknown') for r in records)),
                  'infrastructure_findings': reasons, 'metrics': metrics,
                  'test_results_source': 'Native allure-pytest results; no JUnit reconstruction or phase duplication.'}
@@ -411,10 +431,10 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
         generator = ALLURE_ASSETS / 'generate.mjs'
         command = ['node', str(generator), '--results', str(native), '--output', str(temporary / 'report'),
                    '--history', str(history_output)]
+        if diagnostics:
+            command.extend(['--diagnostics', str(temporary / 'run-diagnostics')])
         if report_url:
             command.extend(['--report-url', report_url])
-        if audit.get('evidence'):
-            command.extend(['--evidence', str(temporary / 'evidence')])
         # Every earlier launch adds to the standalone page. When the page outgrows its
         # limit, the oldest half of the history is left out and the report is built again.
         while True:
@@ -429,6 +449,8 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
             write_json(temporary / 'audit.json', audit)
         if rendered.returncode:
             raise subprocess.CalledProcessError(rendered.returncode, command[:2])
+        if audit.get('evidence'):
+            shutil.move(temporary / 'evidence', temporary / 'report/evidence')
         if output.exists():
             output.rmdir()
         temporary.rename(output)

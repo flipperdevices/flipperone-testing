@@ -82,6 +82,19 @@ class TestOpsMetrics(unittest.TestCase):
             publish(self.root, client, report_url='https://example.test/report.html')
         self.assertEqual(client.uploads, 4)
 
+    def test_temperature_uses_final_diagnostics_including_graphs_omitted_from_html(self):
+        directory = self.root / 'run-diagnostics'
+        directory.mkdir()
+        graph = '<svg xmlns="http://www.w3.org/2000/svg"><title>Final temperature</title></svg>'
+        (directory / 'temperature-over-time.svg').write_text(graph)
+        for key in ('diagnostic_attachments', 'diagnostics_omitted_from_html'):
+            with self.subTest(key=key):
+                self.audit.pop('diagnostic_attachments', None)
+                self.audit[key] = [{'name': 'temperature-over-time.svg'}]
+                self.save_audit()
+                _, files = bundle(self.root)
+                self.assertIn(b'Final temperature', files['nightly-temperature.svg'][1])
+
     def test_rerun_metrics_coexist_in_one_launch_and_replay_source_attempt(self):
         client = FakeClient()
         self.audit['run']['attempt'] = '1'
@@ -114,7 +127,7 @@ class TestOpsMetrics(unittest.TestCase):
         self.assertEqual(client.uploads, 0)
         self.audit['metrics'][0]['value'] = float('nan')
         self.save_audit()
-        with self.assertRaisesRegex(ValueError, 'finite'):
+        with self.assertRaisesRegex(ValueError, 'Invalid JSON evidence'):
             bundle(self.root)
         self.audit['metrics'][0]['value'] = 1
         self.audit['metrics'].append(self.audit['metrics'][0])

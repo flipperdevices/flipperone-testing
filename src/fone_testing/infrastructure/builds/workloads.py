@@ -4,7 +4,7 @@
 Run on a Linux Docker host, or with --in-job inside fo-lab's shared nonroot
 fo-test:builder image, before qualification. The source is
 an immutable Git commit, never the working tree (which may be on case-folding
-APFS). Outputs are four static selftests, staged Debian tools and their shared
+APFS). Outputs are the selected static selftests, staged Debian tools and their shared
 libraries, package archives, hashes, and replayable build provenance.
 
 Example:
@@ -48,17 +48,44 @@ MAX_PREPARED_BYTES = 64 * 1024**2
 RUNTIME_PREFIXES = {"bin", "lib", "libexec", "packages", "licenses"}
 MAX_CAPTURE_BYTES = 16 * 1024**2
 DEADLINE = None
-# This file is copied alone into the builder container, so it cannot import
-# fone_testing.domains.compute.selftests; a unit test keeps the two lists equal.
-SELFTESTS = (
-    "pidfd/pidfd_open_test",
-    "membarrier/membarrier_test_single_thread",
-    "membarrier/membarrier_test_multi_thread",
-    "rseq/basic_test",
-)
 TOOLS = ("stress-ng", "memtester", "fio", "iperf3")
-PREPARED_FILES = {"manifest.json", "runtime-provenance.json", "toolchain-provenance.json",
-                  "builder-packages.tsv", *("selftests/" + name for name in SELFTESTS)}
+PREPARED_METADATA = {"manifest.json", "runtime-provenance.json", "toolchain-provenance.json", "builder-packages.tsv"}
+
+
+def selftest_paths(rows):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 128:
+        raise ValueError("selftest manifest must contain a bounded nonempty list")
+    paths = [row.get("path") for row in rows if isinstance(row, dict)]
+    if len(paths) != len(rows) or any(not isinstance(path, str) or not re.fullmatch(
+            r"selftests/[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*", path) for path in paths):
+        raise ValueError("invalid selftest binary path")
+    if len(set(paths)) != len(paths):
+        raise ValueError("duplicate selftest binary path")
+    return set(paths)
+
+
+def prepared_files(manifest):
+    if not isinstance(manifest, dict):
+        raise ValueError('invalid selftest bundle manifest')
+    return PREPARED_METADATA | selftest_paths(manifest.get("selftests"))
+
+
+def read_selftest_spec(path):
+    if path is None or path.is_symlink() or path.stat().st_size > 64 * 1024:
+        raise ValueError("select a bounded selftest build specification")
+    rows = json.loads(path.read_text())
+    if not isinstance(rows, list):
+        raise ValueError("selftest specification must be a list")
+    selftest_paths([{"path": "selftests/" + str(row.get("binary", ""))} for row in rows if isinstance(row, dict)])
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - {"binary", "sources"}:
+            raise ValueError("unknown selftest build fields")
+        if "sources" in row and (not isinstance(row["sources"], list) or not 1 <= len(row["sources"]) <= 16
+                or any(not isinstance(name, str) or not re.fullmatch(
+                    r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*\.c", name) for name in row["sources"])):
+            raise ValueError("invalid static selftest C sources")
+    return rows
+
 
 
 def sha256(path: Path) -> str:
@@ -236,7 +263,7 @@ def extract_source(archive_path: Path, source: Path):
             archive.extract(member, source, filter="data")
 
 
-def build_selftests(output: Path, archive_path=Path("/input/kernel.tar"), work=Path("/build"), jobs=4):
+def build_selftests(output: Path, archive_path=Path("/input/kernel.tar"), work=Path("/build"), jobs=4, *, specification):
     source = work / "kernel"
     source.mkdir(parents=True)
     extract_source(archive_path, source)
@@ -247,34 +274,33 @@ def build_selftests(output: Path, archive_path=Path("/input/kernel.tar"), work=P
     common = ["ARCH=arm64", "CROSS_COMPILE=aarch64-linux-gnu-",
               "KHDR_INCLUDES=-isystem " + str(headers / "include"), "USERCFLAGS=" + " ".join(flags),
               "USERLDFLAGS=-static -Wl,--build-id=sha1"]
-    for item in SELFTESTS[:3]:
+    tests_root = source / "tools/testing/selftests"
+    result = []
+    for entry in specification:
+        item = entry["binary"]
         group, name = item.split("/")
-        build_dir = work / "selftests" / group
-        build_dir.mkdir(parents=True, exist_ok=True)
-        run(["make", "-C", source / "tools/testing/selftests" / group,
-             *common, "OUTPUT=" + str(build_dir), build_dir / name], timeout=180)
         destination = output / "selftests" / item
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(build_dir / name, destination)
-    # Upstream's rseq Makefile links librseq.so and also builds unrelated tests.
-    # Link its unmodified basic_test.c + rseq.c statically instead. Both files,
-    # all headers and the UAPI headers come from the exact selected Git commit.
-    rseq = source / "tools/testing/selftests/rseq"
-    target = output / "selftests/rseq/basic_test"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    run(["aarch64-linux-gnu-gcc", *flags, "-static", "-Wl,--build-id=sha1",
-         "-pthread", "-I" + str(rseq), "-I" + str(source / "tools/testing/selftests"),
-         "-I" + str(source / "tools/include"), "-I" + str(source / "tools/arch/arm64/include"),
-         "-isystem", headers / "include", rseq / "basic_test.c", rseq / "rseq.c",
-         "-ldl", "-o", target], timeout=180)
-    result = []
-    for item in SELFTESTS:
-        path = output / "selftests" / item
-        info = elf_info(path)
+        if "sources" in entry:
+            # Some upstream Makefiles link shared libraries or build unrelated
+            # targets. The selected recipe can link the original C files statically.
+            sources = [tests_root / relative for relative in entry["sources"]]
+            includes = list(dict.fromkeys([str(path.parent) for path in sources] + [str(tests_root)]))
+            run(["aarch64-linux-gnu-gcc", *flags, "-static", "-Wl,--build-id=sha1", "-pthread",
+                 *("-I" + name for name in includes), "-I" + str(source / "tools/include"),
+                 "-I" + str(source / "tools/arch/arm64/include"), "-isystem", headers / "include",
+                 *sources, "-ldl", "-o", destination], timeout=180)
+        else:
+            build_dir = work / "selftests" / group
+            build_dir.mkdir(parents=True, exist_ok=True)
+            run(["make", "-C", tests_root / group, *common,
+                 "OUTPUT=" + str(build_dir), build_dir / name], timeout=180)
+            shutil.copy2(build_dir / name, destination)
+        info = elf_info(destination)
         if not info["static"]:
             raise ValueError(f"selftest has runtime dynamic dependencies: {item}")
         result.append({"id": item.replace("/", ":"), "path": "selftests/" + item,
-                       "sha256": sha256(path), **info})
+                       "sha256": sha256(destination), **info})
     return result
 
 
@@ -341,9 +367,8 @@ def verify_bundle(root: Path, *, runtime_only=False):
         if (manifest.get('kind') != 'fo-workload-runtime' or tests
                 or any(relative_file(name).parts[0] == 'selftests' for name in expected)):
             raise ValueError('workload runtime must not contain kernel selftests')
-    elif (len(tests) != len(SELFTESTS)
-            or {value.get("path") for value in tests} != {"selftests/" + name for name in SELFTESTS}):
-        raise ValueError("tool bundle must contain exactly the four required selftests")
+    else:
+        selftest_paths(tests)
     for value in tests:
         path = root / relative_file(value["path"])
         if value.get("sha256") != expected.get(value["path"]) or not elf_info(path)["static"]:
@@ -381,7 +406,8 @@ def verify_prepared(root: Path):
         if path.is_dir():
             continue
         name = path.relative_to(root).as_posix()
-        if name not in PREPARED_FILES | {"SHA256SUMS"}:
+        if name not in PREPARED_METADATA | {"SHA256SUMS"} and not re.fullmatch(
+                r"selftests/[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*", name):
             raise ValueError("unexpected prepared artifact file")
         total += path.stat().st_size
         if total > MAX_PREPARED_BYTES:
@@ -389,14 +415,15 @@ def verify_prepared(root: Path):
         actual.add(name)
         if name != "SHA256SUMS" and expected.get(name) != sha256(path):
             raise ValueError(f"prepared artifact checksum mismatch: {name}")
-    if actual != PREPARED_FILES | {"SHA256SUMS"}:
+    manifest = json.loads((root / "manifest.json").read_text())
+    members = prepared_files(manifest)
+    if actual != members | {"SHA256SUMS"}:
         raise ValueError("prepared artifact is incomplete")
-    if any(name not in PREPARED_FILES and relative_file(name).parts[0] not in RUNTIME_PREFIXES
+    if any(name not in members and relative_file(name).parts[0] not in RUNTIME_PREFIXES
            for name in expected):
         raise ValueError("full tool bundle contains an unsupported file")
-    if not PREPARED_FILES <= expected.keys():
+    if not members <= expected.keys():
         raise ValueError("prepared artifact checksum list is incomplete")
-    manifest = json.loads((root / "manifest.json").read_text())
     if (not isinstance(manifest, dict) or manifest.get("schema") != 1
             or manifest.get("architecture") != "aarch64" or manifest.get("build_mode") != "unprivileged-job"):
         raise ValueError("prepared artifact requires an in-job tool bundle")
@@ -408,9 +435,6 @@ def verify_prepared(root: Path):
             or sha256(root / "toolchain-provenance.json") != manifest["builder_toolchain_sha256"]):
         raise ValueError("prepared artifact provenance does not match its manifest")
     tests = manifest.get("selftests", [])
-    if (len(tests) != len(SELFTESTS)
-            or {value.get("path") for value in tests} != {"selftests/" + name for name in SELFTESTS}):
-        raise ValueError("prepared artifact requires exactly four selftests")
     for value in tests:
         path = root / relative_file(value["path"])
         if (value.get("sha256") != expected[value["path"]] or not elf_info(path)["static"]
@@ -437,11 +461,11 @@ def publish_prepared_output(staged, output):
 def pack_prepared(source: Path, output: Path):
     """Transfer new selftests/provenance only; retain the complete checksum list."""
     source = source.resolve()
-    verify_bundle(source)
+    manifest, _ = verify_bundle(source)
     with tempfile.TemporaryDirectory(prefix="fone-nightly-pack-", dir=output.parent) as directory:
         staged = Path(directory) / "prepared"
         staged.mkdir()
-        copy_members(source, staged, PREPARED_FILES | {"SHA256SUMS"})
+        copy_members(source, staged, prepared_files(manifest) | {"SHA256SUMS"})
         verify_prepared(staged)
         publish_prepared_output(staged, output)
 
@@ -455,7 +479,7 @@ def assemble_prepared(source: Path, runtime: Path, output: Path):
         raise ValueError("local runtime does not match prepared artifact provenance")
     original, runtime_sums = verify_bundle(runtime, runtime_only=True)
     runtime_names = {name for name in runtime_sums if relative_file(name).parts[0] in RUNTIME_PREFIXES}
-    if (set(expected) != PREPARED_FILES | runtime_names
+    if (set(expected) != prepared_files(manifest) | runtime_names
             or any(expected[name] != runtime_sums[name] for name in runtime_names)
             or manifest.get("tools") != original.get("tools")
             or manifest.get("packages") != original.get("packages")):
@@ -463,7 +487,7 @@ def assemble_prepared(source: Path, runtime: Path, output: Path):
     with tempfile.TemporaryDirectory(prefix="fone-nightly-assemble-", dir=output.parent) as directory:
         staged = Path(directory) / "tools"
         staged.mkdir()
-        copy_members(source, staged, PREPARED_FILES | {"SHA256SUMS"})
+        copy_members(source, staged, prepared_files(manifest) | {"SHA256SUMS"})
         copy_members(runtime, staged, runtime_names)
         verify_bundle(staged)
         publish_prepared_output(staged, output)
@@ -503,6 +527,7 @@ def build_in_job(args, output):
         raise ValueError("--in-job requires an unprivileged Linux job container")
     if any(character.isspace() for character in str(output)):
         raise ValueError("kernel makefiles require a workspace path without whitespace")
+    specification = read_selftest_spec(args.selftest_spec)
     DEADLINE = time.monotonic() + args.timeout
     previous_handler = signal.getsignal(signal.SIGTERM)
     def terminated(_signum, _frame):
@@ -536,7 +561,8 @@ def build_in_job(args, output):
             prepared.mkdir()
             archive, epoch = source_archive(args, staging)
             os.environ["SOURCE_DATE_EPOCH"] = str(epoch)
-            selftests = build_selftests(prepared, archive, staging / "build", args.jobs)
+            selftests = build_selftests(prepared, archive, staging / "build", args.jobs,
+                                       specification=specification)
             for name in sorted(checksums):
                 check_deadline()
                 relative = relative_file(name)
@@ -552,6 +578,7 @@ def build_in_job(args, output):
                 "builder_base_image_id": metadata["base_image_id"],
                 "builder_toolchain_sha256": sha256(metadata_path),
                 "builder_script_sha256": sha256(Path(__file__)),
+                "selftest_spec_sha256": sha256(args.selftest_spec),
                 "debian_snapshot": metadata["debian_snapshot"],
                 "runtime_source_manifest_sha256": sha256(runtime / "manifest.json"),
                 "runtime_source_checksums_sha256": sha256(runtime / "SHA256SUMS"),
@@ -578,6 +605,7 @@ def main(argv=None):
                       help="pack only new selftests and provenance for transfer")
     mode.add_argument("--assemble-prepared", type=Path, metavar="PREPARED_DIR",
                       help="assemble the full bundle using the exactly matching local runtime")
+    parser.add_argument("--selftest-spec", type=Path, help="explicit JSON list of selftest build recipes")
     parser.add_argument("--kernel-revision", type=revision)
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--kernel-source", type=Path, help="Git repository; only committed objects are read")
@@ -601,6 +629,8 @@ def main(argv=None):
         parser.error("--assemble-prepared requires --runtime-bundle")
     if args.output is None or (args.kernel_revision is None and not (args.pack_prepared or args.assemble_prepared)):
         parser.error("--kernel-revision and --output are required when building tools")
+    if not (args.pack_prepared or args.assemble_prepared) and args.selftest_spec is None:
+        parser.error("building tools requires --selftest-spec")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -636,6 +666,8 @@ def main(argv=None):
         inspected = json.loads(run(["docker", "image", "inspect", args.builder_image], capture=True).stdout)[0]
         if inspected.get("Architecture") != "amd64":
             raise ValueError("builder image must be linux/amd64")
+        read_selftest_spec(args.selftest_spec)
+        shutil.copyfile(args.selftest_spec, staging / "selftests.json")
         shutil.copyfile(__file__, staging / "build_tools.py")
         result = staging / "result"
         result.mkdir()
@@ -649,7 +681,8 @@ def main(argv=None):
             command += ["--mount", f"type=bind,source={args.runtime_bundle.resolve()},target=/runtime,readonly"]
         command += [inspected["Id"], "python3", "-u", "/input/build_tools.py", "--in-job",
                     "--kernel-revision", args.kernel_revision, "--kernel-archive", "/input/" + archive.name,
-                    "--output", "/workspace/tools", "--debian-snapshot", args.debian_snapshot,
+                    "--output", "/workspace/tools", "--selftest-spec", "/input/selftests.json",
+                    "--debian-snapshot", args.debian_snapshot,
                     "--timeout", str(args.timeout), "--jobs", str(args.jobs)]
         if args.runtime_bundle:
             command += ["--runtime-bundle", "/runtime"]

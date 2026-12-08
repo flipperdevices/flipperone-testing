@@ -1,4 +1,9 @@
 """SSH access to an explicitly selected local DUT without a lab lease."""
+from __future__ import annotations
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from fone_testing.runtime.resources import DeviceResources
+
 import base64
 import hashlib
 import os
@@ -9,12 +14,12 @@ import subprocess
 import tempfile
 
 from fone_testing.infrastructure.transports.commands import Ssh
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import Failure, require_available
 
 
 class LocalSsh(Ssh):
-    def __init__(self, context, *, password=None, identity=None):
-        super().__init__(context)
+    def __init__(self, resources: DeviceResources, *, password=None, identity=None):
+        super().__init__(resources)
         self.password = password
         self.identity = identity
         self.private = None
@@ -22,7 +27,8 @@ class LocalSsh(Ssh):
         self.plink = None
 
     def prepare(self):
-        ctx = self.context
+        ctx = self.resources
+        require_available(ctx)
         if self.password is not None:
             ctx.secrets.append(self.password)
             ctx.reporting.register_secret(self.password)
@@ -68,7 +74,7 @@ class LocalSsh(Ssh):
                 position = argv.index('ssh') + 1
                 argv[position:position] = ['-i', str(self.identity)]
             return argv
-        network = self.context.network
+        network = self.resources.network
         if not re.fullmatch(r'SHA256:[A-Za-z0-9+/]+', self.host_key or '') or self.private is None:
             raise Failure('Local SSH connection has not been prepared')
         return [self.plink, '-ssh', '-batch', '-no-antispoof', '-hostkey', self.host_key,
@@ -78,7 +84,7 @@ class LocalSsh(Ssh):
     def _via(self):
         if not self.plink:
             return super()._via()
-        network = self.context.network
+        network = self.resources.network
         port = int(network.get('port', 22))
         return 'plink ' + network['username'] + '@' + network['address'] + ('' if port == 22 else f' -P {port}')
 

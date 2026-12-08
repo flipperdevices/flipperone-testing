@@ -1,38 +1,90 @@
 # DUT API, Fixtures, and Report Steps
 
 Tests use one DUT API over a fo-lab lease or an explicit local SSH connection.
-Domain operations share the run context's transport and return structured
+Clients receive typed connection resources and explicit dependencies, and return structured
 observations. Code ownership is defined in [project architecture](architecture.md).
+
+Public types are imported from `fone_testing.sdk`. For example:
+
+```python
+from fone_testing.sdk import Dut, Lab
+
+
+def test_desktop(dut: Dut, lab: Lab, reporting):
+    lab.switch_runtime('linux')
+    reply = dut.flipctl.ping()
+    with reporting.step('Verify the desktop answered the IPC ping'):
+        assert reply.reply == 'ok flipctl'
+```
 
 ## DUT API
 
 | API | Responsibility |
 | --- | --- |
-| `dut.lab.ready`, `dut.lab.wait_usb` | Managed readiness and leased resource access |
-| `dut.firmware` | Candidate installation/readback, MCU identity and embedded tests |
+| `lab.ready`, `lab.wait_usb`, `lab.switch_runtime` | Managed readiness and leased resource access |
+| `dut.mcu` | Typed MCU identity, heap, threads, uptime, desktop, power, diagnostics and unit-test observations |
 | `dut.linux.identity` | Linux runtime identity |
-| `dut.hardware.snapshot` | Linux device inventory at a checkpoint |
-| `dut.boot` | Planned Linux reboot, MCU desktop and uptime observations |
-| `dut.power.status` | MCU battery and charger diagnostics |
-| `dut.compute` | CPU/RAM workloads, kernel selftests and MCU heap observations |
-| `dut.storage.integrity` | UFS file write and CRC32C readback |
-| `dut.workloads` | Linux workload protocol, installation, baseline and health |
-| `dut.ethernet.transfer` | Ethernet transfer in the requested direction |
-| `dut.wifi.connect`, `dut.wifi.switch` | Wi-Fi connectivity observations |
-| `dut.wifi.transfer_across_interruption` | Checksummed station transfers with the access point router before and after an AP-side outage, with link-down and rejoin observations |
+| `dut.linux.shell` | Current SSH transport for explicit commands |
+| `dut.flipctl.ping`, `dut.flipctl.frame` | Desktop IPC reply and typed panel-region observations |
+| `dut.flipctl.installed_apps`, `install_app`, `run_app`, `remove_app`, `press_key` | App manager and input protocol operations |
+| `dut.linux.helpers.run` | Upload, bounded execution, observations and cleanup for a test-owned Python helper |
+| `dut.linux.hardware.snapshot` | Linux device inventory at a checkpoint |
+| `dut.linux.request_reboot` | Request a reboot; test-owned helpers wait for and verify a new boot |
+| `dut.mcu.power_status` | MCU battery and charger diagnostics |
+| `dut.linux.workloads.cpu`, `memory`, `selftest` | Bounded Linux tool invocation and raw result replies |
+| `dut.linux.storage.integrity` | UFS file write and CRC32C readback |
+| `dut.linux.workloads` | Linux workload protocol, installation, baseline and health |
+| `dut.linux.ethernet.transfer` | Ethernet transfer in the requested direction |
+| `dut.linux.wifi.connect`, `dut.linux.wifi.switch` | Wi-Fi helper replies, connection observations and exit codes |
+| `dut.linux.wifi.hold` | A connection context; its session exposes `initial`, `wait_down()`, `wait_up()` and `exchange(router)` |
+| `dut.linux.profiles.snapshot` | Mounted root, product profile catalog and boot entries |
+| `dut.linux.kodi.rpc` | Kodi JSON-RPC |
+| `lab.hdmi_analyzer` | Context manager for raw observations from the leased HDMI analyzer |
+| `lab.console_evidence` | Collect leased console events and scrubbed transcripts without choosing a product verdict |
+
+Clients return measured results even when a verifier reports a product failure.
+For example, `dut.linux.workloads.cpu` returns the workload reply with `exit_code`, and
+`dut.linux.ethernet.transfer(direction, seconds=seconds, streams=streams)` returns
+`measurements`, `exit_code` and
+`server_exit_code`. The calling product test asserts successful completion and
+its expected measurements. Malformed replies, connection failures, unsafe
+resource use and cleanup errors still raise operation errors.
+
+Tests pass CPU/RAM durations, memory size/iterations, UFS size/budget and Ethernet
+duration/stream count explicitly. The selected qualification settings live in
+`tests/product/workload_parameters.py`, which is also shipped beside the standalone
+workload program. Decoders return valid empty observations; product tests decide
+which applications, threads and profiles must be present.
 
 ## Fixtures
 
 | Fixture | Provides |
 | --- | --- |
 | `suite` | Per-case access to the shared controller, retrying failed managed preparation |
-| `dut` | Domain and platform adapters from that controller |
+| `dut` | MCU, Linux and Flipctl clients from that controller |
+| `lab` | Leased bench controls, console and attached equipment |
+| `environment` | Typed connection state and command evidence, without run arguments or candidate expectations |
+| `after_teardown` | Explicitly register a final-evidence assertion after the current case's fixture finalizers |
 | `checkpoint` | Observation stage from the selected profile or `--fone-checkpoint` |
 | `devices` | One cached Linux inventory per controller/checkpoint |
 | `reporting` | Steps, selected attachments and secret registration |
 | `wifi_ap` | Function-scoped temporary REST AP factory and cleanup |
 | `wifi_peer` | REST station and payload exchange |
-| `wifi_client` | Alias for `dut.wifi` |
+| `wifi_client` | Alias for `dut.linux.wifi` |
+| `expected_mcu_identity`, `prepared_mcu_uid` | Selected firmware properties and the prepared DUT's hardware UID |
+| `mcu_runtime_mode` | Expected desktop mode from the profile selection or `--mcu-state` |
+| `record_mcu_uptime` | Explicit baseline capture for the current continuity interval |
+| `mcu_observations` | Recorded standalone, Linux-online and smoke samples |
+| `begin_mcu_observations` | Explicitly open the smoke interval before the case's MCU actions |
+| `mcu_log_evidence` | One optional MCU log attempt per checkpoint |
+| `candidate_preparation` | Explicit selected-image installation and preparation receipts |
+| `verified_candidate_pair` | Product-owned assertions for the current Linux and MCU before mutations |
+| `verify_selected_candidate` | Explicit current-image check when a qualification candidate is selected |
+| `workload_observations` | Facts recorded by the explicit preparation, UFS write and reboot cases |
+| `retained_ufs_storage` | UFS reference lifetime across cases, with cleanup before controller finalization |
+| `workload_baseline`, `ufs_write`, `planned_reboot` | Read earlier observations without running the producing actions |
+| `profile_session` | An owned clone with explicit operations and restoration |
+| `user_update_session` | An owned update root, authenticated handovers, tracked writers and restoration |
 
 Smoke preparation validates that one platform is selected and caches successful
 readiness in the session controller. Failed preparation is retried by the next
@@ -101,8 +153,6 @@ their own:
   `Commands`, and `script=` names a `python3 -c` source. The full command
   line, options and paths included, is the first `COMMAND` line of the log.
 
-`tests/framework/unit/test_architecture.py` checks these three rules.
-
 Arguments are not captured automatically. A title may name the text or numeric
 parameters it needs; default values are used when the caller omits them:
 
@@ -119,11 +169,22 @@ credentials before execution and attach only the observations needed to diagnose
 the check. `attach_json`, `attach_text` and `attach(name, content, mime)` use the
 shared sanitizer.
 
-Application and profile-tool scenarios run as one helper on the DUT. The helper
+Atomic application and profile-tool scenarios are test-owned `agent.py` files
+under `tests/product`, executed through `dut.linux.helpers.run`. The helper
 records each action with its own `step('...')` and returns that journal as
-`steps` in its reply. The operation shows the journal under its step with
-`self.replay(result.get('steps'))`: every action appears with its outcome, and
-the measured time of each action stays in the attached reply.
+`steps` in its reply. Each row records a monotonic `offset_seconds` and duration
+in `seconds`. The Linux helper client records the invocation's host interval in
+`host_timing`. The test result helper renders the journal with:
+
+```python
+replay_journal(reporting, reply.get('steps'), execution=reply.get('host_timing'))
+```
+
+Allure steps retain their outcomes and measured durations. Their timestamps are
+aligned to the host invocation, without relying on the DUT wall clock or waiting
+during replay. Invalid or out-of-window timing uses ordinary step reporting;
+the raw reply remains available for diagnosis. Pytest's case timing and verdict
+are unchanged.
 
 Pytest owns case timing and status. Measurements, controller phases and the final
 qualification verdict are recorded as evidence and completion state. Keep cleanup

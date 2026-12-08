@@ -64,6 +64,15 @@ hashes must match the toolchain metadata. `--pack-prepared` and
 `--assemble-prepared` transfer compiled selftests and provenance; assembly
 requires the identical runtime.
 
+Kernel cases and optional static C build recipes are selected in
+[`tests/product/compute/selftests.json`](../../tests/product/compute/selftests.json).
+`tools/build_workloads.py` passes this file explicitly with `--selftest-spec`;
+the Docker handoff copies it alongside the standalone builder. Product tests
+verify that the produced manifest matches their selection. The standalone DUT
+runner obtains its allowed binaries and aggregate completion set from that
+manifest, and reporting accepts bounded selftest log names without importing
+the product catalogue.
+
 ## Bundle layout and validation
 
 ```text
@@ -85,6 +94,14 @@ staged loader and libraries, preserving the target's libc. Build validation
 checks architecture, direct/transitive dependencies, executable modes and file
 hashes. Product tests verify runtime behavior under the
 [workload profile](runs.md#workload-profile).
+
+## Runtime workload settings
+
+`tests/product/workload_parameters.py` declares the selected CPU, RAM, UFS and
+Ethernet workload settings. The product tests use these settings, and workload
+preparation uploads this module beside `workload_agent.py`. Both files use only
+the standard library. The run summary receives the same declaration; metric
+export compares it with executed tool arguments before publishing measurements.
 
 ## MCU converter
 

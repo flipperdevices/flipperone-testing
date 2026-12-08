@@ -11,8 +11,8 @@ from unittest import mock
 
 import pytest
 
-from fone_testing.agents.linux import network_link as agent
-from fone_testing.domains.networking.links.client import NetworkLinks, load_topology
+from fone_testing.platforms.linux.remote import network_link as agent
+from fone_testing.platforms.linux.network_links import NetworkLinks, load_topology
 from fone_testing.infrastructure.transports.commands import Commands
 from fone_testing.runtime.errors import ConnectionLost, Failure
 
@@ -54,12 +54,12 @@ def test_topology_refuses_ambiguous_identity_untrusted_host_or_wrong_subnet(tmp_
         load_topology(path, 'usb')
 
 
-def test_data_observation_rejects_route_over_management_interface():
-    outputs = [json.dumps([{'addr_info': [{'local': '10.0.0.2'}]}]),
-               json.dumps([{'dev': 'management0'}])]
-    with mock.patch.object(agent, 'command', side_effect=outputs):
-        with pytest.raises(RuntimeError, match='another interface'):
-            agent.observe({'interface': 'usb0', 'address': '10.0.0.2', 'remote_address': '10.0.0.1'})
+def test_data_observation_returns_a_route_over_an_unexpected_interface():
+    outputs = [json.dumps([{'addr_info': [{'local': '10.0.0.2'}]}]), json.dumps([{'dev': 'management0'}])]
+    with mock.patch.object(agent, 'command', side_effect=outputs), mock.patch.object(agent, 'read_text', return_value='1'):
+        value = agent.observe({'kind': 'usb', 'role': 'dut', 'interface': 'usb0',
+                               'address': '10.0.0.2', 'remote_address': '10.0.0.1'})
+    assert value['route_device'] == 'management0' and value['addresses'] == ['10.0.0.2']
 
 
 @pytest.mark.parametrize('pid', ['f12e', 'f12f', 'abcd'])
@@ -128,9 +128,12 @@ def test_ssh_banner_does_not_hide_the_listener_status(tmp_path):
     links = NetworkLinks(SimpleNamespace(network=None, remote='/tmp/dut', shell=shell, reporting=None),
                          topology(tmp_path))
     with mock.patch.object(links, 'peer', side_effect=[{}, outcome]) as peer, \
-            mock.patch('fone_testing.domains.networking.links.client.uuid.uuid4',
+            mock.patch('fone_testing.platforms.linux.network_links.uuid.uuid4',
                        return_value=SimpleNamespace(hex=outcome['nonce'])):
-        assert links.verify('usb')['server'] == outcome
+        with links.connect('usb'):
+            result = links.exchange()
+            assert result['server'] == outcome
+            assert result['nonce'] == outcome['nonce']
     assert peer.call_args.args[1]['port'] == 58073
 
 
@@ -159,19 +162,21 @@ def test_station_topology_uses_router_rest_credentials(tmp_path):
 
 
 def test_terminating_background_ssh_preserves_the_actual_transfer_error(tmp_path):
+    from fone_testing.sdk import DeviceResources
     process = mock.Mock()
+    process.pid = 12345
     process.poll.side_effect = [None, 255]
-    commands = Commands(SimpleNamespace(output=tmp_path, reporting=None, env={}, secrets=[]))
-    with mock.patch('subprocess.Popen', return_value=process):
+    commands = Commands(DeviceResources(output=tmp_path, timeout_seconds=100))
+    with mock.patch('subprocess.Popen', return_value=process), mock.patch('os.killpg') as terminate:
         with pytest.raises(Failure, match='Payload mismatch') as raised:
             with commands.background(['ssh'], 'listener', 35):
                 raise Failure('Payload mismatch')
     assert not isinstance(raised.value, ConnectionLost)
-    process.terminate.assert_called_once()
+    assert terminate.call_args_list[0].args[0] == process.pid
 
 
 @pytest.mark.parametrize('corrupt', [False, True])
-def test_station_http_exchange_validates_every_chunk(monkeypatch, corrupt):
+def test_station_http_exchange_hashes_the_actual_received_chunks(monkeypatch, corrupt):
     listening = threading.Event()
     port = []
     nonce = 'a' * 32
@@ -194,16 +199,13 @@ def test_station_http_exchange_validates_every_chunk(monkeypatch, corrupt):
             try:
                 conn.request('POST', f'/{nonce}/{index}', b'x' + upload[1:] if corrupt else upload)
                 response = conn.getresponse()
-                if corrupt:
-                    assert response.status == 422
-                    with pytest.raises(RuntimeError, match='invalid station HTTP chunk'):
-                        future.result(timeout=3)
-                    return
                 assert response.status == 200 and response.read() == download
             finally:
                 conn.close()
         result = future.result(timeout=3)
         assert result['upload_bytes'] == result['download_bytes'] == agent.SIZE
+        expected = b''.join((f'{nonce}u{i}:'.encode() * 512)[:agent.HTTP_CHUNK] for i in range(16))
+        assert (result['upload_sha256'] == hashlib.sha256(expected).hexdigest()) is not corrupt
 
 
 def peer_links(tmp_path, run):
@@ -248,13 +250,14 @@ def test_finite_exchange_checks_both_direction_hashes_and_fresh_nonce(monkeypatc
                 raise AssertionError('TCP listener did not start')
             client = agent.exchange({**request, 'port': port[0]})
             server = future.result(timeout=3)
-    assert server == client
+    assert {key: server[key] for key in client} == client
+    assert server['download_ack_sha256'] == client['download_sha256']
     assert server['upload_bytes'] == server['download_bytes'] == agent.SIZE
     assert server['upload_sha256'] == hashlib.sha256(agent.payload(request['nonce'], 'up')).hexdigest()
     assert server['download_sha256'] == hashlib.sha256(agent.payload(request['nonce'], 'down')).hexdigest()
 
 
-def test_wrong_nonce_upload_is_rejected_by_actual_receiver(monkeypatch):
+def test_tcp_receiver_reports_the_actual_bytes_from_another_nonce(monkeypatch):
     listening = threading.Event()
     port = []
     def bind_local(stream, name, local):
@@ -274,8 +277,10 @@ def test_wrong_nonce_upload_is_rejected_by_actual_receiver(monkeypatch):
                 raise AssertionError('TCP listener did not start')
             with socket.create_connection(('127.0.0.1', port[0]), timeout=2) as stream:
                 stream.sendall(agent.payload('b' * 32, 'up'))
-            with pytest.raises(RuntimeError, match='upload payload mismatch'):
-                future.result(timeout=3)
+                downloaded = agent.receive(stream, agent.SIZE)
+                stream.sendall(hashlib.sha256(downloaded).hexdigest().encode())
+            value = future.result(timeout=3)
+            assert value['upload_sha256'] == hashlib.sha256(agent.payload('b' * 32, 'up')).hexdigest()
 
 
 @pytest.mark.parametrize('options,accepted', [
@@ -288,7 +293,7 @@ def test_wrong_nonce_upload_is_rejected_by_actual_receiver(monkeypatch):
      'ip_address = 192.168.50.2', False),
     ('broadcast_address = 192.168.50.255 | ip_address = 192.168.50.2', False),
 ])
-def test_ap_client_requires_its_lease_from_the_actual_dut(options, accepted):
+def test_ap_client_reports_the_actual_dhcp_server(options, accepted):
     outputs = [json.dumps([{'addr_info': [{'local': '192.168.50.2'}]}]),
                json.dumps([{'dev': 'wlan0'}]), 'type managed',
                'Connected to 02:11:22:33:44:55 (on wlan0)\n\tfreq: 5180',
@@ -296,22 +301,19 @@ def test_ap_client_requires_its_lease_from_the_actual_dut(options, accepted):
     request = {'interface': 'wlan0', 'wifi_interface': 'wlan0', 'role': 'peer', 'kind': 'ap',
                'address': '192.168.50.2', 'remote_address': '192.168.50.1'}
     with mock.patch.object(agent, 'command', side_effect=outputs), mock.patch.object(agent, 'read_text', return_value='1'):
-        if accepted:
-            assert agent.observe(request)['dhcp_auto'] is True
-        else:
-            with pytest.raises(RuntimeError, match='DHCP lease'):
-                agent.observe(request)
+        value = agent.observe(request)
+        assert value['ipv4_method'] == 'auto'
+        assert (value['dhcp_servers'] == ['192.168.50.1']) == accepted
 
 
-def test_dut_ap_must_advertise_the_declared_ssid():
+def test_dut_ap_reports_an_unexpected_advertised_ssid():
     outputs = [json.dumps([{'addr_info': [{'local': '192.168.50.1'}]}]),
                json.dumps([{'dev': 'wlan0'}]),
                '\ttype AP\n\taddr 02:11:22:33:44:55\n\tchannel 36 (5180 MHz)\n\tssid wrong-network']
     request = {'interface': 'wlan0', 'wifi_interface': 'wlan0', 'role': 'dut', 'kind': 'ap',
                'address': '192.168.50.1', 'remote_address': '192.168.50.2', 'ssid': 'expected-network'}
     with mock.patch.object(agent, 'command', side_effect=outputs), mock.patch.object(agent, 'read_text', return_value='1'):
-        with pytest.raises(RuntimeError, match='another SSID'):
-            agent.observe(request)
+        assert agent.observe(request)['ssid'] == 'wrong-network'
 
 
 AP_OUTPUT = b'''service router-lan-bridge active
@@ -326,7 +328,7 @@ radio wlxb06b11673af6 AP b0:6b:11:67:3a:f6 6 2437 FlipperOne 2GHz test
 
 
 def access_point(outputs):
-    from fone_testing.domains.networking.links.client import AccessPoint
+    from fone_testing.platforms.linux.network_links import AccessPoint
     replies = iter(outputs)
     context = SimpleNamespace(reporting=None, shell=SimpleNamespace(
         run=lambda *args, **kwargs: SimpleNamespace(stdout=next(replies))))
@@ -334,7 +336,7 @@ def access_point(outputs):
 
 
 def test_router_access_point_passphrase_is_read_from_the_dut_without_masking_a_product_word():
-    from fone_testing.domains.networking.links.client import AccessPoint
+    from fone_testing.platforms.linux.network_links import AccessPoint
     secrets, calls = [], []
 
     def download(argv, destination, label, timeout=100):
@@ -360,14 +362,14 @@ def test_router_access_point_state_names_the_radio_band_bridge_and_country():
     assert state['bridge'] == ['br-lan UP 192.168.50.1/24'] and state['country'] == '00'
 
 
-def test_router_access_point_must_serve_the_requested_band(monkeypatch):
-    from fone_testing.domains.networking.links import client
+def test_router_access_point_polling_returns_the_observed_band(monkeypatch):
+    from fone_testing.platforms.linux import network_links as client
     clock = iter(range(0, 10000, 10))
     monkeypatch.setattr(client.time, 'monotonic', lambda: next(clock))
     monkeypatch.setattr(client.time, 'sleep', lambda seconds: None)
     assert access_point([AP_OUTPUT]).started('2ghz')['access_points'][0]['channel'] == 6
-    with pytest.raises(Failure, match='started no 5ghz access point'):
-        access_point([AP_OUTPUT] * 50).started('5ghz')
+    observed = access_point([AP_OUTPUT] * 50).started('5ghz')
+    assert observed['access_points'][0]['band'] == '2ghz'
 
 
 def test_regulatory_country_is_confirmed_by_the_kernel():
@@ -380,7 +382,7 @@ def test_regulatory_country_is_confirmed_by_the_kernel():
 
 
 def test_the_second_band_replaces_the_default_access_point():
-    from fone_testing.domains.networking.links.client import AccessPoint
+    from fone_testing.platforms.linux.network_links import AccessPoint
     calls = []
     context = SimpleNamespace(reporting=None, shell=SimpleNamespace(
         run=lambda argv, *args, **kwargs: calls.append(argv[2:])))
@@ -391,12 +393,11 @@ def test_the_second_band_replaces_the_default_access_point():
         ['systemctl', 'start', 'router-ap-2g.service']]
 
 
-def test_router_access_point_is_awaited_and_its_absence_is_a_failure(monkeypatch):
-    from fone_testing.domains.networking.links import client
+def test_router_access_point_polling_returns_absence_when_the_wait_expires(monkeypatch):
+    from fone_testing.platforms.linux import network_links as client
     clock = iter(range(0, 10000, 10))
     monkeypatch.setattr(client.time, 'monotonic', lambda: next(clock))
     monkeypatch.setattr(client.time, 'sleep', lambda seconds: None)
     managed = b'service router-ap-5g activating\nradio wlan0 managed b0:6b:11:67:3a:f6 0 0 \n'
     assert access_point([managed, managed, AP_OUTPUT]).started()['access_points'][0]['band'] == '2ghz'
-    with pytest.raises(Failure, match='started no access point'):
-        access_point([managed] * 50).started()
+    assert access_point([managed] * 50).started()['access_points'] == []

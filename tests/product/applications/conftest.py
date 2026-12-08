@@ -1,8 +1,18 @@
+"""The application tests choose actions; this fixture supplies their bounded runner."""
+from fone_testing.sdk import Dut
+from pathlib import Path
+
 import pytest
 
-from fone_testing.domains.applications.operations import Applications
+from fone_testing.runtime.paths import LINUX_REMOTE_ROOT
 
 
 @pytest.fixture
-def applications(suite, dut):
-    return Applications(suite)
+def run_application(dut: Dut):
+    def run(action, port=8899):
+        return dut.linux.helpers.run(
+            Path(__file__).with_name('agent.py'), {'action': action, 'port': port},
+            support_files=(LINUX_REMOTE_ROOT / 'flipctl.py',),
+            label='application-' + action, seconds=180, timeout=220, reserve=260, kill_after=30,
+        )
+    return run

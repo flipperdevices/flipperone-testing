@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from urllib.request import HTTPRedirectHandler, build_opener
 
-from fone_testing.domains.firmware.candidates import download_archive, valid_bundle_url, write_json
+from fone_testing.infrastructure.builds.candidates import download_archive, valid_bundle_url, write_json
 from fone_testing.infrastructure.lab.client import prepare_command
 from fone_testing.reporting.evidence.redaction import scrub_json
 

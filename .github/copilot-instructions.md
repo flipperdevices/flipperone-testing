@@ -10,8 +10,13 @@ lines. Avoid speculative findings, style-only comments and unrelated refactors.
 
 - `tests/product` owns product scenarios, acceptance assertions and case metadata.
 - `src/fone_testing` owns reusable device operations, execution and reporting.
+  Clients return observations and exit codes and own resource cleanup. Product
+  sequences, expected values, verdicts and atomic test helpers live under
+  `tests/product`; transport framing and resource-safety guards stay in adapters.
+  `platforms/linux/remote` contains standalone device IO modules executed on ONE;
+  adjacent Linux clients run on the test host.
 - `tests/framework` validates the framework with fake devices and local processes.
-- `tests/profiles` selects product checks, phases, checkpoints and prerequisites;
+- `tests/profiles` selects product checks, phases, checkpoints and runtime readiness;
   `tests/support` contains preparation checks.
 - `tools` contains CLI entry points and standalone checks; `docs` describes their
   intended behavior and external contracts.

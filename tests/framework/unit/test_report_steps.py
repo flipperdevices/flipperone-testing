@@ -6,19 +6,22 @@ from types import SimpleNamespace
 
 import pytest
 
-from fone_testing.agents.linux import product_features, profile_features
-from fone_testing.runtime.component import JOURNAL_ROWS, Component
+from tests.product.applications import agent as product_features
+from tests.product.profiles import agent as profile_features
+from fone_testing.runtime.component import Component
+from fone_testing.reporting.journal import JOURNAL_ROWS, replay_journal
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.steps import step
 
 
 class Recorder:
     def __init__(self):
-        self.titles, self.failed = [], []
+        self.titles, self.failed, self.timings = [], [], []
 
     @contextmanager
-    def step(self, title):
+    def step(self, title, *, timing=None):
         self.titles.append(title)
+        self.timings.append(timing)
         try:
             yield
         except BaseException:
@@ -89,7 +92,7 @@ def test_helper_reports_through_its_explicit_reporting_argument():
 
 def test_replay_shows_each_dut_action_and_never_replaces_the_operation_verdict():
     device, reporting = component(Component)
-    device.replay([{'title': 'Install the app', 'status': 'passed', 'seconds': 1.5},
+    replay_journal(reporting, [{'title': 'Install the app', 'status': 'passed', 'seconds': 1.5},
                    {'title': 'Launch the app', 'status': 'failed', 'error': 'RuntimeError: no window'},
                    {'title': 'Remove the app files', 'status': 'passed'}])
     assert reporting.titles == ['Install the app', 'Launch the app', 'Remove the app files']
@@ -99,19 +102,27 @@ def test_replay_shows_each_dut_action_and_never_replaces_the_operation_verdict()
 @pytest.mark.parametrize('journal', [None, 'steps', {'title': 'x'}, [None, 'x', {}, {'title': 7}, {'title': ''}]])
 def test_replay_ignores_malformed_device_output(journal):
     device, reporting = component(Component)
-    device.replay(journal)
+    replay_journal(reporting, journal)
     assert reporting.titles == []
 
 
 def test_replay_bounds_the_size_of_device_output():
     device, reporting = component(Component)
-    device.replay([{'title': 'x' * 5000, 'status': 'passed'}] * (JOURNAL_ROWS + 20))
+    replay_journal(reporting, [{'title': 'x' * 5000, 'status': 'passed'}] * (JOURNAL_ROWS + 20))
     assert len(reporting.titles) == JOURNAL_ROWS
     assert all(len(title) == 300 for title in reporting.titles)
 
 
 def test_replay_without_reporting_is_silent():
-    Component(SimpleNamespace(reporting=None)).replay([{'title': 'Launch', 'status': 'failed'}])
+    replay_journal(None, [{'title': 'Launch', 'status': 'failed'}])
+
+
+@pytest.mark.parametrize('seconds', [None, -1, True, float('nan'), float('inf'), 10**400, 30])
+def test_replay_does_not_assign_invalid_or_out_of_window_dut_timing(seconds):
+    reporting = Recorder()
+    replay_journal(reporting, [{'title': 'Observed action', 'status': 'passed', 'seconds': seconds}],
+                   execution={'started_at': 100, 'finished_at': 110})
+    assert reporting.titles == ['Observed action'] and reporting.timings == [None]
 
 
 @pytest.mark.parametrize('agent', [product_features, profile_features])
@@ -134,7 +145,7 @@ def test_application_helper_returns_the_journal_of_the_requested_scenario(monkey
     monkeypatch.setattr(product_features.sys, 'stdin', io.StringIO(json.dumps({'action': 'apps-unknown'})))
     answers = iter([{'installed': []}, {'ok': False, 'said': 'no such app'},
                     {'ok': False, 'said': 'no such app'}, {'installed': []}])
-    monkeypatch.setattr(product_features.Panel, 'request', lambda self, path, body=None, **_: next(answers))
+    monkeypatch.setattr(product_features.Flipctl, 'request', lambda self, path, body=None, **_: next(answers))
     assert product_features.main() == 0
     reply = json.loads(capsys.readouterr().out)
     assert reply['observation']['inventory_unchanged'] is True
@@ -158,52 +169,42 @@ def test_failed_profile_helper_still_returns_the_actions_it_completed(monkeypatc
     assert [row['status'] for row in reply['steps']] == ['passed', 'failed']
 
 
-def test_scenario_operation_replays_the_helper_journal_under_its_named_step(tmp_path):
-    from fone_testing.domains.applications.operations import SCENARIOS, Applications
+def test_helper_runner_returns_reply_and_journal_without_choosing_a_verdict(tmp_path):
+    from fone_testing.platforms.linux.helpers import LinuxHelper
     reporting = Recorder()
     reporting.attach_json = lambda name, value: None
-    reply = {'ok': False, 'error': 'App Manager rejected Hello World launch', 'steps': [
-        {'title': 'Install Hello World through the app manager and verify its SHA-256 and size', 'status': 'passed'},
-        {'title': 'Launch Hello World and wait for its focused window', 'status': 'failed',
-         'error': 'RuntimeError: App Manager rejected Hello World launch'}]}
-    shell = SimpleNamespace(
-        upload=lambda *args, **kwargs: None,
-        run=lambda argv, label, **kwargs: SimpleNamespace(
-            returncode=1, stdout=(json.dumps(reply) + '\n').encode()) if 'python3' in argv else None)
+    reply = {'ok': False, 'error': 'launch failed', 'steps': [
+        {'title': 'Install', 'status': 'passed'},
+        {'title': 'Launch', 'status': 'failed', 'error': 'launch failed'}]}
+    calls = []
+    def run(argv, label, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=1, stdout=json.dumps(reply).encode())
+    shell = SimpleNamespace(upload=lambda *args: None, run=run)
     context = SimpleNamespace(reporting=reporting, remote='/var/tmp/fone', shell=shell, remaining=lambda cap: cap)
-    with pytest.raises(Failure, match='App Manager rejected Hello World launch'):
-        Applications(context).observe('apps-lifecycle')
-    assert reporting.titles == [
-        SCENARIOS['apps-lifecycle'], 'Upload the scenario helper to the DUT', 'Run the scenario on the DUT',
-        'Install Hello World through the app manager and verify its SHA-256 and size',
-        'Launch Hello World and wait for its focused window', 'Remove the scenario helper from the DUT']
-    assert reporting.failed[0] == 'Launch Hello World and wait for its focused window'
-    with pytest.raises(ValueError, match='Unknown application scenario'):
-        Applications(context).observe('apps-reinstall')
+    source = tmp_path / 'helper.py'
+    source.write_text('print("reply")')
+    observed = LinuxHelper(context).run(source, {}, label='application', seconds=180, timeout=220, reserve=260)
+    assert {key: value for key, value in observed.items() if key != 'host_timing'} == {**reply, 'exit_code': 1}
+    assert observed['host_timing']['started_at'] <= observed['host_timing']['finished_at']
+    assert calls[-1][:3] == ['rm', '-rf', '--']
+    assert reporting.titles == ['Upload the test helper: application', 'Execute the test helper: application',
+                                'Remove the test helper: application']
+    assert reporting.failed == []
 
 
 @pytest.mark.parametrize('cleanup_fails', [False, True])
 def test_hello_close_timeout_retains_cleanup_failures(monkeypatch, capsys, cleanup_fails):
-    from fone_testing.domains.applications.operations import Applications, HelloAppCloseTimeout
-
     def cleanup():
         if cleanup_fails:
             raise RuntimeError('cleanup failed')
-
     def scenario():
         failure = product_features.HelloAppCloseTimeout('Close input did not terminate the hosted Hello World app')
         product_features.finish_cleanup(failure, cleanup)
         raise failure
-
     monkeypatch.setattr(product_features, 'app_lifecycle', scenario)
     monkeypatch.setattr(product_features.sys, 'stdin', io.StringIO('{"action": "apps-lifecycle"}'))
-    returncode = product_features.main()
-    stdout = capsys.readouterr().out.encode()
-    shell = SimpleNamespace(
-        upload=lambda *args, **kwargs: None,
-        run=lambda argv, label, **kwargs: SimpleNamespace(
-            returncode=returncode, stdout=stdout) if 'python3' in argv else None)
-    context = SimpleNamespace(reporting=None, remote='/var/tmp/fone', shell=shell, remaining=lambda cap: cap)
-    with pytest.raises(Failure, match='Close input did not terminate') as error:
-        Applications(context).observe('apps-lifecycle')
-    assert type(error.value) is (Failure if cleanup_fails else HelloAppCloseTimeout)
+    assert product_features.main() == 1
+    reply = json.loads(capsys.readouterr().out)
+    assert reply['ok'] is False and reply['error_code'] == 'hello_app_close_timeout'
+    assert bool(reply.get('diagnostics', {}).get('cleanup_error')) == cleanup_fails

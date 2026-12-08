@@ -1,13 +1,11 @@
 """Run a selected qualification profile with native Allure reporting."""
 import argparse
-import hashlib
-import json
 from pathlib import Path
 import sys
 
 from fone_testing.runtime.paths import PROJECT_ROOT
 from fone_testing.execution.profiles import (
-    MCU_PROFILES, MCU_QUALIFICATION_SECONDS, QUALIFICATION_SECONDS, REPORT_SUITES, WORKLOAD_PARAMETERS,
+    MCU_PROFILES, MCU_QUALIFICATION_SECONDS, QUALIFICATION_SECONDS, REPORT_SUITES,
 )
 
 
@@ -48,10 +46,6 @@ def main(argv=None):
                '--nightly-tools-dir', str(Path(args.tools_dir).resolve()),
                '--nightly-output', str(Path(args.output).resolve()),
                '--nightly-timeout-seconds', str(timeout)]
-    if not mcu:
-        parameters = json.dumps(WORKLOAD_PARAMETERS, sort_keys=True, separators=(',', ':'))
-        profile = 'cpu120-' + hashlib.sha256(parameters.encode()).hexdigest()[:12]
-        options += ['--fone-workload-profile', profile]
     if args.started_at is not None:
         options += ['--nightly-started-at', str(args.started_at)]
     if args.prepared_dir:

@@ -1,10 +1,21 @@
 """Shared S3 publication settings for report links and uploads."""
 import os
 import re
+from urllib.parse import urlsplit
 
 DEFAULT_BUCKET = 'bsb-qa-runners-crash-reports'
 DEFAULT_REGION = 'eu-central-1'
 DEFAULT_PREFIX = 'runner-logs/flipperone-system-tests/allure'
+
+
+def https_url(value):
+    """Validate a public report/provenance link without credentials or query data."""
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    if parsed.scheme != 'https' or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError('Report links must be HTTPS without credentials or query strings')
+    return value
 
 
 def report_prefix(suite):

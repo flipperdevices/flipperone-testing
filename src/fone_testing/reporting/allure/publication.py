@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Publish one HTML report without overwriting a different run's object."""
+"""Publish a compact HTML report and its separate, verified evidence downloads."""
 from __future__ import annotations
 
 import argparse
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from fone_testing.reporting.evidence.files import write_atomic
+from fone_testing.reporting.evidence.files import MAX_FILE, MAX_TOTAL, read_file, read_json, write_json
 from fone_testing.reporting.evidence.redaction import environment_secrets, scrub_text
 from fone_testing.reporting.allure.config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
 
@@ -65,11 +66,11 @@ def s3_error_code(error):
     return ""
 
 
-def put_report(client, bucket, key, body, digest, *, content_type=CONTENT_TYPE):
+def put_report(client, bucket, key, body, digest, *, content_type=CONTENT_TYPE, disposition="inline"):
     """A conditional PUT is the only write. A matching existing object is a retry."""
     try:
         client.put_object(Bucket=bucket, Key=key, Body=body, ContentType=content_type,
-                          ContentDisposition="inline", ServerSideEncryption="AES256",
+                          ContentDisposition=disposition, ServerSideEncryption="AES256",
                           Metadata={"sha256": digest}, IfNoneMatch="*")
         return False
     except Exception as error:
@@ -83,7 +84,7 @@ def put_report(client, bucket, key, body, digest, *, content_type=CONTENT_TYPE):
 
 
 def verify_public(url, body, *, opener=None, accept="text/html"):
-    """A bounded, anonymous GET must return the exact uploaded report bytes."""
+    """A bounded, anonymous GET must return the exact uploaded bytes."""
     opener = opener or urlopen
     request = Request(url, headers={"Accept": accept, "User-Agent": "flipperone-system-tests-report/1"})
     deadline = time.monotonic() + 30
@@ -108,6 +109,53 @@ def verify_public(url, body, *, opener=None, accept="text/html"):
         observed = b"".join(chunks)
     if len(observed) != len(body) or hashlib.sha256(observed).digest() != hashlib.sha256(body).digest():
         raise PublicationError("Public report content does not match the uploaded SHA-256")
+
+
+class EvidenceLinks(HTMLParser):
+    """The report's local evidence links, independent of generator metadata."""
+    def __init__(self, body):
+        super().__init__()
+        self.paths = set()
+        self.feed(body.decode('utf-8'))
+
+    def handle_starttag(self, tag, attrs):
+        if tag != 'a':
+            return
+        href = dict(attrs).get('href') or ''
+        if href.startswith(('evidence/', './evidence/')):
+            self.paths.add(href.removeprefix('./'))
+
+
+def evidence_files(html, body):
+    """Read only the two downloads declared by the completed report generator."""
+    directory = html.parent / 'evidence'
+    audit = html.parent / 'generation-audit.json'
+    try:
+        links = EvidenceLinks(body).paths
+        evidence = read_json(audit).get('evidence') if audit.exists() else None
+        if not evidence:
+            if directory.exists() or links:
+                raise ValueError('Evidence downloads have no generation inventory')
+            return []
+        if (links != {'evidence/run-evidence.zip', 'evidence/evidence-index.json'}
+                or evidence.get('delivery') != 'external'
+                or evidence.get('archive') != 'evidence/run-evidence.zip'
+                or evidence.get('manifest') != 'evidence/evidence-index.json'
+                or directory.is_symlink() or not directory.is_dir()
+                or {path.name for path in directory.iterdir()} != {'run-evidence.zip', 'evidence-index.json'}):
+            raise ValueError('Invalid evidence inventory')
+        files = []
+        for name, kind, mime, limit in (
+                ('run-evidence.zip', 'zip', 'application/zip', MAX_TOTAL + MAX_FILE),
+                ('evidence-index.json', 'manifest', 'application/json', MAX_FILE)):
+            body = read_file(directory / name, root=directory, limit=limit)
+            digest = hashlib.sha256(body).hexdigest()
+            if len(body) != evidence.get(kind + '_bytes') or digest != evidence.get(kind + '_sha256'):
+                raise ValueError('Evidence bytes differ from the generation inventory')
+            files.append((name, body, digest, mime))
+        return files
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise PublicationError('Evidence downloads are missing, unsafe or differ from the generated report') from None
 
 
 def make_client(region):
@@ -136,11 +184,6 @@ def safe_error(error):
         else:
             message = f"Publication failed ({type(error).__name__})"
     return scrub_text(message, environment_secrets(os.environ))
-
-
-def write_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(path, json.dumps(value, indent=2) + "\n")
 
 
 def github_summary(state):
@@ -184,11 +227,30 @@ def main(argv=None):
         body = args.input.read_bytes()
         if not 0 < len(body) <= MAX_REPORT_BYTES:
             raise PublicationError("HTML report changed size while reading")
+        downloads = evidence_files(args.input, body)
         digest = hashlib.sha256(body).hexdigest()
         state.update(bucket=args.bucket, region=args.region, key=key, sha256=digest,
                      size_bytes=len(body), stage="upload")
         write_json(args.output, state)
-        idempotent = put_report(make_client(args.region), args.bucket, key, body, digest)
+        client = make_client(args.region)
+        if downloads:
+            state['evidence'] = []
+        for name, content, checksum, mime in downloads:
+            evidence_key = key.rsplit('/', 1)[0] + '/evidence/' + name
+            evidence_url = public_url(args.bucket, args.region, args.public_base_url, evidence_key)
+            state.update(stage='evidence-upload')
+            write_json(args.output, state)
+            reused = put_report(client, args.bucket, evidence_key, content, checksum,
+                                content_type=mime, disposition='attachment; filename="' + name + '"')
+            state.update(stage='evidence-verification')
+            write_json(args.output, state)
+            verify_public(evidence_url, content, accept=mime)
+            state['evidence'].append({'name': name, 'key': evidence_key, 'url': evidence_url,
+                                      'sha256': checksum, 'size_bytes': len(content), 'idempotent': reused})
+        # Publish the entry point only after both linked downloads are available.
+        state.update(stage='upload')
+        write_json(args.output, state)
+        idempotent = put_report(client, args.bucket, key, body, digest)
         state.update(uploaded=True, idempotent=idempotent, stage="public-verification")
         write_json(args.output, state)
         verify_public(url, body)

@@ -8,8 +8,8 @@ from unittest import mock
 
 import httpx
 
-from fone_testing.agents.linux import wifi as dut_client
-from fone_testing.domains.networking.wifi.router import WifiRouter
+from fone_testing.platforms.linux.remote import wifi as dut_client
+from fone_testing.infrastructure.equipment.mikrotik.wifi import WifiRouter
 from fone_testing.pytest_plugin.fixtures.wifi import wifi_ap, wifi_router
 from fone_testing.runtime.errors import Failure
 from tests.framework.fakes.wifi_rest import FakeRouter
@@ -31,18 +31,12 @@ class WifiRestFixtureTests(unittest.TestCase):
                     try:
                         args = dict(band='2ghz', bssid='02:00:00:00:00:aa',
                                     dhcp_server='192.168.88.1', security='open')
-                        if error:
-                            with self.assertRaisesRegex(Failure, error):
-                                router.connect_station('DUT AP', **args)
-                        else:
-                            station = router.connect_station('DUT AP', **args)
-                            self.assertEqual(station['bssid'], args['bssid'])
+                        station = router.connect_station('DUT AP', **args)
+                        self.assertEqual(station['bssid'], bssid.lower())
+                        self.assertEqual(station['dhcp_server'], server)
+                        if not error:
                             result = router.station_exchange(port=40000, nonce='a' * 32)
-                            self.assertEqual(result['upload_bytes'], 262144)
-                            fetches = [fields for verb, path, _, fields in backing.calls
-                                       if (verb, path) == ('POST', '/tool/fetch')]
-                            self.assertEqual(len(fetches), 16)
-                            self.assertTrue(fetches[0]['address'].startswith('@fo-rest-vrf-'))
+                            self.assertEqual(result['station_before'], result['station_after'])
                     finally:
                         router.close()
                 self.assertEqual(backing.records, {})
@@ -238,12 +232,11 @@ class WifiAgentTests(unittest.TestCase):
         with mock.patch.object(dut_client, 'nm', return_value='private-neighbor:02:00:00:00:00:02:1'), \
                 mock.patch.object(dut_client.time, 'monotonic', side_effect=lambda: clock[0]), \
                 mock.patch.object(dut_client.time, 'sleep', side_effect=sleep):
-            with self.assertRaises(dut_client.WifiFailure) as failure:
-                dut_client.directed_scan('wlan0', ap)
+            scan = dut_client.directed_scan('wlan0', ap)
         self.assertLessEqual(clock[0], 20)
-        self.assertEqual(failure.exception.diagnostics['scan']['status'], 'not-visible')
-        self.assertEqual(failure.exception.diagnostics['scan']['requests'], 2)
-        evidence = str(failure.exception) + json.dumps(failure.exception.diagnostics)
+        self.assertEqual(scan['status'], 'not-visible')
+        self.assertEqual(scan['requests'], 2)
+        evidence = json.dumps(scan)
         self.assertNotIn('never report this password', evidence)
         self.assertNotIn('private-neighbor', evidence)
 

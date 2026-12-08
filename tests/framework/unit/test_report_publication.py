@@ -95,7 +95,8 @@ class PublishReport(unittest.TestCase):
     def invoke(self, directory, *, client=None, verification=None, extra=(), extra_env=None):
         root = Path(directory)
         html, state = root / "index.html", root / "report-publication.json"
-        html.write_text("<!doctype html><html>report</html>")
+        if not html.exists():
+            html.write_text("<!doctype html><html>report</html>")
         environment = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2",
                        "GITHUB_OUTPUT": str(root / "github-output"),
                        "GITHUB_STEP_SUMMARY": str(root / "github-summary"),
@@ -115,6 +116,78 @@ class PublishReport(unittest.TestCase):
             self.assertEqual(state["key"], "runner-logs/flipperone-system-tests/allure/nightly-linux/123/2/index.html")
             self.assertEqual((root / "github-output").read_text(), f"report_url={state['report_url']}\n")
             self.assertIn("S3 report publication: **published**", (root / "github-summary").read_text())
+
+    def evidence(self, directory):
+        from fone_testing.reporting.evidence.archive import package
+        from fone_testing.reporting.evidence.sanitize import Sanitizer
+        root = Path(directory)
+        source, native = root / 'source', root / 'native'
+        source.mkdir(); native.mkdir()
+        (source / 'console.log').write_text('Final console context')
+        inventory = package(source, native, root / 'evidence', Sanitizer())
+        (root / 'generation-audit.json').write_text(json.dumps({'evidence': inventory}))
+        (root / 'index.html').write_text('<!doctype html><html><body>'
+            '<a href="evidence/run-evidence.zip" download>Full diagnostics</a>'
+            '<a href="evidence/evidence-index.json" download>File index</a></body></html>')
+
+    def test_evidence_is_published_before_html_and_identical_retries_are_safe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.evidence(directory)
+            client, verified = FakeS3(), []
+            def verify(url, body, **kwargs):
+                verified.append(url)
+                self.assertEqual(len(client.objects), len(verified))
+                self.assertEqual(client.writes[-1]['Body'], body)
+            code, root, state = self.invoke(directory, client=client, verification=verify)
+            self.assertEqual(code, 0)
+            self.assertEqual([row['Key'].split('/')[-1] for row in client.writes],
+                             ['run-evidence.zip', 'evidence-index.json', 'index.html'])
+            self.assertEqual(len(state['evidence']), 2)
+            self.assertEqual(client.writes[0]['ContentType'], 'application/zip')
+            self.assertIn('attachment', client.writes[0]['ContentDisposition'])
+            self.assertEqual(verified[-1], state['report_url'])
+            code, _, state = self.invoke(directory, client=client)
+            self.assertEqual(code, 0)
+            self.assertTrue(state['idempotent'])
+            self.assertTrue(all(row['idempotent'] for row in state['evidence']))
+
+    def test_missing_or_changed_evidence_is_rejected_before_upload(self):
+        for change in ('missing', 'changed', 'copied-html', 'missing-audit', 'missing-index'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                self.evidence(directory)
+                archive = Path(directory) / 'evidence/run-evidence.zip'
+                if change == 'missing':
+                    archive.unlink()
+                elif change == 'changed':
+                    archive.write_bytes(b'changed archive')
+                elif change == 'missing-audit':
+                    (Path(directory) / 'generation-audit.json').unlink()
+                elif change == 'missing-index':
+                    (archive.parent / 'evidence-index.json').unlink()
+                else:
+                    (Path(directory) / 'generation-audit.json').unlink()
+                    archive.unlink()
+                    (archive.parent / 'evidence-index.json').unlink()
+                    archive.parent.rmdir()
+                client = FakeS3()
+                code, root, state = self.invoke(directory, client=client)
+                self.assertEqual(code, 1)
+                self.assertEqual(client.writes, [])
+                self.assertNotIn('report_url', state)
+                self.assertFalse((root / 'github-output').exists())
+
+    def test_failed_public_evidence_verification_prevents_html_upload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.evidence(directory)
+            client = FakeS3()
+            error = HTTPError('https://example.com/evidence', 403, 'Denied', {}, io.BytesIO())
+            code, root, state = self.invoke(directory, client=client, verification=error)
+            self.assertEqual(code, 1)
+            self.assertEqual(len(client.writes), 1)
+            self.assertTrue(client.writes[0]['Key'].endswith('/evidence/run-evidence.zip'))
+            self.assertEqual(state['stage'], 'evidence-verification')
+            self.assertNotIn('report_url', state)
+            self.assertFalse((root / 'github-output').exists())
 
     def test_configured_prefix_matches_report_link_and_upload(self):
         with tempfile.TemporaryDirectory() as directory:

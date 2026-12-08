@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from fone_testing.agents.linux import inventory
+from fone_testing.platforms.linux.remote import inventory
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from tests.product.compute import test_initialization as compute

@@ -37,9 +37,8 @@ python3 -m pytest --collect-only tests/product
 ~~~
 
 Default execution selects `tests/framework` and uses fake devices.
-After `git config core.hooksPath .githooks`, every commit first runs
-`tests/framework/unit` with `.venv` Python when present.
-Run integration tests and product collection before review.
+Run affected framework checks when changing shared code and collect the changed
+product tests before review. Commits do not automatically run framework tests.
 Product collection does not prepare or access hardware.
 Keep test bodies, assertions, and metadata in `tests/product`;
 see [architecture](../reference/architecture.md).

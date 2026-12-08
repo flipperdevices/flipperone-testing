@@ -10,7 +10,7 @@ from fone_testing.reporting.allure.inputs import Evidence
 from fone_testing.reporting.allure.metric_definitions import METRICS
 from fone_testing.reporting.evidence import redaction, strict_json
 from fone_testing.reporting.evidence.sanitize import Sanitizer, sanitize_artifact
-from fone_testing.runtime.paths import ALLURE_ASSETS, PACKAGE_ROOT
+from fone_testing.runtime.paths import ALLURE_ASSETS, LINUX_REMOTE_ROOT, PACKAGE_ROOT
 
 KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----'
 MASKED = [
@@ -56,10 +56,10 @@ def test_every_reporting_boundary_applies_the_same_rules(tmp_path):
 
 
 def test_no_other_module_keeps_its_own_credential_patterns():
-    # A second rule table is how the copies diverged before. DUT agents are
+    # A second rule table is how the copies diverged before. Remote IO modules are
     # standalone files and do not publish evidence themselves.
     owners = [path.relative_to(PACKAGE_ROOT).as_posix() for path in PACKAGE_ROOT.rglob('*.py')
-              if 'agents' not in path.parts and re.search(r'passwd|[\'"]password[\'"]\s*,\s*[\'"]', path.read_text())]
+              if not path.is_relative_to(LINUX_REMOTE_ROOT) and re.search(r'passwd|[\'"]password[\'"]\s*,\s*[\'"]', path.read_text())]
     assert owners == ['reporting/evidence/redaction.py']
 
 

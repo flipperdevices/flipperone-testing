@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from fone_testing.reporting.evidence.sanitize import Sanitizer, SanitizationError, safe_attachment_path, sanitize_results
+from fone_testing.reporting.evidence.files import SanitizationError, safe_attachment_path
+from fone_testing.reporting.evidence.sanitize import Sanitizer, sanitize_results
 
 
 REPO = Path(__file__).resolve().parents[3]

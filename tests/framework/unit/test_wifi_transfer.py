@@ -16,11 +16,11 @@ from unittest import mock
 
 import pytest
 
-from fone_testing.agents.linux import network_link
-from fone_testing.agents.linux import wifi as agent
-from fone_testing.domains.networking.wifi import client as wifi_client
-from fone_testing.domains.networking.wifi.client import PAYLOAD_BYTES, InterruptedTransfer, reference_digests
-from fone_testing.domains.networking.wifi.router import WifiRouter
+from fone_testing.platforms.linux.remote import network_link
+from fone_testing.platforms.linux.remote import wifi as agent
+from fone_testing.platforms.linux import wifi as wifi_client
+from fone_testing.platforms.linux.wifi import PAYLOAD_BYTES, reference_digests
+from fone_testing.infrastructure.equipment.mikrotik.wifi import WifiRouter
 from fone_testing.pytest_plugin.reporting import Reporting
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext as Suite
@@ -88,9 +88,9 @@ class FakeNetworkManager:
         if args[:3] == ('connection', 'up', 'uuid'):
             self.active = args[3]
             return ''
-        if args == ('-t', '--escape', 'no', '-f', 'IN-USE,BSSID,CHAN', 'device', 'wifi', 'list',
+        if args == ('-t', '--escape', 'no', '-f', 'IN-USE,BSSID,CHAN,SSID-HEX,SECURITY', 'device', 'wifi', 'list',
                     'ifname', 'wlan0', '--rescan', 'no'):
-            return f'*:{self.bssid}:{self.channel}'
+            return f'*:{self.bssid}:{self.channel}:464f4e452d74657374:WPA2'
         if args == ('-g', 'UUID', 'connection', 'show'):
             return '\n'.join(['user-uuid', *self.profiles])
         if args[:3] == ('connection', 'modify', '--temporary'):
@@ -100,10 +100,10 @@ class FakeNetworkManager:
             return 'no' if self.refuse_autoconnect else self.autoconnect.get(args[-1], 'no')
         return ''
 
-    def command(self, argv, timeout=15, *, check=True):
+    def command(self, argv, timeout=15, *, check=True, returncode=False):
         self.calls.append(tuple(argv))
-        if argv[0] == 'ping' and self.ping_fails:
-            raise RuntimeError('ping failed with exit 1')
+        if returncode:
+            return 1 if self.ping_fails else 0
         if argv == ['ip', '-j', '-4', 'route', 'show', 'default']:
             return json.dumps(self.routes)
         if argv[:5] == ['ip', '-j', '-4', 'address', 'show']:
@@ -123,51 +123,29 @@ def drive_agent(monkeypatch, fake, function, *args, uuids=()):
     monkeypatch.setattr(agent, 'command', fake.command)
     monkeypatch.setattr(agent, 'directed_scan', lambda interface, ap: {'status': 'visible', 'ssid': ap['ssid']})
     if uuids:
-        monkeypatch.setattr(agent.uuid, 'uuid4', mock.Mock(side_effect=list(uuids)))
+        with monkeypatch.context() as scoped:
+            scoped.setattr(agent.uuid, 'uuid4', mock.Mock(side_effect=list(uuids)))
+            return function(*args)
     return function(*args)
 
 
-def test_existing_wifi_scenario_command_sequence_is_unchanged(monkeypatch, tmp_path):
+def test_wifi_observations_keep_owned_cleanup_and_credentials_off_the_command_line(monkeypatch, tmp_path):
     real = remap_run(monkeypatch, tmp_path)
     fake = FakeNetworkManager()
     token, profile = uuid.UUID(int=1), uuid.UUID(int=2)
     result = drive_agent(monkeypatch, fake, agent.run, scenario_request(), uuids=(token, profile))
     root = tmp_path / ('run/fone-wifi-' + token.hex)
     unit = 'fone-wifi-cleanup-' + token.hex
-    connection = str(tmp_path / f'run/NetworkManager/system-connections/fone-wifi-{profile}.nmconnection')
-    assert fake.calls == [
-        ('nmcli', '-t', '-f', 'DEVICE,TYPE', 'device'),
-        ('nmcli', '-g', 'GENERAL.NM-MANAGED', 'device', 'show', 'wlan0'),
-        ('nmcli', 'radio', 'wifi'),
-        ('nmcli', '-g', 'GENERAL.CON-UUID', 'device', 'show', 'wlan0'),
-        ('nmcli', '-g', 'GENERAL.AUTOCONNECT', 'device', 'show', 'wlan0'),
-        ('ip', '-j', '-4', 'route', 'show', 'default'),
-        ('systemd-run', '--quiet', '--unit=' + unit, '--on-active=300s', '--timer-property=AccuracySec=1s',
-         sys.executable, str(root / 'cleanup.py'), '--cleanup', str(root / 'state.json')),
-        ('nmcli', 'radio', 'wifi', 'on'),
-        ('nmcli', 'connection', 'load', connection),
-        ('nmcli', 'connection', 'up', 'uuid', str(profile), 'ifname', 'wlan0'),
-        ('nmcli', '-g', 'GENERAL.CON-UUID', 'device', 'show', 'wlan0'),
-        ('nmcli', '-t', '--escape', 'no', '-f', 'IN-USE,BSSID,CHAN', 'device', 'wifi', 'list',
-         'ifname', 'wlan0', '--rescan', 'no'),
-        ('ip', '-j', '-4', 'address', 'show', 'dev', 'wlan0'),
-        ('ping', '-I', 'wlan0', '-c', '3', '-W', '2', GATEWAY),
-        ('ip', '-j', '-4', 'route', 'show', 'default'),
-        ('nmcli', '-g', 'UUID', 'connection', 'show'),
-        ('nmcli', 'connection', 'delete', 'uuid', str(profile)),
-        ('nmcli', 'connection', 'up', 'uuid', 'user-uuid', 'ifname', 'wlan0'),
-        ('nmcli', 'device', 'set', 'wlan0', 'autoconnect', 'yes'),
-        ('nmcli', '-g', 'GENERAL.AUTOCONNECT', 'device', 'show', 'wlan0'),
-        ('systemctl', 'stop', unit + '.timer'),
-    ]
-    assert set(result) == {'status', 'connections', 'scans', 'restoration'}
     assert result['status'] == 'passed'
+    assert result['connections'][0]['bssid'] == BSSID.lower()
+    assert result['connections'][0]['ssid'] == 'FONE-test'
     assert result['restoration'] == {'connection_uuid': 'user-uuid', 'radio': 'enabled', 'autoconnect': 'yes',
                                      'temporary_profiles_removed': 1}
-    assert [row['bssid'] for row in result['connections']] == [BSSID]
+    assert ('nmcli', 'connection', 'delete', 'uuid', str(profile)) in fake.calls
+    assert fake.calls[-1] == ('systemctl', 'stop', unit + '.timer')
     assert 'autoconnect=false' in fake.profiles[str(profile)]
-    assert not root.exists()
-    assert real(agent.__file__).is_file()
+    assert 'private-wifi-value' not in json.dumps(fake.calls)
+    assert not root.exists() and real(agent.__file__).is_file()
 
 
 def test_controller_reference_matches_the_real_dut_listener(monkeypatch):
@@ -204,7 +182,7 @@ PASSPHRASE = 'private-transfer-passphrase'
 
 def controller(path):
     suite = Suite(SimpleNamespace(output=path, started_at=None, timeout_seconds=900))
-    suite.reporting = Reporting(Sanitizer(), enabled=False)
+    suite.resources.reporting = Reporting(Sanitizer(), enabled=False)
     return suite
 
 
@@ -215,9 +193,9 @@ def station_transfer(tmp_path, fake=None, log=None, **knobs):
     log = [] if log is None else log
     fake = fake or FakeRouter()
     dut = FakeStationDut(fake, log=log, **knobs)
-    suite.shell = dut
+    suite.resources.shell = dut
     with fake.connect('https://router.test', username='test', password='test') as rest:
-        router = WifiRouter(rest, suite.reporting.register_secret)
+        router = WifiRouter(rest, suite.resources.reporting.register_secret)
         original = router.require_fetch
 
         def require():
@@ -232,152 +210,80 @@ def station_transfer(tmp_path, fake=None, log=None, **knobs):
                                   ap_id=access_point.id, log=log)
 
 
-def semantic(log):
-    """The scenario order: the first prerequisite check, then every DUT and AP event except uploads."""
-    return log[:1] + [event for event in log[1:] if event not in ('prerequisite', 'upload')]
-
-
 def agent_calls(dut, mode=None):
-    """Calls of the uploaded Wi-Fi agent; ``mode`` None selects the stdin-only begin call."""
     return [call for call in dut.calls if call['kind'] == 'run' and len(call['argv']) > 3
             and call['argv'][3].endswith('/wifi_client.py') and call['argv'][4:5] == ([mode] if mode else [])]
 
 
-def test_rejoins_automatically_after_the_same_ap_recovers_its_original_ssid(tmp_path):
+def test_held_session_uses_fresh_exchange_data_and_releases_owned_resources(tmp_path):
     with station_transfer(tmp_path) as bench:
-        before, after = bench.suite.dut.wifi.reconnect_after_ssid_restore(
-            bench.ap, bench.ap_id, bench.router.mikrotik, temporary_ssid='FONE-renamed',
-        )
-        assert before.ssid == after.ssid == bench.ap.ssid
-        assert before.bssid == after.bssid == bench.ap.bssid
-        assert before.address != after.address
-        writes = [(path, fields) for verb, path, _, fields in bench.fake.calls if verb == 'PATCH']
-        assert writes == [(f'/interface/wifi/{bench.ap_id}', {'configuration.ssid': ssid})
-                          for ssid in ('FONE-renamed', bench.ap.ssid)]
-        assert bench.dut.exchanges == 0
-    assert [event for event in bench.log if event != 'upload'] == [
-        'begin hold', 'ap-renamed', 'wait-down', 'ap-enabled', 'wait-up', 'release',
-    ]
+        bench.router.require_fetch()
+        with bench.suite.dut.linux.wifi.hold(bench.ap, payload=True) as session:
+            first = session.exchange(bench.router)
+            second = session.exchange(bench.router)
+            assert first['nonce'] != second['nonce']
+            for result in (first, second):
+                assert result['address'] == session.initial.address
+                assert result['server']['nonce'] == result['nonce']
+                assert result['server']['upload_bytes'] == result['server']['download_bytes'] == PAYLOAD_BYTES
+                assert (result['server']['upload_sha256'], result['server']['download_sha256']) == reference_digests(result['nonce'])
+        with pytest.raises(Failure, match='session is closed'):
+            session.wait_down()
+        assert len(agent_calls(bench.dut, '--release')) == 1
+        begins = agent_calls(bench.dut)
+        assert len(begins) == 1
+        for call in bench.dut.calls:
+            assert PASSPHRASE not in json.dumps(call['argv'])
+            if call is not begins[0] and call['stdin'] is not None:
+                assert PASSPHRASE.encode() not in call['stdin']
+        assert PASSPHRASE.encode() in begins[0]['stdin']
+        assert sorted(bench.dut.files) == [bench.suite.resources.remote + '/wifi_client.py']
     assert not bench.fake.records
 
 
-def test_transfer_passes_before_and_after_a_real_interruption(tmp_path):
-    with station_transfer(tmp_path) as bench:
-        transfer = bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
-        assert len(bench.fake.records) == 1
-    assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'ap-disabled', 'wait-down',
-                                   'ap-enabled', 'wait-up', 'exchange', 'release']
-    assert isinstance(transfer, InterruptedTransfer)
-    first, second = transfer.first, transfer.second
-    assert first.nonce != second.nonce
-    for exchange in (first, second):
-        assert (exchange.upload_sha256, exchange.download_sha256) == reference_digests(exchange.nonce)
-        assert ((exchange.reference_upload_sha256, exchange.reference_download_sha256)
-                == reference_digests(exchange.nonce))
-        assert exchange.upload_bytes == exchange.download_bytes == 262144
-    assert transfer.interruption.carrier != '1'
-    assert transfer.after.bssid == transfer.before.bssid == bench.ap.bssid
-    assert transfer.after.ssid == transfer.before.ssid == bench.ap.ssid
-    # DHCP after the rejoin gave another address; the second exchange used it.
-    assert first.address == transfer.before.address != transfer.after.address == second.address
-    assert len(agent_calls(bench.dut, '--release')) == 1
-    assert not bench.fake.records
-    begins = agent_calls(bench.dut)
-    assert len(begins) == 1
-    for call in bench.dut.calls:
-        assert PASSPHRASE not in json.dumps(call['argv'])
-        if call is not begins[0] and call['stdin'] is not None:
-            assert PASSPHRASE.encode() not in call['stdin']
-    assert PASSPHRASE.encode() in begins[0]['stdin']
-    # The uploaded link helper and the listener results are removed again.
-    assert sorted(bench.dut.files) == [bench.suite.remote + '/wifi_client.py']
-
-
-def run_failing(tmp_path, match, **knobs):
-    """Run the scenario that must fail; returns the bench and the raised error."""
-    with pytest.raises(Failure, match=match) as raised:
+def failed_session(tmp_path, match, *, fail_body=False, **knobs):
+    with pytest.raises((Failure, AssertionError), match=match) as raised:
         with station_transfer(tmp_path, **knobs) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
+            with bench.suite.dut.linux.wifi.hold(bench.ap, payload=True):
+                if fail_body:
+                    raise AssertionError('product assertion failed')
     assert not bench.fake.records
     return bench, raised.value
 
 
-@pytest.mark.parametrize('exchange', [1, 2])
-@pytest.mark.parametrize('direction', ['upload', 'download'])
-def test_checksum_mismatch_fails_and_releases_the_dut(tmp_path, exchange, direction):
-    bench, _ = run_failing(tmp_path, 'checksum', corrupt={(exchange, direction)})
-    events = semantic(bench.log)
-    assert events.count('exchange') == exchange
-    # Nothing after the failed exchange except the release.
-    assert events[events.index('exchange') if exchange == 1 else len(events) - 2:] == ['exchange', 'release']
-    assert len(agent_calls(bench.dut, '--release')) == 1
-
-
-def test_interruption_that_keeps_the_link_up_fails(tmp_path):
-    bench, _ = run_failing(tmp_path, 'link did not go down while the access point was disabled.*stayed up',
-                           sticky_link=True)
-    assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'ap-disabled', 'wait-down', 'release']
-    assert bench.dut.exchanges == 1
-    assert len(agent_calls(bench.dut, '--release')) == 1
-
-
-def test_dut_that_does_not_rejoin_fails(tmp_path):
-    bench, _ = run_failing(tmp_path, 'DUT did not rejoin the same Wi-Fi network by itself.*did not rejoin',
-                           never_returns=True)
-    assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'ap-disabled', 'wait-down',
-                                   'ap-enabled', 'wait-up', 'release']
-    assert len(agent_calls(bench.dut, '--release')) == 1
-
-
-@pytest.mark.parametrize('stage,knobs,match', [
-    ('begin', {'fail_begin': True}, 'Wi-Fi scenario failed: '),
-    ('first exchange', {'corrupt': {(1, 'upload')}}, 'checksum'),
-    ('wait-down', {'sticky_link': True}, 'stayed up'),
-    ('wait-up', {'never_returns': True}, 'did not rejoin'),
-    ('second exchange', {'corrupt': {(2, 'download')}}, 'checksum'),
-])
-def test_failed_scenario_releases_dut_and_router(tmp_path, stage, knobs, match):
-    bench, error = run_failing(tmp_path, match, **knobs)
+@pytest.mark.parametrize('fail_begin', [False, True])
+def test_failed_operation_releases_the_held_session(tmp_path, fail_begin):
+    bench, error = failed_session(tmp_path, '.', fail_body=True, fail_begin=fail_begin)
     releases = agent_calls(bench.dut, '--release')
     assert len(releases) == 1
-    reply = json.loads(bench.suite.output.joinpath(releases[0]['label'] + '.json').read_text())
-    # session: absent is the expected reply only when the begin call did not hold a session.
-    assert reply['session'] == ('absent' if stage == 'begin' else 'released')
+    reply = json.loads(bench.suite.resources.output.joinpath(releases[0]['label'] + '.json').read_text())
+    assert reply['session'] == ('absent' if fail_begin else 'released')
     assert 'restoration' not in str(error)
 
 
 def test_absent_session_after_a_held_begin_is_a_restoration_failure(tmp_path):
     with pytest.raises(Failure, match='restoration') as raised:
         with station_transfer(tmp_path) as bench:
-            release = bench.dut._release
-
-            def expired(request):
-                # As if the DUT timer had restored the settings before the release arrived.
+            with bench.suite.dut.linux.wifi.hold(bench.ap):
                 bench.dut.sessions.clear()
-                return release(request)
-            bench.dut._release = expired
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
     assert raised.value.__cause__ is None
     assert not bench.fake.records
 
 
-def test_cleanup_failure_is_reported_with_the_scenario_failure(tmp_path):
-    bench, error = run_failing(tmp_path, 'stayed up.*restoration', sticky_link=True, fail_release=True)
+def test_cleanup_failure_is_reported_with_the_product_assertion(tmp_path):
+    bench, error = failed_session(tmp_path, 'product assertion failed.*restoration', fail_body=True, fail_release=True)
     assert 'restoration failed' in str(error)
-    assert isinstance(error.__cause__, Failure) and 'stayed up' in str(error.__cause__)
+    assert isinstance(error.__cause__, AssertionError)
     assert len(agent_calls(bench.dut, '--release')) == 1
-    bench, error = run_failing(tmp_path / 'passed', 'restoration', fail_release=True)
-    # The scenario itself passed: the restoration failure alone fails it.
-    assert bench.dut.exchanges == 2 and error.__cause__ is None
-    assert 'checksum' not in str(error)
+    bench, error = failed_session(tmp_path / 'passed', 'restoration', fail_release=True)
+    assert error.__cause__ is None
 
 
 def test_router_without_fetch_fails_before_touching_the_dut(tmp_path):
     with pytest.raises(Failure, match='Fetch enabled in RouterOS Device Mode'):
         with station_transfer(tmp_path, fake=FakeRouter(fetch=False)) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
-    assert bench.dut.calls == []
-    assert not bench.fake.records
+            bench.router.require_fetch()
+    assert bench.dut.calls == [] and not bench.fake.records
 
 
 class Clock(list):
@@ -399,108 +305,98 @@ class Clock(list):
                 self.now = self.seconds
 
 
-@pytest.mark.parametrize('after,stage', [('begin hold', 'first exchange'), ('wait-down', 'wait-up'),
-                                         ('wait-up', 'second exchange')])
-def test_scenario_budget_expiry_fails_and_still_releases(tmp_path, monkeypatch, after, stage):
-    clock = Clock(after, wifi_client.SCENARIO_SECONDS - 5)
+@pytest.mark.parametrize('operation,stage', [('wait_down', 'wait-down'), ('wait_up', 'wait-up'), ('exchange', 'exchange')])
+def test_session_budget_expiry_fails_and_still_releases(tmp_path, monkeypatch, operation, stage):
+    clock = Clock('begin hold', wifi_client.SCENARIO_SECONDS - 5)
     monkeypatch.setattr(wifi_client, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda _: None))
     with pytest.raises(Failure, match=f'budget of 240 s exhausted before {stage}'):
         with station_transfer(tmp_path, log=clock) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
-    events = semantic(clock)
-    assert events[events.index(after) + 1:][-1:] == ['release']
-    assert len(agent_calls(bench.dut, '--release')) == 1
-    # The release is outside the budget: it keeps its own cap.
+            with bench.suite.dut.linux.wifi.hold(bench.ap, payload=True) as session:
+                if operation == 'exchange':
+                    session.exchange(bench.router)
+                else:
+                    getattr(session, operation)()
+    assert [event for event in clock if event != 'upload'] == ['begin hold', 'release']
     assert agent_calls(bench.dut, '--release')[0]['timeout'] == 120
     assert not bench.fake.records
 
 
-@pytest.mark.parametrize('occurrence,stage', [(1, 'first exchange'), (2, 'second exchange')])
-def test_exchange_that_ends_after_the_budget_fails_and_still_releases(tmp_path, monkeypatch, occurrence, stage):
-    # The exchange itself succeeds, checksums included, but only after the deadline.
+@pytest.mark.parametrize('occurrence', [1, 2])
+def test_exchange_that_ends_after_the_budget_fails_and_still_releases(tmp_path, monkeypatch, occurrence):
     clock = Clock('exchange', wifi_client.SCENARIO_SECONDS + 5, occurrence)
     monkeypatch.setattr(wifi_client, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda _: None))
-    with pytest.raises(Failure, match=f'budget of 240 s exhausted during the {stage}') as raised:
+    with pytest.raises(Failure, match='budget of 240 s exhausted during the exchange'):
         with station_transfer(tmp_path, log=clock) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
-    assert 'checksum' not in str(raised.value)
-    events = semantic(clock)
-    assert events.count('exchange') == occurrence
-    # Nothing follows the late exchange except the release.
-    assert events[-2:] == ['exchange', 'release']
-    assert len(agent_calls(bench.dut, '--release')) == 1
+            with bench.suite.dut.linux.wifi.hold(bench.ap, payload=True) as session:
+                for _ in range(occurrence):
+                    session.exchange(bench.router)
+    assert clock.count('exchange') == occurrence
+    assert clock[-1] == 'release' and len(agent_calls(bench.dut, '--release')) == 1
     assert not bench.fake.records
 
 
-def test_files_left_on_the_dut_fail_the_case(tmp_path):
-    bench, error = run_failing(tmp_path, 'payload helper files were not removed.*exit 1', fail_remove=True)
-    # The scenario itself passed: the leftover files alone fail it.
-    assert bench.dut.exchanges == 2 and error.__cause__ is None
+def test_files_left_on_the_dut_are_a_cleanup_failure(tmp_path):
+    bench, error = failed_session(tmp_path, 'payload helper files were not removed.*exit 1', fail_remove=True)
+    assert error.__cause__ is None
     assert len(agent_calls(bench.dut, '--release')) == 1
     assert any('/wifi-link-' in path for path in bench.dut.files)
-    bench, error = run_failing(tmp_path / 'failed', 'stayed up.*payload helper files were not removed',
-                               sticky_link=True, fail_remove=True)
-    # A scenario failure stays first and the leftover files are reported with it.
-    assert isinstance(error.__cause__, Failure) and 'stayed up' in str(error.__cause__)
+    _, error = failed_session(tmp_path / 'failed', 'product assertion failed.*payload helper files were not removed',
+                              fail_body=True, fail_remove=True)
+    assert isinstance(error.__cause__, AssertionError)
 
 
 def lost_connection(tmp_path, match, *points):
-    """Run the scenario with the DUT SSH transport gone at ``points``; it must raise ConnectionLost."""
-    # The recovery hooks look only at the raised exception: a plain Failure would
-    # let the next case reuse the stale DUT address.
     with pytest.raises(ConnectionLost, match=match) as raised:
         with station_transfer(tmp_path, connection_lost=points) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
+            with bench.suite.dut.linux.wifi.hold(bench.ap, payload=True) as session:
+                session.wait_down()
     assert not bench.fake.records
     return bench, raised.value
 
 
-def test_connection_lost_in_scenario_and_cleanup_stays_connection_lost(tmp_path):
+def test_connection_lost_in_operation_and_cleanup_stays_connection_lost(tmp_path):
     bench, error = lost_connection(tmp_path, 'exit 255.*restoration.*payload helper files were not removed',
                                    '--wait-down', '--release', 'rm')
     assert isinstance(error.__cause__, ConnectionLost)
-    assert semantic(bench.log) == ['prerequisite', 'begin hold', 'exchange', 'ap-disabled']
     assert len(agent_calls(bench.dut, '--release')) == 1
 
 
-def test_connection_lost_in_scenario_with_clean_restoration_stays_connection_lost(tmp_path):
+def test_connection_lost_with_clean_restoration_stays_connection_lost(tmp_path):
     bench, error = lost_connection(tmp_path, 'exit 255', '--wait-down')
     assert 'restoration' not in str(error)
-    assert semantic(bench.log)[-1] == 'release'
+    assert bench.log[-1] == 'release'
 
 
 @pytest.mark.parametrize('point,match', [('--release', 'restoration.*exit 255'),
                                          ('rm', 'payload helper files were not removed.*exit 255')])
 def test_connection_lost_only_during_cleanup_is_connection_lost(tmp_path, point, match):
-    bench, error = lost_connection(tmp_path, match, point)
-    # The scenario itself passed.
-    assert bench.dut.exchanges == 2 and error.__cause__ is None
+    _, error = lost_connection(tmp_path, match, point)
+    assert error.__cause__ is None
 
 
-def test_connection_lost_during_cleanup_wins_over_another_scenario_failure(tmp_path):
-    with pytest.raises(ConnectionLost, match='stayed up.*restoration.*exit 255') as raised:
-        with station_transfer(tmp_path, sticky_link=True, connection_lost={'--release'}) as bench:
-            bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
-    assert type(raised.value.__cause__) is Failure and 'stayed up' in str(raised.value.__cause__)
-    assert not bench.fake.records
+def test_connection_lost_during_cleanup_wins_over_a_product_assertion(tmp_path):
+    _, error = failed_session(tmp_path, 'product assertion failed.*restoration.*exit 255', fail_body=True,
+                              connection_lost={'--release'})
+    assert isinstance(error, ConnectionLost) and isinstance(error.__cause__, AssertionError)
 
 
 def test_failures_without_a_lost_connection_do_not_claim_one(tmp_path):
-    for index, knobs in enumerate(({'sticky_link': True, 'fail_release': True}, {'fail_release': True},
-                                   {'fail_remove': True}, {'sticky_link': True})):
-        _, error = run_failing(tmp_path / str(index), '.', **knobs)
-        assert type(error) is Failure, knobs
+    for index, knobs in enumerate(({'fail_body': True, 'fail_release': True}, {'fail_release': True},
+                                   {'fail_remove': True}, {'fail_body': True})):
+        _, error = failed_session(tmp_path / str(index), '.', **knobs)
+        assert type(error) in (Failure, AssertionError), knobs
 
 
 def test_stage_timeouts_are_capped_by_the_time_left(tmp_path, monkeypatch):
     clock = Clock('begin hold', 200)
     monkeypatch.setattr(wifi_client, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda _: None))
     with station_transfer(tmp_path, log=clock) as bench:
-        bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
+        with bench.suite.dut.linux.wifi.hold(bench.ap) as session:
+            session.wait_down()
+            session.wait_up()
     begin, down, up = (agent_calls(bench.dut, mode)[0] for mode in (None, '--wait-down', '--wait-up'))
     assert begin['timeout'] == 150
     assert json.loads(down['stdin'])['timeout'] == 30
-    # 40 s were left when the rejoin wait started: less than its 90 s cap.
     assert json.loads(up['stdin'])['timeout'] == 40
 
 
@@ -520,106 +416,60 @@ def held_session(monkeypatch, tmp_path, fake=None, clock=None):
     return fake, session, tmp_path / ('run/fone-wifi-' + session)
 
 
-def test_agent_wait_down_requires_carrier_loss(monkeypatch, tmp_path):
+def test_agent_wait_down_returns_the_last_carrier_and_timeout(monkeypatch, tmp_path):
     clock = [0.0]
     fake, session, _ = held_session(monkeypatch, tmp_path, clock=clock)
     monkeypatch.setattr(agent, 'carrier', lambda interface: '1')
-    with pytest.raises(agent.WifiFailure, match='stayed up for 5 seconds') as failure:
-        agent.wait_link({'session': session, 'timeout': 5}, 'down')
-    assert 5 <= clock[0] < 6
-    diagnostics = failure.value.diagnostics
-    assert diagnostics['carrier'] == '1' and diagnostics['bssid'] == BSSID.lower()
-    assert set(diagnostics) == {'carrier', 'active_connection', 'bssid', 'device_state'}
-    assert 'private-wifi-value' not in str(failure.value) + json.dumps(diagnostics)
+    result = agent.wait_link({'session': session, 'timeout': 1}, 'down')
+    assert result['carrier'] == '1' and result['link'] == 'up' and result['timed_out']
     clock[0] = 0.0
     values = iter(['1', '1', '0'])
     monkeypatch.setattr(agent, 'carrier', lambda interface: next(values))
     result = agent.wait_link({'session': session, 'timeout': 5}, 'down')
-    assert result['status'] == 'passed' and result['link'] == 'down' and result['carrier'] == '0'
+    assert result['carrier'] == '0' and result['link'] == 'down' and not result['timed_out']
     assert result['seconds'] == pytest.approx(0.4)
-    # An unreadable carrier file (interface down or gone) is no carrier.
-    monkeypatch.undo()
-    remap_run(monkeypatch, tmp_path / 'sysfs')
-    assert agent.carrier('wlan0') == '0'
-    (tmp_path / 'sysfs/sys/class/net/wlan0').mkdir(parents=True)
-    (tmp_path / 'sysfs/sys/class/net/wlan0/carrier').write_text('1\n')
-    assert agent.carrier('wlan0') == '1'
 
 
-def test_agent_wait_up_requires_same_network_without_activation_command(monkeypatch, tmp_path):
-    broken = {'another BSSID': lambda fake: setattr(fake, 'bssid', '02:00:00:00:00:99'),
-              'another active profile': lambda fake: setattr(fake, 'active', 'other-uuid'),
-              'address outside the subnet': lambda fake: setattr(fake, 'address', '192.168.1.5'),
-              'another band': lambda fake: setattr(fake, 'channel', 36)}
-    for index, (name, change) in enumerate(broken.items()):
-        clock = [0.0]
-        fake, session, _ = held_session(monkeypatch, tmp_path / str(index), clock=clock)
-        monkeypatch.setattr(agent, 'carrier', lambda interface: '1')
-        begin_calls = len(fake.calls)
-        change(fake)
-        with pytest.raises(agent.WifiFailure, match='did not rejoin the same network within 25 seconds') as failure:
-            agent.wait_link({'session': session, 'timeout': 25}, 'up')
-        assert fake.rescans == [10, 20], name
-        assert failure.value.diagnostics['rescan_requests'] == 2, name
-        assert 'private-wifi-value' not in str(failure.value) + json.dumps(failure.value.diagnostics)
-        waited = fake.calls[begin_calls:]
-        assert not [call for call in waited if call[1:3] == ('connection', 'up')], name
-        assert not [call for call in waited if call[0] == 'ping'], name
-
-    # The same network: passes only after the gateway ping and the route comparison.
+def test_agent_recovery_returns_unexpected_facts_without_activation_or_scan(monkeypatch, tmp_path):
     clock = [0.0]
-    fake, session, _ = held_session(monkeypatch, tmp_path / 'same', clock=clock)
-    profile = fake.active
-    begin_calls = len(fake.calls)
-    fake.address = '172.31.250.11'
-    result = agent.wait_link({'session': session, 'timeout': 30}, 'up')
-    assert result['status'] == 'passed' and result['link'] == 'up' and result['rescan_requests'] == 0
-    assert result['connection'] == {'ssid': 'FONE-test', 'security': 'wpa2', 'band': '2ghz', 'bssid': BSSID,
-                                    'interface': 'wlan0', 'address': '172.31.250.11', 'channel': 6,
-                                    'seconds': 0.0, 'gateway_ping': 'passed', 'default_route_unchanged': True}
-    waited = fake.calls[begin_calls:]
-    assert waited[-2:] == [('ping', '-I', 'wlan0', '-c', '3', '-W', '2', GATEWAY),
-                           ('ip', '-j', '-4', 'route', 'show', 'default')]
-    assert not [call for call in waited if call[1:3] == ('connection', 'up')]
-    assert fake.active == profile
+    fake, session, _ = held_session(monkeypatch, tmp_path, clock=clock)
+    monkeypatch.setattr(agent, 'carrier', lambda interface: '1')
+    fake.bssid, fake.channel, fake.address = '02:00:00:00:00:99', 36, '192.168.1.5'
+    fake.active = 'other-uuid'
     fake.routes = [{'dst': 'default', 'gateway': GATEWAY, 'dev': 'wlan0'}]
-    with pytest.raises(agent.WifiFailure, match='default route'):
-        agent.wait_link({'session': session, 'timeout': 30}, 'up')
-    fake.routes, fake.ping_fails = ROUTES, True
-    with pytest.raises(agent.WifiFailure, match='gateway did not answer'):
-        agent.wait_link({'session': session, 'timeout': 30}, 'up')
+    fake.ping_fails = True
+    start = len(fake.calls)
+    result = agent.wait_link({'session': session, 'timeout': 25}, 'up')
+    assert result['active_connection'] == 'other-uuid' and not result['timed_out']
+    value = result['connection']
+    assert value['bssid'] == fake.bssid and value['channel'] == 36
+    assert value['address'] == fake.address and value['band'] == '5ghz'
+    assert value['gateway_ping_exit_code'] == 1
+    assert value['routes_after'] == fake.routes and value['routes_before'] != value['routes_after']
+    waited = fake.calls[start:]
+    assert not [call for call in waited if call[1:3] == ('connection', 'up')]
+    assert not [call for call in waited if call[1:4] == ('device', 'wifi', 'rescan')]
 
 
-def test_agent_wait_ignores_an_observation_that_completes_after_its_window(monkeypatch, tmp_path):
-    # Rejoin: the matching observation itself takes 8 s of a 5 s window.
+def test_agent_marks_an_observation_completed_after_its_window(monkeypatch, tmp_path):
     clock = [0.0]
     fake, session, _ = held_session(monkeypatch, tmp_path, clock=clock)
     monkeypatch.setattr(agent, 'carrier', lambda interface: '1')
     observe = agent.observe_link
-
     def slow(held):
-        seen = observe(held)
+        value = observe(held)
         clock[0] += 8
-        return seen
+        return value
     monkeypatch.setattr(agent, 'observe_link', slow)
-    begin_calls = len(fake.calls)
-    with pytest.raises(agent.WifiFailure, match='did not rejoin the same network within 5 seconds'):
-        agent.wait_link({'session': session, 'timeout': 5}, 'up')
-    assert not [call for call in fake.calls[begin_calls:] if call[0] == 'ping']
-    # The same observation inside the window passes.
+    assert agent.wait_link({'session': session, 'timeout': 5}, 'up')['timed_out']
     clock[0] = 0.0
     monkeypatch.setattr(agent, 'observe_link', observe)
-    assert agent.wait_link({'session': session, 'timeout': 5}, 'up')['status'] == 'passed'
-
-    # Link-down: the carrier is first read as down after the window.
-    clock[0] = 0.0
-
+    assert not agent.wait_link({'session': session, 'timeout': 5}, 'up')['timed_out']
     def late(interface):
         clock[0] += 6
         return '0'
     monkeypatch.setattr(agent, 'carrier', late)
-    with pytest.raises(agent.WifiFailure, match='stayed up for 5 seconds'):
-        agent.wait_link({'session': session, 'timeout': 5}, 'down')
+    assert agent.wait_link({'session': session, 'timeout': 5}, 'down')['timed_out']
 
 
 def test_agent_hold_keeps_session_and_release_restores(monkeypatch, tmp_path):
@@ -696,7 +546,9 @@ def test_agent_wait_timeout_is_bounded(monkeypatch, tmp_path, timeout):
 
 def test_router_rest_removes_each_temporary_exchange_rule(tmp_path):
     with station_transfer(tmp_path) as bench:
-        bench.suite.dut.wifi.transfer_across_interruption(bench.ap, bench.ap_id, bench.router)
+        with bench.suite.dut.linux.wifi.hold(bench.ap, payload=True) as session:
+            session.exchange(bench.router)
+            session.exchange(bench.router)
         assert set(bench.fake.tables['/ip/firewall/filter']) == {'*default'}
         rules = [fields for method, path, _, fields in bench.fake.calls
                  if method == 'PUT' and path == '/ip/firewall/filter']

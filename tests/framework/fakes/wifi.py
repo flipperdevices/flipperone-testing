@@ -8,7 +8,7 @@ import subprocess
 from types import SimpleNamespace
 
 from fone_testing.runtime.errors import ConnectionLost, Failure
-from fone_testing.runtime.paths import AGENTS_ROOT
+from fone_testing.runtime.paths import LINUX_REMOTE_ROOT
 
 PAYLOAD_BYTES = 256 * 1024
 CHUNK_BYTES = 16 * 1024
@@ -43,24 +43,18 @@ class FakeStationDut:
 
     Association follows the router: disabling the owned AP drops the station and
     enabling it lets the held profile rejoin with a new DHCP address. Replies have
-    the shapes of agents/linux/wifi.py and network_link.py. Each knob breaks one
-    contract: ``corrupt`` holds (exchange, 'upload'|'download') pairs whose DUT digest
-    is wrong, ``sticky_link`` keeps the association while the AP is disabled,
-    ``never_returns`` keeps it down after the AP is enabled, ``fail_begin`` and
+    the shapes of platforms/linux/remote/wifi.py and network_link.py. ``fail_begin`` and
     ``fail_release`` make those agent calls fail, ``fail_remove`` makes ``rm`` exit
     nonzero and leave the files in place. ``connection_lost`` names the commands at
     which the SSH transport is gone: an agent mode (``begin`` for the stdin-only
     call), ``cat`` or ``rm``.
     """
 
-    def __init__(self, router, *, log=None, corrupt=(), sticky_link=False, never_returns=False,
-                 fail_begin=False, fail_release=False, fail_remove=False, connection_lost=()):
+    def __init__(self, router, *, log=None, fail_begin=False, fail_release=False,
+                 fail_remove=False, connection_lost=()):
         router.dut = self
         self.router = router
         self.log = [] if log is None else log
-        self.corrupt = set(corrupt)
-        self.sticky_link = sticky_link
-        self.never_returns = never_returns
         self.fail_begin = fail_begin
         self.fail_release = fail_release
         self.fail_remove = fail_remove
@@ -89,7 +83,7 @@ class FakeStationDut:
             # Like the real shell: SSH exit 255 raises whatever ``check`` says.
             raise ConnectionLost('DUT SSH connection failed (exit 255); see sanitized command evidence')
         if argv[:3] == ['sudo', '-n', 'python3'] and argv[3].endswith('/wifi_client.py'):
-            if self.files.get(argv[3]) != (AGENTS_ROOT / 'wifi.py').read_bytes():
+            if self.files.get(argv[3]) != (LINUX_REMOTE_ROOT / 'wifi.py').read_bytes():
                 return self._reply({'status': 'failed', 'error': 'python3: agent not uploaded'})
             mode = argv[4] if len(argv) > 4 else None
             request = json.loads(input)
@@ -118,7 +112,7 @@ class FakeStationDut:
         command = shlex.split(argv[2])
         assert argv[:2] == ['sh', '-c'] and command[-2] == '>', argv
         helper, mode, request, path = command[3], command[4], json.loads(command[5]), command[-1]
-        if (self.files.get(helper) != (AGENTS_ROOT / 'network_link.py').read_bytes() or mode != 'http-server'
+        if (self.files.get(helper) != (LINUX_REMOTE_ROOT / 'network_link.py').read_bytes() or mode != 'http-server'
                 or request.get('interface') != 'wlan0' or request.get('remote_address') != GATEWAY
                 or not self.associated or request.get('address') != self.address):
             # Binding to an absent address or interface fails before listening.
@@ -144,9 +138,9 @@ class FakeStationDut:
         original_ssid = record['configuration.ssid'] == self.network['ssid']
         self.log.append('ap-renamed' if not original_ssid else 'ap-enabled' if enabled else 'ap-disabled')
         available = enabled and original_ssid
-        if not available and not self.sticky_link:
+        if not available:
             self.associated = False
-        elif available and not self.associated and not self.never_returns and self._held():
+        elif not self.associated and self._held():
             # NetworkManager re-activates the held autoconnect profile; DHCP may give another address.
             self.associated = True
             self.address = next(self.leases)
@@ -165,10 +159,6 @@ class FakeStationDut:
         self.exchanges += 1
         self.log.append('exchange')
         upload, download = chunk_digests(nonce)
-        if (self.exchanges, 'upload') in self.corrupt:
-            upload = hashlib.sha256(b'corrupted ' + upload.encode()).hexdigest()
-        if (self.exchanges, 'download') in self.corrupt:
-            download = hashlib.sha256(b'corrupted ' + download.encode()).hexdigest()
         final = {'status': 'passed', 'nonce': nonce, 'upload_bytes': PAYLOAD_BYTES, 'download_bytes': PAYLOAD_BYTES,
                  'upload_sha256': upload, 'download_sha256': download}
         self.files[listener['path']] += json.dumps(final).encode() + b'\n'
@@ -186,10 +176,11 @@ class FakeStationDut:
 
     def _row(self, seconds):
         network = self.network
+        routes = [{'dst': 'default', 'gateway': '192.0.2.1', 'dev': 'eth0'}]
         return {'ssid': network['ssid'], 'security': network['security'], 'band': network['band'],
                 'bssid': network['bssid'], 'interface': 'wlan0', 'address': self.address,
                 'channel': 36 if network['band'] == '5ghz' else 6, 'seconds': seconds,
-                'gateway_ping': 'passed', 'default_route_unchanged': True}
+                'gateway_ping_exit_code': 0, 'routes_before': routes, 'routes_after': routes}
 
     def _begin(self, request):
         self.log.append('begin hold' if request.get('hold') is True else 'begin')
@@ -249,7 +240,8 @@ class FakeStationDut:
                     'error': f'WifiFailure: Wi-Fi did not rejoin the same network within {request["timeout"]} seconds',
                     'diagnostics': {'carrier': '0', 'active_connection': '', 'bssid': '',
                                     'device_state': '30 (disconnected)', 'rescan_requests': 2}}
-        return {'status': 'passed', 'link': 'up', 'seconds': 7.5, 'rescan_requests': 0,
+        return {'status': 'passed', 'link': 'up', 'seconds': 7.5, 'timed_out': False,
+                'active_connection': request['session'], 'profile': request['session'],
                 'connection': self._row(7.5)}
 
     def _release(self, request):

@@ -1,7 +1,9 @@
 """Product checks for compute."""
+from fone_testing.sdk import Dut
 import allure
 import pytest
-from fone_testing.domains.compute.selftests import SELFTESTS
+from tests.product.workload_assertions import completed, require_baseline
+from tests.product.compute.selftests import SELFTESTS
 
 
 @allure.epic('Platform')
@@ -21,5 +23,6 @@ from fone_testing.domains.compute.selftests import SELFTESTS
 class TestKernelSelftests:
     @pytest.mark.parametrize('binary', SELFTESTS, ids=lambda value: value.rsplit('/', 1)[-1])
     @allure.title('Kernel selftest: {binary}')
-    def test_kernel_selftest(self, binary, reporting, dut):
-        dut.compute.selftest(binary)
+    def test_kernel_selftest(self, binary, workload_baseline, reporting, dut: Dut):
+        require_baseline(workload_baseline, reporting)
+        completed(dut.linux.workloads.selftest(binary), reporting)

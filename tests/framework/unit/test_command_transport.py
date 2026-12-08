@@ -1,6 +1,8 @@
+from tests.product.boot.actions import reboot_linux
 """Command timeouts, reply framing and SSH destinations, without a device."""
 from contextlib import contextmanager
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -17,18 +19,61 @@ RUN = 'fone_testing.infrastructure.transports.commands.subprocess.run'
 
 def context(tmp_path):
     ctx = RunContext(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=300))
-    ctx.reporting = Reporting(Sanitizer(), enabled=False)
+    ctx.resources.reporting = Reporting(Sanitizer(), enabled=False)
     return ctx
+
+
+def test_background_command_cannot_start_after_the_run_deadline(tmp_path):
+    ctx = context(tmp_path)
+    ctx.resources.deadline = 0
+    with patch('fone_testing.infrastructure.transports.commands.subprocess.Popen') as spawn:
+        with pytest.raises(Failure, match='overall test deadline'):
+            with ctx.resources.commands.background(['true'], 'expired-background', timeout=1):
+                pytest.fail('Expired background command started')
+        spawn.assert_not_called()
+
+
+@pytest.mark.parametrize('body_failure', [False, True])
+def test_background_timeout_stops_the_process_and_preserves_a_body_error(tmp_path, body_failure):
+    ctx = context(tmp_path)
+    expected = Failure if body_failure else CommandTimeout
+    with pytest.raises(expected) as caught:
+        with ctx.resources.commands.background(
+                [sys.executable, '-c', 'import time;time.sleep(30)'], 'bounded-background', timeout=.1) as process:
+            process.wait(timeout=3)
+            if body_failure:
+                raise Failure('Primary body failure')
+    assert process.poll() is not None
+    if body_failure:
+        assert str(caught.value) == 'Primary body failure'
+        assert any('background command exceeded' in note for note in caught.value.__notes__)
+
+
+@pytest.mark.parametrize('transfer', [False, True])
+def test_cleanup_has_a_bounded_timeout_after_the_run_deadline(tmp_path, transfer):
+    ctx = context(tmp_path)
+    ctx.resources.deadline = 0
+    ctx.resources.quarantined = 'Restoration failed'
+    with patch(RUN, return_value=SimpleNamespace(returncode=0, stdout=b'')) as run:
+        command = ctx.resources.commands.transfer if transfer else ctx.resources.commands.run
+        command(['true'], 'cleanup', timeout=7, purpose='cleanup')
+        assert run.call_args.kwargs['timeout'] == 7
+        assert ctx.resources.deadline == 0
+        with pytest.raises(ValueError, match='positive finite'):
+            command(['true'], 'unbounded-cleanup', timeout=None, purpose='cleanup')
+        with pytest.raises(Failure, match='quarantined'):
+            command(['true'], 'ordinary', timeout=7)
+        assert run.call_count == 1
 
 
 def test_timeout_keeps_partial_output_and_names_only_the_label(tmp_path):
     ctx = context(tmp_path)
-    ctx.secrets.append('private-login')
+    ctx.resources.secrets.append('private-login')
     script = 'print("agent")\n' * 2000
     argv = ['ssh', 'user@192.0.2.10', 'python3', '-c', script]
     expired = subprocess.TimeoutExpired(argv, 45, output=b'first line\nlogin private-login\n')
     with patch(RUN, side_effect=expired), pytest.raises(CommandTimeout) as caught:
-        ctx.commands.run(argv, 'inventory', timeout=45)
+        ctx.resources.commands.run(argv, 'inventory', timeout=45)
     assert str(caught.value) == 'inventory: no result within 45 seconds'
     assert isinstance(caught.value, Failure) and not isinstance(caught.value, ConnectionLost)
     # Neither the message nor a chained exception may carry the command line.
@@ -42,18 +87,18 @@ def test_timeout_without_any_output_still_fails_with_the_short_message(tmp_path)
     ctx = context(tmp_path)
     with patch(RUN, side_effect=subprocess.TimeoutExpired(['fo', 'uart'], 25)):
         with pytest.raises(CommandTimeout, match='^mcu-uptime: no result within 25 seconds$'):
-            ctx.commands.run(['fo', 'uart'], 'mcu-uptime', timeout=25)
+            ctx.resources.commands.run(['fo', 'uart'], 'mcu-uptime', timeout=25)
     assert (tmp_path / 'mcu-uptime.log').read_text() == 'COMMAND fo uart\n'
 
 
 def test_reboot_polling_treats_a_timeout_as_one_more_attempt(tmp_path):
     ctx = context(tmp_path)
-    ctx.network = {'address': '192.0.2.10', 'username': 'user'}
+    ctx.resources.network = {'address': '192.0.2.10', 'username': 'user'}
     reply = b'{"BUILD_ID":"42","kernel":"kernel","profile":"Desktop","arch":"aarch64","boot_id":"new-boot"}'
     outcomes = [SimpleNamespace(returncode=0, stdout=b''), subprocess.TimeoutExpired(['ssh'], 60),
-                SimpleNamespace(returncode=0, stdout=b''), SimpleNamespace(returncode=0, stdout=reply)]
-    with patch(RUN, side_effect=outcomes), patch('fone_testing.domains.boot.operations.time.sleep'):
-        observed = ctx.dut.boot.reboot({'BUILD_ID': '42', 'kernel': 'kernel', 'profile': 'Desktop'}, 'old-boot')
+                SimpleNamespace(returncode=0, stdout=reply)]
+    with patch(RUN, side_effect=outcomes), patch('tests.product.boot.actions.time.sleep'):
+        observed = reboot_linux(ctx.dut.linux, 'old-boot', ctx.resources.reporting)
     assert observed.boot_id == 'new-boot'
 
 
@@ -120,17 +165,17 @@ def test_report_shows_the_command_without_its_launch_prefixes(argv, script, show
 
 def test_ssh_command_is_shown_as_the_remote_command_and_its_hop(tmp_path):
     ctx = context(tmp_path)
-    ctx.network = {'address': '192.0.2.10', 'username': 'user', 'port': 2222, 'password': 'private-login'}
+    ctx.resources.network = {'address': '192.0.2.10', 'username': 'user', 'port': 2222, 'password': 'private-login'}
     steps = []
 
     @contextmanager
     def command_step(title, parameters):
         steps.append((title, parameters))
         yield lambda name, value: None
-    ctx.reporting.command_step = command_step
+    ctx.resources.reporting.command_step = command_step
     with patch(RUN, return_value=SimpleNamespace(returncode=0, stdout=b'')):
-        ctx.shell.run(['sudo', '-n', 'python3', '-c', 'print(1)' * 400], 'inventory', script='inventory.py')
-        ctx.shell.script('cd /r && true', 'preflight')
+        ctx.resources.shell.run(['sudo', '-n', 'python3', '-c', 'print(1)' * 400], 'inventory', script='inventory.py')
+        ctx.resources.shell.script('cd /r && true', 'preflight')
     assert steps == [
         ('Command inventory', {'command': 'inventory.py', 'via': 'ssh user@192.0.2.10 -p 2222, sudo, python3 -c',
                                'timeout_seconds': '60'}),

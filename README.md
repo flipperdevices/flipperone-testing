@@ -20,14 +20,13 @@ Use Linux with Python 3.11 or newer. Run commands from the repository root:
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install -r requirements-test.txt
-git config core.hooksPath .githooks
-python3 -m pytest
 python3 -m pytest --collect-only tests/product
 ~~~
 
+Start with [adding or changing a product test](docs/automation/adding-tests.md).
 Default pytest execution validates the framework without hardware.
-The pre-commit hook in `.githooks` runs the framework unit tests before each
-commit; CI runs only hardware workflows.
+Run the relevant framework checks when changing shared code; CI runs hardware
+workflows.
 Product collection lists tests without preparing a device.
 See [environment setup](docs/automation/setup.md) for Windows baseline access
 and report dependencies.
@@ -62,8 +61,8 @@ Choose an [execution profile](docs/automation/runs.md):
 
 The Nightly workflow pins one bundle at 04:00 UTC and calls Linux tests and
 MCU tests on separate leases. Both suites can also run manually and report the
-selected firmware versions and verified installation. Linux tests include all
-11 functional cases alongside the workloads and reboot checks. MCU tests install
+selected firmware versions and verified installation. Linux tests include functional
+scenarios alongside the workloads and reboot checks. MCU tests install
 the selected Linux/MCU pair and check MCU operation with Linux stopped and running.
 [MCU PR smoke](docs/automation/mcu.md#external-mcu-pr-builds) uses the same full
 MCU qualification profile with the PR's exact UF2 and a pinned Linux bundle.

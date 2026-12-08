@@ -8,8 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from fone_testing.agents.linux import product_features as apps
-from fone_testing.agents.linux import profile_features as profiles
+from tests.product.applications import agent as apps
+from fone_testing.platforms.linux.remote import flipctl as protocol
+from tests.product.profiles import agent as profiles
 
 
 class FrameResponse(io.BytesIO):
@@ -34,8 +35,8 @@ class Connection:
 def test_real_frame_protocol_ignores_heartbeat_but_requires_complete_panel(monkeypatch):
     pixels = bytes(range(256)) * 144
     connection = Connection(FrameResponse(b'\0' * 8 + struct.pack('<4H', 0, 0, 256, 144) + pixels))
-    monkeypatch.setattr(apps.http.client, 'HTTPConnection', lambda *args, **kwargs: connection)
-    observed = apps.Panel().frame()
+    monkeypatch.setattr(protocol.http.client, 'HTTPConnection', lambda *args, **kwargs: connection)
+    observed = protocol.Flipctl().frame()
     assert observed['bytes'] == 36864 and observed['distinct_greys'] == 256
     assert connection.closed
 
@@ -43,13 +44,13 @@ def test_real_frame_protocol_ignores_heartbeat_but_requires_complete_panel(monke
 @pytest.mark.parametrize('payload,reason', [
     (struct.pack('<4H', 0, 0, 256, 144) + b'x', 'Truncated panel pixels'),
     (b'123', 'Truncated panel frame header'),
-    (struct.pack('<4H', 0, 0, 65535, 65535), 'Unexpected panel frame region'),
+    (struct.pack('<4H', 0, 0, 65535, 65535), 'Invalid or oversized panel frame'),
 ])
 def test_corrupt_or_oversized_stream_cannot_pass_as_a_rendered_frame(monkeypatch, payload, reason):
     connection = Connection(FrameResponse(payload))
-    monkeypatch.setattr(apps.http.client, 'HTTPConnection', lambda *args, **kwargs: connection)
-    with pytest.raises(RuntimeError, match=reason):
-        apps.Panel().frame()
+    monkeypatch.setattr(protocol.http.client, 'HTTPConnection', lambda *args, **kwargs: connection)
+    with pytest.raises(ValueError, match=reason):
+        protocol.Flipctl().frame()
     assert connection.closed
 
 
@@ -58,7 +59,7 @@ def test_app_fixture_removed_when_discovery_api_fails(monkeypatch, tmp_path):
     neighbor = tmp_path / 'Apps' / 'unrelated.py'
     neighbor.parent.mkdir()
     neighbor.write_text('keep me')
-    class BrokenPanel(apps.Panel):
+    class BrokenPanel(protocol.Flipctl):
         def request(self, *args):
             raise RuntimeError('discovery unavailable')
     with pytest.raises(RuntimeError, match='discovery unavailable'):
@@ -71,7 +72,7 @@ def test_app_fixture_removed_when_discovery_api_fails(monkeypatch, tmp_path):
 
 
 def test_unknown_app_failures_do_not_require_a_previous_install_case():
-    class Panel(apps.Panel):
+    class Panel(protocol.Flipctl):
         def request(self, path, body=None):
             if path == '/apps.json':
                 return {'installed': [{'key': 'existing'}]}
@@ -84,7 +85,7 @@ def test_unknown_app_failures_do_not_require_a_previous_install_case():
 
 @pytest.mark.parametrize('down_fails', [False, True])
 def test_panel_sends_one_key_down_and_up_without_waiting(monkeypatch, down_fails):
-    panel = apps.Panel()
+    panel = protocol.Flipctl()
     events = []
 
     def request(path, body, *, json_response):
@@ -316,7 +317,7 @@ def test_hello_catalogue_without_pinned_size_is_rejected_before_install(monkeypa
     def request(path, body=None):
         calls.append(path)
         return {'installed': []}
-    panel = apps.Panel()
+    panel = protocol.Flipctl()
     monkeypatch.setattr(panel, 'request', request)
     with pytest.raises(RuntimeError, match='size-pinned'):
         apps.app_lifecycle_in(panel, os.getuid(), tmp_path, {})
@@ -351,7 +352,7 @@ def isolated_panel(monkeypatch, tmp_path):
         return process
     monkeypatch.setattr(apps.subprocess, 'Popen', start)
     monkeypatch.setattr(apps, 'verify_isolated_privileges', lambda *args: None)
-    monkeypatch.setattr(apps, 'Panel', lambda port: SimpleNamespace(installed_apps=lambda: []))
+    monkeypatch.setattr(apps, 'Flipctl', lambda port: SimpleNamespace(installed_apps=lambda: []))
     return directory, process
 
 

@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from fone_testing.execution.profiles import REQUIRED_PHASES
+from tests.profiles.qualification import QUALIFICATION
 
 ROOT = Path(__file__).resolve().parents[3]
 COLLECT = r'''
@@ -29,19 +29,14 @@ class Inventory:
                 for item in session.items]
         Path(sys.argv[1]).write_text(json.dumps(rows), encoding='utf-8')
 options = ['-c', 'pyproject.toml', '-q', '-p', 'no:cacheprovider', '--collect-only']
-options += ['.', '--fone-profile', 'qualification'] if sys.argv[2] == 'qualification' else ['tests/product']
+options += ['tests/product'] if sys.argv[2] == 'product' else ['.', '--fone-profile', sys.argv[2]]
 options += sys.argv[3:]
 raise SystemExit(pytest.main(options, plugins=[Inventory()]))
 '''
 
 
 @pytest.mark.parametrize('profile', ['product', 'qualification'])
-@pytest.mark.parametrize('removable_mount', [None, '/mnt/test-sd'])
-def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, removable_mount):
-    if removable_mount is None:
-        monkeypatch.delenv('FONE_NIGHTLY_REMOVABLE_MOUNT', raising=False)
-    else:
-        monkeypatch.setenv('FONE_NIGHTLY_REMOVABLE_MOUNT', removable_mount)
+def test_product_metadata_and_profile_ownership(tmp_path, profile):
     destination = tmp_path / 'collection.json'
     proc = subprocess.run([sys.executable, '-c', COLLECT, str(destination), profile], cwd=ROOT,
                           capture_output=True, text=True, timeout=30)
@@ -52,11 +47,8 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
         assert not any(row['support'] for row in rows)
         assert any(row['linux_smoke'] for row in rows)
         assert all(row['baseline'] for row in rows if row['linux_smoke'])
-        paths = {row['nodeid'].split('/')[2] for row in rows if row['baseline']}
-        assert paths == {'audio', 'boot', 'compute', 'controls', 'display', 'firmware',
-                         'networking', 'power', 'storage', 'system'}
     else:
-        assert {row['phase'] for row in rows} == set(REQUIRED_PHASES)
+        assert {row['phase'] for row in rows} == {selection.phase for selection in QUALIFICATION}
         removable = [row for row in rows if 'TestRemovableStorageIntegrity::' in row['nodeid']]
         assert removable
         assert all(row['phase'] == 'removable-file-integrity' for row in removable)
@@ -64,14 +56,6 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
         functional = [row for row in rows if row['phase'] == 'functional-features']
         assert functional
         assert all('Nightly' in row['metadata']['release_lanes'] for row in functional)
-    expected = {
-        'test_analog_audio_initialized': ('Audio', 'Hardware'),
-        'test_ufs_initialized': ('Storage', 'Hardware'),
-        'test_gpu_initialized': ('GPU', 'Hardware'),
-        'test_wifi_initialized': ('Wi-Fi', 'Hardware'),
-        'test_wifi_connection': ('Wi-Fi', 'Connectivity'),
-        'test_input_device_initialized': ('Device Controls', 'Hardware'),
-    }
     for row in rows:
         assert row['source'].startswith('tests/support/' if row['support'] else 'tests/product/')
         if row['support']:
@@ -81,9 +65,6 @@ def test_product_metadata_and_profile_ownership(tmp_path, monkeypatch, profile, 
         assert all(metadata[field] for field in ('component', 'suite', 'level'))
         assert metadata['test_type'] in ('Functional', 'Non-functional')
         assert {'Nightly', 'RC'} <= set(metadata['release_lanes'])
-        for method, values in expected.items():
-            if row['nodeid'].split('::')[-1].split('[')[0] == method:
-                assert (metadata['component'], metadata['suite']) == values, row
 
 
 @pytest.mark.parametrize('selection,expected', [('device_baseline', 0), ('user_update', 0), ('not device_baseline', 4)])
@@ -110,7 +91,7 @@ def test_missing_profile_selector_fails_during_collection():
 import pytest
 import tests.profiles.qualification as profile
 from fone_testing.execution.profiles import Selection
-profile.QUALIFICATION += (Selection('user-update',
+profile.QUALIFICATION += (Selection('console-diagnostics',
     ('tests/product/audio/test_initialization.py::TestAudioInitialization::test_missing',)),)
 raise SystemExit(pytest.main(['-c', 'pyproject.toml', '.', '--fone-profile', 'qualification', '--collect-only', '-q']))
 '''
@@ -167,7 +148,8 @@ def test_missing():
 
 def test_full_nightly_covers_every_product_parameter_variant(tmp_path):
     inventories = {}
-    for profile in ('product', 'qualification'):
+    for profile in ('product', 'qualification', 'qualification-linux', 'qualification-mcu',
+                    'qualification-mcu-system', 'qualification-mcu-units'):
         path = tmp_path / f'{profile}.json'
         proc = subprocess.run([sys.executable, '-c', COLLECT, str(path), profile], cwd=ROOT,
                               capture_output=True, text=True, timeout=30)
@@ -177,6 +159,11 @@ def test_full_nightly_covers_every_product_parameter_variant(tmp_path):
         return {(row['fullName'], json.dumps(row['parameters'], sort_keys=True))
                 for row in rows if not row['support']}
     assert identities(inventories['product']) == identities(inventories['qualification'])
+    nodeids = {profile: {row['nodeid'] for row in rows} for profile, rows in inventories.items()}
+    assert nodeids['qualification'] == nodeids['qualification-linux'] | nodeids['qualification-mcu']
+    assert nodeids['qualification-mcu'] == nodeids['qualification-mcu-system'] | nodeids['qualification-mcu-units']
+    common = nodeids['qualification-mcu-system'] & nodeids['qualification-mcu-units']
+    assert common == {'tests/product/system/test_console.py::test_no_critical_console_faults[console-diagnostics]'}
 
 
 def test_new_unowned_product_case_cannot_silently_escape_nightly():

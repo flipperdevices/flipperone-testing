@@ -3,8 +3,7 @@ import os
 
 import pytest
 
-from fone_testing.reporting.evidence.files import open_readonly
-from fone_testing.reporting.evidence.sanitize import read_file
+from fone_testing.reporting.evidence.files import open_readonly, read_file
 
 
 def test_regular_file_is_read_without_a_platform_nofollow_flag(tmp_path, monkeypatch):

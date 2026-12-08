@@ -8,10 +8,34 @@ import zipfile
 import pytest
 
 from fone_testing.reporting.evidence.archive import package, transcripts
-from fone_testing.reporting.evidence.sanitize import Sanitizer, SanitizationError
+from fone_testing.reporting.evidence.files import SanitizationError
+from fone_testing.reporting.evidence.sanitize import Sanitizer
 
 
-def test_bundle_embeds_all_dut_logs_history_metadata_and_native_evidence(tmp_path):
+def test_latest_console_capture_replaces_the_canonical_snapshot_and_failed_capture_invalidates_it(tmp_path, monkeypatch):
+    from fone_testing.sdk import DeviceResources, Lab
+    from unittest.mock import patch
+    resources = DeviceResources(output=tmp_path, timeout_seconds=30)
+    monkeypatch.setenv('FO_LOG_DIR', str(tmp_path / 'probe'))
+    final = tmp_path / 'diagnostics/console-final'
+    final.mkdir(parents=True)
+    with patch('fone_testing.infrastructure.lab.client.read_lease', return_value={'duts': []}), \
+            patch('fone_testing.reporting.evidence.probe.export_probe_events', return_value={'faults': []}) as export, \
+            patch('fone_testing.reporting.evidence.archive.transcripts', return_value={'files': []}):
+        lab = Lab(resources)
+        lab.console_evidence()
+        export.return_value = {'faults': [{'text': 'Late console fault'}]}
+        lab.console_evidence(directory=final)
+        canonical = json.loads((tmp_path / 'probe-evidence.json').read_text())
+        assert canonical['faults'] == [{'text': 'Late console fault'}]
+        assert canonical['source_directory'] == 'diagnostics/console-final'
+        export.side_effect = ValueError('Final capture failed')
+        with pytest.raises(ValueError, match='Final capture failed'):
+            lab.console_evidence(directory=final)
+        assert not (tmp_path / 'probe-evidence.json').exists()
+
+
+def test_bundle_contains_all_dut_logs_history_metadata_and_native_evidence(tmp_path):
     root = tmp_path / 'results'
     root.mkdir()
     (root / 'prepared.json').write_text('{"password":"synthetic-pass","ok":true}')
@@ -19,6 +43,9 @@ def test_bundle_embeds_all_dut_logs_history_metadata_and_native_evidence(tmp_pat
     (root / 'partial.json').write_text('{"password":"synthetic-pass",')
     (root / 'workflow-status.json').write_text('{"status":"failure"}')
     (root / 'iperf.json').write_text('{"password":"synthetic-pass","bits_per_second":NaN}')
+    final = root / 'diagnostics/console-final/diagnostic-transcripts/dut0'
+    final.mkdir(parents=True)
+    (final / 'cpu-console-received.txt').write_text('Late console fault; password: synthetic-pass')
     dut = {'results/storage-findmnt.log': b'UFS mount details',
            'results/selftest-attempts/one.json': b'{"attempt":2}',
            'results/history/final-check-123/new-dmesg.log': b'kernel delta'}
@@ -44,10 +71,12 @@ def test_bundle_embeds_all_dut_logs_history_metadata_and_native_evidence(tmp_pat
         # A measurement the strict boundary cannot represent is kept as text, not fatal.
         assert b'NaN' in archive.read('runner/iperf.json.txt')
         assert 'runner/workflow-status.json' in archive.namelist()
-    assert result['files'] == 9
-    # The archive and its index are the only global attachments: no per-file copies.
+        late = archive.read('runner/diagnostics/console-final/diagnostic-transcripts/dut0/cpu-console-received.txt')
+        assert b'Late console fault' in late and b'synthetic-pass' not in late
+    assert result['files'] == 10
+    # Full diagnostics are downloads, outside the page's attachment budget.
     assert sorted(path.name for path in output.iterdir()) == ['evidence-index.json', 'run-evidence.zip']
-    assert result['global_attachments'] == 2
+    assert result['global_attachments'] == 0 and result['delivery'] == 'external'
 
 
 def test_transcript_scrubs_secrets_across_rotations_and_preserves_failed_reads(tmp_path):

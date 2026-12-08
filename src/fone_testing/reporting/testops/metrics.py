@@ -15,16 +15,13 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 import uuid
 
-from fone_testing.reporting.allure.finish import https_url
+from fone_testing.reporting.allure.config import https_url
 from fone_testing.reporting.allure.metric_definitions import METRICS as DEFINITIONS
-from fone_testing.reporting.evidence.sanitize import read_file, Sanitizer
+from fone_testing.reporting.evidence.files import read_file, read_json
+from fone_testing.reporting.evidence.sanitize import Sanitizer
 
 ENDPOINT = 'https://flipper.testops.cloud'
 PROJECT_ID = 397
-def read_json(path, root):
-    return json.loads(read_file(path, root=root, limit=4 * 1024 * 1024))
-
-
 def measured_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -32,7 +29,7 @@ def measured_number(value):
 def bundle(report, report_url=None):
     """Consume the finalized sanitized export; retain zeros and explicit missing data."""
     report = Path(report)
-    audit = read_json(report / 'audit.json', report)
+    audit = read_json(report / 'audit.json', root=report, limit=4 * 1024 * 1024)
     run = audit['run']
     scope = ''
     if 'attempt' in run:
@@ -88,13 +85,15 @@ def bundle(report, report_url=None):
              'nightly-metrics.json': ('application/json', (json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + '\n').encode()),
              'nightly-metrics.csv': ('text/csv', text.getvalue().encode())}
     native = report / 'allure-results'
-    graphs = set()
+    diagnostics = audit.get('diagnostic_attachments', []) + audit.get('diagnostics_omitted_from_html', [])
+    graphs = {(report / 'run-diagnostics', item['name']) for item in diagnostics
+              if item['name'] == 'temperature-over-time.svg'}
 
     def collect(value):
         if isinstance(value, dict):
             for attachment in value.get('attachments', []):
                 if attachment.get('name') == 'Temperature over time' and attachment.get('type') == 'image/svg+xml':
-                    graphs.add(attachment['source'])
+                    graphs.add((native, attachment['source']))
             for key, child in value.items():
                 if key != 'attachments':
                     collect(child)
@@ -102,16 +101,17 @@ def bundle(report, report_url=None):
             for child in value:
                 collect(child)
 
-    for path in sorted(native.glob('*.json')):
-        if path.name.endswith(('-result.json', '-container.json')):
-            collect(read_json(path, native))
+    if not graphs:  # Older exports kept the graph on a pytest fixture.
+        for path in sorted(native.glob('*.json')):
+            if path.name.endswith(('-result.json', '-container.json')):
+                collect(read_json(path, root=native, limit=4 * 1024 * 1024))
     if len(graphs) > 1:
         raise ValueError('Ambiguous temperature graph for this workload profile')
     if graphs:
-        source = next(iter(graphs))
+        directory, source = next(iter(graphs))
         if Path(source).name != source:
             raise ValueError('Attachment source must be a flat filename')
-        svg = read_file(native / source, root=native, limit=4 * 1024 * 1024).decode()
+        svg = read_file(directory / source, root=directory, limit=4 * 1024 * 1024).decode()
         files['nightly-temperature.svg'] = ('image/svg+xml', sanitizer.clean_svg(svg).encode())
     # A rerun may share its TestOps launch with earlier attempts. Preserve their
     # metrics while retaining byte-for-byte replay checks within each attempt.
@@ -155,7 +155,7 @@ class Client:
 
 def publish(report, client, *, report_url=None):
     report = Path(report)
-    target = read_json(report / 'testops.json', report)
+    target = read_json(report / 'testops.json', root=report, limit=4 * 1024 * 1024)
     url = urlsplit(target['launch_url'])
     if target.get('project_id') != PROJECT_ID or url.scheme != 'https' or url.netloc != 'flipper.testops.cloud' or not re.fullmatch(r'/launch/[0-9]+', url.path) or url.query or url.fragment:
         raise ValueError('Unexpected TestOps project or launch')
@@ -210,7 +210,7 @@ def main():
     report_url = args.report_url or None
     publication = args.report / 'publication.json'
     if not report_url and publication.exists():
-        info = read_json(publication, args.report)
+        info = read_json(publication, root=args.report, limit=4 * 1024 * 1024)
         if info.get('status') == 'published':
             report_url = info.get('report_url')
     # Validate the export and URL before authentication or any server writes.

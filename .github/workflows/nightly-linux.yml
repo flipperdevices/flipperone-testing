@@ -154,7 +154,6 @@ jobs:
       - name: Qualify Linux with its paired MCU in one lease
         id: qualify
         env:
-          FONE_NIGHTLY_WIFI_OUTCOME: ${{ steps.wifi.outcome }}
           FONE_WIFI_URL: ${{ vars.FO_WIFI_REST_URL }}
           FONE_WIFI_USER: ${{ vars.FO_WIFI_REST_USER }}
           FONE_WIFI_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}

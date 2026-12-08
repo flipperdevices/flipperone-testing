@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
 from tests.product.profiles import assertions
-from fone_testing.domains.profiles.lifecycle import ProfileScenario, profile_scenario
+from tests.product.profiles.session import ProfileScenario, profile_scenario
 from fone_testing.runtime.errors import ConnectionLost, Failure
 
 
@@ -62,16 +62,34 @@ def test_rollback_checks_data_and_snapshot_identity(receipt, fault):
     else: assertions.rolled_back(value, original, {'subvolume': {'UUID': 'old'}}, point, 'token')
 
 
-def test_finalizer_runs_after_product_assertion_failure(monkeypatch):
-    import fone_testing.domains.profiles.lifecycle as module
-    context = SimpleNamespace(deadline=100, known_hosts='initial')
-    scenario = SimpleNamespace(begin=Mock(), restore=Mock(), old_hosts='initial')
-    monkeypatch.setattr(module, 'ProfileScenario', lambda *args: scenario)
-    with pytest.raises(AssertionError):
-        with profile_scenario(context, 'Desktop'):
+@pytest.mark.parametrize('mutated, cleanup_error', [
+    (False, None), (True, None),
+    (False, Failure('restore failed')), (True, Failure('restore failed')),
+    (True, KeyboardInterrupt()),
+])
+def test_finalizer_runs_after_product_assertion_failure(monkeypatch, mutated, cleanup_error):
+    import tests.product.profiles.session as module
+    from fone_testing.pytest_plugin.fixtures.runtime import suite
+    from fone_testing.runtime.errors import require_available
+    context = SimpleNamespace(deadline=100, known_hosts='initial', quarantined=None)
+    scenario = SimpleNamespace(begin=Mock(), restore=Mock(side_effect=cleanup_error),
+                               old_hosts='initial', mutated=mutated)
+    monkeypatch.setattr(module, 'ProfileScenario', lambda *args, **kwargs: scenario)
+    with pytest.raises(type(cleanup_error) if cleanup_error is not None else AssertionError):
+        with profile_scenario(context, 'Desktop', lab=Mock()):
             raise AssertionError('functional failure')
     scenario.restore.assert_called_once()
     assert context.deadline == 100 and context.known_hosts == 'initial'
+    controller = SimpleNamespace(resources=context)
+    if mutated and cleanup_error is not None:
+        assert context.quarantined.startswith('Profile restoration did not complete:')
+        with pytest.raises(Failure, match='quarantined'):
+            require_available(context)
+        with pytest.raises(pytest.exit.Exception, match='quarantined'):
+            suite.__wrapped__(controller, Mock())
+    else:
+        assert context.quarantined is None
+        assert suite.__wrapped__(controller, Mock()) is controller
 
 
 class Handover:
@@ -84,8 +102,8 @@ class Handover:
                               await_console_login=self.watch_console)
         self.context = SimpleNamespace(reporting=None, known_hosts=tmp_path / 'known', output=tmp_path,
                                        shell=SimpleNamespace(run=Mock(side_effect=self.run)),
-                                       dut=SimpleNamespace(lab=lab))
-        self.scenario = ProfileScenario(self.context, 'Desktop')
+                                       lab=lab)
+        self.scenario = ProfileScenario(self.context, 'Desktop', lab=self.context.lab)
         self.scenario.original = receipt['original']
         self.scenario.last = deepcopy(receipt['original']['runtime'])
         self.observed = deepcopy(self.scenario.last)
@@ -152,8 +170,8 @@ def test_a_profile_that_never_reaches_a_login_prompt_fails_without_a_state_reque
 def test_soft_reboot_requires_a_new_service_invocation_even_when_kernel_boot_id_is_unchanged(monkeypatch, receipt, tmp_path, changed):
     context = SimpleNamespace(reporting=None, known_hosts=tmp_path/'known', output=tmp_path,
         shell=SimpleNamespace(run=Mock(side_effect=[None, ConnectionLost('closed')])),
-        dut=SimpleNamespace(lab=SimpleNamespace(switch_runtime=Mock(), await_console_login=Mock())))
-    scenario = ProfileScenario(context, 'Desktop');scenario.original=receipt['original']
+        lab=SimpleNamespace(switch_runtime=Mock(), await_console_login=Mock()))
+    scenario = ProfileScenario(context, 'Desktop', lab=Mock());scenario.original=receipt['original']
     scenario.last=deepcopy(receipt['original']['runtime'])
     observed=deepcopy(scenario.last)
     if changed:observed['ssh_invocation']='c'*32
@@ -185,8 +203,8 @@ def test_recovered_cleanup_still_fails_and_uses_the_console_profile_identity(mon
     def rediscover(_):
         (tmp_path/'runtime-linux.json').write_text('{"report":{"versions":{"linux":{"profile":"Desktop_FoTest_abc"}}}}')
     context = SimpleNamespace(reporting=None, known_hosts=tmp_path/'original-hosts', output=tmp_path,
-        dut=SimpleNamespace(lab=SimpleNamespace(switch_runtime=rediscover)))
-    scenario = ProfileScenario(context, 'Desktop');scenario.original=original;scenario.target=clone
+        lab=SimpleNamespace(switch_runtime=rediscover))
+    scenario = ProfileScenario(context, 'Desktop', lab=getattr(context, 'lab', Mock()));scenario.original=original;scenario.target=clone
     scenario.mutated=True;scenario.request['token']='token'
     scenario._probe=Mock(side_effect=[Failure('lost SSH'), active, receipt['restored']])
     scenario.boot=Mock(return_value=returned)

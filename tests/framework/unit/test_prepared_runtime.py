@@ -11,14 +11,14 @@ def test_preparation_failure_discards_partial_ready_evidence(tmp_path, monkeypat
     monkeypatch.setenv('FO_LEASE', str(lease))
     dut = PreparedDut(SimpleNamespace(output=tmp_path/'results', started_at=None, timeout_seconds=30))
     from fone_testing.pytest_plugin.reporting import Reporting
-    dut.reporting = Reporting(Sanitizer(), enabled=False)
+    dut.resources.reporting = Reporting(Sanitizer(), enabled=False)
     def fail(*a, **k):
-        (dut.output / 'ready.json').write_text('{"password":"partial')
+        (dut.resources.output / 'ready.json').write_text('{"password":"partial')
         raise Failure('preparation failed')
-    monkeypatch.setattr(dut.commands, 'run', fail)
+    monkeypatch.setattr(dut.resources.commands, 'run', fail)
     with pytest.raises(Failure, match='preparation failed'):
         dut.prepare('linux', 'linux')
-    assert not (dut.output / 'ready.json').exists()
+    assert not (dut.resources.output / 'ready.json').exists()
 
 
 @pytest.mark.parametrize('network,message', [
@@ -34,11 +34,11 @@ def test_unusable_lease_ssh_connection_is_a_failure_and_is_not_kept(tmp_path, mo
     lease.write_text(json.dumps({'duts': [{'name': 'dut0', 'network': {**network, 'password': 'private-login'}}]}))
     monkeypatch.setenv('FO_LEASE', str(lease))
     dut = PreparedDut(SimpleNamespace(output=tmp_path/'results', started_at=None, timeout_seconds=30))
-    dut.reporting = Reporting(Sanitizer(), enabled=False)
+    dut.resources.reporting = Reporting(Sanitizer(), enabled=False)
     def ready(argv, label, **kwargs):
-        (dut.output / 'ready.json').write_text(json.dumps({'ok': True, 'report': {'ok': True, 'state': 'linux'}}))
-    monkeypatch.setattr(dut.commands, 'run', ready)
+        (dut.resources.output / 'ready.json').write_text(json.dumps({'ok': True, 'report': {'ok': True, 'state': 'linux'}}))
+    monkeypatch.setattr(dut.resources.commands, 'run', ready)
     with pytest.raises(Failure, match=message):
         dut.prepare('linux', 'linux')
-    assert dut.network is None
-    assert 'private-login' in dut.secrets
+    assert dut.resources.network is None
+    assert 'private-login' in dut.resources.secrets

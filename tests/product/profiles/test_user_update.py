@@ -1,38 +1,11 @@
 """User-facing Linux update, package rejection and persistence across real boots."""
-import os
-
+from fone_testing.sdk import Dut
 import allure
 import pytest
 
 from tests.product.profiles.assertions import active, restored
 
 pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.user_update]
-
-
-@pytest.fixture
-def update_builds(request, suite, reporting):
-    if hasattr(suite, '_user_update_builds'):
-        return suite._user_update_builds
-    source = request.config.getoption('--user-update-source-build') or os.getenv('FO_TEST_LINUX_UPDATE_SOURCE_BUILD')
-    target = request.config.getoption('--user-update-target-build') or os.getenv('FO_TEST_LINUX_UPDATE_BUILD')
-    if getattr(suite, 'profile', None):
-        selected = suite.expected['BUILD_ID']
-        if target and target != selected:
-            pytest.fail('User update must target the exact selected nightly/RC rootfs build')
-        target = selected
-        if not source:
-            from fone_testing.domains.profiles.update_source import release_source
-            with reporting.step('Pin the latest published release rootfs older than the selected candidate'):
-                provenance = release_source(target)
-                reporting.attach_json('User update source provenance', provenance)
-                source = provenance['source']
-    if not source or not target:
-        pytest.fail('Select the release source with --user-update-source-build and the current '
-                    'target with --user-update-target-build')
-    if not all(value.isdecimal() and int(value) > 0 for value in (source, target)) or int(source) >= int(target):
-        pytest.fail('User update requires numeric source < target rootfs builds')
-    suite._user_update_builds = (source, target)
-    return source, target
 
 
 def verify_persistence(before, after, reporting):
@@ -75,9 +48,10 @@ def verify_updated_boot(booted, original, updated, target, baseline, reporting):
 )
 class TestUserUpdate:
     @allure.title('Update the release profile with the shipped updater, boot it and preserve user data')
-    def test_release_update_boot_and_persistence(self, dut, update_builds, reporting):
+    def test_release_update_boot_and_persistence(self, dut: Dut, user_update_session, update_builds, reporting, verify_selected_candidate):
+        verify_selected_candidate()
         source, target = update_builds
-        with dut.profiles.user_update(source, target) as scenario:
+        with user_update_session(source, target) as scenario:
             created = scenario.create()
             started = scenario.boot(created['name'], created['subvolume'])
             active(started, scenario.original, created, reporting=reporting)
@@ -99,9 +73,10 @@ class TestUserUpdate:
             assert scenario.restored['update_guard'] == scenario.original['update_guard']
 
     @allure.title('Reject a corrupted real update package, reboot the unchanged profile and preserve data')
-    def test_invalid_package_rejection_and_recovery(self, dut, update_builds, reporting):
+    def test_invalid_package_rejection_and_recovery(self, dut: Dut, user_update_session, update_builds, reporting, verify_selected_candidate):
+        verify_selected_candidate()
         source, target = update_builds
-        with dut.profiles.user_update(source, target) as scenario:
+        with user_update_session(source, target) as scenario:
             created = scenario.create()
             started = scenario.boot(created['name'], created['subvolume'])
             active(started, scenario.original, created, reporting=reporting)

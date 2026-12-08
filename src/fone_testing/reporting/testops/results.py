@@ -5,7 +5,8 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from fone_testing.reporting.evidence.sanitize import Sanitizer, parse_json, read_file, safe_attachment_path
+from fone_testing.reporting.evidence.files import parse_json, read_file, safe_attachment_path
+from fone_testing.reporting.evidence.sanitize import Sanitizer
 
 
 def export_results(source, output):

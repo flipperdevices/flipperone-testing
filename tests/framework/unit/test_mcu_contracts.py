@@ -6,16 +6,16 @@ import struct
 
 import pytest
 
-import fone_testing.domains.firmware.mcu as mcu
-from fone_testing.domains.power import parsers as mcu_power
-from fone_testing.domains.compute import parsers as mcu_compute
-from fone_testing.domains.boot import parsers as mcu_boot
+import fone_testing.infrastructure.builds.mcu as mcu
+from fone_testing.platforms.mcu import power_response as mcu_power
+from fone_testing.platforms.mcu import compute_response as mcu_compute
+from fone_testing.platforms.mcu import boot_response as mcu_boot
 from tests.product.boot.assertions import continuous_uptime
 from tests.framework.fakes.mcu import REPLIES, uptime_reply
-from fone_testing.domains.firmware import parsers as mcu_firmware
+from fone_testing.platforms.mcu import firmware_response as mcu_firmware
 from fone_testing.runtime.errors import Failure
 from fone_testing.execution.qualification import Suite
-from fone_testing.domains.firmware.contracts import check_mcu_prepare
+from tests.product.firmware.assertions import assert_mcu_installation
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -36,7 +36,11 @@ def test_finite_runtime_outputs_are_parsed_without_invented_passes():
     assert mcu_boot.uptime('uptime\nUptime: 2h3m4s\ncontrol>: \n') == 7384
     assert mcu_boot.desktop('running app: cpu_app_start\n')['running_app'] == 'cpu_app_start'
     assert mcu_boot.desktop('running app: cpu_app_maskrom\n')['running_app'] == 'cpu_app_maskrom'
+    assert mcu_boot.desktop('no app is running\n')['running_app'] is None
     assert len(mcu_firmware.unit_tests(UNITS)['executed_cases']) == 4
+    assert mcu_firmware.apps('Available apps:\ncontrol>: \n') == {}
+    assert mcu_firmware.log('dmesg\ncontrol>: \n')['levels'] == dict.fromkeys('EWIDT', 0)
+    assert mcu_compute.threads('Threads: 0, ISR Time: 0.00%, Uptime: 0h0m0s\n')['threads'] == []
     continuous_uptime(10, 610, 601)
 
 
@@ -50,19 +54,14 @@ def test_a_reading_the_device_did_not_take_is_absent_not_invalid():
 
 
 @pytest.mark.parametrize('parser,text', [
-    (mcu_compute.heap, HEAP.replace('900', '0')), (mcu_compute.heap, HEAP.replace('500', '1500')),
     (mcu_compute.heap, HEAP + 'Free heap size: 1000\n'),
-    (mcu_power.power, POWER.replace('95%', '101%')), (mcu_power.power, POWER.replace('8100 mV', '0 mV')),
     (mcu_power.power, POWER.replace('charger.enabled : 1', 'charger.enabled : 165')),
     (mcu_power.power, POWER.replace('charger.enabled : 1\n', '')),
     (mcu_power.power, POWER.replace('5000 mV', '5000C')), (mcu_power.power, POWER.replace('30.5C', 'nanC')),
     (mcu_power.power, POWER.replace('95%', '95')), (mcu_power.power, POWER.replace('30.5C', 'N/A')),
     (mcu_boot.uptime, 'Uptime: 0h60m0s'), (mcu_boot.uptime, 'help'),
-    (mcu_boot.desktop, 'no app is running'), (mcu_boot.desktop, 'running app: self_check'),
-    (mcu_firmware.unit_tests, UNITS.replace('PASSED', 'FAILED')),
+    (mcu_boot.desktop, 'no app is running\nrunning app: cpu_app_start'),
     (mcu_firmware.unit_tests, UNITS.replace('Status:', 'Interrupted:')),
-    (mcu_firmware.unit_tests, UNITS.replace('nvm_int32_set_get()', 'missing()')),
-    (mcu_firmware.unit_tests, UNITS + 'Leaked: 128\n'),
     (mcu_firmware.unit_tests, UNITS.replace('Consumed: 123 ms', 'Timeout')),
 ])
 def test_bad_or_partial_mcu_output_cannot_pass(parser, text):
@@ -84,12 +83,12 @@ def test_mcu_diagnostics_follow_the_firmware_formats():
 
 @pytest.mark.parametrize('parser,text', [
     (mcu_compute.threads, REPLIES['top 0'].replace('Threads: 2', 'Threads: 3')),
-    (mcu_compute.threads, REPLIES['top 0'].replace('2048', '8192')),
     (mcu_compute.threads, 'top 0\r\n'),
-    (mcu_firmware.log, 'dmesg\r\n'),
+    (mcu_firmware.log, 'invalid log row\r\n'),
     (lambda text: mcu_firmware.i2c_devices(text, 'main'), REPLIES['i2c search main'].rsplit('70 |', 1)[0]),
     (lambda text: mcu_firmware.i2c_devices(text, 'control'), REPLIES['i2c search main']),
     (mcu_firmware.apps, REPLIES['desktop list_apps'].replace('Available apps:', '')),
+    (mcu_firmware.apps, 'Available apps:\ninvalid app row\n'),
     (mcu_firmware.verdict, 'Haptic effect played.\r\n'),
 ])
 def test_partial_mcu_diagnostics_cannot_pass(parser, text):
@@ -98,7 +97,7 @@ def test_partial_mcu_diagnostics_cannot_pass(parser, text):
 
 
 def test_uptime_catches_a_reset_even_when_new_uptime_exceeds_the_baseline():
-    with pytest.raises(ValueError, match='discontinuity'):
+    with pytest.raises(AssertionError, match='discontinuity'):
         continuous_uptime(10, 70, 600)
 
 
@@ -107,26 +106,16 @@ def test_fake_mcu_clock_advances_on_a_slow_controller_and_still_exposes_resets()
     after = mcu_boot.uptime(uptime_reply(10, now=75))
     continuous_uptime(before, after, 65)
     restarted = mcu_boot.uptime(uptime_reply(75, now=75))
-    with pytest.raises(ValueError, match='discontinuity'):
+    with pytest.raises(AssertionError, match='discontinuity'):
         continuous_uptime(before, restarted, 65)
 
 
-def test_mcu_firmware_failed_status_is_a_test_assertion(tmp_path):
+def test_mcu_firmware_returns_reported_failure_without_choosing_the_test_verdict(tmp_path):
     suite = Suite(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=60))
     response = SimpleNamespace(stdout=UNITS.replace('PASSED', 'FAILED').encode())
-    with patch.object(suite.commands, 'run', return_value=response), pytest.raises(AssertionError, match='explicitly pass'):
-        suite.dut.firmware.unit_tests()
-
-
-def test_identity_requires_exact_fields_and_original_hardware_uid():
-    expected = {'rp2350_firmware_commit': '12345678', 'rp2350_firmware_commit_dirty': 'false',
-                'rp2350_firmware_target': '2'}
-    text = ''.join(k + ': ' + v + '\n' for k, v in expected.items()) + 'rp2350_hardware_uid: 1234567890abcdef\n'
-    assert mcu_firmware.identity(text, expected, '1234567890abcdef')
-    for bad in (text.replace('false', 'true'), text.replace('12345678\n', '12345679\n'),
-                text.replace('2\n', '1\n'), text.replace('1234567890abcdef', 'aaaaaaaaaaaaaaaa')):
-        with pytest.raises(ValueError):
-            mcu_firmware.identity(bad, expected, '1234567890abcdef')
+    with patch.object(suite.resources.commands, 'run', return_value=response):
+        result = suite.dut.mcu.unit_tests()
+    assert result['status'] == 'failed' and result['failures']
 
 
 def test_verified_mcu_write_requires_readback_digest_and_runtime_identity():
@@ -135,13 +124,13 @@ def test_verified_mcu_write_requires_readback_digest_and_runtime_identity():
     result = {'verified': True, 'sha256': 'a'*64}
     response = {'ok': True, 'report': {'ok': True, 'manifest': candidate,
         'versions': {'mcu': spec['expect']}, 'steps': [{'name': 'flash-mcu', 'result': result}]}}
-    check_mcu_prepare(candidate, response)
+    assert_mcu_installation(candidate, response)
     result['verified'] = False
-    with pytest.raises(Failure):
-        check_mcu_prepare(candidate, response)
+    with pytest.raises(AssertionError):
+        assert_mcu_installation(candidate, response)
     result.update(verified=True, sha256='b'*64)
-    with pytest.raises(Failure):
-        check_mcu_prepare(candidate, response)
+    with pytest.raises(AssertionError):
+        assert_mcu_installation(candidate, response)
 
 
 def uf2_block(payload, number=0, count=1):

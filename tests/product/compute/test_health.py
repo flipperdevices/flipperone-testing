@@ -1,6 +1,9 @@
 """Product checks for compute."""
+from fone_testing.sdk import Dut
 import allure
 import pytest
+from tests.product.workload_assertions import completed, require_baseline
+from tests.product.boot.assertions import completed_reboot
 
 
 @allure.epic('Platform')
@@ -19,8 +22,10 @@ import pytest
 )
 class TestKernelHealthAfterLoad:
     @allure.title('Verify Linux kernel health after stress')
-    def test_post_stress_kernel_health(self, reporting, dut):
-        dut.workloads.health()
+    def test_post_stress_kernel_health(self, linux_before_workloads, reporting, dut: Dut):
+        with reporting.step('Require the Linux identity recorded before workloads'):
+            assert linux_before_workloads is not None, 'No Linux identity recorded before workloads'
+        completed(dut.linux.workloads.health(expected_boot_id=linux_before_workloads.boot_id), reporting)
 
 
 @allure.epic('Platform')
@@ -39,5 +44,7 @@ class TestKernelHealthAfterLoad:
 )
 class TestKernelHealthAfterReboot:
     @allure.title('Verify Linux kernel health after reboot')
-    def test_kernel_health_after_planned_reboot(self, suite, reporting, dut):
-        dut.workloads.health(expected_boot_id=suite.after_reboot.boot_id)
+    def test_kernel_health_after_planned_reboot(self, workload_baseline, planned_reboot, reporting, dut: Dut):
+        require_baseline(workload_baseline, reporting)
+        after = completed_reboot(planned_reboot, reporting)
+        completed(dut.linux.workloads.health(expected_boot_id=after.boot_id), reporting)

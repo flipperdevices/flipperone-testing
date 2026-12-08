@@ -5,6 +5,9 @@ job does not have. Everything the framework asks of it is one of the command lin
 below, so this file is the whole contract with the runner.
 """
 from pathlib import Path
+import os
+from contextlib import contextmanager
+from fone_testing.infrastructure.equipment.hdmi import HdmiAnalyzer
 import base64
 import hashlib
 import json
@@ -15,7 +18,6 @@ import time
 import uuid
 import zlib
 
-from fone_testing.domains.boot import parsers as boot_parsers
 from fone_testing.infrastructure.lab.contracts import network_from_lease
 from fone_testing.infrastructure.lab.lease import read_lease, ssh_network
 from fone_testing.reporting.evidence.redaction import scrub_json
@@ -71,11 +73,11 @@ class Lab(Component):
         left by an earlier request is removed first, so it cannot pass for this
         one, and only a scrubbed copy stays on disk whatever the outcome.
         """
-        require_available(self.context)
+        require_available(self.resources)
         report = Path(report)
         report.unlink(missing_ok=True)
         try:
-            self.context.commands.run(state_command(state, report), 'initial-state', timeout=240)
+            self.resources.commands.run(state_command(state, report), 'initial-state', timeout=240)
             response = read_json(report)
         finally:
             self._scrub(report)
@@ -88,25 +90,24 @@ class Lab(Component):
         if not report.exists():
             return
         try:
-            write_json(report, scrub_json(read_json(report), self.context.secrets))
+            write_json(report, scrub_json(read_json(report), self.resources.secrets))
         except (OSError, ValueError):
             # An interrupted fo-lab can leave partial JSON that cannot be scrubbed.
             report.unlink(missing_ok=True)
 
     @step('Switch the leased DUT runtime to {state} through fo-lab')
     def switch_runtime(self, state):
-        require_available(self.context)
+        require_available(self.resources)
         if state not in ('mcu-standalone', 'linux'):
             raise Failure('Unsupported qualification runtime state')
-        ctx = self.context
+        ctx = self.resources
         # A failed transition must not leave the collector using stale SSH data.
         ctx.network = None
+        ctx.runtime_state = None
         self.ready(state, ctx.output / ('runtime-' + state + '.json'))
+        ctx.runtime_state = state
         if state == 'linux':
             ctx.network = network_from_lease(read_lease())
-            ctx.desktop_parser = boot_parsers.desktop
-        else:
-            ctx.desktop_parser = boot_parsers.standalone_desktop
         self.attach('Verified runtime state', {'state': state})
 
     @step('Refresh the leased SSH transport without requesting a DUT reset')
@@ -121,10 +122,10 @@ class Lab(Component):
         if len(duts) != 1 or duts[0].get('name') != DUT:
             raise Failure('Recovery requires the current single-DUT lease')
         if duts[0].get('network') is None:
-            self.context.network = None
+            self.resources.network = None
             return None
-        self.context.network = dict(ssh_network(duts[0]))
-        return self.context.network
+        self.resources.network = dict(ssh_network(duts[0]))
+        return self.resources.network
 
     @step('Run a bounded recovery probe through the leased CPU console without resetting the DUT')
     def console_probe(self, source, network, timeout=80):
@@ -135,8 +136,8 @@ class Lab(Component):
         if password is not None and (not isinstance(password, str) or any(c in password for c in '\r\n\0')):
             raise Failure('Console recovery requires a single-line leased password')
         if password:
-            if password not in self.context.secrets:
-                self.context.secrets.append(password)
+            if password not in self.resources.secrets:
+                self.resources.secrets.append(password)
             if self.reporting is not None:
                 self.reporting.register_secret(password)
         marker = 'FONE_CONSOLE_' + uuid.uuid4().hex
@@ -153,7 +154,7 @@ class Lab(Component):
         def uart(line, expect, seconds, shown=None, via=()):
             argv = ['fo', 'uart', '--timeout', str(seconds), '--expect', expect,
                     DUT, 'cpu-console', '--', line]
-            response = self.context.commands.run(argv, 'user-update-console-recovery', timeout=seconds + 5,
+            response = self.resources.commands.run(argv, 'user-update-console-recovery', timeout=seconds + 5,
                                                  shown=[line] if shown is None else shown,
                                                  via=['fo uart cpu-console', *via])
             return response.stdout.decode(errors='replace')
@@ -247,25 +248,26 @@ class Lab(Component):
 
     @step('Upload {what} to fo-lab')
     def upload(self, what, path, label, timeout):
-        return self.context.commands.run(upload_command(path), label, timeout=timeout)
+        return self.resources.commands.run(upload_command(path), label, timeout=timeout)
 
     @step('Write the candidate and start Linux through fo-lab')
     def prepare(self, manifest, report):
         """Install a candidate and return fo-lab's report of it; only a scrubbed copy stays on disk."""
-        require_available(self.context)
+        require_available(self.resources)
         report = Path(report)
         report.unlink(missing_ok=True)
         try:
-            self.context.commands.run(prepare_command(manifest, report), 'prepare', timeout=1500)
+            self.resources.commands.run(prepare_command(manifest, report), 'prepare', timeout=1500)
             return read_json(report)
         finally:
             self._scrub(report)
 
     @step('Send "{line}" to the MCU console and read its reply')
-    def mcu_cli(self, line, label, timeout):
+    def mcu_cli(self, line, label, timeout, *, purpose='operation'):
         """What the MCU console printed for one command, up to its next prompt."""
-        return self.context.commands.run(uart_command('mcu-cli', line, timeout=timeout), label, timeout=timeout + 10,
-                                         shown=line, via=['fo uart mcu-cli'])
+        options = {} if purpose == 'operation' else {'purpose': purpose}
+        return self.resources.commands.run(uart_command('mcu-cli', line, timeout=timeout), label, timeout=timeout + 10,
+                                         shown=line, via=['fo uart mcu-cli'], **options)
 
     @step('Watch the CPU console for a login prompt, at most {timeout} s')
     def await_console_login(self, timeout):
@@ -274,7 +276,7 @@ class Lab(Component):
         Unlike a state request this cannot disturb a DUT that is still booting.
         Only output that arrives after the call started counts.
         """
-        response = self.context.commands.run(
+        response = self.resources.commands.run(
             uart_command('cpu-console', timeout=timeout, expect=CONSOLE_LOGIN),
             'await-console-login', timeout=timeout + 10, check=False)
         if response.returncode:
@@ -282,4 +284,66 @@ class Lab(Component):
 
     @step('Wait for the host to enumerate the leased DUT USB device')
     def wait_usb(self):
-        return self.context.commands.run(wait_command('dut-usb', 30), 'usb-after-reboot', timeout=35)
+        return self.resources.commands.run(wait_command('dut-usb', 30), 'usb-after-reboot', timeout=35, check=False)
+
+    @contextmanager
+    def hdmi_analyzer(self):
+        """Open only the leased analyzer and always close its serial port."""
+        import serial
+
+        lease = read_lease()
+        network_from_lease(lease)
+        dut = lease['duts'][0]
+        uart = dut['uarts'].get('hdmi-rx', {})
+        path = f'/dev/fo/{dut["place"]}/hdmi-rx'
+        if dut.get('kind') != 'probe' or uart.get('path') != path or uart.get('baud') != 57600:
+            raise Failure('MediaBox smoke requires the leased hdmi-rx UART at 57600 baud')
+        port = serial.Serial(baudrate=uart['baud'], timeout=.25, write_timeout=1, exclusive=True)
+        port.dtr = False
+        port.rts = False
+        port.port = path
+        analyzer = HdmiAnalyzer(port)
+        try:
+            with port:
+                port.reset_input_buffer()
+                yield analyzer
+        finally:
+            if port.is_open:
+                port.close()
+            if self.reporting is not None:
+                self.reporting.attach_text('HDMI analyzer transcript', '\n'.join(analyzer.transcript))
+
+    @step('Collect the leased console events and scrubbed transcripts')
+    def console_evidence(self, *, directory: Path | None = None):
+        from fone_testing.infrastructure.lab.lease import lease_passwords
+        from fone_testing.reporting.evidence.probe import export_probe_events
+
+        output = (self.resources.output if directory is None else Path(directory)).resolve()
+        relative = output.relative_to(self.resources.output.resolve()).as_posix()
+        canonical = self.resources.output / 'probe-evidence.json'
+        # A failed newer capture must not leave the older snapshot authoritative.
+        canonical.unlink(missing_ok=True)
+        log_dir = os.getenv('FO_LOG_DIR')
+        if not log_dir:
+            raise Failure('FO_LOG_DIR is required to collect leased console evidence')
+        lease = read_lease()
+        if not isinstance(lease, dict) or not isinstance(lease.get('duts'), list):
+            raise Failure('Invalid lease contract for console evidence')
+        for password in lease_passwords(lease):
+            if password not in self.resources.secrets:
+                self.resources.secrets.append(password)
+        exported = export_probe_events(log_dir, output / 'debug-probe-events',
+                                       self.resources.secrets, lease=lease)
+        from fone_testing.reporting.evidence.archive import transcripts
+        from fone_testing.reporting.evidence.sanitize import Sanitizer
+        transcript_manifest = transcripts(log_dir, output / 'diagnostic-transcripts',
+                                          Sanitizer(self.resources.secrets), lease=lease)
+        snapshot = {
+            **exported, 'transcripts': transcript_manifest,
+            'source_directory': relative,
+            'raw_captures_retained_on_lab_host': True,
+            'note': 'Decoded diagnostic transcripts are scrubbed before export; raw binaries and serial.jsonl remain on the lab host.'}
+        write_json(output / 'probe-evidence.json', snapshot)
+        if output != self.resources.output:
+            write_json(canonical, snapshot)
+        return {**exported, 'transcripts': transcript_manifest}

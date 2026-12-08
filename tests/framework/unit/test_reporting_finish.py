@@ -64,6 +64,25 @@ def test_success_is_one_native_test_without_aggregate_phase_records(tmp_path):
     assert len(list((tmp_path / 'output/allure-results').glob('*-result.json'))) == 1
 
 
+def test_final_run_diagnostics_are_compact_globals_and_full_tables_stay_in_evidence(tmp_path):
+    source = tmp_path / 'source'
+    native(source, status='failed', exit_code=1)
+    diagnostics = source / 'diagnostics/report'
+    diagnostics.mkdir(parents=True)
+    (diagnostics / 'qualification-summary.json').write_text('{"status":"failed"}')
+    (diagnostics / 'samples.csv').write_text('time,value\n0,1\n')
+    (diagnostics / 'large-details.json').write_text(json.dumps({'details': 'x' * (300 * 1024)}))
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer) as render:
+        result = finish(source, tmp_path / 'output', suite='nightly-linux', source_status='failure')
+    assert '--diagnostics' in render.call_args.args[0]
+    assert [row['name'] for row in result['audit']['diagnostic_attachments']] == ['qualification-summary.json']
+    assert len(result['audit']['diagnostics_omitted_from_html']) == 2
+    import zipfile
+    with zipfile.ZipFile(tmp_path / 'output/report/evidence/run-evidence.zip') as archive:
+        assert 'runner/diagnostics/report/samples.csv' in archive.namelist()
+        assert 'runner/diagnostics/report/large-details.json' in archive.namelist()
+
+
 def test_final_report_retains_source_attempt_for_metric_replay(tmp_path):
     source = tmp_path / 'source'
     native(source)
@@ -112,8 +131,9 @@ def test_nightly_packages_evidence_after_failure_without_extra_test_results(tmp_
     with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer) as render:
         result = finish(source, tmp_path / 'output', suite='nightly-linux', source_status='failure')
     assert result['audit']['counts'] == {'failed': 1}
-    assert '--evidence' in render.call_args.args[0]
-    with zipfile.ZipFile(tmp_path / 'output/evidence/run-evidence.zip') as archive:
+    assert '--evidence' not in render.call_args.args[0]
+    assert result['audit']['evidence']['delivery'] == 'external'
+    with zipfile.ZipFile(tmp_path / 'output/report/evidence/run-evidence.zip') as archive:
         assert archive.read('runner/mcu-after-reboot-power-info.log') == b'BAT.level: 165%'
         assert json.loads(archive.read('native/one-result.json'))['status'] == 'failed'
 
@@ -166,7 +186,7 @@ def test_full_nightly_evidence_fits_without_removing_results_or_diagnostics(tmp_
     assert json.loads((exported / 'one-result.json').read_text()) == expected
     assert json.loads((exported / 'diagnostics-container.json').read_text()) == retained
     assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
-    with zipfile.ZipFile(tmp_path / 'output/evidence/run-evidence.zip') as archive:
+    with zipfile.ZipFile(tmp_path / 'output/report/evidence/run-evidence.zip') as archive:
         assert archive.read('native/health-attachment.txt') == b'Keep hardware diagnostics'
         assert json.loads(archive.read('native/one-result.json'))['status'] == 'failed'
         assert json.loads(archive.read('native/diagnostics-container.json')) == retained
@@ -226,7 +246,7 @@ def test_unfinished_finalizers_fit_without_losing_fixture_records_or_test_scope(
         assert json.loads((exported / f'{uid}-result.json').read_text()) == (
             Sanitizer().clean_result(json.loads(before[f'{uid}-result.json'])))
     assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
-    with zipfile.ZipFile(tmp_path / 'output/evidence/run-evidence.zip') as archive:
+    with zipfile.ZipFile(tmp_path / 'output/report/evidence/run-evidence.zip') as archive:
         assert archive.read('native/health-attachment.txt') == b'Diagnostic evidence'
 
 

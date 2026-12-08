@@ -1,14 +1,9 @@
 """Initial read-only functional coverage of installed product profiles."""
 import allure
 import pytest
-from fone_testing.domains.profiles.operations import entry_profile
+from fone_testing.platforms.linux.profiles import entry_profile
 
 pytestmark = pytest.mark.fone_platform('linux')
-
-
-@pytest.fixture
-def product_profile_snapshot(dut):
-    return dut.profiles.snapshot()
 
 
 @allure.epic('Boot & Profiles')
@@ -21,22 +16,24 @@ def product_profile_snapshot(dut):
 )
 class TestProductProfiles:
     @allure.title('Running profile agrees with the mounted root and profile catalog')
-    def test_booted_profile_matches_root(self, product_profile_snapshot, pytestconfig, suite, reporting):
-        expected = (suite.expected.get('profile') if getattr(suite, 'profile', None)
-                    else pytestconfig.getoption('--expected-product-profile'))
-        if not expected:
-            pytest.fail('Profile behavior requires an explicit --expected-product-profile')
+    @pytest.mark.fone_requires_option('--expected-product-profile')
+    def test_booted_profile_matches_root(self, product_profile_snapshot, expected_product_profile, reporting, verify_selected_candidate):
+        verify_selected_candidate()
+        expected = expected_product_profile
         value = product_profile_snapshot
         with reporting.step('Compare the expected product profile with the booted Btrfs root'):
             assert value['root']['fstype'] == 'btrfs', 'Product profiles require Btrfs'
             assert value['root']['fsroot'] == '/@' + expected, 'A different product root is mounted'
-            booted = next(p for p in value['profiles'] if p['booted'])
-            assert booted['name'] == '@' + expected, 'Profile catalog disagrees with the mounted root'
+            booted = [p for p in value['profiles'] if p['booted']]
+            assert len(booted) == 1, value['profiles']
+            assert booted[0]['name'] == '@' + expected, 'Profile catalog disagrees with the mounted root'
 
     @allure.title('Every installed product profile has a complete kernel/initrd boot entry')
-    def test_installed_profiles_have_boot_artifacts(self, product_profile_snapshot, reporting):
+    def test_installed_profiles_have_boot_artifacts(self, product_profile_snapshot, reporting, verify_selected_candidate):
+        verify_selected_candidate()
         value = product_profile_snapshot
         with reporting.step('Verify each installed profile has its own kernel, initrd and boot options'):
+            assert value['profiles'], 'No installed product profiles were reported'
             for profile in value['profiles']:
                 entries = [entry for entry in value['entries'] if entry_profile(entry) == profile['name']]
                 assert entries, f'No boot entry for {profile["name"]}'

@@ -13,7 +13,7 @@ import pytest
 
 from fone_testing.infrastructure.lab.client import Lab
 from fone_testing.runtime.errors import Failure
-from fone_testing.runtime.paths import AGENTS_ROOT
+from fone_testing.runtime.paths import LINUX_REMOTE_ROOT
 
 
 def bench(auto=False, prompt='user@flipper:~$ ', *, lose_byte=False):
@@ -84,7 +84,7 @@ def test_console_probe_rejects_an_overlong_payload_before_sending_anything():
 
 
 def test_shipping_shutdown_probe_fits_the_payload_bound():
-    source = (AGENTS_ROOT / 'user_update_control.py').read_text().split('\nif __name__ ==', 1)[0]
+    source = (LINUX_REMOTE_ROOT / 'user_update_control.py').read_text().split('\nif __name__ ==', 1)[0]
     source += '\nvalue=[stop("fone-user-boot-' + 'a' * 32 + '-' + 'b' * 32 + '.service",' \
               '"00000000-0000-0000-0000-000000000001")]\n'
     context = SimpleNamespace(secrets=[], reporting=None, commands=SimpleNamespace(

@@ -60,6 +60,13 @@ MCU continuity across reboots of the selected Linux image.
 
 Runtime identity must match the selected firmware and original hardware UID.
 Continuity comparisons use observations from the checkpoints selected by the profile.
+The test-owned fixtures in [mcu_fixtures.py](../../tests/mcu_fixtures.py) keep
+standalone, Linux-online and smoke baselines separate. Qualification records them
+at the explicit preparation steps. Smoke captures once after runtime preparation,
+before the first MCU check. A missing or failed capture fails continuity without
+taking a new baseline during that check; other reachable diagnostics still run.
+The MCU log is optional evidence, read once per checkpoint. Identity expectations
+and the prepared hardware UID are supplied as fixtures to the product tests.
 Missing output, timeout, incomplete embedded tests, or `FAILED` fail
 the corresponding check.
 `charger.enabled` must be `0` or `1`, and a reading the device did not take is reported as `n/a` rather than as a number.
@@ -110,9 +117,9 @@ the source MCU artifact. No token is passed in request JSON or sent to signed
 artifact storage URLs.
 
 One hardware job holds one runner allocation and lease across two separate steps:
-`qualification-mcu-system` (25 checks, including installation and standalone
+`qualification-mcu-system` (including installation and standalone
 embedded units), then `qualification-mcu-units` (the Linux-online embedded unit
-command). Their disjoint selections cover the same 26 cases as the complete
+command). Their disjoint selections cover the complete
 `qualification-mcu` profile. Test bodies are shared with nightly.
 The second step validates the preparation's lease ID, rechecks both live
 identities, and uses that prepared pair without another flash. It still runs

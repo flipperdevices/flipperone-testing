@@ -10,7 +10,7 @@ import zipfile
 
 import pytest
 
-from fone_testing.agents.linux import mcu_interconnect as agent
+from tests.product.controls import interconnect_agent as agent
 from fone_testing.execution.qualification import Suite
 from fone_testing.runtime.errors import Failure
 from tests.framework.unit.test_mcu_contracts import conversion
@@ -317,7 +317,7 @@ def mcu_only_preparation(tmp_path):
 
 
 def test_mcu_only_preparation_keeps_the_installed_linux(tmp_path):
-    from fone_testing.domains.firmware.preparation import verified_preparation
+    from tests.product.firmware.preparation import verified_preparation
     candidate, prepared, initial = mcu_only_preparation(tmp_path)
     assert verified_preparation(candidate, tmp_path, {'lease': 'L1'})[0] == initial
     for change in (lambda: prepared['report']['versions']['linux'].update(BUILD_ID='1372'),
@@ -327,7 +327,7 @@ def test_mcu_only_preparation_keeps_the_installed_linux(tmp_path):
         candidate, prepared, initial = mcu_only_preparation(tmp_path)
         change()
         (tmp_path / 'prepared.json').write_text(json.dumps(prepared))
-        with pytest.raises(Failure):
+        with pytest.raises(AssertionError):
             verified_preparation(candidate, tmp_path, {'lease': 'L1'})
     candidate, prepared, initial = mcu_only_preparation(tmp_path)
     del initial['report']['versions']['linux']['kernel']
@@ -391,12 +391,14 @@ def test_interconnect_never_sends_a_bus_command_to_a_different_linux_image(tmp_p
     suite = Suite(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=60))
     suite.expected = {'BUILD_ID': 'pinned', 'kernel': 'kernel', 'profile': 'Desktop'}
     suite.dut.linux.identity = Mock(return_value=LinuxIdentity('other', 'kernel', 'Desktop', 'aarch64', 'boot'))
-    suite.dut.firmware.identity = Mock()
-    suite.shell.run = Mock()
-    with pytest.raises(Failure):
-        suite.dut.firmware.interconnect('led')
-    suite.shell.run.assert_not_called()
-    suite.dut.firmware.identity.assert_not_called()
+    suite.dut.mcu.identity = Mock()
+    suite.resources.shell.run = Mock()
+    from tests.device_fixtures import verify_candidate_pair
+    from unittest.mock import MagicMock
+    with pytest.raises(AssertionError):
+        verify_candidate_pair(suite, 'led', MagicMock())
+    suite.resources.shell.run.assert_not_called()
+    suite.dut.mcu.identity.assert_not_called()
 
 
 def test_external_report_uses_the_full_mcu_profile_with_separate_suite():

@@ -18,7 +18,7 @@ from fone_testing.runtime.local import LocalDut
 
 def controller(tmp_path, kind=RunContext):
     value = kind(SimpleNamespace(output=tmp_path / 'results', started_at=None, timeout_seconds=60))
-    value.reporting = Reporting(Sanitizer(), enabled=False)
+    value.resources.reporting = Reporting(Sanitizer(), enabled=False)
     return value
 
 
@@ -29,42 +29,42 @@ def test_direct_mode_records_current_identity_without_preparing_or_installing_fi
     monkeypatch.setattr(local_ssh.LocalSsh, 'prepare', Mock())
     monkeypatch.setattr(value.dut.linux, 'identity', Mock(return_value=observed))
     prepare = Mock(side_effect=AssertionError('Local baseline must not prepare or install firmware'))
-    monkeypatch.setattr(value.dut.lab, 'ready', prepare)
-    monkeypatch.setattr(value.dut.firmware, 'install_candidate', prepare)
+    monkeypatch.setattr(value.lab, 'ready', prepare)
+    monkeypatch.setattr(value.lab, 'prepare', prepare)
     value.connect('192.0.2.1', 'user', 22)
     assert value.expected == observed.as_dict()
-    assert value.network == {'address': '192.0.2.1', 'username': 'user', 'port': 22}
+    assert value.resources.network == {'address': '192.0.2.1', 'username': 'user', 'port': 22}
     prepare.assert_not_called()
     value.close()
 
 
 def test_windows_password_stays_outside_evidence_and_is_removed_after_use(tmp_path, monkeypatch):
     value = controller(tmp_path)
-    value.network = {'address': '192.0.2.1', 'username': 'user', 'port': 22}
+    value.resources.network = {'address': '192.0.2.1', 'username': 'user', 'port': 22}
     password = 'synthetic-private-login'
-    transport = local_ssh.LocalSsh(value, password=password)
+    transport = local_ssh.LocalSsh(value.resources, password=password)
     monkeypatch.setattr(local_ssh, 'os', SimpleNamespace(name='nt'))
     monkeypatch.setattr(local_ssh.shutil, 'which', lambda _: 'plink')
     def probe(argv, **kwargs):
-        value.known_hosts.write_text('192.0.2.1 ssh-ed25519 ' + base64.b64encode(b'synthetic-key').decode())
+        value.resources.known_hosts.write_text('192.0.2.1 ssh-ed25519 ' + base64.b64encode(b'synthetic-key').decode())
         assert password not in str(argv)
         return SimpleNamespace(returncode=255, stdout=b'No authentication attempted')
     monkeypatch.setattr(local_ssh.subprocess, 'run', probe)
     transport.prepare()
     argv = transport._argv('true')
     credential = Path(argv[argv.index('-pwfile') + 1])
-    assert not credential.is_relative_to(value.output)
+    assert not credential.is_relative_to(value.resources.output)
     assert credential.read_text().strip() == password
     assert password not in str(argv)
-    assert password in value.secrets
+    assert password in value.resources.secrets
     transport.close()
     assert not credential.exists()
 
 
 def test_missing_host_key_fails_without_creating_a_password_file(tmp_path, monkeypatch):
     value = controller(tmp_path)
-    value.network = {'address': '192.0.2.1', 'username': 'user', 'port': 22}
-    transport = local_ssh.LocalSsh(value, password='synthetic-private-login')
+    value.resources.network = {'address': '192.0.2.1', 'username': 'user', 'port': 22}
+    transport = local_ssh.LocalSsh(value.resources, password='synthetic-private-login')
     monkeypatch.setattr(local_ssh, 'os', SimpleNamespace(name='nt'))
     monkeypatch.setattr(local_ssh.shutil, 'which', lambda _: 'plink')
     monkeypatch.setattr(local_ssh.subprocess, 'run', Mock(return_value=SimpleNamespace(returncode=255)))
@@ -78,7 +78,7 @@ def test_failed_local_setup_still_closes_the_connection(tmp_path, monkeypatch):
     closed = []
     class BrokenLocal:
         def __init__(self, args):
-            pass
+            self.resources = SimpleNamespace()
         def connect(self, *args):
             raise Failure('synthetic connection failure')
         def close(self):

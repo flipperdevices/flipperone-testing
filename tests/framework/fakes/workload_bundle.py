@@ -1,4 +1,5 @@
 """Offline checks for the tool artifact contract; no Docker or DUT needed."""
+from tests.product.compute.selftests import SELFTESTS, SPEC as SELFTEST_SPEC
 import importlib.util
 import hashlib
 import json
@@ -25,7 +26,7 @@ def elf(machine=183, segments=()):
 
 def fake_selftests(root, marker=b"old"):
     values = []
-    for name in builder.SELFTESTS:
+    for name in SELFTESTS:
         path = root / "selftests" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(elf() + marker)
@@ -74,7 +75,7 @@ def job_fixture(root):
         "workload_checksums_sha256": builder.sha256(runtime / "SHA256SUMS")}))
     output = root / "output"
     output.mkdir()
-    args = SimpleNamespace(timeout=60, jobs=2, runtime_bundle=runtime, toolchain_metadata=metadata,
+    args = SimpleNamespace(timeout=60, jobs=2, selftest_spec=SELFTEST_SPEC, runtime_bundle=runtime, toolchain_metadata=metadata,
         debian_snapshot=builder.DEFAULT_SNAPSHOT, kernel_revision="c" * 40)
     return args, output, installed
 

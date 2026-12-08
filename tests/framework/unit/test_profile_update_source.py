@@ -7,9 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from fone_testing.agents.linux import profile_features as agent
-from fone_testing.domains.profiles.operations import Profiles
-from fone_testing.runtime.errors import Failure
+from tests.product.profiles import agent
 
 
 @pytest.fixture
@@ -212,50 +210,3 @@ def test_request_protocol_forwards_the_optional_real_source_build(monkeypatch, c
     assert agent.main() == 0
     assert calls == [('1200', '1199')]
     assert json.loads(capsys.readouterr().out)['observation'] == {'updated_build': '1200', 'old_build': '1199'}
-
-
-@pytest.mark.parametrize('candidate,target', [({'linux': {'expect': {'BUILD_ID': '1200'}}}, '1200'),
-                                             ({'mcu': {'expect': {}}}, '1300'), (None, '1300')])
-def test_profile_adapter_selects_candidate_only_for_real_linux_candidate(monkeypatch, candidate, target):
-    monkeypatch.setenv('FO_TEST_LINUX_UPDATE_BUILD', '1300')
-    monkeypatch.setenv('FO_TEST_LINUX_UPDATE_SOURCE_BUILD', '1199')
-    calls, admissions = [], []
-    def run(argv, label, **kwargs):
-        calls.append((argv, kwargs))
-        return SimpleNamespace(returncode=0, stdout=b'{"ok":true,"observation":{"updated":true}}')
-    context = SimpleNamespace(candidate=candidate, expected={'BUILD_ID': '1200'}, reporting=None,
-                              remote='/var/tmp/qa', remaining=lambda cap: admissions.append(cap) or cap,
-                              shell=SimpleNamespace(upload=lambda *args: None, run=run))
-    assert Profiles(context).observe('linux-update') == {'updated': True}
-    argv, arguments = calls[0]
-    assert json.loads(arguments['input']) == {'action': 'linux-update', 'build': target, 'source_build': '1199'}
-    assert argv[argv.index('--kill-after=75') + 1] == '1700'
-    assert arguments['timeout'] == 1800 and admissions == [1900]
-
-
-def test_profile_lifecycle_keeps_its_original_execution_budget(monkeypatch):
-    calls, admissions = [], []
-    def run(argv, label, **kwargs):
-        calls.append((argv, kwargs))
-        return SimpleNamespace(returncode=0, stdout=b'{"ok":true,"observation":{}}')
-    context = SimpleNamespace(reporting=None, remote='/var/tmp/qa',
-                              remaining=lambda cap: admissions.append(cap) or cap,
-                              shell=SimpleNamespace(upload=lambda *args: None, run=run))
-    Profiles(context).observe('profile-lifecycle')
-    assert json.loads(calls[0][1]['input']) == {'action': 'profile-lifecycle'}
-    assert calls[0][0][calls[0][0].index('--kill-after=75') + 1] == '900'
-    assert calls[0][1]['timeout'] == 1000 and admissions == [1100]
-
-
-def test_linux_update_budget_failure_is_valid_for_nightly_and_standalone(monkeypatch):
-    context = SimpleNamespace(candidate={'linux': {}}, expected={'BUILD_ID': '1200'},
-                              reporting=None, remaining=lambda cap: cap - 1)
-    with pytest.raises(Failure, match='1900 seconds remaining; increase the test execution budget'):
-        Profiles(context).observe('linux-update')
-
-
-def test_candidate_without_build_identity_never_falls_back_to_unrelated_environment_target(monkeypatch):
-    monkeypatch.setenv('FO_TEST_LINUX_UPDATE_BUILD', '9999')
-    context = SimpleNamespace(candidate={'linux': {}}, expected=None, reporting=None)
-    with pytest.raises(Failure, match='Selected Linux candidate has no expected BUILD_ID'):
-        Profiles(context).observe('linux-update')

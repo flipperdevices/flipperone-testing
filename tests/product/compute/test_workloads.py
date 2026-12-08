@@ -1,8 +1,9 @@
 """Product checks for compute."""
+from fone_testing.sdk import Dut
 import allure
 import pytest
-from fone_testing.execution.profiles import CPU_ADMISSION_SECONDS
-from fone_testing.runtime.errors import Failure
+from tests.product.workload_assertions import completed, require_baseline
+from tests.product.workload_parameters import WORKLOAD_PARAMETERS
 
 
 @allure.epic('Platform')
@@ -21,10 +22,9 @@ from fone_testing.runtime.errors import Failure
 )
 class TestCpuWorkload:
     @allure.title('Verify CPU computation under stress')
-    def test_cpu_stress_verification(self, suite, reporting, dut):
-        if suite.remaining(CPU_ADMISSION_SECONDS) < CPU_ADMISSION_SECONDS:
-            raise Failure('insufficient overall budget: mandatory workloads require a 15-minute reserve')
-        dut.compute.cpu(seconds=120)
+    def test_cpu_stress_verification(self, workload_baseline, reporting, dut: Dut):
+        require_baseline(workload_baseline, reporting)
+        completed(dut.linux.workloads.cpu(seconds=WORKLOAD_PARAMETERS['cpu']['seconds']), reporting)
 
 
 @allure.epic('Platform')
@@ -43,5 +43,8 @@ class TestCpuWorkload:
 )
 class TestMemoryWorkload:
     @allure.title('Verify RAM stress and a complete integrity pass')
-    def test_ram_stress_and_complete_integrity_pass(self, reporting, dut):
-        dut.compute.memory(memory='16M', iterations=1, seconds=60)
+    def test_ram_stress_and_complete_integrity_pass(self, workload_baseline, reporting, dut: Dut):
+        require_baseline(workload_baseline, reporting)
+        selected = WORKLOAD_PARAMETERS['memory']
+        completed(dut.linux.workloads.memory(memory=str(selected['memtester_mib']) + 'M',
+                  iterations=selected['memtester_iterations'], seconds=selected['budget_seconds']), reporting)
