@@ -3,6 +3,10 @@ import codecs
 import json
 import socket
 import sys
+import time
+
+RPC_SECONDS = 3
+MAX_REPLY_BYTES = 2 * 1024 * 1024
 
 
 
@@ -12,11 +16,27 @@ def rpc(method, **params):
     decoder = json.JSONDecoder()
     utf8 = codecs.getincrementaldecoder('utf-8')()
     buffer = ''
-    with socket.create_connection(('127.0.0.1', 9090), timeout=3) as connection:
+    deadline = time.monotonic() + RPC_SECONDS
+    with socket.create_connection(('127.0.0.1', 9090), timeout=RPC_SECONDS) as connection:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f'{method}: Kodi JSON-RPC deadline exceeded')
+        connection.settimeout(remaining)
         connection.sendall((json.dumps(request) + '\n').encode())
-        while chunk := connection.recv(8192):
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f'{method}: Kodi JSON-RPC deadline exceeded')
+            connection.settimeout(remaining)
+            chunk = connection.recv(8192)
+            if not chunk:
+                break
             buffer += utf8.decode(chunk)
+            if len(buffer.encode('utf-8')) > MAX_REPLY_BYTES:
+                raise ValueError(f'{method}: Kodi JSON-RPC reply exceeds size limit')
             while buffer.strip():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'{method}: Kodi JSON-RPC deadline exceeded')
                 buffer = buffer.lstrip()
                 try:
                     reply, end = decoder.raw_decode(buffer)

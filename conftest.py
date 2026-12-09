@@ -1,7 +1,7 @@
 """Register adapters; the selected profile supplies collection data only."""
 import pytest
 from tests.profiles.qualification import LINUX_QUALIFICATION, MCU_QUALIFICATION, MCU_SYSTEM, MCU_UNITS, QUALIFICATION
-from tests.product.workload_parameters import WORKLOAD_PARAMETERS
+from tests.linux.workloads.workload_parameters import WORKLOAD_PARAMETERS
 from fone_testing.runtime.workload import workload_profile_id
 
 pytest_plugins = (
@@ -31,4 +31,3 @@ def pytest_configure(config):
             raise pytest.UsageError('--fone-workload-profile disagrees with the selected workload parameters')
         config._fone_workload_parameters = WORKLOAD_PARAMETERS
         config.option.fone_workload_profile = identity
-    config._fone_product_selectors = tuple(selector for selection in QUALIFICATION for selector in selection.tests)

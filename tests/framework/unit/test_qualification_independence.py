@@ -6,8 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from fone_testing.execution import qualification_state
-from fone_testing.execution.qualification_state import NightlyState
+from fone_testing.pytest_plugin import qualification_state
+from fone_testing.pytest_plugin.qualification_state import NightlyState
 from fone_testing.runtime.errors import ConnectionLost, Failure
 from fone_testing.pytest_plugin.resource_skips import UnavailableResource
 
@@ -117,32 +117,3 @@ def test_checks_without_linux_transport_remain_independent_of_linux_readiness(tm
     state.suite.lab.switch_runtime.side_effect = Failure('Linux cannot boot')
     state.begin(item('independent', runtime=runtime))
     state.suite.lab.switch_runtime.assert_not_called()
-
-
-@pytest.mark.parametrize('mismatch', ['linux', 'mcu'])
-def test_each_functional_case_checks_current_candidate_and_next_case_can_recover(tmp_path, mismatch):
-    from contextlib import nullcontext
-    from tests.device_fixtures import verify_candidate_pair
-    from fone_testing.platforms.linux.client import LinuxIdentity
-    state = controller(tmp_path)
-    suite = state.suite
-    suite.expected = {'BUILD_ID': 'candidate', 'kernel': 'kernel', 'profile': 'Desktop'}
-    expected_mcu = {'rp2350_firmware_commit': 'abcdef12', 'rp2350_firmware_commit_dirty': 'false',
-                    'rp2350_firmware_target': '2', 'rp2350_hardware_uid': '1234567890abcdef'}
-    suite.candidate = {'mcu': {'expect': expected_mcu}}
-    suite.initial = {'report': {'versions': {'mcu': expected_mcu}}}
-    suite.dut = SimpleNamespace()
-    current = LinuxIdentity('candidate', 'kernel', 'Desktop', 'aarch64', 'boot')
-    wrong = LinuxIdentity('baseline', 'kernel', 'Desktop', 'aarch64', 'boot')
-    suite.dut.linux = SimpleNamespace(identity=Mock(
-        side_effect=[wrong, current] if mismatch == 'linux' else [current, current]))
-    suite.dut.mcu = SimpleNamespace(identity=Mock(side_effect=[{**expected_mcu,
-        'rp2350_firmware_commit': 'badcafe'}, expected_mcu] if mismatch == 'mcu' else None,
-        return_value=expected_mcu))
-    report = SimpleNamespace(step=lambda _: nullcontext(), attach_json=Mock())
-    state.begin(item('first', phase='functional-features'))
-    with pytest.raises(AssertionError):
-        verify_candidate_pair(suite, 'functional-first', report)
-    state.begin(item('second', phase='functional-features'))
-    verify_candidate_pair(suite, 'functional-second', report)
-    assert suite.dut.linux.identity.call_count == 2

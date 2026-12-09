@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tests.product.firmware.preparation import verified_preparation
+from tests.preparation.receipts import verified_preparation
 from fone_testing.infrastructure.lab.lease import read_lease
 from fone_testing.runtime.artifacts import read_json
 from fone_testing.runtime.errors import Failure

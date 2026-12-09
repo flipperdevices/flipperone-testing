@@ -87,8 +87,10 @@ import json, os, pytest
 @pytest.fixture
 def broken():
     raise RuntimeError(json.load(open(os.environ['FO_LEASE']))['duts'][0]['network']['password'])
+@pytest.mark.fone_identity('stable.setup', testops_id=123)
 def test_setup_failure(broken):
     assert False
+@pytest.mark.fone_identity('stable.assertion', testops_id=124)
 def test_assertion_failure(reporting):
     value = json.load(open(os.environ['FO_LEASE']))['duts'][0]['network']['password']
     print(os.environ['FONE_TEST_STDOUT'] + value)
@@ -98,6 +100,10 @@ def test_assertion_failure(reporting):
 ''')
     assert result.returncode == 1, result.stdout + result.stderr
     assert {record['status'] for record in records} == {'broken', 'failed'}
+    from allure_commons.types import LabelType
+    assert {record['testCaseId'] for record in records} == {'stable.setup', 'stable.assertion'}
+    assert {label['value'] for record in records for label in record['labels']
+            if label['name'] == LabelType.ID} == {'123', '124'}
     body = '\n'.join(path.read_text() for path in directory.iterdir())
     assert 'synthetic-private-value' not in body
     assert 'RAW_UART_MUST_NOT_BE_CAPTURED' not in body
@@ -128,13 +134,27 @@ def test_console_failure(reporting):
     assert 'synthetic-private-value' not in json.dumps(records)
 
 
-def test_native_history_excludes_run_identity_but_keeps_checkpoint(tmp_path):
-    source = 'def test_check(reporting):\n    reporting.attach_text("Health", "healthy")\n'
+def test_native_identity_survives_rename_and_run_change_but_keeps_checkpoint(tmp_path):
+    from allure_commons.types import LabelType
+    source = '''
+import pytest
+@pytest.mark.fone_identity('stable.health', testops_id=123)
+def FUNCTION(reporting):
+    reporting.attach_text('Health', 'healthy')
+'''
     ids = []
-    for run_id, checkpoint in [('10', 'before'), ('11', 'before'), ('12', 'after-reboot')]:
-        result, _, records = run_pytest(tmp_path, source, run_id=run_id, checkpoint=checkpoint)
+    names = []
+    for run_id, checkpoint, name in [('10', 'before', 'test_check'),
+                                    ('11', 'before', 'test_renamed'),
+                                    ('12', 'after-reboot', 'test_renamed')]:
+        result, _, records = run_pytest(tmp_path, source.replace('FUNCTION', name),
+                                       run_id=run_id, checkpoint=checkpoint)
         assert result.returncode == 0, result.stdout + result.stderr
         ids.append(records[0]['historyId'])
+        names.append(records[0]['fullName'])
+        assert records[0]['testCaseId'] == 'stable.health'
+        assert {'name': LabelType.ID, 'value': '123'} in records[0]['labels']
+    assert names[0] != names[1]
     assert ids[0] == ids[1]
     assert ids[0] != ids[2]
 
@@ -190,9 +210,10 @@ def test_linux_contract():
 
 @pytest.mark.parametrize('full_profile', [False, True])
 def test_full_profile_does_not_let_a_testplan_hide_an_unselected_failure(tmp_path, full_profile):
-    plan = {'version': '1.0', 'tests': [{'selector': 'test_sample#test_selected'}]}
+    plan = {'version': '1.0', 'tests': [{'id': 123, 'selector': 'old_location#test_selected'}]}
     result, directory, records = run_pytest(tmp_path, '''
-import os
+import os, pytest
+@pytest.mark.fone_identity('stable.selected', testops_id=123)
 def test_selected():
     pass
 def test_unselected_failure():
@@ -470,7 +491,7 @@ def ctx(tmp_path, reporting, monkeypatch):
     def run(argv, **options):
         context.argv.append(argv)
         return SimpleNamespace(returncode=0, stdout=REPLY)
-    monkeypatch.setattr(commands.subprocess, 'run', run)
+    monkeypatch.setattr(commands, 'run_process', run)
     return context
 
 def test_commands(ctx):
@@ -512,7 +533,7 @@ def test_commands(ctx):
 
 
 def test_matching_board_contract_needs_no_attachment(tmp_path):
-    conftest = (REPO / 'tests/product/conftest.py').read_text()
+    conftest = (REPO / 'tests/linux/conftest.py').read_text()
     source = conftest + '''
 
 @pytest.fixture

@@ -11,7 +11,6 @@ from fone_testing.infrastructure.equipment.hdmi import HdmiAnalyzer
 import base64
 import hashlib
 import json
-import ipaddress
 import re
 import shlex
 import time
@@ -24,6 +23,7 @@ from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.errors import Failure, require_available
+from fone_testing.runtime.paths import LINUX_REMOTE_ROOT
 from fone_testing.runtime.steps import step
 
 DUT = 'dut0'
@@ -128,8 +128,10 @@ class Lab(Component):
         return self.resources.network
 
     @step('Run a bounded recovery probe through the leased CPU console without resetting the DUT')
-    def console_probe(self, source, network, timeout=80):
+    def console_probe(self, source, network, timeout=80, *, request=None, entrypoint='probe'):
         """Execute a framed recovery probe using only fo uart, independently of SSH."""
+        if not isinstance(entrypoint, str) or not re.fullmatch(r'[a-z_][a-z0-9_]*', entrypoint):
+            raise ValueError('Invalid console probe entrypoint')
         username, password = network['username'], network.get('password')
         if not re.fullmatch(r'[a-z_][a-z0-9_-]*', username):
             raise Failure('Invalid leased console account')
@@ -144,7 +146,8 @@ class Lab(Component):
         begin, end = marker + '_BEGIN', marker + '_END'
         wrapped = ('import json\nnamespace={"__name__":"fone_console_probe"}\ntry:\n'
                    + ' exec(' + repr(source) + ', namespace)\n'
-                   + ' reply={"status":"passed","value":namespace["value"]}\n'
+                   + ' value=namespace[' + repr(entrypoint) + '](json.loads(' + repr(json.dumps(request)) + '))\n'
+                   + ' reply={"status":"passed","value":value}\n'
                    + 'except Exception as error:\n reply={"status":"failed","error":str(error)}\n'
                    + 'print(' + repr(begin) + '+json.dumps(reply)+' + repr(end) + ',flush=True)\n')
         encoded = base64.b64encode(zlib.compress(wrapped.encode())).decode()
@@ -213,34 +216,15 @@ class Lab(Component):
     def discover_network(self, network, link):
         if not isinstance(link, dict) or not link.get('ifname'):
             raise Failure('Missing original leased network interface identity')
-        # Getty can be ready before DHCP. Poll on the DUT within one bounded
-        # console invocation; never reset it or silently select a USB/Wi-Fi IP.
-        rows = self.console_probe(
-            "import ipaddress,json,subprocess,time\nlink=" + repr(link) + "\n"
-            "deadline=time.monotonic()+60\nwhile True:\n"
-            " value=json.loads(subprocess.check_output(['ip','-j','address','show'],timeout=5))\n"
-            " matches=[r for r in value if link.get('address') and r.get('address')==link['address']]\n"
-            " if len(matches)>1: matches=[r for r in matches if r.get('ifname')==link['ifname']]\n"
-            " if not matches: matches=[r for r in value if r.get('ifname')==link['ifname']]\n"
-            " addresses=[a['local'] for r in matches for a in r.get('addr_info',[]) "
-            "if a.get('family')=='inet' and a.get('scope')=='global' "
-            "and not ipaddress.ip_address(a['local']).is_loopback "
-            "and not ipaddress.ip_address(a['local']).is_link_local]\n"
-            " if (len(matches)==1 and addresses) or time.monotonic()>=deadline: break\n"
-            " time.sleep(1)\n", network, timeout=80)
+        from fone_testing.platforms.linux.remote.network_recovery import addresses as observed_addresses
+        rows = self.console_probe((LINUX_REMOTE_ROOT / 'network_recovery.py').read_text(),
+                                  network, timeout=80, request={'link': link})
         if not isinstance(rows, list):
             raise Failure('Missing original leased network interface identity')
-        matches = [row for row in rows if link.get('address') and row.get('address') == link['address']]
-        if len(matches) > 1:
-            matches = [row for row in matches if row.get('ifname') == link.get('ifname')]
-        if not matches:
-            matches = [row for row in rows if row.get('ifname') == link.get('ifname')]
-        if len(matches) != 1:
-            raise Failure('Cannot uniquely rediscover the leased Linux network interface')
-        addresses = [row['local'] for row in matches[0].get('addr_info', [])
-                     if row.get('family') == 'inet' and row.get('scope') == 'global'
-                     and not ipaddress.ip_address(row['local']).is_loopback
-                     and not ipaddress.ip_address(row['local']).is_link_local]
+        try:
+            addresses = observed_addresses(rows, link)
+        except ValueError as error:
+            raise Failure(str(error)) from None
         if not addresses:
             raise Failure('The leased Linux network interface has no usable IPv4 address')
         address = network['address'] if network.get('address') in addresses else addresses[0]

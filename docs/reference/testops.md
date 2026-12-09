@@ -65,6 +65,9 @@ checking ALSA nodes alone covers a different scope.
 Matching fields do not automatically link a manual case to automation.
 A numeric TestOps ID is not required in code.
 When renaming or moving an automated check, preserve its result history link.
+For an existing case, `fone_identity(key, testops_id=...)` keeps its TestOps ID
+alongside the HTML history key; see
+[stable case identity](pytest-metadata.md#stable-case-identity).
 
 Before adding a case to a regular plan, review its criterion,
 executability, and setup parameters.

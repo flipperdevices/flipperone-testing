@@ -42,7 +42,7 @@ jobs:
       - name: Run the MCU product smoke suite
         env:
           MCU_STATE: ${{ inputs.mcu_state }}
-        run: python3 -m fone_testing.reporting.allure.run --suite "mcu-smoke-$MCU_STATE" --results test-results --no-html --full-profile -- tests/product/system/test_mcu_runtime.py -v -s --mcu-state "$MCU_STATE" --system-output test-results --fone-checkpoint smoke --junitxml=test-results/mcu.xml
+        run: python3 -m fone_testing.reporting.allure.run --suite "mcu-smoke-$MCU_STATE" --results test-results --no-html --full-profile -- tests/mcu/test_runtime.py -v -s --mcu-state "$MCU_STATE" --system-output test-results --fone-checkpoint smoke --junitxml=test-results/mcu.xml
       - name: Save results
         if: always()
         uses: actions/upload-artifact@v7

@@ -62,28 +62,3 @@ def test_source_resolution_rejects_non_numeric_targets_without_network(target):
     with pytest.raises(ValueError, match='numeric rootfs'):
         update_source.release_source(target, client)
     client.json.assert_not_called()
-
-
-def test_user_update_pins_candidate_and_reuses_the_release_source(monkeypatch):
-    from tests.product.profiles.conftest import update_builds, update_selection
-    monkeypatch.delenv('FO_TEST_LINUX_UPDATE_BUILD', raising=False)
-    monkeypatch.delenv('FO_TEST_LINUX_UPDATE_SOURCE_BUILD', raising=False)
-    choose = Mock(return_value={'source': '100', 'target': '101'})
-    monkeypatch.setattr(update_source, 'release_source', choose)
-    config = SimpleNamespace(getoption=lambda name: None)
-    suite = SimpleNamespace(profile='qualification-linux', expected={'BUILD_ID': '101'})
-    report = MagicMock()
-    selection = update_selection.__wrapped__(suite, config)
-    sources = {}
-    assert update_builds.__wrapped__(selection, suite, report, sources) == ('100', '101')
-    assert update_builds.__wrapped__(selection, suite, report, sources) == ('100', '101')
-    choose.assert_called_once_with('101')
-
-
-def test_user_update_cannot_qualify_a_different_target(monkeypatch):
-    from tests.product.profiles.conftest import update_selection
-    monkeypatch.setenv('FO_TEST_LINUX_UPDATE_BUILD', '102')
-    config = SimpleNamespace(getoption=lambda name: None)
-    suite = SimpleNamespace(profile='qualification-linux', expected={'BUILD_ID': '101'})
-    with pytest.raises(pytest.fail.Exception, match='exact selected'):
-        update_selection.__wrapped__(suite, config)

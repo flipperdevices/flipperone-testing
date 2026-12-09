@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fone_testing.execution.qualification import Suite
 from fone_testing.execution.profiles import MCU_PROFILES, QUALIFICATION_SECONDS
-from fone_testing.execution.qualification_state import NightlyState, accepted
+from fone_testing.pytest_plugin.qualification_state import NightlyState, accepted
 from fone_testing.runtime.errors import Failure
 
 
@@ -51,15 +51,19 @@ def pytest_sessionfinish(session):
         state.suite.save_summary()
         native_dir = getattr(session.config.option, 'allure_report_dir', None)
         if native_dir and state.suite.profile not in MCU_PROFILES:
-            from fone_testing.reporting.allure.workload_metrics import collect_measurements, write_run_diagnostics
+            from fone_testing.reporting.allure.workload_metrics import export_measurements, write_run_diagnostics
             try:
-                measured = collect_measurements(state.suite.resources.output, Path(native_dir))
-                write_run_diagnostics(state.suite.resources.output, measured['attachments'],
-                                      session.config._fone_reporting.sanitizer)
+                export_measurements(state.suite.resources.output, Path(native_dir),
+                                    session.config._fone_reporting.sanitizer)
             except Exception as error:
                 state.suite.results.append({'name': 'measurements', 'status': 'failed', 'seconds': 0,
                                             'error': str(error)})
                 state.suite.save_summary()
+                # The canonical summary has the final failed outcome. Publish
+                # only that compact diagnostic when the full export failed.
+                write_run_diagnostics(state.suite.resources.output,
+                    [('Run summary', (state.suite.resources.output / 'summary.json').read_bytes(), 'application/json')],
+                    session.config._fone_reporting.sanitizer)
         # Set the run outcome after all testcase teardown reports are recorded.
         if session.exitstatus == pytest.ExitCode.OK and not state.suite.complete():
             session.exitstatus = pytest.ExitCode.TESTS_FAILED

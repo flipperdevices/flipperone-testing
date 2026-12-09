@@ -117,6 +117,11 @@ async function main() {
     if (audit.expected_results !== undefined && tests.length !== audit.expected_results) {
       throw new Error("Loaded test results differ from native result count");
     }
+    const visible = await report.store.allTestResults();
+    const failed = (test) => ["failed", "broken"].includes(test.status);
+    if ((tests.some(failed) || !["success", "passed"].includes(audit.source_status)) && !visible.some(failed)) {
+      throw new Error("Loaded test outcomes hide the source failure");
+    }
     const metricIdentity = (metric) => JSON.stringify([metric.id, metric.key, metric.value, metric.start, metric.stop]);
     if (JSON.stringify(loadedMetrics.map(metricIdentity).sort()) !== JSON.stringify(audit.metrics.map(metricIdentity).sort())) {
       throw new Error("Loaded performance metrics differ from export audit");

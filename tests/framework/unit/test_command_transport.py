@@ -1,4 +1,3 @@
-from tests.product.boot.actions import reboot_linux
 """Command timeouts, reply framing and SSH destinations, without a device."""
 from contextlib import contextmanager
 import subprocess
@@ -14,7 +13,7 @@ from fone_testing.reporting.evidence.sanitize import Sanitizer
 from fone_testing.runtime.context import RunContext
 from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure
 
-RUN = 'fone_testing.infrastructure.transports.commands.subprocess.run'
+RUN = 'fone_testing.infrastructure.transports.commands.run_process'
 
 
 def context(tmp_path):
@@ -91,17 +90,6 @@ def test_timeout_without_any_output_still_fails_with_the_short_message(tmp_path)
     assert (tmp_path / 'mcu-uptime.log').read_text() == 'COMMAND fo uart\n'
 
 
-def test_reboot_polling_treats_a_timeout_as_one_more_attempt(tmp_path):
-    ctx = context(tmp_path)
-    ctx.resources.network = {'address': '192.0.2.10', 'username': 'user'}
-    reply = b'{"BUILD_ID":"42","kernel":"kernel","profile":"Desktop","arch":"aarch64","boot_id":"new-boot"}'
-    outcomes = [SimpleNamespace(returncode=0, stdout=b''), subprocess.TimeoutExpired(['ssh'], 60),
-                SimpleNamespace(returncode=0, stdout=reply)]
-    with patch(RUN, side_effect=outcomes), patch('tests.product.boot.actions.time.sleep'):
-        observed = reboot_linux(ctx.dut.linux, 'old-boot', ctx.resources.reporting)
-    assert observed.boot_id == 'new-boot'
-
-
 def test_reply_is_the_last_line_after_the_ssh_banner():
     assert json_reply(b'Welcome to Flipper One\n{"status": "passed"}\n', 'probe') == {'status': 'passed'}
 
@@ -130,7 +118,6 @@ def test_ssh_target_accepts_ip_literals_and_plain_account_names():
 def test_ssh_target_refuses_anything_else_as_a_failure(address, username, message):
     with pytest.raises(Failure, match=message):
         check_ssh_target(address, username)
-
 
 
 def test_report_names_an_embedded_script_instead_of_repeating_it():
@@ -183,3 +170,40 @@ def test_ssh_command_is_shown_as_the_remote_command_and_its_hop(tmp_path):
                                'timeout_seconds': '60'})]
     log = (tmp_path / 'inventory.log').read_text()
     assert log.startswith('COMMAND sshpass -e ssh ') and 'print(1)' in log and 'private-login' not in log
+
+
+@pytest.mark.parametrize('mode', ['foreground', 'transfer', 'background'])
+def test_command_deadline_owns_descendants_after_leader_exit(tmp_path, mode):
+    import time
+    ctx = context(tmp_path)
+    marker = tmp_path / 'descendant-survived'
+    child = 'import pathlib,sys,time;time.sleep(.6);pathlib.Path(sys.argv[1]).touch()'
+    parent = ('import subprocess,sys,time;subprocess.Popen([sys.executable,"-c",sys.argv[1],sys.argv[2]],'
+              'stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);' +
+              ('' if mode == 'background' else 'time.sleep(30)'))
+    argv = [sys.executable, '-c', parent, child, str(marker)]
+    with pytest.raises(CommandTimeout):
+        if mode == 'background':
+            with ctx.resources.commands.background(argv, mode, .2) as process:
+                process.wait(timeout=3)
+                time.sleep(.8)
+                assert not marker.exists()
+        else:
+            command = ctx.resources.commands.transfer if mode == 'transfer' else ctx.resources.commands.run
+            command(argv, mode, timeout=.2)
+    time.sleep(.65)
+    assert not marker.exists()
+
+
+def test_wifi_owner_cleanup_dispatches_after_global_deadline(tmp_path):
+    import json
+    from fone_testing.platforms.linux.wifi import WifiClient
+    ctx = context(tmp_path)
+    ctx.resources.deadline = 0
+    ctx.resources.shell = SimpleNamespace(run=ctx.resources.commands.run)
+    reply = {'status': 'passed', 'session': 'released', 'restoration': {
+        'temporary_profiles_removed': 1, 'radio': 'enabled', 'autoconnect': 'yes'}}
+    with patch(RUN, return_value=SimpleNamespace(returncode=0, stdout=json.dumps(reply).encode())) as run:
+        assert WifiClient(ctx.resources)._restore({'begun': True, 'held': True, 'agent': '/owned/agent.py',
+            'session': 'a' * 32, 'label': 'wifi', 'files': ['/owned/payload']}) == ([], False)
+    assert [call.kwargs['timeout'] for call in run.call_args_list] == [120, 10]

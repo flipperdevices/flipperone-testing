@@ -10,10 +10,9 @@ import zipfile
 
 import pytest
 
-from tests.product.controls import interconnect_agent as agent
 from fone_testing.execution.qualification import Suite
 from fone_testing.runtime.errors import Failure
-from tests.framework.unit.test_mcu_contracts import conversion
+from tests.framework.fakes.mcu_image import conversion
 
 SPEC = importlib.util.spec_from_file_location('pr_mcu_smoke', Path(__file__).parents[3] / 'tools/pr_mcu_smoke.py')
 smoke = importlib.util.module_from_spec(SPEC)
@@ -316,26 +315,6 @@ def mcu_only_preparation(tmp_path):
     return candidate, prepared, initial
 
 
-def test_mcu_only_preparation_keeps_the_installed_linux(tmp_path):
-    from tests.product.firmware.preparation import verified_preparation
-    candidate, prepared, initial = mcu_only_preparation(tmp_path)
-    assert verified_preparation(candidate, tmp_path, {'lease': 'L1'})[0] == initial
-    for change in (lambda: prepared['report']['versions']['linux'].update(BUILD_ID='1372'),
-                   lambda: prepared['report'].update(state='mcu'),
-                   lambda: prepared['report']['steps'].append({'name': 'flash-linux', 'result': {}}),
-                   lambda: prepared['report']['steps'][0]['result'].update(verified=False)):
-        candidate, prepared, initial = mcu_only_preparation(tmp_path)
-        change()
-        (tmp_path / 'prepared.json').write_text(json.dumps(prepared))
-        with pytest.raises(AssertionError):
-            verified_preparation(candidate, tmp_path, {'lease': 'L1'})
-    candidate, prepared, initial = mcu_only_preparation(tmp_path)
-    del initial['report']['versions']['linux']['kernel']
-    (tmp_path / 'initial.json').write_text(json.dumps(initial))
-    with pytest.raises(Failure, match='installed Linux'):
-        verified_preparation(candidate, tmp_path, {'lease': 'L1'})
-
-
 def led_tree(tmp_path):
     device = tmp_path / '0-0069'
     cell = device / 'flipper-one-leds.0.auto'
@@ -348,57 +327,6 @@ def led_tree(tmp_path):
                          'brightness': '40', 'trigger': '[none]'}.items():
         (led / name).write_text(value)
     return device, led
-
-
-def test_led_observes_real_register_values_and_restores_even_on_failed_read(tmp_path):
-    device, led = led_tree(tmp_path)
-    calls = []
-    def read(device, register):
-        calls.append(register)
-        if len(calls) == 1:
-            return 123
-        if len(calls) == 3:
-            raise OSError('bus failed after the first write')
-        return 0
-    with pytest.raises(OSError, match='bus failed'):
-        agent.control_led(device, led, read)
-    assert (led / 'brightness').read_text() == '40'
-    assert (led / 'multi_intensity').read_text() == '10 20 30'
-    assert (led / 'trigger').read_text() == 'none'
-    assert calls == [0x0310] * 3
-
-
-def test_bus_read_is_one_combined_transaction_with_the_protocol_byte_order(monkeypatch):
-    from unittest.mock import mock_open
-    monkeypatch.setattr('builtins.open', mock_open())
-    def ioctl(stream, operation, transfer):
-        assert operation == 0x0707 and transfer.nmsgs == 2
-        first, second = transfer.msgs[0], transfer.msgs[1]
-        assert first.addr == second.addr == 0x69
-        assert first.flags == 0 and second.flags == 1
-        assert bytes(first.buf[:first.len]) == b'\x00\x80'
-        second.buf[0], second.buf[1] = 1, 0
-        return 2
-    monkeypatch.setattr(agent.fcntl, 'ioctl', ioctl)
-    assert agent.read_register(Path('0-0069'), 0x0080) == 1
-    with pytest.raises(ValueError, match='allowlist'):
-        agent.read_register(Path('0-0069'), 0x0100)
-
-
-def test_interconnect_never_sends_a_bus_command_to_a_different_linux_image(tmp_path):
-    from unittest.mock import Mock
-    from fone_testing.platforms.linux.client import LinuxIdentity
-    suite = Suite(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=60))
-    suite.expected = {'BUILD_ID': 'pinned', 'kernel': 'kernel', 'profile': 'Desktop'}
-    suite.dut.linux.identity = Mock(return_value=LinuxIdentity('other', 'kernel', 'Desktop', 'aarch64', 'boot'))
-    suite.dut.mcu.identity = Mock()
-    suite.resources.shell.run = Mock()
-    from tests.device_fixtures import verify_candidate_pair
-    from unittest.mock import MagicMock
-    with pytest.raises(AssertionError):
-        verify_candidate_pair(suite, 'led', MagicMock())
-    suite.resources.shell.run.assert_not_called()
-    suite.dut.mcu.identity.assert_not_called()
 
 
 def test_external_report_uses_the_full_mcu_profile_with_separate_suite():
@@ -459,47 +387,3 @@ def test_receipt_returns_both_test_step_outcomes(smoke_request, tmp_path, monkey
     smoke.receipt(smoke_request, tmp_path / 'result.json')
     value = json.loads((tmp_path / 'result.json').read_text())
     assert value['schema'] == 3 and not set(HASHES) & set(value)
-
-
-def test_led_success_checks_both_mcu_values_and_restores_the_register(tmp_path, monkeypatch):
-    device, led = led_tree(tmp_path)
-    original_write = Path.write_text
-    def write(path, value, *args, **kwargs):
-        if path == led / 'trigger':
-            value = '[' + value + ']'
-        return original_write(path, value, *args, **kwargs)
-    monkeypatch.setattr(Path, 'write_text', write)
-    values = iter([123, 0, 0xf800, 123])
-    observed = agent.control_led(device, led, lambda *args: next(values))
-    assert observed == {'register_values': [0, 0xf800], 'restored': True}
-    assert (led / 'brightness').read_text() == '40'
-    assert (led / 'multi_intensity').read_text() == '10 20 30'
-
-
-def test_led_readback_waits_for_the_kernel_workqueue_without_weakening_the_value(monkeypatch):
-    clock = [0.0]
-    sleeps = []
-    monkeypatch.setattr(agent.time, 'monotonic', lambda: clock[0])
-    def sleep(seconds):
-        sleeps.append(seconds)
-        clock[0] += seconds
-    monkeypatch.setattr(agent.time, 'sleep', sleep)
-    replies = iter([0, 0, 0xf800])
-    assert agent.wait_register(Path('0-0069'), 0xf800, lambda *args: next(replies)) == 0xf800
-    assert len(sleeps) == 2
-    clock[0] = 0
-    with pytest.raises(RuntimeError, match='did not reach 0xf800'):
-        agent.wait_register(Path('0-0069'), 0xf800, lambda *args: 0, timeout=0.03)
-
-
-def test_led_timeout_still_restores_every_original_attribute(tmp_path, monkeypatch):
-    _, led = led_tree(tmp_path)
-    device = tmp_path / '0-0069'
-    clock = [0.0]
-    monkeypatch.setattr(agent.time, 'monotonic', lambda: clock[0])
-    monkeypatch.setattr(agent.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-    with pytest.raises(RuntimeError, match='did not reach 0xf800'):
-        agent.control_led(device, led, lambda *args: 0)
-    assert (led / 'brightness').read_text() == '40'
-    assert (led / 'multi_intensity').read_text() == '10 20 30'
-    assert (led / 'trigger').read_text() == 'none'

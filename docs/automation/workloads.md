@@ -65,7 +65,7 @@ hashes must match the toolchain metadata. `--pack-prepared` and
 requires the identical runtime.
 
 Kernel cases and optional static C build recipes are selected in
-[`tests/product/compute/selftests.json`](../../tests/product/compute/selftests.json).
+[`tests/linux/compute/selftests.json`](../../tests/linux/compute/selftests.json).
 `tools/build_workloads.py` passes this file explicitly with `--selftest-spec`;
 the Docker handoff copies it alongside the standalone builder. Product tests
 verify that the produced manifest matches their selection. The standalone DUT
@@ -97,7 +97,7 @@ hashes. Product tests verify runtime behavior under the
 
 ## Runtime workload settings
 
-`tests/product/workload_parameters.py` declares the selected CPU, RAM, UFS and
+`tests/linux/workloads/workload_parameters.py` declares the selected CPU, RAM, UFS and
 Ethernet workload settings. The product tests use these settings, and workload
 preparation uploads this module beside `workload_agent.py`. Both files use only
 the standard library. The run summary receives the same declaration; metric

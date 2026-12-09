@@ -19,7 +19,7 @@ The mount is removed on normal completion; namespace teardown contains it even
 on interruption. The probe does not change profile files or boot order.
 
 ```sh
-python3 -m pytest tests/product/profiles/test_catalog.py \
+python3 -m pytest tests/linux/profiles/test_catalog.py \
   --expected-product-profile Desktop --system-output test-results/profiles \
   --alluredir test-results/profiles/allure-results --allure-no-capture -v
 ```
@@ -80,7 +80,7 @@ finish the test itself is reported as a failure. The finalizer has a bounded
 180-second cleanup allowance after the main test budget.
 
 ```sh
-python3 -m pytest tests/product/profiles/test_catalog.py tests/product/profiles/test_boot_lifecycle.py \
+python3 -m pytest tests/linux/profiles/test_catalog.py tests/e2e/profiles/test_boot_lifecycle.py \
   --expected-product-profile Desktop --system-timeout-seconds 1200 \
   --system-output test-results/profiles \
   --alluredir test-results/profiles/allure-results --allure-no-capture -v
@@ -89,11 +89,11 @@ python3 -m pytest tests/product/profiles/test_catalog.py tests/product/profiles/
 Declare `FO_SUITE=linux` and `FO_COMPONENT=linux` in the managed job before lease
 acquisition, with the CPU console, MCU/probe UARTs and DUT USB resources. Both
 shipped profile roots and golden bases must be installed. A missing one fails
-the scenario. These cases run on demand outside scheduled qualification.
+the scenario. These cases are included in Linux qualification and can also run on demand.
 
 ## User update and invalid-package recovery
 
-`tests/product/profiles/test_user_update.py` contains two independent cases for
+`tests/e2e/user_update/test_user_update.py` contains two independent cases for
 issue #34. Select the latest release's numeric rootfs build as the source and
 freeze a newer published target. The selected release Desktop stock is checked
 against its actual `BUILD_ID` and read-only property; the pristine clone must
@@ -107,7 +107,7 @@ The running original profile may have package changes. Each case creates and
 boots its own Desktop clone from the selected release stock.
 
 ```sh
-python3 -m pytest tests/product/profiles/test_user_update.py \
+python3 -m pytest tests/e2e/user_update/test_user_update.py \
   --user-update-source-build 1371 --user-update-target-build 1386 \
   --system-timeout-seconds 4800 --system-output test-results/user-update \
   --alluredir test-results/user-update/allure-results --allure-no-capture -v

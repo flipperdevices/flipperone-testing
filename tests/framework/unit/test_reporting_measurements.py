@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from fone_testing.reporting.allure.inputs import EvidenceError
-from tests.product.compute.selftests import SELFTESTS
+SELFTESTS = ('synthetic/selftest',)
 from fone_testing.reporting.allure.workload_metrics import collect_measurements
 
 
@@ -71,7 +71,7 @@ class NativeMeasurements(unittest.TestCase):
         self.assertEqual(len(result['missing']), 12)
 
     def test_conflicting_workload_parameters_cannot_publish_metrics_under_the_declared_profile(self):
-        from tests.product.workload_parameters import WORKLOAD_PARAMETERS
+        from tests.framework.fakes.measurements import WORKLOAD_PARAMETERS
         from copy import deepcopy
 
         for group, key, wrong in (

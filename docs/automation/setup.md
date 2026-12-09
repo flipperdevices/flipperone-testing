@@ -33,14 +33,15 @@ On Linux:
 python3 -m pytest
 python3 -m pytest tests/framework/unit
 python3 -m pytest tests/framework/integration
-python3 -m pytest --collect-only tests/product
+python3 -m pytest --collect-only tests/mcu tests/linux tests/flipctl tests/e2e
 ~~~
 
 Default execution selects `tests/framework` and uses fake devices.
-Run affected framework checks when changing shared code and collect the changed
-product tests before review. Commits do not automatically run framework tests.
+Collect the affected product suite after changing its cases. Adding a product
+case does not require a companion framework test or an update to a catalog check.
+Run focused framework checks when changing shared transport, execution or reporting.
 Product collection does not prepare or access hardware.
-Keep test bodies, assertions, and metadata in `tests/product`;
+Keep test bodies, assertions, and metadata in `tests/mcu`, `tests/linux`, `tests/flipctl` and `tests/e2e`;
 see [architecture](../reference/architecture.md).
 
 ## Device access

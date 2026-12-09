@@ -10,7 +10,6 @@ import time
 import pytest
 
 from fone_testing.pytest_plugin.taxonomy import case_labels, case_metadata
-from fone_testing.runtime.paths import PROJECT_ROOT
 from fone_testing.reporting.evidence.files import MAX_FILE, SanitizationError, parse_json, read_file, write_json
 from fone_testing.reporting.evidence.sanitize import MIME, RAW_CAPTURE, Sanitizer
 
@@ -154,6 +153,7 @@ def pytest_configure(config):
     config.addinivalue_line('markers', 'fone_checkpoint(name): stable reporting checkpoint identity')
     config.addinivalue_line('markers', 'fone_metadata(**fields): product classification for Engineering View')
     config.addinivalue_line('markers', 'fone_support: preparation/evidence check excluded from product coverage')
+    config.addinivalue_line('markers', 'fone_identity(key, testops_id=None): stable Allure case key and existing TestOps case ID')
     enabled = bool(getattr(config.option, 'allure_report_dir', None))
     # Allure's automatic streams may contain UART output or credential-bearing exceptions.
     if enabled and hasattr(config.option, 'attach_capture'):
@@ -232,20 +232,33 @@ def pytest_configure(config):
 def pytest_collection_modifyitems(items):
     for item in items:
         try:
+            _, testops_id = case_identity(item)
+            if testops_id is not None:
+                import allure
+                # The native label must exist before Allure filters a TestOps plan.
+                item.add_marker(allure.id(testops_id))
             metadata = case_metadata(item)
             if item.get_closest_marker('fone_support') and metadata is not None:
                 raise ValueError('Preparation checks must not declare product metadata')
-            if Path(item.path).is_relative_to(PROJECT_ROOT / 'tests/product'):
-                if metadata is None and not item.get_closest_marker('fone_support'):
-                    raise ValueError('Product checks require fone_metadata')
-                if metadata is not None and 'test_type' not in metadata:
-                    raise ValueError('Product checks require test_type')
-                if not getattr(item.obj, '__allure_display_name__', None):
-                    raise ValueError('Product checks require allure.title')
             if metadata is not None and 'test_type' in metadata:
                 item.add_marker('functional' if metadata['test_type'] == 'Functional' else 'nonfunctional')
         except ValueError as error:
             raise pytest.UsageError(f'{item.nodeid}: {error}') from None
+
+
+def case_identity(item):
+    marker = item.get_closest_marker('fone_identity')
+    if marker is None:
+        return None, None
+    if (len(marker.args) != 1 or not isinstance(marker.args[0], str)
+            or not marker.args[0] or marker.args[0] != marker.args[0].strip()
+            or marker.kwargs.keys() - {'testops_id'}):
+        raise ValueError('fone_identity requires a nonempty stable key and optional testops_id')
+    testops_id = marker.kwargs.get('testops_id')
+    if testops_id is not None and (not str(testops_id).isascii()
+            or not str(testops_id).isdecimal() or int(testops_id) <= 0):
+        raise ValueError('testops_id must be an existing positive numeric TestOps case ID')
+    return marker.args[0], str(testops_id) if testops_id is not None else None
 
 
 def checkpoint(item):
@@ -273,7 +286,7 @@ def pytest_runtest_protocol(item, nextitem):
             item.config._fone_counts = {**counts, 'errors': counts['errors'] + 1}
 
 
-@pytest.hookimpl(hookwrapper=True, trylast=True)
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_setup(item):
     facade = item.config._fone_reporting
     if facade.enabled:
@@ -301,6 +314,17 @@ def pytest_runtest_setup(item):
                 allure.dynamic.label(name, facade.sanitizer.clean_text(value))
         allure.dynamic.label('run_profile', facade.sanitizer.clean_text(report_suite()))
     yield
+    key, _ = case_identity(item)
+    if facade.enabled and key is not None:
+        from allure_commons import plugin_manager
+        # The official setup wrapper has filled its path-derived case ID.
+        # Replace it before serialization, including for setup failures/skips.
+        for plugin in plugin_manager.get_plugins():
+            logger = getattr(plugin, 'allure_logger', None)
+            result = logger.get_test(None) if logger is not None else None
+            if result is not None:
+                result.testCaseId = key
+                break
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)

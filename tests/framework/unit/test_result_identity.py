@@ -1,16 +1,13 @@
-"""Historical result identities remain compatible with existing exports."""
-import pytest
+"""Explicit case keys keep identity independent of source layout."""
 from fone_testing.reporting.evidence.sanitize import Sanitizer
 
 
-@pytest.mark.parametrize('current,stable', [
-    ('tests.integration.test_nightly.TestMcuBefore#test_mcu_runtime',
-     'tests.nightly.test_linux.TestMcuBefore#test_mcu_runtime'),
-    ('tests.linux.test_devices.TestLinuxDevices#test_ufs_initialized',
-     'tests.preparation.test_linux_devices#test_ufs_initialized')])
-def test_suite_move_preserves_existing_allure_history(current, stable):
+def test_source_move_preserves_explicit_case_key_and_keeps_checkpoints_separate():
     sanitizer = Sanitizer()
-    old = sanitizer.clean_result({'fullName': stable, 'parameters': [{'name':'suite','value':'nightly-linux'}]})
-    new = sanitizer.clean_result({'fullName': current, 'parameters': [{'name':'suite','value':'nightly-linux'}]})
-    assert new['fullName'] == stable
+    base = {'testCaseId': 'stable.case', 'parameters': [{'name': 'checkpoint', 'value': 'before'}]}
+    old = sanitizer.clean_result({**base, 'fullName': 'tests.old#test_check'})
+    new = sanitizer.clean_result({**base, 'fullName': 'tests.moved#test_renamed'})
+    later = sanitizer.clean_result({**new, 'parameters': [{'name': 'checkpoint', 'value': 'after'}]})
+    assert new['fullName'] == 'tests.moved#test_renamed'
     assert new['historyId'] == old['historyId']
+    assert later['historyId'] != new['historyId']

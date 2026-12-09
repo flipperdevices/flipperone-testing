@@ -1,19 +1,7 @@
 // All metric keys include the workload profile; shared launch history must not
 // compare CPU 60/120/1200-second runs as equivalent measurements.
-const metricDefinitions = {
-  "cpu.bogo_ops_per_second": ["CPU stress throughput (bogo)", "ops/s", "higher", "cpu"],
-  "cpu.peak_temperature_c": ["Peak CPU temperature", "°C", "lower", "cpu"],
-  "memory.duration_seconds": ["Memory check duration", "s", "lower", "memory"],
-  "ufs.write_mib_s": ["UFS write throughput", "MiB/s", "higher", "ufs"],
-  "ufs.read_mib_s": ["UFS verified read throughput", "MiB/s", "higher", "ufs"],
-  "ethernet.forward_mbit_s": ["Ethernet forward throughput", "Mbit/s", "higher", "network"],
-  "ethernet.reverse_mbit_s": ["Ethernet reverse throughput", "Mbit/s", "higher", "network"],
-  "diagnostics.i2c_recoveries": ["I²C recoveries", "count", "lower", "diagnostics"],
-  "diagnostics.battery_errors": ["Battery errors", "count", "lower", "diagnostics"],
-  "diagnostics.rx_drops": ["RX drops", "count", "lower", "diagnostics"],
-  "diagnostics.tcp_retransmits_forward": ["TCP retransmits, forward", "count", "lower", "diagnostics"],
-  "diagnostics.tcp_retransmits_reverse": ["TCP retransmits, reverse", "count", "lower", "diagnostics"],
-};
+import { readFileSync } from "node:fs";
+const metricDefinitions = JSON.parse(readFileSync(new URL("./metric-definitions.json", import.meta.url), "utf8"));
 
 export function createConfig(audit, { output, history }) {
   if (audit.schema !== 1 || !/^[A-Za-z0-9_-]+$/.test(audit.profile_id ?? "")) {

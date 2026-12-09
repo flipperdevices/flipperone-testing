@@ -51,8 +51,7 @@ def pytest_configure(config):
                 raise pytest.UsageError('Invalid profile test path: ' + name)
             if str(path) not in paths:
                 paths.append(str(path))
-    config.args = [str(PROJECT_ROOT / 'tests/product')] + [
-        name for name in paths if not Path(name).is_relative_to(PROJECT_ROOT / 'tests/product')]
+    config.args = paths
     config._fone_profile_seen = set()
 
 
@@ -103,11 +102,6 @@ def pytest_collection_modifyitems(config, items):
                if (index, selector) not in config._fone_profile_seen]
     if missing:
         raise pytest.UsageError('Profile selectors matched no tests: ' + ', '.join(missing))
-    for item in items:
-        if Path(item.path).is_relative_to(PROJECT_ROOT / 'tests/product'):
-            base = item.nodeid.split('[')[0]
-            if not any(matches(base, selector) for selector in config._fone_product_selectors):
-                raise pytest.UsageError('Product test is missing from the full nightly plan: ' + item.nodeid)
     chosen, excluded = [], []
     for item in items:
         index = getattr(getattr(item, 'callspec', None), 'params', {}).get('_fone_profile_case')

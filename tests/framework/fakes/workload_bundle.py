@@ -1,5 +1,5 @@
 """Offline checks for the tool artifact contract; no Docker or DUT needed."""
-from tests.product.compute.selftests import SELFTESTS, SPEC as SELFTEST_SPEC
+from tests.linux.compute.selftests import SELFTESTS, SPEC as SELFTEST_SPEC
 import importlib.util
 import hashlib
 import json

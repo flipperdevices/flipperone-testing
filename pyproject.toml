@@ -7,7 +7,7 @@ name = "fone-system-testing"
 version = "0.1.0"
 description = "Flipper One product-domain system testing"
 requires-python = ">=3.11"
-dependencies = ["allure-pytest==2.16.2", "httpx==0.28.1", "pyserial==3.5"]
+dependencies = ["pytest==9.2.0", "allure-pytest==2.16.2", "httpx==0.28.1", "pyserial==3.5"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

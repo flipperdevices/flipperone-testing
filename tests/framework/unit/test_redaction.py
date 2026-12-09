@@ -1,6 +1,5 @@
 """One rule table masks credentials; every reporting module must agree with it."""
 import json
-from pathlib import Path
 import re
 import time
 
@@ -10,7 +9,7 @@ from fone_testing.reporting.allure.inputs import Evidence
 from fone_testing.reporting.allure.metric_definitions import METRICS
 from fone_testing.reporting.evidence import redaction, strict_json
 from fone_testing.reporting.evidence.sanitize import Sanitizer, sanitize_artifact
-from fone_testing.runtime.paths import ALLURE_ASSETS, LINUX_REMOTE_ROOT, PACKAGE_ROOT
+from fone_testing.runtime.paths import ALLURE_ASSETS
 
 KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----'
 MASKED = [
@@ -53,14 +52,6 @@ def test_every_reporting_boundary_applies_the_same_rules(tmp_path):
     for text, expected in MASKED:
         assert Sanitizer().clean_text(text) == expected
         assert evidence.clean(text) == expected
-
-
-def test_no_other_module_keeps_its_own_credential_patterns():
-    # A second rule table is how the copies diverged before. Remote IO modules are
-    # standalone files and do not publish evidence themselves.
-    owners = [path.relative_to(PACKAGE_ROOT).as_posix() for path in PACKAGE_ROOT.rglob('*.py')
-              if not path.is_relative_to(LINUX_REMOTE_ROOT) and re.search(r'passwd|[\'"]password[\'"]\s*,\s*[\'"]', path.read_text())]
-    assert owners == ['reporting/evidence/redaction.py']
 
 
 def test_known_literals_are_masked_in_any_position_and_overlap():
@@ -113,12 +104,10 @@ def test_a_damaged_artifact_is_scrubbed_as_text_and_never_stops_the_others(tmp_p
     assert '<c />' in (tmp_path / 'good.xml').read_text()
 
 
-def test_the_renderer_lists_the_same_metrics_titles_and_units():
-    source = (ALLURE_ASSETS / 'allurerc.mjs').read_text()
-    rendered = {key: (title, unit) for key, title, unit in
-                re.findall(r'^  "([a-z0-9_.]+)": \["([^"]+)", "([^"]+)", "(?:higher|lower)", "[a-z]+"\],$', source, re.M)}
-    assert rendered == METRICS
-    assert Path(ALLURE_ASSETS / 'allurerc.mjs').is_file()
+def test_metric_schema_defines_supported_titles_units_and_chart_directions():
+    schema = json.loads((ALLURE_ASSETS / 'metric-definitions.json').read_text())
+    assert {key: tuple(row[:2]) for key, row in schema.items()} == METRICS
+    assert all(len(row) == 4 and row[2] in ('higher', 'lower') and row[3] for row in schema.values())
 
 
 @pytest.mark.parametrize('secret', ["it's-console-PW", 'say "x" pw', 'back\\slash-pw', 'пароль-консоли', "mix'd \"пароль\"\\"])

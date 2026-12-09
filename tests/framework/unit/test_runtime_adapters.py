@@ -1,4 +1,3 @@
-from tests.product.boot.actions import reboot_linux
 """Component contracts with fake transports; native reporting is checked too."""
 from contextlib import contextmanager
 import json
@@ -43,7 +42,7 @@ def test_retained_clients_cannot_dispatch_after_the_controller_is_blocked(tmp_pa
         'download': lambda: shell.download(['true'], tmp_path / 'download', 'blocked-download'),
         'background': background,
     }
-    with patch('fone_testing.infrastructure.transports.commands.subprocess.run') as run, \
+    with patch('fone_testing.infrastructure.transports.commands.run_process') as run, \
             patch('fone_testing.infrastructure.transports.commands.subprocess.Popen') as start:
         with pytest.raises(Failure, match='quarantined|interrupted'):
             actions[operation]()
@@ -57,7 +56,7 @@ def test_blocked_transport_allows_only_explicit_diagnostics_and_owner_cleanup(tm
     suite = controller(tmp_path)
     suite.resources.network = {'address': '192.0.2.10', 'username': 'user'}
     suite.resources.quarantined = 'unconfirmed restoration'
-    with patch('fone_testing.infrastructure.transports.commands.subprocess.run',
+    with patch('fone_testing.infrastructure.transports.commands.run_process',
                return_value=SimpleNamespace(returncode=0, stdout=b'')) as invoked:
         suite.resources.shell.run(['cat', '/proc/uptime'], 'diagnostic', purpose='diagnostic')
         suite.resources.shell.run(['rm', '-f', '/var/tmp/owned'], 'cleanup', purpose='cleanup')
@@ -72,7 +71,7 @@ def test_ssh_transport_quotes_arguments_and_keeps_password_out_of_evidence(tmp_p
     suite = controller(tmp_path)
     suite.resources.network = {'address': '192.0.2.10', 'username': 'user', 'password': 'private-login-value'}
     value = 'spaces; $(must not execute) "quotes"'
-    with patch('fone_testing.infrastructure.transports.commands.subprocess.run', return_value=SimpleNamespace(
+    with patch('fone_testing.infrastructure.transports.commands.run_process', return_value=SimpleNamespace(
             returncode=0, stdout=b'private-login-value')) as invoked:
         suite.resources.shell.run(['printf', '%s', value], 'quoting', timeout=25)
     argv = invoked.call_args.args[0]
@@ -98,10 +97,10 @@ def test_linux_component_returns_identity_facts_without_choosing_test_expectatio
 def test_ssh_connection_loss_is_distinct_from_a_remote_check_failure(tmp_path, check):
     suite = controller(tmp_path)
     suite.resources.network = {'address': '192.0.2.10', 'username': 'user'}
-    with patch('fone_testing.infrastructure.transports.commands.subprocess.run', return_value=SimpleNamespace(returncode=255, stdout=b'connection lost')):
+    with patch('fone_testing.infrastructure.transports.commands.run_process', return_value=SimpleNamespace(returncode=255, stdout=b'connection lost')):
         with pytest.raises(ConnectionLost):
             suite.resources.shell.run(['true'], 'disconnected', check=check)
-    with patch('fone_testing.infrastructure.transports.commands.subprocess.run', return_value=SimpleNamespace(returncode=1, stdout=b'check failed')):
+    with patch('fone_testing.infrastructure.transports.commands.run_process', return_value=SimpleNamespace(returncode=1, stdout=b'check failed')):
         with pytest.raises(Failure) as caught:
             suite.resources.shell.run(['false'], 'failed')
     assert not isinstance(caught.value, ConnectionLost)
@@ -118,40 +117,6 @@ def test_workload_returns_verification_and_monitoring_observations(tmp_path, sta
     with patch.object(suite.resources.shell, 'run', return_value=response) as invoked:
         assert suite.dut.linux.workloads.cpu(seconds=12) == {**value, 'exit_code': returncode}
     assert invoked.call_args.kwargs['check'] is False
-
-
-def test_reboot_polling_keeps_expected_connection_failures_inside_one_wait_step(tmp_path):
-    suite = controller(tmp_path)
-    names = []
-    class Reporter:
-        @contextmanager
-        def step(self, title):
-            names.append(title)
-            yield
-    suite.resources.reporting = Reporter()
-    identity = LinuxIdentity('42', 'kernel', 'Desktop', 'aarch64', 'new-boot')
-    with patch.object(suite.resources.shell, 'run'), \
-            patch.object(suite.dut.linux, 'identity', side_effect=[ConnectionLost('rebooting'), identity]), \
-            patch('tests.product.boot.actions.time.sleep'):
-        result = reboot_linux(suite.dut.linux, 'old-boot', suite.resources.reporting)
-    assert result == identity
-    assert names == ['Restart Linux and wait for a new boot ID', 'Request a Linux reboot']
-
-
-def test_each_reboot_attempt_uses_its_own_transient_unit_after_request_failure(tmp_path):
-    suite = controller(tmp_path)
-    identity = LinuxIdentity('42', 'kernel', 'Desktop', 'aarch64', 'new-boot')
-    expected = {'BUILD_ID': '42', 'kernel': 'kernel', 'profile': 'Desktop'}
-    with patch.object(suite.resources.shell, 'run', side_effect=[Failure('request failed'), None]) as request, \
-            patch.object(suite.dut.linux, 'identity', return_value=identity), \
-            patch('tests.product.boot.actions.time.sleep'):
-        with pytest.raises(Failure, match='request failed'):
-            reboot_linux(suite.dut.linux, 'old-boot', suite.resources.reporting)
-        assert reboot_linux(suite.dut.linux, 'old-boot', suite.resources.reporting) == identity
-    units = [next(value for value in call.args[0] if value.startswith('--unit='))
-             for call in request.call_args_list]
-    assert len(set(units)) == 2
-    assert all(value.startswith('--unit=fone-nightly-reboot-' + suite.resources.run_id + '-') for value in units)
 
 
 def test_wifi_component_sends_network_credentials_only_as_stdin(tmp_path):
@@ -182,25 +147,3 @@ def test_wifi_component_sends_network_credentials_only_as_stdin(tmp_path):
     for argv, request in requests:
         assert 'private-wifi-value' not in json.dumps(argv)
         assert request['aps'][0]['passphrase'] == 'private-wifi-value'
-
-
-def test_workload_upload_contains_the_actual_dut_runner_and_removes_local_archive(tmp_path, monkeypatch):
-    suite = controller(tmp_path / 'results')
-    tools = tmp_path / 'tools'
-    tools.mkdir()
-    (tools / 'manifest.json').write_text('{}')
-    monkeypatch.setenv('RUNNER_TEMP', str(tmp_path))
-    archives = []
-    def extract(path, *args, **kwargs):
-        archives.append(path)
-        with tarfile.open(path) as archive:
-            assert 'dut_runner.py' in archive.getnames()
-            source = archive.extractfile('dut_runner.py').read()
-            assert b'def main(' in source
-            assert 'workload_parameters.py' in archive.getnames()
-    with patch.object(suite.resources.shell, 'extract', side_effect=extract), \
-            patch.object(suite.resources.shell, 'run'), patch.object(suite.resources.shell, 'script'):
-        product = Path(__file__).parents[2] / 'product'
-        suite.dut.linux.workloads.install(tools, runner=product / 'workload_agent.py',
-                                         support_files=(product / 'workload_parameters.py',))
-    assert len(archives) == 1 and not Path(archives[0]).exists()

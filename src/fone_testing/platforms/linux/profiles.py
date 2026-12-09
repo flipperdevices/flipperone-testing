@@ -64,6 +64,7 @@ class Profiles(Component):
     def install_router(self, build: str, pack: dict, archive: Path) -> dict:
         ctx = self.resources
         remote = f'{ctx.remote}/Router_{build}_stock_inc_pack.zst'
+        pending = None
         try:
             ctx.shell.upload(remote, archive.read_bytes(), 'upload-router-stock')
             source = (LINUX_REMOTE_ROOT / 'profiles.py').read_text()
@@ -76,5 +77,13 @@ class Profiles(Component):
             result = json_reply(reply.stdout, 'install-router-profile')
             self.attach('Router profile installation', result)
             return {**result, 'exit_code': reply.returncode}
+        except BaseException as error:
+            pending = error
+            raise
         finally:
-            ctx.shell.run(['rm', '-f', remote], 'remove-router-stock-upload', timeout=15, purpose='cleanup')
+            try:
+                ctx.shell.run(['rm', '-f', remote], 'remove-router-stock-upload', timeout=15, purpose='cleanup')
+            except Exception as error:
+                if pending is None:
+                    raise
+                pending.add_note('Router upload cleanup failed: ' + str(error))

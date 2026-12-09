@@ -54,7 +54,7 @@ its concrete return type, and profile sessions declare the resource/client types
 they accept and yield.
 
 Qualification policy is data in `tests/profiles/qualification.py`.
-Product workload settings live in `tests/product/workload_parameters.py`. Tests
+Product workload settings live in `tests/linux/workloads/workload_parameters.py`. Tests
 use them for explicit client arguments; preparation ships the same module beside
 the standalone workload program. Root test configuration supplies the parameters
 and their stable reporting identity to the coordinator. `execution` does not
@@ -74,7 +74,7 @@ belongs to `reporting/evidence/files.py`: bounded reads, strict parsing and atom
 writes. `sanitize.py` owns redaction and native-record validation. Small trusted
 controller state uses `runtime/artifacts.py`; it is not an evidence reader.
 Protocol parsers stay beside their client; scenario and assertion helpers stay
-under `tests/product`. Import the owning module directly instead of reaching it
+under `tests/mcu`, `tests/linux`, `tests/flipctl` and `tests/e2e`. Import the owning module directly instead of reaching it
 through another scenario's imports. A generic `utils` module is not a public API.
 
 | Area | Owns |
@@ -89,9 +89,10 @@ through another scenario's imports. A generic `utils` module is not a public API
 | `runtime` | Typed connection resources and assembly of concrete clients |
 | `reporting` | Presentation, journal rendering, sanitization and export |
 | `execution`, `pytest_plugin` | Collection, run budgets, readiness and completion accounting |
-| `tests/product` | Scenarios, test stimuli, expected values, assertions and case metadata |
+| `tests/mcu`, `tests/linux`, `tests/flipctl` and `tests/e2e` | Scenarios, test stimuli, expected values, assertions and case metadata |
 | `tests/profiles` | Ordered selections, checkpoints, runtime and admission budgets |
-| `tests/support`, test fixtures | Explicit candidate preparation, resource acquisition and baselines |
+| `tests/preparation` | Explicit preparation steps, installation and lease-bound receipts |
+| `tests/fixtures` | Resource factories, observations and baseline lifetimes |
 
 Clients report connection, protocol and cleanup errors as operation errors. A
 workload reply with a failed verification remains an observation for the test to
@@ -102,7 +103,7 @@ Linux clients send the modules in `platforms/linux/remote` over SSH or upload
 them as support files beside a test-owned scenario. These modules use only the
 Python standard library, so ONE does not need the framework installed. They own
 device IO and protocol decoding; scenario steps and acceptance assertions stay
-in `tests/product`. `LINUX_REMOTE_ROOT` in `runtime/paths.py` locates their source.
+in `tests/mcu`, `tests/linux`, `tests/flipctl` and `tests/e2e`. `LINUX_REMOTE_ROOT` in `runtime/paths.py` locates their source.
 
 ## Visible test sequences
 
@@ -110,15 +111,16 @@ MCU tests use `dut.mcu` for identity, heap, desktop, uptime, power and diagnosti
 The former Boot/Compute/Power forwarding clients are removed. CPU and RAM tools
 are Linux workload operations under `dut.linux.workloads`.
 
-Linux exposes `request_reboot()`. `tests/product/boot/actions.py` owns waiting for
+Linux exposes `request_reboot()`. `tests/linux/boot/actions.py` owns waiting for
 a changed boot ID; recovery tests verify the returned image and observations.
 The Linux client does not choose an expected build or architecture.
 
-`tests/device_fixtures.py` supplies candidate preparation and profile-session
-factories. Tests call `verify_selected_candidate()` explicitly before mutations;
+`tests/fixtures/candidate.py` supplies candidate preparation and identity guards.
+`tests/fixtures/profiles.py` and `tests/fixtures/user_update.py` provide the corresponding
+scenario resource factories. Tests call `verify_selected_candidate()` explicitly before mutations;
 phase names never trigger extra identity checks.
-Live profile and update sequences live in `tests/product/profiles/session.py`
-and `update_session.py`, alongside their standalone DUT probes. These sessions
+Live profile and update sequences live in `tests/linux/profiles/session.py`
+and `tests/e2e/user_update/session.py`, alongside their standalone DUT probes. These sessions
 retain the original root, private host keys and ownership records, and finalize
 their resources after failed assertions or interruption.
 Their probes import bounded commands, private Btrfs mounts, catalog reads and
@@ -144,11 +146,11 @@ visible content.
 `dut.linux.kodi` supplies Kodi JSON-RPC; `lab.hdmi_analyzer()` owns the leased
 analyzer's connection and transcript. The playback
 clip, readiness condition, play/pause/resume sequence and comparisons live in
-`tests/product/display`. Tests explicitly configure the analyzer before use.
+`tests/linux/display`. Tests explicitly configure the analyzer before use.
 
 ## Baselines and cleanup
 
-`tests/workload_fixtures.py` stores the original Linux identity, workload baseline,
+`tests/fixtures/workloads.py` stores the original Linux identity, workload baseline,
 retained UFS observation and planned reboot observation. The preparation, write
 and reboot steps run explicitly in their owning tests. Consumer fixtures only
 read the facts; they never create missing observations. Continuity and
@@ -160,7 +162,7 @@ test releases the file after its read; fixture teardown is the fallback.
 Resource owners declare remote evidence exclusions, so the runner has no UFS
 filename or storage cleanup call.
 
-Each qualification ends with `tests/product/system/test_console.py`, which reads
+Each qualification ends with `tests/e2e/test_console.py`, which reads
 the leased console evidence and asserts that no critical fault occurred. The
 runner collects and sanitizes evidence independently of that product verdict.
 This test explicitly registers its assertion with `after_teardown`. The callback
@@ -168,7 +170,7 @@ runs after fixture finalizers and controller collection, while the same native
 pytest/Allure case is still open. A late fault fails that case and qualification;
 the generic lifecycle adapter contains no console-fault criterion.
 
-`tests/mcu_fixtures.py` separates standalone, Linux-online and smoke continuity.
+`tests/fixtures/mcu.py` separates standalone, Linux-online and smoke continuity.
 Smoke tests explicitly open the interval before their MCU actions. A failed capture remains
 unavailable; other reachable diagnostics remain independent. MCU logs are
 optional evidence, attempted once per checkpoint.
@@ -183,3 +185,18 @@ continues to own the final stand baseline restoration.
 Keep the fo CLI, lease variables, installed MikroTik resources, artifact manifests,
 workflow inputs and result receipts consistent with their owning services.
 TestOps classification comes from case metadata rather than client names.
+
+### Recovery programs and local process ownership
+
+The pytest adapter owns qualification state in `pytest_plugin/qualification_state.py`.
+`Lab.console_probe` owns UART authentication, bounded delivery and receipt framing.
+Recovery sources expose a named `probe(request)` function and receive JSON data;
+they do not communicate through an implicit global variable or source rewriting.
+`platforms/linux/remote/network_recovery.py` owns managed-interface selection.
+
+The command transport owns each local POSIX process group, including descendants
+after the leader exits. Foreground, transfer and background commands use the same
+bounded stop mechanism. This does not replace remote helper ownership of systemd
+units or remote writers. Owner cleanup uses an explicit finite timeout independent
+of the run deadline. A secondary cleanup failure is retained alongside the primary
+operation failure.

@@ -172,11 +172,11 @@ class WifiClient(Component):
             raise Failure(f'Wi-Fi scenario budget of {SCENARIO_SECONDS} s exhausted before {stage}')
         return int(min(cap, left))
 
-    def _agent(self, agent, mode, request, label, timeout):
+    def _agent(self, agent, mode, request, label, timeout, *, purpose='operation'):
         """One call of the uploaded Wi-Fi agent; only the begin request carries a credential."""
         ctx = self.resources
         argv = ['sudo', '-n', 'python3', agent] + ([mode] if mode else [])
-        response = ctx.shell.run(argv, label, input=json.dumps(request).encode(), timeout=timeout, check=False)
+        response = ctx.shell.run(argv, label, input=json.dumps(request).encode(), timeout=timeout, check=False, purpose=purpose)
         result = json_reply(response.stdout, label)
         write_json(ctx.output / (label + '.json'), result)
         self.attach('Wi-Fi agent reply: ' + (mode or 'begin').removeprefix('--'), result)
@@ -197,7 +197,7 @@ class WifiClient(Component):
                 try:
                     with self.step('Release the held Wi-Fi session and verify the DUT Wi-Fi settings are restored'):
                         result = self._agent(run['agent'], '--release', {'session': run['session']},
-                                             run['label'] + '-release', 120)
+                                             run['label'] + '-release', 120, purpose='cleanup')
                         if result.get('status') != 'passed':
                             raise Failure(str(result.get('error', 'release failed')))
                         # A begin that never held a session restored the DUT itself.
@@ -215,7 +215,7 @@ class WifiClient(Component):
             if run['files']:
                 try:
                     with self.step('Remove the payload helper and its results from the DUT'):
-                        ctx.shell.run(['rm', '-f', *run['files']], run['label'] + '-cleanup', timeout=10)
+                        ctx.shell.run(['rm', '-f', *run['files']], run['label'] + '-cleanup', timeout=10, purpose='cleanup')
                 except Failure as error:
                     lost = lost or isinstance(error, ConnectionLost)
                     problems.append('DUT payload helper files were not removed: ' + str(error))

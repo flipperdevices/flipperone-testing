@@ -326,6 +326,9 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                     raise ValueError('Invalid workload profile')
                 profiles.add(profile)
             session_records = [read_json(path) for path in sorted(staging.glob('*-result.json'))]
+            if info and info.get('pytest_exit_code') == 1 and not any(
+                    row.get('status') in ('failed', 'broken') for row in session_records):
+                reasons.append('A failed pytest session has no corresponding failed/broken native result.')
             emitted = info.get('result_ids') if info else None
             observed = [row.get('uuid') for row in session_records]
             if (not isinstance(emitted, list) or not all(isinstance(value, str) for value in emitted)
@@ -373,6 +376,16 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                 reasons.append('Pytest failed without a corresponding failed/broken result.')
         if source_status not in ('success', 'passed') and not any(r.get('status') in ('failed', 'broken') for r in records):
             reasons.append('The source job did not succeed; inspect its preparation and execution steps.')
+        # Allure groups equal history identities as retries. Until an explicit
+        # retry policy exists, never hide a failing observation behind a pass.
+        identities = {}
+        for record in records:
+            identity = record.get('historyId')
+            if identity:
+                identities.setdefault(identity, set()).add(record.get('status'))
+        if any('passed' in statuses and statuses.intersection({'failed', 'broken'})
+               for statuses in identities.values()):
+            reasons.append('Conflicting native outcomes share a history identity; inspect every observation.')
         context = {}
         timing_source = 'pytest-session' if stamps else 'report-generation-fallback'
         if reasons:

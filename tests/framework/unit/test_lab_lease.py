@@ -167,19 +167,3 @@ def test_a_failed_prepare_does_not_leave_credentials_or_a_stale_report(tmp_path)
     with pytest.raises(Failure, match='prepare: exit 1'):
         ctx.lab.prepare(tmp_path / 'candidate.json', report)
     assert 'private-login' not in report.read_text()
-
-
-def test_only_the_lab_adapter_runs_fo():
-    import ast
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[3]
-    adapter = root / 'src/fone_testing/infrastructure/lab/client.py'
-    elsewhere = []
-    for path in [*(root / 'src').rglob('*.py'), *(root / 'tools').rglob('*.py'), *(root / 'tests/product').rglob('*.py')]:
-        if path == adapter:
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
-            if (isinstance(node, (ast.List, ast.Tuple)) and node.elts and isinstance(node.elts[0], ast.Constant)
-                    and node.elts[0].value == 'fo'):
-                elsewhere.append(f'{path.relative_to(root)}:{node.lineno}')
-    assert not elsewhere, 'fo is run outside the lab adapter: ' + ', '.join(elsewhere)

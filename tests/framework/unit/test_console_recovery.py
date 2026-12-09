@@ -62,7 +62,7 @@ def bench(auto=False, prompt='user@flipper:~$ ', *, lose_byte=False):
 @pytest.mark.parametrize('prompt', ['user@flipper:~$ ', '-bash-5.2$ '])
 def test_console_probe_authenticates_and_frames_a_complete_reply_without_reset(auto, prompt):
     lab, context, network, calls = bench(auto, prompt)
-    assert lab.console_probe('value={"boot":"new","units":[{"stopped":True}]}', network) == {
+    assert lab.console_probe('def probe(request): return {"boot":"new","units":[{"stopped":True}]}', network) == {
         'boot': 'new', 'units': [{'stopped': True}]}
     assert calls[-1] == 'exit'
     assert (network['password'] in calls) is not auto
@@ -79,25 +79,25 @@ def test_console_probe_preserves_failure_and_logs_out():
 def test_console_probe_rejects_an_overlong_payload_before_sending_anything():
     lab, _, network, calls = bench()
     with pytest.raises(Failure, match='payload size'):
-        lab.console_probe('value=' + repr(os.urandom(6000).hex()), network)
+        lab.console_probe('def probe(request): return ' + repr(os.urandom(6000).hex()), network)
     assert calls == []
 
 
 def test_shipping_shutdown_probe_fits_the_payload_bound():
-    source = (LINUX_REMOTE_ROOT / 'user_update_control.py').read_text().split('\nif __name__ ==', 1)[0]
-    source += '\nvalue=[stop("fone-user-boot-' + 'a' * 32 + '-' + 'b' * 32 + '.service",' \
-              '"00000000-0000-0000-0000-000000000001")]\n'
+    source = (LINUX_REMOTE_ROOT / 'user_update_control.py').read_text()
+    request = {'owned': [['fone-user-boot-' + 'a' * 32 + '-' + 'b' * 32 + '.service',
+                          '00000000-0000-0000-0000-000000000001']]}
     context = SimpleNamespace(secrets=[], reporting=None, commands=SimpleNamespace(
         run=Mock(side_effect=Failure('fixture UART intercept'))))
     with pytest.raises(Failure, match='fixture UART intercept'):
-        Lab(context).console_probe(source, {'username': 'user', 'password': 'private'})
+        Lab(context).console_probe(source, {'username': 'user', 'password': 'private'}, request=request)
     context.commands.run.assert_called_once()
 
 
 def test_console_probe_sends_a_large_payload_in_acknowledged_short_lines():
     lab, _, network, calls = bench()
     value = os.urandom(1024).hex()
-    assert lab.console_probe('value=' + repr(value), network) == value
+    assert lab.console_probe('def probe(request): return ' + repr(value), network) == value
     transfers = [line for line in calls if '_fone_probe=' in line]
     assert len(transfers) > 10
     assert max(len(line.encode()) for line in calls) < 512
@@ -107,7 +107,7 @@ def test_console_probe_sends_a_large_payload_in_acknowledged_short_lines():
 def test_console_probe_refuses_to_execute_a_payload_with_a_lost_uart_byte():
     lab, _, network, calls = bench(lose_byte=True)
     with pytest.raises(Failure, match='payload checksum mismatch; probe was not executed'):
-        lab.console_probe('value=' + repr(os.urandom(1024).hex()), network)
+        lab.console_probe('def probe(request): return ' + repr(os.urandom(1024).hex()), network)
     assert not any('zlib.decompress' in line for line in calls)
     assert calls[-1] == 'exit'
 
@@ -125,7 +125,7 @@ def test_console_probe_bounds_transfer_time_and_logs_out(monkeypatch):
         return reply
     context.commands.run = slow_transfer
     with pytest.raises(Failure, match='payload transfer timed out'):
-        lab.console_probe('value=' + repr(os.urandom(1024).hex()), network)
+        lab.console_probe('def probe(request): return ' + repr(os.urandom(1024).hex()), network)
     assert not any('zlib.decompress' in line for line in calls)
     assert calls[-1] == 'exit'
 
@@ -185,7 +185,7 @@ def test_discovery_waits_for_dhcp_on_the_dut_and_stops_at_its_deadline(monkeypat
     def console(source, network, **kwargs):
         assert kwargs['timeout']==80
         namespace={};exec(source,namespace)
-        return namespace['value']
+        return namespace['probe'](kwargs['request'])
     lab.console_probe=console
     if arrives:
         assert lab.discover_network({'address':'192.0.2.1'},

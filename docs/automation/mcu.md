@@ -39,7 +39,7 @@ Tests retain the original MCU baseline as the hardware-UID reference.
 
 The [profile descriptor](../../tests/profiles/qualification.py) defines selected
 checks, checkpoints, and dependencies.
-[MCU runtime tests](../../tests/product/system/test_mcu_runtime.py)
+[MCU runtime tests](../../tests/mcu/test_runtime.py)
 define property assertions, comparison tolerances, and command completion criteria.
 Use [collection and run results](runs.md#inspect-selected-tests)
 for the current selection and actual outcomes.
@@ -47,7 +47,7 @@ for the current selection and actual outcomes.
 MCU qualification flashes and verifies the selected MCU image, then enters
 `mcu-standalone` with Linux and the CPU app stopped.
 The desktop must report `no app is running`.
-The [standalone power-bus check](../../tests/product/power/test_mcu_standalone.py)
+The [standalone power-bus check](../../tests/mcu/test_power.py)
 scans the MCU `main` I2C bus for the GPIO expander, USB-PD controller,
 USB-C mux, fuel gauge, and charger. It runs only with Linux stopped,
 when the MCU alone drives the shared bus.
@@ -60,7 +60,7 @@ MCU continuity across reboots of the selected Linux image.
 
 Runtime identity must match the selected firmware and original hardware UID.
 Continuity comparisons use observations from the checkpoints selected by the profile.
-The test-owned fixtures in [mcu_fixtures.py](../../tests/mcu_fixtures.py) keep
+The test-owned fixtures in [mcu_fixtures.py](../../tests/fixtures/mcu.py) keep
 standalone, Linux-online and smoke baselines separate. Qualification records them
 at the explicit preparation steps. Smoke captures once after runtime preparation,
 before the first MCU check. A missing or failed capture fails continuity without
@@ -73,9 +73,9 @@ the corresponding check.
 
 Runtime diagnostics check thread stack headroom (`top 0`) and registration of the CPU control apps (`desktop list_apps`).
 Battery and charger readings (`power info`) are checked at the standalone checkpoint only, because Linux drives the same power ICs.
-The runtime tests and [board expectations](../../tests/product/board_expectations.py) define the limits.
+The runtime tests and [board expectations](../../tests/linux/board_expectations.py) define the limits.
 
-The [haptic check](../../tests/product/controls/test_mcu_haptic.py) runs only in
+The [haptic check](../../tests/mcu/test_haptic.py) runs only in
 qualification because the lab baseline firmware predates `hmi_test`.
 `RET: 0` means the service accepted the request into its queue.
 The check does not verify completion of the asynchronous I2C operation
@@ -119,8 +119,9 @@ artifact storage URLs.
 One hardware job holds one runner allocation and lease across two separate steps:
 `qualification-mcu-system` (including installation and standalone
 embedded units), then `qualification-mcu-units` (the Linux-online embedded unit
-command). Their disjoint selections cover the complete
-`qualification-mcu` profile. Test bodies are shared with nightly.
+command). Together their selections cover the complete
+`qualification-mcu` profile. Each step also checks its own console observation
+window, with distinct `system-final` and `units-final` checkpoints. Test bodies are shared with nightly.
 The second step validates the preparation's lease ID, rechecks both live
 identities, and uses that prepared pair without another flash. It still runs
 after a system testcase failure when preparation is valid. Both step outcomes

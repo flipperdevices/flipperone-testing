@@ -317,6 +317,7 @@ class NetworkLinks(Component):
         result_path = ctx.remote + '/network-link-' + token + '.jsonl'
         self._request, self._script, self._result_path = dut_request, script, result_path
         self._peer_request = None
+        pending = None
         try:
             with self.step('Upload the link helper to the DUT'):
                 ctx.shell.upload(script, (LINUX_REMOTE_ROOT / 'network_link.py').read_bytes(), 'network-link-upload-' + token)
@@ -337,12 +338,19 @@ class NetworkLinks(Component):
             observations = {'dut': dut, 'peer': peer}
             self.attach('Current physical product link', {'kind': kind, **observations})
             yield observations
+        except BaseException as error:
+            pending = error
+            raise
         finally:
             # Delete only this case's nonce-owned files; no peer files are made.
             try:
                 with self.step('Remove the link helper and its result from the DUT'):
                     ctx.shell.run(['rm', '-f', script, result_path], 'network-link-cleanup-' + token,
                                   timeout=10, purpose='cleanup')
+            except Exception as error:
+                if pending is None:
+                    raise
+                pending.add_note('Network helper cleanup failed: ' + str(error))
             finally:
                 self._request = None
 

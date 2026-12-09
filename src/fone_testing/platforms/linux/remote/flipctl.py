@@ -55,10 +55,19 @@ class Flipctl:
         return self.request('/apps/remove', {'key': key})
 
     def press_key(self, key):
+        pending = None
         try:
             self.request('/input', {'key': key, 'down': True}, json_response=False)
+        except BaseException as error:
+            pending = error
+            raise
         finally:
-            self.request('/input', {'key': key, 'down': False}, json_response=False)
+            try:
+                self.request('/input', {'key': key, 'down': False}, json_response=False)
+            except Exception as error:
+                if pending is None:
+                    raise
+                pending.add_note('Key release failed: ' + str(error))
 
     def frame(self):
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
@@ -140,7 +149,7 @@ def main():
         print(json.dumps({'result': value}))
         return 0
     except Exception as error:
-        print(json.dumps({'error': str(error),
+        print(json.dumps({'error': str(error), 'diagnostics': {'cleanup_errors': getattr(error, '__notes__', [])},
                           'error_type': 'protocol' if isinstance(error, (ValueError, KeyError)) else 'operation'}))
         return 1
 

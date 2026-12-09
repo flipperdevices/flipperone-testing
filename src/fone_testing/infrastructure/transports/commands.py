@@ -10,14 +10,14 @@ import ipaddress
 import itertools
 import json
 import math
-import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
-import signal
 import subprocess
 import threading
 import time
+
+from .processes import run as run_process, spawn, stop, alive
 
 from fone_testing.reporting.evidence.redaction import scrub_json, scrub_text
 from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, require_available
@@ -149,7 +149,7 @@ class Commands:
             with (ctx.output / f'{label}.log').open('ab') as log:
                 self._log_command(log, argv)
                 try:
-                    proc = subprocess.run(argv, input=input, stdout=subprocess.PIPE,
+                    proc = run_process(argv, input=input, stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT, env=ctx.env, cwd=cwd,
                         timeout=timeout if purpose == 'cleanup' else ctx.remaining(timeout))
                 except subprocess.TimeoutExpired as expired:
@@ -171,8 +171,11 @@ class Commands:
         with self.record(argv, label, timeout, shown=shown, via=via, purpose=purpose) as add, \
                 (ctx.output / f'{label}.log').open('wb') as log:
             self._log_command(log, argv)
-            proc = subprocess.run(argv, stdin=stdin, stdout=stdout or log, stderr=log,
-                                  env=ctx.env, timeout=timeout if purpose == 'cleanup' else ctx.remaining(timeout))
+            try:
+                proc = run_process(argv, stdin=stdin, stdout=stdout or log, stderr=log,
+                                   env=ctx.env, timeout=timeout if purpose == 'cleanup' else ctx.remaining(timeout))
+            except subprocess.TimeoutExpired as expired:
+                raise CommandTimeout(f'{label}: no result within {expired.timeout:g} seconds') from None
             add('exit_code', proc.returncode)
             check_connection(argv, proc.returncode)
             if proc.returncode:
@@ -189,36 +192,14 @@ class Commands:
             deadline = time.monotonic() + budget
         with (ctx.output / f'{label}.log').open('wb') as log:
             self._log_command(log, argv)
-            grouped = os.name == 'posix'
-            process = subprocess.Popen(argv, env=ctx.env, stdout=log, stderr=log, start_new_session=grouped)
+            process = spawn(argv, env=ctx.env, stdout=log, stderr=log)
             lock, timed_out = threading.Lock(), threading.Event()
-
-            def stop():
-                def send(*, kill=False):
-                    try:
-                        if grouped:
-                            os.killpg(process.pid, signal.SIGKILL if kill else signal.SIGTERM)
-                        elif kill:
-                            process.kill()
-                        else:
-                            process.terminate()
-                    except ProcessLookupError:
-                        pass
-                send()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    send(kill=True)
-                    process.wait(timeout=5)
-                finally:
-                    if grouped:
-                        send(kill=True)  # Drain descendants even if the group leader exited first.
 
             def expire():
                 with lock:
-                    if process.poll() is None:
+                    if alive(process):
                         timed_out.set()
-                        stop()
+                        stop(process)
 
             timer = threading.Timer(max(0, deadline - time.monotonic()), expire)
             timer.daemon = True
@@ -233,14 +214,19 @@ class Commands:
                 timer.cancel()
                 with lock:
                     status = process.poll()
-                    stop()
+                    stop(process)
                 if timed_out.is_set():
                     message = f'{label}: background command exceeded its {budget:g} second budget'
                     if pending is None:
                         raise CommandTimeout(message)
                     pending.add_note(message)
                 elif status is not None:
-                    check_connection(argv, status)
+                    try:
+                        check_connection(argv, status)
+                    except ConnectionLost as error:
+                        if pending is None:
+                            raise
+                        pending.add_note(str(error))
 
 
 def check_ssh_target(address, username):

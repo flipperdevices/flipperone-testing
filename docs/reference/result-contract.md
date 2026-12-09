@@ -12,7 +12,7 @@ Assertions produce failed tests. Setup and execution errors produce broken
 tests. Skips require a reason.
 
 A case that fails only because of a reported product defect is marked in
-[known issues](../../tests/product/known_issues.py) and linked to its report.
+[known issues](../../tests/known_issues.py) and linked to its report.
 It still runs. While the defect is present it is reported as an expected
 failure (skipped in Allure, with the report in its links), and it counts as a
 completed check. When the product is fixed, a marked case fails as an
@@ -54,7 +54,7 @@ accepted limitations during hardware stabilization. A release exception preserve
 the failed or incomplete profile result.
 
 The [profile descriptor](../../tests/profiles/qualification.py) selects domain
-and preparation checks. [Completion policy](../../src/fone_testing/execution/qualification_state.py)
+and preparation checks. [Completion policy](../../src/fone_testing/pytest_plugin/qualification_state.py)
 compares the collected plan with actual testcase outcomes.
 The adapter records execution in `native-checks.json`; the controller
 retains phase outcomes in `summary.json` and `nightly.xml`.
@@ -76,8 +76,9 @@ including every parameter variant and checkpoint. Completion checks node IDs
 and their phases, so another execution cannot replace a missing check merely
 by keeping the same total. Counts in the artifact are derived from this plan.
 An incomplete run lists unfinished and unexpected node IDs in its
-`native-coverage` summary. Each split job checks its own plan; installation and
-continuity observations repeat because those jobs use separate leases.
+`native-coverage` summary. Each MCU step checks its own plan on the same lease;
+its final console checkpoint identifies that step's observation window.
+The Linux and MCU workflows use separate leases.
 The final completion gate sets the run's exit status after testcase teardown.
 A missing check or failed evidence gate is reported at run level, without
 assigning that failure to the last executed product case.
@@ -167,13 +168,14 @@ their referenced evidence. Full HTML retains every scope. See
 
 ## Identity and history
 
-History uses the full test name and stable non-excluded parameters: report suite,
-checkpoint and workload profile. Parameterized cases also retain their pytest
-case ID so equal display representations do not merge distinct variants.
+Allure Report 3 uses `testCaseId` (falling back to `fullName`) and non-excluded
+parameters for history: report suite, checkpoint and workload profile.
+Parameterized cases also retain their pytest case ID so equal display
+representations do not merge distinct variants.
 
 Profiles execute the original domain methods, preserving their `fullName` and
 `testCaseId`. Repeated checkpoints share a case identity and have separate
-history IDs. The internal `_fone_profile_case` selection index is removed from
+history identities. The internal `_fone_profile_case` selection index is removed from
 native result parameters before history calculation and export; reordering
 profile selections does not change a case's history.
 
@@ -182,15 +184,21 @@ profile selections does not change a case's history.
 - `fone_checkpoint(name)` or a `checkpoint` parameter distinguishes observations at
   different stages.
 - `--fone-workload-profile` identifies workload settings. The test-owned
-  qualification configuration derives it from `tests/product/workload_parameters.py`;
+  qualification configuration derives it from `tests/linux/workloads/workload_parameters.py`;
   measurement export uses the same identity function in `runtime/workload.py`.
   Ethernet parallel stream count is included and checked against iperf's
   `num_streams`. Earlier reports without that setting keep their recorded
   identity; no stream count is inferred for missing evidence.
 - Run/build IDs, source versions and secrets are excluded from history comparison.
 
-Renaming a test or moving its source path can start a new history identity. Keep
-identities stable when the checked contract is unchanged. Retain run, attempt,
+The optional function marker `fone_identity(key, testops_id=...)` preserves a
+case's `testCaseId` and binds it to an existing TestOps case independently of its
+source path. Migrated tests keep the exact case key from their previous results.
+`fullName` shows the current source; the diagnostic `historyId` is computed from
+the case key and non-excluded parameters. It is not Allure Report 3's history key.
+See [stable case identity](pytest-metadata.md#stable-case-identity).
+
+Keep identities stable when the checked contract is unchanged. Retain run, attempt,
 lease, source revisions, bundle URL/hash/size, rootfs/kernel/MCU identity, tool
 manifest and workload settings as provenance.
 
@@ -212,7 +220,7 @@ recorded separately. Local rendering accepts `--history`.
 
 ## Measurements
 
-The [workload agent](../../tests/product/workload_agent.py) saves stage
+The [workload agent](../../tests/linux/workloads/workload_agent.py) saves stage
 JSON/logs, fio/iperf JSON and sampled temperature/frequency CSV. Integrity
 mismatches, incomplete required work, unexpected reboot and critical kernel
 signatures fail checks. The selftest parser rejects TAP failures and all-skipped
@@ -304,3 +312,18 @@ Retain the lease ID, workflow URL and end-of-job boundary with the status
 snapshots. The service provisioning report does not name the completed lease,
 so correlation uses this time boundary. A passing test report establishes the
 candidate's test outcome; restoration requires its own recorded observation.
+
+### Export consistency
+
+Measurement files and run diagnostics are staged before publication. A failed
+export removes its partially published metric files and records the failed final
+summary as a compact diagnostic. Native sessions retain separate result inventories.
+Conflicting failing/passing observations with the same history identity produce an
+explicit infrastructure failure, so Allure retry grouping cannot hide the failure.
+The renderer also checks the visible outcome against failed source observations.
+
+Python measurements and the HTML renderer share
+`reporting/allure/assets/metric-definitions.json`. App lifecycle evidence includes
+the catalogue URL, catalogue SHA-256 and selected offer, alongside the installed
+bundle's digest. Probe exports stream bounded event records; oversized, incomplete
+or invalid evidence fails export rather than implying an absence of faults.

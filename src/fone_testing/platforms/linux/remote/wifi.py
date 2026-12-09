@@ -348,6 +348,7 @@ def run(request):
     results = []
     scans = []
     stage = 'arming cleanup'
+    pending = None
     try:
         # Timer is armed before enabling Wi-Fi or loading credentials.
         command(['systemd-run', '--quiet', '--unit=' + unit, '--on-active=300s',
@@ -401,15 +402,23 @@ def run(request):
                                               'device', 'show', interface)
         except Exception:
             diagnostics['device_state'] = 'unavailable'
-        raise WifiFailure(stage + ': ' + str(error), diagnostics) from None
+        pending = WifiFailure(stage + ': ' + str(error), diagnostics)
+        raise pending from None
     finally:
         # Stop the timer only after successful cleanup. If restoration fails it
         # remains armed and gets an independent retry after this SSH exits.
         if not held:
-            cleanup(state_path)
-            if timer_armed:
-                command(['systemctl', 'stop', unit + '.timer'], check=False)
-            shutil.rmtree(root)
+            try:
+                cleanup(state_path)
+                if timer_armed:
+                    command(['systemctl', 'stop', unit + '.timer'], check=False)
+                shutil.rmtree(root)
+            except Exception as error:
+                if pending is None:
+                    raise
+                message = 'Wi-Fi cleanup failed: ' + str(error)
+                pending.add_note(message)
+                pending.diagnostics.setdefault('cleanup_errors', []).append(message)
 
 
 MODES = {'--wait-down': lambda request: wait_link(request, 'down'),

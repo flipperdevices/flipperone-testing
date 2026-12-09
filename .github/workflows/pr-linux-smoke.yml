@@ -68,7 +68,7 @@ jobs:
         timeout-minutes: 10
         run: |
           python3 -m fone_testing.reporting.allure.run --suite pr-linux-smoke \
-            --results test-results --no-html --full-profile -- tests/product \
+            --results test-results --no-html --full-profile -- tests/mcu tests/linux tests/flipctl tests/e2e \
             -m linux_smoke -v -s --system-output test-results --junitxml=test-results/linux.xml
       - name: Summarize Linux smoke tests
         if: always()

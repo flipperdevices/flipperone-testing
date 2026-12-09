@@ -1,6 +1,6 @@
 # Functional network links
 
-`tests/product/networking/links/test_functional_links.py` exercises an existing
+`tests/linux/networking/links/test_functional_links.py` exercises an existing
 USB NCM link and an existing Router-profile Wi-Fi AP through an independent
 peer. Each case acquires fresh observations and exchanges 256 KiB in each
 direction, comparing distinct nonce-derived payloads and SHA-256 at both ends.
@@ -9,7 +9,7 @@ paths. A failed preceding testcase is never used as an oracle or a reason to
 skip these scenarios.
 
 The scenario and acceptance assertions live together in
-[`test_functional_links.py`](../../tests/product/networking/links/test_functional_links.py).
+[`test_functional_links.py`](../../tests/linux/networking/links/test_functional_links.py).
 `NetworkLinks.connect(kind)` opens a bounded helper context and returns named
 `dut` and `peer` observations. The test checks their identities before calling
 `exchange()`, then checks endpoint status, the controller's fresh nonce, payload
@@ -31,8 +31,10 @@ Use an existing fo-lab Linux lease with a management path separate from the test
 link. Reserve the peer exclusively for the job and pin its SSH key. The peer
 requires Python 3, `ip`, noninteractive `sudo`, and Linux support for
 `SO_BINDTODEVICE`. AP peers additionally require `iw`, NetworkManager and an
-already acquired DHCP lease. The test does not edit network configuration,
-credentials, profiles, routes, default DNS, firewall rules or services.
+already acquired DHCP lease. The test does not change the peer's network
+configuration, credentials, profiles, routes, DNS, firewall rules or services.
+On the DUT, AP scenarios can change the country, preset and AP service state;
+the scenario owns restoration and reports whether it completed.
 
 Prepare the topology before running a case:
 
@@ -113,7 +115,7 @@ can contain `usb`, `ap` or both. A case needs only its own entry.
 ```
 
 ```sh
-python3 -m pytest tests/product/networking/links/test_functional_links.py \
+python3 -m pytest tests/linux/networking/links/test_functional_links.py \
   --network-links-config /run/qa/network-links.json \
   --system-output test-results/network-links -v
 ```

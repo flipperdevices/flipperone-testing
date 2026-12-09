@@ -79,17 +79,6 @@ class Sanitizer:
         if result.get('parameters'):
             result['parameters'] = [p for p in result['parameters']
                                     if p.get('name') != '_fone_profile_case']
-        # Preserve existing history when moving product checks into their suites.
-        # Runtime parameters still keep Linux, MCU and integration histories apart.
-        for current, stable in (
-            ('tests.integration.test_nightly', 'tests.nightly.test_linux'),
-            ('tests.linux.test_devices.TestLinuxDevices', 'tests.preparation.test_linux_devices'),
-        ):
-            full_name = result.get('fullName', '')
-            if isinstance(full_name, str) and full_name.startswith((current + '#', current + '.')):
-                result['fullName'] = stable + full_name[len(current):]
-                result['testCaseId'] = hashlib.md5(result['fullName'].encode()).hexdigest()
-                break
         for parameter in result.get('parameters') or []:
             name = str(parameter.get('name', ''))
             if SENSITIVE.search(name) or VOLATILE.fullmatch(name):
@@ -97,7 +86,7 @@ class Sanitizer:
             if SENSITIVE.search(name) or name.lower() in ('lease', 'ready', 'environment'):
                 parameter['value'] = REDACTED
         if result.get('fullName'):
-            identity = [result['fullName'], sorted((str(p.get('name')), str(p.get('value')))
+            identity = [result.get('testCaseId') or result['fullName'], sorted((str(p.get('name')), str(p.get('value')))
                         for p in result.get('parameters') or [] if not p.get('excluded'))]
             result['historyId'] = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
         return result

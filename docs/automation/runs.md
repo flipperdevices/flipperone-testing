@@ -1,6 +1,6 @@
 # Execution Profiles
 
-Product tests live under `tests/product`, grouped by capability.
+Product tests live under `tests/mcu`, `tests/linux`, `tests/flipctl` and `tests/e2e`, grouped by capability.
 Profiles select tests and define device preparation.
 [Pytest metadata](../reference/pytest-metadata.md) classifies results separately.
 
@@ -20,9 +20,9 @@ Profiles select tests and define device preparation.
 Use collection from the checked-out revision to inspect test selection:
 
 ~~~sh
-python3 -m pytest --collect-only -q tests/product
-python3 -m pytest --collect-only -q tests/product -m device_baseline
-python3 -m pytest --collect-only -q tests/product -m linux_smoke
+python3 -m pytest --collect-only -q tests/mcu tests/linux tests/flipctl tests/e2e
+python3 -m pytest --collect-only -q tests/mcu tests/linux tests/flipctl tests/e2e -m device_baseline
+python3 -m pytest --collect-only -q tests/mcu tests/linux tests/flipctl tests/e2e -m linux_smoke
 python3 -m pytest --collect-only -q -c pyproject.toml . --fone-profile qualification
 ~~~
 
@@ -39,7 +39,7 @@ Repeated checkpoints count as executions of the same case.
 Use [identity rules](../reference/result-contract.md#identity-and-history)
 when comparing case history.
 
-Nightly and Release Candidate run the complete product catalog. Linux and MCU
+Nightly and Release Candidate run their declared qualification selections. Linux and MCU
 profiles share test bodies and repeat observations at their declared checkpoints.
 Use collection to inspect the current selection; qualification records the
 resolved plan and actual execution in `native-checks.json`.
@@ -56,8 +56,9 @@ service-manager state and host/DUT USB identity. Wi-Fi association and IPv4
 readiness are already covered by the controlled Wi-Fi connection tests, so
 the weaker pre-associated-network-only case was removed.
 
-New product cases outside the full nightly plan fail collection. Parameter
-coverage is also compared against the full product collection by framework tests.
+New product cases are discovered by pytest without registration in a full catalog.
+Add them to a profile when that workflow should select them. Framework checks do
+not prescribe the contents of product suites.
 
 ## Framework tests
 
@@ -77,7 +78,7 @@ checks. Qualification repeats the selected inventory checks before workloads,
 after workloads, and after the planned reboot.
 
 Board-specific checks use the
-[F0B1C2 engineering board contract](../../tests/product/board_expectations.py)
+[F0B1C2 engineering board contract](../../tests/linux/board_expectations.py)
 for the lab device with 8 GiB RAM. Those checks fail if Linux reports a different
 board model. The inventory checks cover power ICs and rail monitors on I2C,
 on-board USB link speeds and Type-C ports, MCU functions, CPU topology and
@@ -113,7 +114,7 @@ Windows PowerShell, after installing the [report runtime](reports.md#local-execu
 ~~~powershell
 $env:FONE_DUT_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'DUT password' -AsSecureString)).Password
 try {
-    python -m fone_testing.reporting.allure.run --suite device-baseline --results test-results/device-baseline --full-profile -- tests/product -m device_baseline --dut-host DUT_HOST --dut-user user --system-output test-results/device-baseline -v
+    python -m fone_testing.reporting.allure.run --suite device-baseline --results test-results/device-baseline --full-profile -- tests/mcu tests/linux tests/flipctl tests/e2e -m device_baseline --dut-host DUT_HOST --dut-user user --system-output test-results/device-baseline -v
 } finally {
     Remove-Item Env:FONE_DUT_PASSWORD
 }
@@ -123,7 +124,7 @@ With SSH key authentication:
 
 ~~~sh
 python3 -m fone_testing.reporting.allure.run --suite device-baseline \
-  --results test-results/device-baseline --full-profile -- tests/product \
+  --results test-results/device-baseline --full-profile -- tests/mcu tests/linux tests/flipctl tests/e2e \
   -m device_baseline --dut-host DUT_HOST --dut-user user \
   --system-output test-results/device-baseline -v
 ~~~
@@ -148,19 +149,19 @@ MCU mode leaves CPU power unchanged; standalone mode requires no running CPU app
 
 ~~~sh
 python3 -m fone_testing.reporting.allure.run --suite linux-smoke \
-  --results test-results/linux -- tests/product -m linux_smoke \
+  --results test-results/linux -- tests/mcu tests/linux tests/flipctl tests/e2e -m linux_smoke \
   --system-output test-results/linux -v
 
 python3 -m fone_testing.reporting.allure.run --suite mcu-smoke-mcu \
-  --results test-results/mcu -- tests/product/system/test_mcu_runtime.py \
+  --results test-results/mcu -- tests/mcu/test_runtime.py \
   --mcu-state mcu --system-output test-results/mcu -v
 
 python3 -m fone_testing.reporting.allure.run --suite mcu-smoke-mcu-standalone \
-  --results test-results/standalone -- tests/product/system/test_mcu_runtime.py \
+  --results test-results/standalone -- tests/mcu/test_runtime.py \
   --mcu-state mcu-standalone --system-output test-results/standalone -v
 
 python3 -m fone_testing.reporting.allure.run --suite wifi-connectivity \
-  --results test-results/wifi -- tests/product/networking/wifi/test_connectivity.py \
+  --results test-results/wifi -- tests/linux/networking/wifi/test_connectivity.py \
   --system-timeout-seconds 900 --system-output test-results/wifi -v
 ~~~
 
@@ -278,7 +279,7 @@ See [workload preparation](workloads.md) and [MCU installation](mcu.md).
 
 ## Workload profile
 
-[workload_parameters.py](../../tests/product/workload_parameters.py) defines the
+[workload_parameters.py](../../tests/linux/workloads/workload_parameters.py) defines the
 selected workload settings. The tests and standalone DUT program use the same
 module. [qualification.py](../../tests/profiles/qualification.py) selects the
 checks, order and admission budgets; `execution` coordinates that selection.

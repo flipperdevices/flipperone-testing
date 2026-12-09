@@ -52,7 +52,7 @@ resource use and cleanup errors still raise operation errors.
 
 Tests pass CPU/RAM durations, memory size/iterations, UFS size/budget and Ethernet
 duration/stream count explicitly. The selected qualification settings live in
-`tests/product/workload_parameters.py`, which is also shipped beside the standalone
+`tests/linux/workloads/workload_parameters.py`, which is also shipped beside the standalone
 workload program. Decoders return valid empty observations; product tests decide
 which applications, threads and profiles must be present.
 
@@ -105,7 +105,7 @@ helpers. The decorator lives in `fone_testing.runtime.steps`; it finds the repor
 facade in an explicit `reporting` argument or in `self.reporting`.
 
 For example, the Linux identity test calls a shared helper from
-`tests/product/firmware/assertions.py`:
+`tests/linux/firmware/assertions.py`:
 
 ```python
 from fone_testing.runtime.steps import step
@@ -135,7 +135,7 @@ their own:
 - Every `assert` in a test body sits inside a step whose title states the
   expectation, for example `with reporting.step('Verify the RTC is within
   300 s of the system clock'):`. `require` and `require_i2c` from
-  `tests/product/linux_assertions.py` report their inventory lookup as a step.
+  `tests/linux/assertions.py` report their inventory lookup as a step.
 - Every public operation of a component reports a step. An operation that runs
   several commands names each of them with `with self.step('...'):`, so their
   command evidence is attached to the action it belongs to. Each command is a
@@ -170,7 +170,7 @@ the check. `attach_json`, `attach_text` and `attach(name, content, mime)` use th
 shared sanitizer.
 
 Atomic application and profile-tool scenarios are test-owned `agent.py` files
-under `tests/product`, executed through `dut.linux.helpers.run`. The helper
+under `tests/mcu`, `tests/linux`, `tests/flipctl` and `tests/e2e`, executed through `dut.linux.helpers.run`. The helper
 records each action with its own `step('...')` and returns that journal as
 `steps` in its reply. Each row records a monotonic `offset_seconds` and duration
 in `seconds`. The Linux helper client records the invocation's host interval in

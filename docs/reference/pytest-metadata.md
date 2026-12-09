@@ -11,7 +11,7 @@ workflow that runs candidate qualification.
 
 ## Declaration
 
-The Wi-Fi tests in `tests/product/networking/wifi/test_connectivity.py` declare
+The Wi-Fi tests in `tests/linux/networking/wifi/test_connectivity.py` declare
 defaults on their class:
 
 ```python
@@ -31,8 +31,9 @@ class TestWifiConnectivity:
         ...
 ```
 
-Every product check requires `component`, `suite`, `level`, `test_type` and a native
-`allure.title`. Declare the optional fields when they describe the check.
+Plain pytest cases work without extra labels. For Engineering View, declare
+`fone_metadata` with `component`, `suite` and `level`; add `test_type` to use the
+functional/nonfunctional filters. `allure.title` supplies a readable report name.
 The adapter adds `Execution=Automated`.
 
 ## Allure decorators and steps
@@ -44,6 +45,7 @@ The adapter adds `Execution=Automated`.
 | `allure.title` | Case name, with parameter placeholders where needed |
 | `allure.description`, link decorators | Case description and references |
 | `fone_metadata` | Engineering classification |
+| `fone_identity` | Stable HTML history key and optional existing TestOps case ID |
 | `reporting.step`, operation-level `@step` | Operations performed inside a case |
 
 Epic, Feature and Story use native decorators. Add Story only when the check
@@ -55,6 +57,34 @@ Name `test_*` functions with `allure.title`; do not wrap the entire test in
 appear as steps within the executing case. Each test reports at least one step
 from its own body and keeps every assertion inside a step. See
 [DUT API and fixtures](dut-api.md#report-steps).
+
+## Stable case identity
+
+Put an optional identity marker on the test function to keep its HTML history
+when moving or renaming it:
+
+```python
+@pytest.mark.fone_identity('wifi.client.reconnect')
+def test_reconnect_after_disconnect(dut, reporting):
+    ...
+```
+
+The key becomes the native `testCaseId`; `fullName` continues to show the actual
+module, class and function. Keep the key with the same checked contract, including
+when changing its title or source path. Checkpoints, report suites, workload
+profiles and parameter values still distinguish executions.
+
+For migrated tests, the key is the recorded `testCaseId` from the previous report.
+Keep that literal value; do not recalculate it from the new path. Their
+`testops_id=...` names the existing numeric case in the FlipperOne TestOps project.
+It supplies the native Allure ID label, including during test-plan selection.
+HTML history and TestOps binding use these two different identifiers.
+
+New tests need no central registration. Choose a stable descriptive key if their
+history should survive source moves. Omit `testops_id` until a corresponding
+TestOps case exists, then use its real ID. Use a new key and case for a different
+contract; do not reuse another test's identity. Plain pytest cases without the
+marker retain the native path-derived identity.
 
 ## Validation and inheritance
 

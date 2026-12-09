@@ -30,7 +30,7 @@ def event(name):
         stream.write(json.dumps(name) + '\\n')
 
 def pytest_configure(config):
-    case = 'tests/support/test_cases.py::'
+    case = 'tests/preparation/test_cases.py::'
     config._fone_profile = (
         Selection('install-candidate', (case + 'test_prepare',), stop_on_failure=True),
         Selection('checks', (case + 'test_check', case + 'test_later')),
@@ -39,7 +39,6 @@ def pytest_configure(config):
     )
     if config.getoption('--fone-profile') == 'qualification-mcu-units':
         config._fone_profile = config._fone_profile[-1:]
-    config._fone_product_selectors = ()
 
 class LocalSuite(Suite):
     def __init__(self, args, **kwargs):
@@ -152,9 +151,8 @@ def test_last(suite, pytestconfig, mcu_units_preparation, after_teardown, report
 
 def run_profile(tmp_path, mode, *, profile='qualification', prepared=False):
     project = tmp_path / 'project'
-    support = project / 'tests/support'
+    support = project / 'tests/preparation'
     support.mkdir(parents=True)
-    (project / 'tests/product').mkdir()
     (project / 'conftest.py').write_text(CONFTST)
     (support / 'test_cases.py').write_text(CASES)
     output = tmp_path / 'results'
@@ -172,7 +170,7 @@ def run_profile(tmp_path, mode, *, profile='qualification', prepared=False):
     if mode == 'testplan':
         plan = project / 'testplan.json'
         plan.write_text(json.dumps({'version': '1.0', 'tests': [
-            {'selector': 'tests.support.test_cases#test_last'}]}))
+            {'selector': 'tests.preparation.test_cases#test_last'}]}))
         env['ALLURE_TESTPLAN_PATH'] = str(plan)
     result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=30)
     return result, output

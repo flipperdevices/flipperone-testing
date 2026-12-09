@@ -208,6 +208,18 @@ class EvidenceExport(unittest.TestCase):
             self.assertEqual(manifest["sessions"], {"fone01": "session-123", "fone02": "session-456"})
             self.assertEqual(len(manifest["files"]), 4)
 
+    def test_oversized_or_excessive_events_abort_without_partial_export(self):
+        from unittest.mock import patch
+        for limit, value in (('MAX_SESSION_BYTES', 8), ('MAX_EVENT_LINE_BYTES', 8),
+                             ('MAX_EVENT_BYTES', 8), ('MAX_EVENTS', 1), ('MAX_FAULTS', 0)):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as directory:
+                source, destination = Path(directory) / 'source', Path(directory) / 'export'
+                self.metadata(source / 'fone01', [{'event': 'fault', 'message': 'observed fault'}])
+                with patch.object(evidence, limit, value), self.assertRaises(evidence.EvidenceError):
+                    self.export(source, destination)
+                self.assertFalse(destination.exists())
+                self.assertEqual(list(destination.parent.glob('.probe-evidence-*')), [])
+
     def test_missing_invalid_or_duplicate_lease_identity_is_rejected(self):
         for lease in (None, {}, {"lease": "lease-123", "duts": []},
                       {"lease": "lease-123", "duts": [None]},

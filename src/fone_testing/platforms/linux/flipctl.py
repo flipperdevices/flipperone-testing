@@ -36,7 +36,11 @@ class Flipctl(Component):
         reply = json_reply(response.stdout, 'flipctl-' + operation)
         if response.returncode:
             error = ProtocolError if reply.get('error_type') == 'protocol' else Failure
-            raise error('Flipctl ' + operation + ': ' + str(reply.get('error', 'remote operation failed')))
+            failure = error('Flipctl ' + operation + ': ' + str(reply.get('error', 'remote operation failed')))
+            for note in reply.get('diagnostics', {}).get('cleanup_errors', []):
+                failure.add_note(str(note))
+            self.attach('Flipctl failure', reply)
+            raise failure
         if 'result' not in reply:
             raise ProtocolError('Flipctl reply has no result')
         self.attach('Flipctl ' + operation, reply['result'])

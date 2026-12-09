@@ -5,7 +5,7 @@ import io
 import json
 from pathlib import Path
 
-from tests.framework.unit.test_mcu_contracts import conversion
+from tests.framework.fakes.mcu_image import conversion
 
 SPEC = importlib.util.spec_from_file_location('prepare_mcu_revision', Path(__file__).parents[3] / 'tools/prepare_mcu_revision.py')
 tool = importlib.util.module_from_spec(SPEC)

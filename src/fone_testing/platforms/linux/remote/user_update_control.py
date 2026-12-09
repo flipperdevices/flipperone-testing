@@ -43,6 +43,10 @@ def stop(unit, expected_boot):
             'new_kernel': current_boot != expected_boot}
 
 
+def probe(request):
+    return [stop(unit, boot) for unit, boot in request['owned']]
+
+
 if __name__ == '__main__':
     try:
         print(json.dumps({'status': 'passed', 'value': stop(*sys.argv[1:])}))

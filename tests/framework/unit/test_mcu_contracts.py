@@ -1,21 +1,19 @@
 """MCU results must fail closed on incomplete CLI output or unsafe images."""
-import hashlib
 import io
+import hashlib
 from pathlib import Path
-import struct
 
 import pytest
+from tests.framework.fakes.mcu_image import conversion, uf2_block
 
 import fone_testing.infrastructure.builds.mcu as mcu
 from fone_testing.platforms.mcu import power_response as mcu_power
 from fone_testing.platforms.mcu import compute_response as mcu_compute
 from fone_testing.platforms.mcu import boot_response as mcu_boot
-from tests.product.boot.assertions import continuous_uptime
 from tests.framework.fakes.mcu import REPLIES, uptime_reply
 from fone_testing.platforms.mcu import firmware_response as mcu_firmware
 from fone_testing.runtime.errors import Failure
 from fone_testing.execution.qualification import Suite
-from tests.product.firmware.assertions import assert_mcu_installation
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -41,7 +39,6 @@ def test_finite_runtime_outputs_are_parsed_without_invented_passes():
     assert mcu_firmware.apps('Available apps:\ncontrol>: \n') == {}
     assert mcu_firmware.log('dmesg\ncontrol>: \n')['levels'] == dict.fromkeys('EWIDT', 0)
     assert mcu_compute.threads('Threads: 0, ISR Time: 0.00%, Uptime: 0h0m0s\n')['threads'] == []
-    continuous_uptime(10, 610, 601)
 
 
 def test_a_reading_the_device_did_not_take_is_absent_not_invalid():
@@ -96,74 +93,12 @@ def test_partial_mcu_diagnostics_cannot_pass(parser, text):
         parser(text)
 
 
-def test_uptime_catches_a_reset_even_when_new_uptime_exceeds_the_baseline():
-    with pytest.raises(AssertionError, match='discontinuity'):
-        continuous_uptime(10, 70, 600)
-
-
-def test_fake_mcu_clock_advances_on_a_slow_controller_and_still_exposes_resets():
-    before = mcu_boot.uptime(uptime_reply(10, now=10))
-    after = mcu_boot.uptime(uptime_reply(10, now=75))
-    continuous_uptime(before, after, 65)
-    restarted = mcu_boot.uptime(uptime_reply(75, now=75))
-    with pytest.raises(AssertionError, match='discontinuity'):
-        continuous_uptime(before, restarted, 65)
-
-
 def test_mcu_firmware_returns_reported_failure_without_choosing_the_test_verdict(tmp_path):
     suite = Suite(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=60))
     response = SimpleNamespace(stdout=UNITS.replace('PASSED', 'FAILED').encode())
     with patch.object(suite.resources.commands, 'run', return_value=response):
         result = suite.dut.mcu.unit_tests()
     assert result['status'] == 'failed' and result['failures']
-
-
-def test_verified_mcu_write_requires_readback_digest_and_runtime_identity():
-    spec = {'sha256': 'a'*64, 'expect': {'rp2350_firmware_commit': '12345678'}}
-    candidate = {'mcu': spec}
-    result = {'verified': True, 'sha256': 'a'*64}
-    response = {'ok': True, 'report': {'ok': True, 'manifest': candidate,
-        'versions': {'mcu': spec['expect']}, 'steps': [{'name': 'flash-mcu', 'result': result}]}}
-    assert_mcu_installation(candidate, response)
-    result['verified'] = False
-    with pytest.raises(AssertionError):
-        assert_mcu_installation(candidate, response)
-    result.update(verified=True, sha256='b'*64)
-    with pytest.raises(AssertionError):
-        assert_mcu_installation(candidate, response)
-
-
-def uf2_block(payload, number=0, count=1):
-    # Test input only: one absolute UF2 page, not an image converter.
-    return (struct.pack('<8I', 0x0A324655, 0x9E5D5157, 0x2000, 0x10000000+number*256,
-                        256, number, count, 0xe48bff59) + payload + bytes(220)
-            + struct.pack('<I', 0x0AB16F30))
-
-
-@pytest.fixture
-def conversion(monkeypatch):
-    firmware = uf2_block(b'\0aaaaaaa\0' + bytes(247))
-    table = b'qualified table'
-    policy = {'schema': 1, 'layout': 'qualified-f1-f2-ab', 'flash_end': '0x10f02000',
-              'partition_table_sha256': hashlib.sha256(table).hexdigest()}
-    tool = {'sha256': 'e'*64, 'policy': policy}
-    monkeypatch.setattr(mcu.lab_tools, 'tool_sha256', lambda: tool['sha256'])
-    receipt = {**policy, 'sha256': hashlib.sha256(firmware).hexdigest(),
-               'bytes': len(firmware), 'firmware_sha256': hashlib.sha256(firmware).hexdigest()}
-    calls = []
-    def convert(*args):
-        calls.append(args)
-        if args == ('--describe',):
-            return policy.copy()
-        assert Path(args[1]).read_bytes() == firmware
-        assert Path(args[3]).read_bytes() == table
-        Path(args[5]).write_bytes(firmware)
-        return receipt.copy()
-    monkeypatch.setattr(mcu.lab_tools, 'mcu_image', convert)
-    value = {'revision': 'a'*40, 'converter': tool,
-             'firmware': {'url': 'firmware', 'sha256': hashlib.sha256(firmware).hexdigest(), 'size_bytes': len(firmware)},
-             'partition_table': {'url': 'table', 'sha256': hashlib.sha256(table).hexdigest(), 'size_bytes': len(table)}}
-    return value, {'firmware': firmware, 'table': table}, receipt, calls
 
 
 def test_downloads_are_verified_before_delegation_and_atomic_publication(tmp_path, conversion):
