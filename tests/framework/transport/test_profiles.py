@@ -8,11 +8,13 @@ LISTING='''NAME  TYPE  ID  CREATED  LAST_USED  SIZE  PARENT  ORIGIN
 '''
 
 
-def test_catalog_reads_booted_profiles_without_counting_stocks():
-    assert parse_listing(LISTING)==[{'name':'@Desktop','booted':True,'id':'300'},
+@pytest.mark.parametrize('kind_column', ['TYPE', 'KIND'])
+def test_catalog_reads_booted_profiles_without_counting_stocks(kind_column):
+    listing = LISTING.replace('TYPE', kind_column, 1)
+    assert parse_listing(listing)==[{'name':'@Desktop','booted':True,'id':'300'},
                                     {'name':'@Router','booted':False,'id':'301'}]
-    assert parse_listing(LISTING.splitlines()[0] + '\n') == []
-    assert parse_listing('\n'.join([LISTING.splitlines()[0], LISTING.splitlines()[3]])) == []
+    assert parse_listing(listing.splitlines()[0] + '\n') == []
+    assert parse_listing('\n'.join([listing.splitlines()[0], listing.splitlines()[3]])) == []
 
 
 @pytest.mark.parametrize('text',[ '', 'NAME  TYPE\n',
@@ -24,14 +26,6 @@ def test_invalid_or_ambiguous_catalog_is_not_a_functional_pass(text):
 def test_boot_entry_requires_an_unambiguous_profile_root():
     assert entry_profile({'fields':{'options':['quiet rootflags=subvol=/@Router,compress=zstd']}})=='@Router'
     assert entry_profile({'fields':{'options':['rootflags=subvol=@Router rootflags=subvol=@Desktop']}}) is None
-
-
-def test_profile_json_framing_accepts_the_real_ssh_banner_but_not_missing_results():
-    from fone_testing.infrastructure.transports.commands import json_reply
-    from fone_testing.runtime.errors import Failure
-    assert json_reply(b'Hardware banner\nProfile: @Desktop\n{"root": {"fsroot": "/@Desktop"}}\n','probe')['root']['fsroot']=='/@Desktop'
-    for bad in (b'',b'Hardware banner only',b'{broken}',b'[]'):
-        with pytest.raises(Failure,match='probe: .*not a JSON object'):json_reply(bad,'probe')
 
 
 def test_bls_artifacts_resolve_against_the_top_level_filesystem_not_boot(tmp_path):

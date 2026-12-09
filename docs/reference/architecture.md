@@ -54,6 +54,10 @@ its concrete return type, and profile sessions declare the resource/client types
 they accept and yield.
 
 Qualification policy is data in `tests/profiles/qualification.py`.
+The same file owns qualification timeouts, admission reserves and the workflow
+cutoff. Root test configuration supplies timeout defaults; the workflow entry
+point supplies its budget policy explicitly. The executor records admission
+budgets by phase without naming particular product workloads.
 Product workload settings live in `tests/linux/workloads/workload_parameters.py`. Tests
 use them for explicit client arguments; preparation ships the same module beside
 the standalone workload program. Root test configuration supplies the parameters
@@ -146,7 +150,7 @@ visible content.
 `dut.linux.kodi` supplies Kodi JSON-RPC; `lab.hdmi_analyzer()` owns the leased
 analyzer's connection and transcript. The playback
 clip, readiness condition, play/pause/resume sequence and comparisons live in
-`tests/linux/display`. Tests explicitly configure the analyzer before use.
+`tests/e2e/mediabox`. Tests explicitly configure the analyzer before use.
 
 ## Baselines and cleanup
 

@@ -31,12 +31,13 @@ On Linux:
 
 ~~~sh
 python3 -m pytest
-python3 -m pytest tests/framework/unit
-python3 -m pytest tests/framework/integration
+python3 -m pytest tests/framework/transport
+python3 -m pytest tests/framework/execution tests/framework/reporting
 python3 -m pytest --collect-only tests/mcu tests/linux tests/flipctl tests/e2e
 ~~~
 
-Default execution selects `tests/framework` and uses fake devices.
+Default execution selects `tests/framework`: transport, execution, reporting,
+artifacts and resource lifetimes, using local processes and protocol fixtures.
 Collect the affected product suite after changing its cases. Adding a product
 case does not require a companion framework test or an update to a catalog check.
 Run focused framework checks when changing shared transport, execution or reporting.

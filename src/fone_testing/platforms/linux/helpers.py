@@ -38,7 +38,7 @@ class LinuxHelper(Component):
             argv = ['sudo', '-n']
             if mount_namespace:
                 argv += ['unshare', '--mount', '--propagation', 'private']
-            argv += ['timeout', '--kill-after=' + str(kill_after), str(seconds), 'python3', remote, *arguments]
+            argv += ['timeout', '--kill-after=' + str(kill_after), str(seconds), 'python3', '-B', remote, *arguments]
             with self.step('Execute the test helper: ' + label):
                 started = time.time()
                 response = ctx.shell.run(argv, run_id, input=json.dumps(request).encode(),
@@ -56,7 +56,8 @@ class LinuxHelper(Component):
             try:
                 if created:
                     with self.step('Remove the test helper: ' + label):
-                        ctx.shell.run(['rm', '-rf', '--', directory], run_id + '-remove-helper', timeout=10, purpose='cleanup')
+                        ctx.shell.run(['sudo', '-n', 'rm', '-rf', '--', directory],
+                                      run_id + '-remove-helper', timeout=10, purpose='cleanup')
             except Exception as error:
                 if pending is None:
                     raise

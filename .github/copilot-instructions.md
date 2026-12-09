@@ -15,7 +15,8 @@ lines. Avoid speculative findings, style-only comments and unrelated refactors.
   `tests/mcu`, `tests/linux`, `tests/flipctl` and `tests/e2e`; transport framing and resource-safety guards stay in adapters.
   `platforms/linux/remote` contains standalone device IO modules executed on ONE;
   adjacent Linux clients run on the test host.
-- `tests/framework` validates the framework with fake devices and local processes.
+- `tests/framework` checks shared mechanisms with protocol fixtures and local processes,
+  grouped into transport, execution, reporting, artifacts and resource lifetimes.
 - `tests/profiles` selects product checks, phases, checkpoints and runtime readiness;
   `tests/preparation` contains preparation checks; `tests/fixtures` owns shared fixtures.
 - `tools` contains CLI entry points and standalone checks; `docs` describes their

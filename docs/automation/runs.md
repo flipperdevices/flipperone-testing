@@ -64,11 +64,12 @@ not prescribe the contents of product suites.
 
 ~~~sh
 python3 -m pytest
-python3 -m pytest tests/framework/unit
-python3 -m pytest tests/framework/integration
+python3 -m pytest tests/framework/transport
+python3 -m pytest tests/framework/execution tests/framework/reporting
 ~~~
 
-Default execution selects `tests/framework` and uses fake devices.
+Default execution selects `tests/framework` and checks shared mechanisms with
+local processes and protocol fixtures, grouped by the mechanism they exercise.
 It requires no hardware. Product collection does not prepare a DUT.
 
 ## Linux inventory
@@ -93,7 +94,7 @@ integrity are checked separately in the [workload profile](#workload-profile).
 ## Local device baseline
 
 `device_baseline` observes software-visible state on the current Linux image.
-Direct mode reads that state without installing firmware, rebooting,
+Baseline checks read that state without installing firmware, rebooting,
 running stress workloads, or changing network profiles.
 Selected test assertions define the verified scope; use collection and run results
 to determine which observations were made.
@@ -103,6 +104,9 @@ See [device access requirements](setup.md#device-access) for host and DUT depend
 
 Replace `DUT_HOST` with the device address.
 `--dut-host` selects direct SSH instead of a fo-lab lease.
+It supports Linux tests independently of their scenario markers. The selected
+tests own their actions and required resources; MCU console and managed
+qualification runs require fo-lab. Direct SSH uses the current image.
 `--dut-user` defaults to `user`; `--dut-port` defaults to 22.
 Use `--dut-identity` for an OpenSSH key.
 For password authentication, set `FONE_DUT_PASSWORD`.

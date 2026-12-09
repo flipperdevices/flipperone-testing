@@ -247,7 +247,8 @@ def test_per_item_checkpoint_identity_is_recorded_before_fixture_setup(tmp_path)
     result, _, records = run_pytest(tmp_path, '''
 import pytest
 @pytest.mark.parametrize('checkpoint', ['before', 'after-stress'])
-def test_checkpoint(checkpoint):
+@pytest.mark.parametrize('_fone_profile_case', [0])
+def test_checkpoint(checkpoint, _fone_profile_case):
     assert checkpoint
 @pytest.mark.fone_checkpoint('after-reboot')
 def test_marker():
@@ -256,6 +257,10 @@ def test_marker():
     assert result.returncode == 0, result.stdout + result.stderr
     values = {p['value'] for record in records for p in record['parameters'] if p['name'] == 'checkpoint'}
     assert values == {"'before'", "'after-stress'", "'after-reboot'"}
+    for record in records:
+        names = [parameter['name'] for parameter in record['parameters']]
+        assert '_fone_profile_case' not in names
+        assert len(names) == len(set(names))
 
 
 def test_generic_facade_preserves_csv_svg_and_boundary_failure_cannot_be_green(tmp_path):

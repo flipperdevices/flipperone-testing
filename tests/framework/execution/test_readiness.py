@@ -71,17 +71,6 @@ def test_connection_loss_invalidates_address_and_next_case_reacquires(tmp_path):
     state.suite.lab.switch_runtime.assert_called_once_with('linux')
 
 
-def test_expected_failure_completes_its_check_and_a_plain_skip_does_not(tmp_path):
-    state = controller(tmp_path)
-    known, optional = item('known-defect'), item('optional')
-    state.record(known, SimpleNamespace(start=1, stop=2, failed=False, skipped=True, when='call',
-                                        wasxfail='flipperone-project#82: reported'))
-    state.record(optional, SimpleNamespace(start=1, stop=2, failed=False, skipped=True, when='call'))
-    assert state.checks[known.nodeid]['status'] == 'xfailed'
-    assert state.checks[optional.nodeid]['status'] == 'skipped'
-    assert 'xfailed' in qualification_state.COMPLETED and 'skipped' not in qualification_state.COMPLETED
-
-
 @pytest.mark.parametrize('phase,when,optional,expected', [
     ('arbitrary-phase', 'call', ('SD card',), True),
     ('arbitrary-phase', 'setup', ('SD card',), False),

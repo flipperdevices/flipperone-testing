@@ -12,16 +12,16 @@ from fone_testing.runtime.artifacts import read_json, write_json
 from fone_testing.runtime.errors import Failure
 from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.reporting.evidence.sanitize import sanitize_artifact
-from fone_testing.execution.profiles import (
-    CPU_ADMISSION_SECONDS, MCU_PROFILES, REPORT_SUITES,
-)
+from fone_testing.execution.profiles import MCU_PROFILES, REPORT_SUITES
 
 
 class Suite(RunContext):
-    def __init__(self, args, *, plan=None, workload_parameters: dict | None = None, workload_profile: str = 'default'):
+    def __init__(self, args, *, plan=None, admission_budgets=None,
+                 workload_parameters: dict | None = None, workload_profile: str = 'default'):
         super().__init__(args)
         self.profile = getattr(args, 'profile', 'qualification')
         self.plan = plan or {}
+        self.admission_budgets = dict(admission_budgets or {})
         self.workload_parameters = deepcopy(workload_parameters)
         self.workload_profile = workload_profile
         self.results = []
@@ -41,8 +41,7 @@ class Suite(RunContext):
                 'profile': self.profile, 'budgets': {'controller_seconds': self.args.timeout_seconds},
                 'status': status,
                 'restoration': 'pending-external-observer', 'phases': self.results}
-        if self.profile not in MCU_PROFILES:
-            data['budgets']['required_remaining_before_cpu_seconds'] = CPU_ADMISSION_SECONDS
+        data['budgets']['minimum_remaining_seconds_by_phase'] = self.admission_budgets
         if self.workload_parameters is not None:
             data.update(workload_profile=self.workload_profile, workload_parameters=self.workload_parameters)
         write_json(self.resources.output / 'summary.json', data)

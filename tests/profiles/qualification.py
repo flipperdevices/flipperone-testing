@@ -1,5 +1,12 @@
 """Qualification selections; scenarios and metadata live in the component and e2e suites."""
-from fone_testing.execution.profiles import CPU_ADMISSION_SECONDS, Selection
+from fone_testing.execution.profiles import Selection
+
+MCU_QUALIFICATION_SECONDS = 45 * 60
+FUNCTIONAL_BUDGET_SECONDS = 170 * 60
+CPU_ADMISSION_SECONDS = 15 * 60 + 240 + FUNCTIONAL_BUDGET_SECONDS
+QUALIFICATION_SECONDS = 210 * 60
+MIN_QUALIFICATION_SECONDS = 200 * 60
+DISPATCH_CUTOFF_SECONDS = 250 * 60
 
 DEVICES = (
     'tests/linux/audio/test_initialization.py::TestAudioInitialization',

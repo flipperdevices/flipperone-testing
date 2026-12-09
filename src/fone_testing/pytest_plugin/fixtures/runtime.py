@@ -46,10 +46,8 @@ def _suite_controller(request, reporting) -> Iterator[RunContext]:
     platform = platforms.pop()
     host = request.config.getoption('--dut-host')
     if host:
-        if platform != 'linux' or any(
-                not (item.get_closest_marker('device_baseline') or item.get_closest_marker('user_update'))
-                for item in request.session.items):
-            pytest.fail('Direct DUT access supports device_baseline or user_update tests; qualification requires fo-lab')
+        if platform != 'linux':
+            pytest.fail('Direct SSH requires the Linux runtime; MCU console access requires fo-lab')
         controller = LocalDut(SimpleNamespace(output=request.config.getoption('--system-output'),
                                               started_at=None, timeout_seconds=request.config.getoption('--system-timeout-seconds'),
                                               dut_host=host))

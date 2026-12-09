@@ -7,24 +7,21 @@ import re
 from pathlib import Path
 import time
 from urllib.request import Request, urlopen
-from fone_testing.execution.profiles import (
-    DISPATCH_CUTOFF_SECONDS, MIN_QUALIFICATION_SECONDS, QUALIFICATION_SECONDS,
-)
 
 
-def qualification_budget(dispatched, now):
+def qualification_budget(dispatched, now, *, window_seconds, minimum_seconds, cutoff_seconds):
     elapsed = now - dispatched
     if elapsed < -60:
         raise ValueError('Workflow dispatch time is in the future')
     # Preparation and queueing consume the overall budget, not the entire
     # qualification window. Leave time after this cutoff for reports and restore.
-    seconds = min(QUALIFICATION_SECONDS, int(dispatched + DISPATCH_CUTOFF_SECONDS - now))
-    if seconds < MIN_QUALIFICATION_SECONDS:
-        raise ValueError(f'Less than {MIN_QUALIFICATION_SECONDS // 60} minutes remain for full qualification; start a new workflow attempt')
+    seconds = min(window_seconds, int(dispatched + cutoff_seconds - now))
+    if seconds < minimum_seconds:
+        raise ValueError(f'Less than {minimum_seconds // 60} minutes remain for full qualification; start a new workflow attempt')
     return seconds
 
 
-def main():
+def main(*, window_seconds, minimum_seconds, cutoff_seconds):
     attempt = os.environ['GITHUB_RUN_ATTEMPT']
     if not re.fullmatch(r'[1-9][0-9]*', attempt):
         raise ValueError('Invalid GITHUB_RUN_ATTEMPT')
@@ -47,16 +44,13 @@ def main():
     (output / 'run-origin.json').write_text(json.dumps({
         'run_id': run['id'], 'attempt': int(attempt),
         'created_at': run['created_at'], 'url': run['html_url'],
-        'qualification_started_at': now, 'qualification_cutoff': started + DISPATCH_CUTOFF_SECONDS,
+        'qualification_started_at': now, 'qualification_cutoff': started + cutoff_seconds,
         'seconds_before_qualification': round(elapsed, 3)}, indent=2) + '\n')
     try:
-        budget = qualification_budget(started, now)
+        budget = qualification_budget(started, now, window_seconds=window_seconds,
+                                      minimum_seconds=minimum_seconds, cutoff_seconds=cutoff_seconds)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     temporary = Path(os.environ['RUNNER_TEMP'])
     (temporary / 'nightly-started').write_text(str(now))
     (temporary / 'nightly-timeout').write_text(str(budget))
-
-
-if __name__ == '__main__':
-    main()

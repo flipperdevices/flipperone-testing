@@ -1,4 +1,4 @@
-"""Explicit SSH connection for baseline and selected live user-update cases."""
+"""Explicit SSH connection to the current Linux runtime."""
 import os
 from pathlib import Path
 

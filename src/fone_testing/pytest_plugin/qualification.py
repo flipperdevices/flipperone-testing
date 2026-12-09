@@ -5,7 +5,7 @@ import signal
 from types import SimpleNamespace
 import pytest
 from fone_testing.execution.qualification import Suite
-from fone_testing.execution.profiles import MCU_PROFILES, QUALIFICATION_SECONDS
+from fone_testing.execution.profiles import MCU_PROFILES
 from fone_testing.pytest_plugin.qualification_state import NightlyState, accepted
 from fone_testing.runtime.errors import Failure
 
@@ -17,7 +17,7 @@ def pytest_addoption(parser):
     group.addoption('--nightly-tools-dir', default='workload-tools')
     group.addoption('--nightly-output', default='test-results')
     group.addoption('--nightly-started-at', type=float)
-    group.addoption('--nightly-timeout-seconds', type=int, default=QUALIFICATION_SECONDS)
+    group.addoption('--nightly-timeout-seconds', type=int, help='Run budget; defaults belong to the selected test profile')
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -75,13 +75,18 @@ def nightly(request, reporting):
     candidate = request.config.getoption('--nightly-candidate-dir')
     if not candidate:
         pytest.fail('--nightly-candidate-dir is required; nightly tests never select or install an implicit image')
+    timeout = request.config.getoption('--nightly-timeout-seconds')
+    if timeout is None or timeout <= 0:
+        pytest.fail('The qualification profile must supply a positive --nightly-timeout-seconds')
     args = SimpleNamespace(candidate_dir=candidate, profile=request.config.getoption('--fone-profile'),
         tools_dir=request.config.getoption('--nightly-tools-dir'),
         output=request.config.getoption('--nightly-output'),
         prepared_dir=request.config.getoption('--nightly-prepared-dir'),
         started_at=request.config.getoption('--nightly-started-at'),
-        timeout_seconds=request.config.getoption('--nightly-timeout-seconds'))
+        timeout_seconds=timeout)
     suite = Suite(args, plan=request.config._fone_plan,
+                  admission_budgets={selection.phase: selection.minimum_remaining_seconds
+                      for selection in request.config._fone_profile if selection.minimum_remaining_seconds},
                   workload_parameters=getattr(request.config, '_fone_workload_parameters', None),
                   workload_profile=request.config.getoption('--fone-workload-profile'))
     suite.resources.reporting = reporting

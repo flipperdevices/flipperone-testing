@@ -1,6 +1,7 @@
 """Exercise the executor with small local cases, independently of the product catalog."""
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 
@@ -10,12 +11,10 @@ import pytest
 CONFTST = '''
 import json, os
 from pathlib import Path
-from types import SimpleNamespace
 import pytest
 pytest.register_assert_rewrite('fone_testing.pytest_plugin.profile', 'fone_testing.pytest_plugin.qualification')
 from fone_testing.execution.profiles import Selection
 from fone_testing.execution.qualification import Suite
-from fone_testing.runtime.errors import Failure
 import fone_testing.pytest_plugin.profile as profile
 import fone_testing.pytest_plugin.qualification as qualification
 
@@ -37,28 +36,8 @@ def pytest_configure(config):
         Selection('removable-file-integrity', (case + 'test_sd',), optional_resources=('SD card',)),
         Selection('last', (case + 'test_last',)),
     )
-    if config.getoption('--fone-profile') == 'qualification-mcu-units':
-        config._fone_profile = config._fone_profile[-1:]
 
 class LocalSuite(Suite):
-    def __init__(self, args, **kwargs):
-        super().__init__(args, **kwargs)
-        def verify_pair(label):
-            event('verify-pair')
-            if mode == 'pair-failed':
-                raise Failure('Candidate identity mismatch')
-        self.candidate = {'mcu': {'expect': {'commit': 'abc'}, 'sha256': 'a' * 64}}
-        def receipt():
-            event('verify-write')
-            return {'ok': True, 'report': {'ok': True, 'manifest': self.candidate,
-                'versions': {'mcu': {'commit': 'abc'}},
-                'steps': [{'name': 'flash-mcu', 'result': {'verified': True, 'sha256': 'a' * 64}}]}}
-        self.dut.firmware = SimpleNamespace(
-            install_candidate=lambda: event('install'),
-            mcu_installation=receipt,
-            reuse_preparation=lambda path: event('reuse:' + Path(path).name),
-            verify_live_pair=verify_pair)
-
     def load_candidate(self):
         event('load')
         self.resources.reporting.attach_json('Executor fixture', {'synthetic': True, 'physical_hardware_used': False})
@@ -78,17 +57,6 @@ class LocalSuite(Suite):
         super().save_summary()
         path = self.resources.output / 'summary.json'
         path.write_text(json.dumps({**json.loads(path.read_text()), 'synthetic': True}))
-
-@pytest.fixture(scope='session')
-def mcu_units_preparation():
-    def prepare(suite, prepared_dir):
-        if prepared_dir:
-            suite.dut.firmware.reuse_preparation(prepared_dir)
-        else:
-            suite.dut.firmware.install_candidate()
-            assert suite.dut.firmware.mcu_installation()["ok"]
-        suite.dut.firmware.verify_live_pair('mcu-units-start')
-    return prepare
 
 qualification.Suite = LocalSuite
 '''
@@ -133,9 +101,7 @@ def test_sd():
         raise UnavailableResource('SD card', 'SD card is absent')
 
 @allure.title('Run the final check')
-def test_last(suite, pytestconfig, mcu_units_preparation, after_teardown, reporting):
-    if pytestconfig.getoption('--fone-profile') == 'qualification-mcu-units':
-        mcu_units_preparation(suite, pytestconfig.getoption('--nightly-prepared-dir'))
+def test_last(after_teardown, reporting):
     event('last')
     if mode == 'late-fault':
         def verify_final_evidence():
@@ -149,7 +115,7 @@ def test_last(suite, pytestconfig, mcu_units_preparation, after_teardown, report
 '''
 
 
-def run_profile(tmp_path, mode, *, profile='qualification', prepared=False):
+def run_profile(tmp_path, mode):
     project = tmp_path / 'project'
     support = project / 'tests/preparation'
     support.mkdir(parents=True)
@@ -157,14 +123,16 @@ def run_profile(tmp_path, mode, *, profile='qualification', prepared=False):
     (support / 'test_cases.py').write_text(CASES)
     output = tmp_path / 'results'
     command = [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
-               '--confcutdir', str(project), '.', '--fone-profile', profile,
+               '--confcutdir', str(project), '.', '--fone-profile', 'qualification',
                '--nightly-candidate-dir', str(project / 'candidate'),
+               '--nightly-timeout-seconds', '60',
                '--nightly-output', str(output), '--alluredir', str(output / 'allure-results')]
     if mode == 'filtered':
         command += ['-k', 'not test_later']
-    if prepared:
-        command += ['--nightly-prepared-dir', str(project / 'prepared')]
+    root = Path(__file__).resolve().parents[3]
     env = {**os.environ, 'CHECK_OUTPUT': str(output), 'CHECK_MODE': mode,
+           'PYTHONPATH': os.pathsep.join([str(root / 'src'), str(root)]),
+           'PYTHONDONTWRITEBYTECODE': '1',
            'FONE_REPORT_SUITE': 'synthetic-executor', 'GITHUB_RUN_ID': 'synthetic-local'}
     env.pop('ALLURE_TESTPLAN_PATH', None)
     if mode == 'testplan':
@@ -235,15 +203,3 @@ def test_a_late_fault_after_controller_collection_fails_the_same_native_case_and
     assert findings['diagnostics']['critical_console_faults'] == 1
     assert not any(attachment.get('name') == 'Qualification summary'
                    for record in records for attachment in record.get('attachments', []))
-
-
-@pytest.mark.parametrize('prepared,pair_failure', [(False, False), (True, False), (True, True)])
-def test_units_prepare_or_reuse_then_verify_the_pair(tmp_path, prepared, pair_failure):
-    result, output = run_profile(tmp_path, 'pair-failed' if pair_failure else 'passed',
-                                 profile='qualification-mcu-units', prepared=prepared)
-    assert result.returncode == (1 if pair_failure else 0), result.stdout + result.stderr
-    events = [json.loads(row) for row in (output / 'events.jsonl').read_text().splitlines()]
-    expected = ['load', 'reuse:prepared'] if prepared else ['load', 'install', 'verify-write']
-    assert events[:len(expected) + 1] == expected + ['verify-pair']
-    assert ('last' in events) is not pair_failure
-    assert events[-1] == 'collect'

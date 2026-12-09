@@ -185,6 +185,7 @@ def pytest_configure(config):
                         elif isinstance(old, list) and old and hasattr(type(old[0]), '__attrs_attrs__'):
                             for child, replacement in zip(old, new):
                                 apply(child, replacement)
+                            del old[len(new):]
                         else:
                             setattr(target, field.name, new)
                 apply(item, cleaned)

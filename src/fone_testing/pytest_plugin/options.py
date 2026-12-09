@@ -11,7 +11,7 @@ def pytest_addoption(parser):
     group.addoption('--linux-smoke-with', action='append', default=[], metavar='SELECTOR',
                     help='Select Linux smoke plus the given repository-relative path or pytest node ID')
     group.addoption('--mcu-state', choices=('mcu', 'mcu-standalone'), default='mcu')
-    group.addoption('--dut-host', help='Direct SSH IPv4/IPv6 address for baseline or user-update tests')
+    group.addoption('--dut-host', help='Direct SSH IPv4/IPv6 address for tests on the current Linux runtime')
     group.addoption('--dut-user', default='user', help='Direct DUT SSH username')
     group.addoption('--dut-port', type=int, default=22, help='Direct DUT SSH port')
     group.addoption('--dut-identity', help='OpenSSH identity file for direct key authentication')
@@ -49,9 +49,6 @@ def pytest_collection_modifyitems(config, items):
     selectors = config.getoption('--linux-smoke-with')
     if selectors:
         select_linux_smoke(config, items, selectors)
-    if config.getoption('--dut-host') and any(
-            not (item.get_closest_marker('device_baseline') or item.get_closest_marker('user_update')) for item in items):
-        raise pytest.UsageError('Direct DUT access requires device_baseline or user_update tests; other profiles use fo-lab')
     if not config.option.collectonly and not getattr(config, '_fone_profile', None):
         for item in items:
             for requirement in item.iter_markers('fone_requires_option'):

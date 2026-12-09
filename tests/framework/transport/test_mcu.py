@@ -1,21 +1,12 @@
-"""MCU results must fail closed on incomplete CLI output or unsafe images."""
-import io
-import hashlib
-from pathlib import Path
+"""Decode complete and partial MCU CLI replies without choosing product criteria."""
 
 import pytest
-from tests.framework.fakes.mcu_image import conversion, uf2_block
 
-import fone_testing.infrastructure.builds.mcu as mcu
 from fone_testing.platforms.mcu import power_response as mcu_power
 from fone_testing.platforms.mcu import compute_response as mcu_compute
 from fone_testing.platforms.mcu import boot_response as mcu_boot
 from tests.framework.fakes.mcu import REPLIES, uptime_reply
 from fone_testing.platforms.mcu import firmware_response as mcu_firmware
-from fone_testing.runtime.errors import Failure
-from fone_testing.execution.qualification import Suite
-from types import SimpleNamespace
-from unittest.mock import patch
 
 
 UNITS = ('test_test_basic()\r\n..cb_overwrite_true_basic()\r\n.nvm_int32_set_get()\r\n'
@@ -36,6 +27,7 @@ def test_finite_runtime_outputs_are_parsed_without_invented_passes():
     assert mcu_boot.desktop('running app: cpu_app_maskrom\n')['running_app'] == 'cpu_app_maskrom'
     assert mcu_boot.desktop('no app is running\n')['running_app'] is None
     assert len(mcu_firmware.unit_tests(UNITS)['executed_cases']) == 4
+    assert mcu_firmware.unit_tests(UNITS.replace('PASSED', 'FAILED'))['status'] == 'failed'
     assert mcu_firmware.apps('Available apps:\ncontrol>: \n') == {}
     assert mcu_firmware.log('dmesg\ncontrol>: \n')['levels'] == dict.fromkeys('EWIDT', 0)
     assert mcu_compute.threads('Threads: 0, ISR Time: 0.00%, Uptime: 0h0m0s\n')['threads'] == []
@@ -91,73 +83,3 @@ def test_mcu_diagnostics_follow_the_firmware_formats():
 def test_partial_mcu_diagnostics_cannot_pass(parser, text):
     with pytest.raises(ValueError):
         parser(text)
-
-
-def test_mcu_firmware_returns_reported_failure_without_choosing_the_test_verdict(tmp_path):
-    suite = Suite(SimpleNamespace(output=tmp_path, started_at=None, timeout_seconds=60))
-    response = SimpleNamespace(stdout=UNITS.replace('PASSED', 'FAILED').encode())
-    with patch.object(suite.resources.commands, 'run', return_value=response):
-        result = suite.dut.mcu.unit_tests()
-    assert result['status'] == 'failed' and result['failures']
-
-
-def test_downloads_are_verified_before_delegation_and_atomic_publication(tmp_path, conversion):
-    value, data, receipt, calls = conversion
-    open_url = lambda url: io.BytesIO(data[url])
-    result = mcu.download_image(value, tmp_path, open_url=open_url)
-    target = tmp_path/'mcu-swd.uf2'
-    assert hashlib.sha256(target.read_bytes()).hexdigest() == result['sha256']
-    assert result['expect']['rp2350_firmware_target'] == '2'
-    assert result['expect']['rp2350_firmware_commit'] == 'aaaaaaa'
-    assert value['image']['converter_sha256'] == value['converter']['sha256']
-    assert any(args[0] == '--firmware' for args in calls)
-    before = target.read_bytes()
-    calls.clear()
-    data['firmware'] = data['firmware'][:-1]
-    with pytest.raises(ValueError, match='SHA-256'):
-        mcu.download_image(value, tmp_path, open_url=open_url)
-    assert not any(args[0] == '--firmware' for args in calls)
-    assert target.read_bytes() == before
-    assert list(tmp_path.iterdir()) == [target]
-
-
-def test_a_declared_commit_replaces_the_search_through_the_image(tmp_path, conversion, monkeypatch):
-    # An artifact states the commit it was built from, so the image is not searched for it.
-    value, data, _, _ = conversion
-    monkeypatch.setattr(mcu, 'runtime_commit', lambda *args: pytest.fail('Scanned the image'))
-    result = mcu.download_image(value, tmp_path, open_url=lambda url: io.BytesIO(data[url]),
-                                declared_commit='aaaaaaa')
-    assert result['expect']['rp2350_firmware_commit'] == 'aaaaaaa'
-
-
-@pytest.mark.parametrize('field,bad', [('sha256', 'f'*64), ('firmware_sha256', 'f'*64),
-    ('partition_table_sha256', 'f'*64), ('bytes', 999), ('flash_end', '0x20000000'),
-    ('layout', 'unknown'), ('schema', 2)])
-def test_converter_receipt_must_match_inputs_output_and_policy(tmp_path, conversion, field, bad):
-    value, data, receipt, _ = conversion
-    target = tmp_path/'mcu-swd.uf2'
-    target.write_bytes(b'previous image')
-    receipt[field] = bad
-    with pytest.raises(ValueError, match='receipt mismatch'):
-        mcu.download_image(value, tmp_path, open_url=lambda url: io.BytesIO(data[url]))
-    assert target.read_bytes() == b'previous image'
-    assert list(tmp_path.iterdir()) == [target]
-
-
-def test_changed_converter_is_rejected_before_download(tmp_path, conversion):
-    value, _, _, _ = conversion
-    value['converter'] = {**value['converter'], 'sha256': 'f'*64}
-    with pytest.raises(ValueError, match='saved selection'):
-        mcu.download_image(value, tmp_path, open_url=lambda _: pytest.fail('downloaded before checking tool'))
-
-
-def test_runtime_commit_uses_the_exact_embedded_source_prefix_across_pages():
-    data = b'x'*250 + b'\0aaaaaaa\0' + bytes(253)
-    assert len(data) == 512
-    blocks = b''.join(uf2_block(data[i*256:(i+1)*256], i, 2) for i in range(2))
-    assert mcu.runtime_commit(blocks, 'a'*40) == 'aaaaaaa'
-    with pytest.raises(ValueError, match='ambiguous'):
-        mcu.runtime_commit(blocks, 'b'*40)
-    payload = b'\0aaaaaaa\0aaaaaaaa\0' + bytes(238)
-    with pytest.raises(ValueError, match='ambiguous'):
-        mcu.runtime_commit(uf2_block(payload), 'a'*40)

@@ -65,7 +65,7 @@ cover every test in the repository. Missing or failed mandatory checks still fai
 that selected run.
 
 Adding or changing a product case does not require a matching fake, a framework
-unit test, or a hand-maintained inventory. `tests/framework` checks shared transport,
-execution and reporting behavior independently of product scenarios. Run the relevant
+test, or a hand-maintained inventory. `tests/framework` groups shared transport,
+execution, reporting, artifact and resource-lifetime checks by mechanism. Run the relevant
 checks when changing those shared mechanisms. Hardware coverage comes from running
 the product suite on its documented device and lab resources.

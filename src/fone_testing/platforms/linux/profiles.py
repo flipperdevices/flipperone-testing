@@ -16,8 +16,10 @@ def parse_listing(text):
         line = line.strip()
         if not started:
             started = line.startswith('NAME')
-            if started and not {'NAME', 'TYPE', 'ID'}.issubset(line.split()):
-                raise ValueError('Incomplete product profile catalog header')
+            if started:
+                header = set(line.split())
+                if not {'NAME', 'ID'} <= header or not {'KIND', 'TYPE'} & header:
+                    raise ValueError('Incomplete product profile catalog header')
             continue
         if not line:
             continue
