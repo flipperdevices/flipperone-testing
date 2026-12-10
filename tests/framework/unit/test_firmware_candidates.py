@@ -160,6 +160,21 @@ def test_rc_resolves_only_the_requested_channel_and_reloads_selection(rc_fixture
         resolver.load_selection(tmp_path, now=NOW)
 
 
+
+@pytest.mark.parametrize("ref", ["0.2.0-rc2", "refs/tags/0.2.0-rc2"])
+def test_rc_tag_pin_accepts_a_branch_stamp_only_with_the_pinned_revision(rc_fixture, tmp_path, ref):
+    pin = rc_fixture["props"]["bundle_def"]["pins"]["mcu-firmware"]
+    pin["ref"] = ref
+    candidate, provenance = resolve(rc_fixture, channel="release-candidate", build_number=97)
+    assert provenance["pins"]["mcu-firmware"]["ref"] == ref
+    save_selection(tmp_path, candidate, provenance)
+    assert resolver.load_selection(tmp_path, now=NOW, channel="release-candidate")[0] == candidate
+
+    pin["revision"] = "f" * 40
+    with pytest.raises(resolver.ResolveError, match="Invalid release pin: mcu-firmware"):
+        resolve(rc_fixture, channel="release-candidate", build_number=97)
+
+
 def test_rc_rejects_an_explicit_nightly_build(fixture):
     with pytest.raises(resolver.ResolveError, match="Not a release-candidate channel"):
         resolve(fixture, build_number=97, channel="release-candidate")
@@ -383,6 +398,41 @@ def test_coherent_dev_mcu_is_selected_without_downloading_or_changing_linux(fixt
     (tmp_path/'provenance.json').write_text(json.dumps(provenance))
     with pytest.raises(ValueError, match='partition'):
         resolver.load_selection(tmp_path, now=NOW)
+
+
+def test_rc_mcu_uses_the_tagged_component_artifact_and_checks_its_identity(rc_fixture, tmp_path, monkeypatch):
+    from fone_testing.domains.firmware import mcu
+    monkeypatch.setattr(mcu, 'converter', lambda: {'sha256': 'e'*64, 'policy': {
+        'schema': 1, 'layout': 'qualified-f1-f2-ab', 'flash_end': '0x10f02000',
+        'partition_table_sha256': 'f'*64}})
+    firmware = mcu_fixture(rc_fixture)
+    pin = rc_fixture['props']['bundle_def']['pins']['mcu-firmware']
+    pin['ref'] = '0.2.0-rc2'
+    item = rc_fixture['manifest']['items'][-1]
+    old_url = resolver.ARTIFACTS + item['artifact_key'] + '/manifest.json'
+    item['artifact_key'] += '__ref=' + pin['ref']
+    url = resolver.ARTIFACTS + item['artifact_key'] + '/manifest.json'
+    component = rc_fixture['documents'].pop(old_url)
+    component['sourcestamps'] = copy.deepcopy(component['sourcestamps'])
+    component['sourcestamps'][0]['branch'] = pin['ref']
+    rc_fixture['documents'][url] = component
+    candidate, provenance = resolver.resolve(rc_fixture['client'], now=NOW, channel='release-candidate', with_mcu=True)
+    assert provenance['mcu']['manifest_url'] == url
+    assert provenance['mcu']['branch'] == pin['ref']
+    assert provenance['mcu']['firmware']['sha256'] == firmware['sha256']
+    save_selection(tmp_path, candidate, provenance)
+    assert resolver.load_selection(tmp_path, now=NOW, channel='release-candidate')[1]['mcu'] == provenance['mcu']
+    component['sourcestamps'][0]['revision'] = 'f' * 40
+    with pytest.raises(ValueError, match='MCU source revision mismatch'):
+        resolver.resolve(rc_fixture['client'], now=NOW, channel='release-candidate', with_mcu=True)
+
+
+@pytest.mark.parametrize('suffix', ['__ref=../tag', '__ref=tag?other=1', '__ref=dev', '/other'])
+def test_mcu_rejects_noncanonical_component_artifact_keys(fixture, suffix):
+    mcu_fixture(fixture)
+    fixture['manifest']['items'][-1]['artifact_key'] += suffix
+    with pytest.raises(ValueError, match='MCU artifact identity mismatch'):
+        resolver.resolve(fixture['client'], now=NOW, with_mcu=True)
 
 
 @pytest.mark.parametrize('table_link', [

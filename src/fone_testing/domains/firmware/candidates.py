@@ -175,10 +175,12 @@ def validate_pins(pins, sources, channel):
         pin = pins[name]
         if channel == NIGHTLY:
             require(pin == {"ref": branch}, f"Unexpected pin policy: {name}")
+            require(sources[name].get("branch") == pin["ref"], f"Unexpected source branch: {name}")
         else:
+            # RC refs may be tags while a cached source stamp names a branch.
+            # The pinned revision establishes identity, as for cached artifacts.
             require(isinstance(pin.get("ref"), str) and pin["ref"]
                     and pin.get("revision") == sources[name]["revision"], f"Invalid release pin: {name}")
-        require(sources[name].get("branch") == pin["ref"], f"Unexpected source branch: {name}")
 
 
 def validate_policy(props, manifest, channel):
