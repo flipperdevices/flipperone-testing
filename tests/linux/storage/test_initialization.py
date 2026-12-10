@@ -22,7 +22,8 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
 )
 class TestStorageInitialization:
     @allure.title('Verify UFS logical units and device health')
-    @pytest.mark.fone_identity('4526d943a3f4a8ba424e8d5ae3405f6e', testops_id=14949)
+    @pytest.mark.fone_identity('4526d943a3f4a8ba424e8d5ae3405f6e', testops_id=14949,
+        legacy_full_name='tests.product.storage.test_initialization.TestStorageInitialization#test_ufs_initialized')
     def test_ufs_initialized(self, devices, reporting):
         disks = devices['ufs']
         with reporting.step('Verify every UFS logical unit is running, sized and bound to its controller driver'):

@@ -15,7 +15,8 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.fone_metadata(
 @allure.epic('Boot & Profiles')
 @allure.feature('Profile creation and restoration')
 @allure.title('Create, snapshot, rename, restore and delete a genuine product profile')
-@pytest.mark.fone_identity('2622a2b42a424ea59c36c6193e6cc6af', testops_id=16377)
+@pytest.mark.fone_identity('2622a2b42a424ea59c36c6193e6cc6af', testops_id=16377,
+    legacy_full_name='tests.product.profiles.test_lifecycle#test_profile_create_snapshot_restore_delete')
 def test_profile_create_snapshot_restore_delete(profile_helper, reporting, verify_selected_candidate):
     verify_selected_candidate()
     reply = profile_helper({'action': 'profile-lifecycle'}, seconds=900, timeout=1000, reserve=1100)
@@ -34,7 +35,8 @@ def test_profile_create_snapshot_restore_delete(profile_helper, reporting, verif
 @allure.epic('Boot & Profiles')
 @allure.feature('Linux profile update and rollback')
 @allure.title('Update a real Linux profile to a newer build, preserve configuration and roll back')
-@pytest.mark.fone_identity('1f52a6e1fd420d0962e227c1602eb9f6', testops_id=16370)
+@pytest.mark.fone_identity('1f52a6e1fd420d0962e227c1602eb9f6', testops_id=16370,
+    legacy_full_name='tests.product.profiles.test_lifecycle#test_linux_profile_update_and_rollback')
 def test_linux_profile_update_and_rollback(profile_helper, linux_update_request, reporting, verify_selected_candidate):
     verify_selected_candidate()
     reply = profile_helper(linux_update_request, seconds=1700, timeout=1800, reserve=1900)

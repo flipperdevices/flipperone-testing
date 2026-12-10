@@ -36,7 +36,6 @@ import uuid
 
 REPOSITORY = "https://github.com/flipperdevices/flipper-linux-kernel.git"
 DEFAULT_IMAGE = "fo-test:builder"
-DEFAULT_SNAPSHOT = "20261001T000000Z"
 BUILDER_METADATA = Path("/opt/fo-lab/toolchain.json")
 WORKLOAD_RUNTIME = Path("/opt/fo-lab/workloads")
 MAX_SOURCE_FETCH = 2 * 1024**3
@@ -540,13 +539,16 @@ def build_in_job(args, output):
         if metadata_path.is_symlink() or metadata_path.stat().st_size > 1024**2:
             raise ValueError("invalid builder toolchain metadata")
         metadata = json.loads(metadata_path.read_text())
-        if (metadata.get("schema") != 1 or metadata.get("debian_snapshot") != args.debian_snapshot
+        selected_snapshot = args.debian_snapshot or metadata.get("debian_snapshot")
+        if not isinstance(selected_snapshot, str) or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", selected_snapshot):
+            raise ValueError("builder metadata must pin a Debian snapshot")
+        if (metadata.get("schema") != 1 or metadata.get("debian_snapshot") != selected_snapshot
                 or metadata.get("role") != "builder" or metadata.get("target_architecture") != "aarch64"
                 or metadata.get('workload_manifest_sha256') != sha256(runtime / 'manifest.json')
                 or metadata.get('workload_checksums_sha256') != sha256(runtime / 'SHA256SUMS')
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", metadata.get("base_image_id", ""))):
             raise ValueError("builder metadata does not match the pinned AArch64 toolchain")
-        if original.get("debian_snapshot") != args.debian_snapshot:
+        if original.get("debian_snapshot") != selected_snapshot:
             raise ValueError("runtime bundle does not match the selected Debian snapshot")
         os.environ.update(LC_ALL="C", TZ="UTC")
         compiler, installed = toolchain_state()
@@ -617,7 +619,8 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=2, help="parallel headers jobs for --in-job (1–4)")
     parser.add_argument("--builder-image", default=DEFAULT_IMAGE,
                         help="shared fo-lab builder image, already provisioned by the lab operator")
-    parser.add_argument("--debian-snapshot", type=snapshot, default=DEFAULT_SNAPSHOT)
+    parser.add_argument("--debian-snapshot", type=snapshot,
+                        help="require this snapshot; defaults to the operator-pinned builder metadata")
     parser.add_argument("--timeout", type=int, default=1800,
                         help="complete in-job preparation budget, or host Docker phase budget, in seconds")
     args = parser.parse_args(argv)
@@ -682,8 +685,9 @@ def main(argv=None):
         command += [inspected["Id"], "python3", "-u", "/input/build_tools.py", "--in-job",
                     "--kernel-revision", args.kernel_revision, "--kernel-archive", "/input/" + archive.name,
                     "--output", "/workspace/tools", "--selftest-spec", "/input/selftests.json",
-                    "--debian-snapshot", args.debian_snapshot,
                     "--timeout", str(args.timeout), "--jobs", str(args.jobs)]
+        if args.debian_snapshot is not None:
+            command += ["--debian-snapshot", args.debian_snapshot]
         if args.runtime_bundle:
             command += ["--runtime-bundle", "/runtime"]
         try:

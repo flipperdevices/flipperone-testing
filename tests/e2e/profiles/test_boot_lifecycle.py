@@ -21,7 +21,8 @@ pytestmark = pytest.mark.fone_platform('linux')
 class TestProfileLifecycle:
     @pytest.mark.parametrize('kind', ['Desktop', 'Minimal'])
     @allure.title('Create, boot, modify and roll back the shipped {kind} profile, then restore the original')
-    @pytest.mark.fone_identity('b4aa47782e0c35e4c70064f5feb95048', testops_id=16713)
+    @pytest.mark.fone_identity('b4aa47782e0c35e4c70064f5feb95048', testops_id=16713,
+        legacy_full_name='tests.product.profiles.test_boot_lifecycle.TestProfileLifecycle#test_create_change_rollback_return')
     def test_create_change_rollback_return(self, dut: Dut, profile_session, kind, reporting, verify_selected_candidate):
         verify_selected_candidate()
         with profile_session(kind) as scenario:

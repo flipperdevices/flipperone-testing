@@ -1,7 +1,7 @@
 """Product-owned reboot sequence and the condition awaited by recovery checks."""
 import time
 from fone_testing.platforms.linux.client import Linux, LinuxIdentity
-from fone_testing.runtime.errors import CommandTimeout, ConnectionLost
+from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.steps import step
 
 
@@ -14,7 +14,7 @@ def reboot_linux(linux: Linux, old_boot: str, reporting, *, timeout: int = 240) 
         time.sleep(5)
         try:
             observed = linux.identity('after-reboot')
-        except (ConnectionLost, CommandTimeout) as error:
+        except Failure as error:
             last_error = error
             continue
         if observed.boot_id != old_boot:

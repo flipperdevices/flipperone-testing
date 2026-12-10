@@ -23,7 +23,8 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
 )
 class TestDisplayInitialization:
     @allure.title('Verify the display driver and connected panel mode')
-    @pytest.mark.fone_identity('ea2a2b82283f417bd6db4cc78311dd8e', testops_id=14942)
+    @pytest.mark.fone_identity('ea2a2b82283f417bd6db4cc78311dd8e', testops_id=14942,
+        legacy_full_name='tests.product.display.test_initialization.TestDisplayInitialization#test_display_initialized')
     def test_display_initialized(self, devices, reporting):
         card = require(devices['drm'], 'Built-in SPI display', driver='flipper_one_display', reporting=reporting)
         with reporting.step('Verify the DRM device node exists and a connected panel offers the 256x144 mode'):

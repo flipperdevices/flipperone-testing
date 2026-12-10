@@ -40,7 +40,8 @@ def verified_ufs_reference(observed, reporting):
 @storage_metadata
 class TestStorageIntegrity:
     @allure.title('Verify UFS file write and CRC32C readback')
-    @pytest.mark.fone_identity('bbef6afa84cae6a245bae89546a78467', testops_id=14922)
+    @pytest.mark.fone_identity('bbef6afa84cae6a245bae89546a78467', testops_id=14922,
+        legacy_full_name='tests.product.storage.test_integrity.TestStorageIntegrity#test_ufs_file_write_and_crc32c_read')
     def test_ufs_file_write_and_crc32c_read(self, workload_baseline, workload_observations, retained_ufs_storage, reporting):
         require_baseline(workload_baseline, reporting)
         with reporting.step('Write the original UFS reference and read it back with CRC32C'):
@@ -56,7 +57,8 @@ class TestStorageIntegrity:
         verified_ufs_reference(observed, reporting)
 
     @allure.title('Verify the original UFS file checksum after the planned reboot')
-    @pytest.mark.fone_identity('2e3a67733a9869cd59d287cf3be6d229', testops_id=16932)
+    @pytest.mark.fone_identity('2e3a67733a9869cd59d287cf3be6d229', testops_id=16932,
+        legacy_full_name='tests.product.storage.test_integrity.TestStorageIntegrity#test_ufs_file_persists_after_reboot')
     def test_ufs_file_persists_after_reboot(self, ufs_write, planned_reboot, reporting, dut: Dut):
         try:
             after = completed_reboot(planned_reboot, reporting)
@@ -73,7 +75,8 @@ class TestStorageIntegrity:
 @storage_metadata
 class TestRemovableStorageIntegrity:
     @allure.title('Verify file write and CRC32C readback on selected removable storage')
-    @pytest.mark.fone_identity('07baa0cc779b1c039244f65fc53354ba', testops_id=17229)
+    @pytest.mark.fone_identity('07baa0cc779b1c039244f65fc53354ba', testops_id=17229,
+        legacy_full_name='tests.product.storage.test_integrity.TestRemovableStorageIntegrity#test_removable_file_write_and_crc32c_read')
     def test_removable_file_write_and_crc32c_read(self, workload_baseline, reporting, dut: Dut):
         require_baseline(workload_baseline, reporting)
         result = dut.linux.storage.removable_integrity(os.getenv('FONE_NIGHTLY_REMOVABLE_MOUNT'))

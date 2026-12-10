@@ -20,7 +20,8 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
     release_lanes=('RC', 'Smoke', 'Regression', 'Nightly'),
     criticality='Core',
 )
-@pytest.mark.fone_identity('c26bb836a7cefa43ed3c012d05efb74b', testops_id=16381)
+@pytest.mark.fone_identity('c26bb836a7cefa43ed3c012d05efb74b', testops_id=16381,
+    legacy_full_name='tests.product.system.test_baseline#test_linux_system_is_running')
 def test_linux_system_is_running(devices, reporting):
     observed = devices['system_state']
     with reporting.step('Verify systemd reports the running system state'):
@@ -43,7 +44,8 @@ def test_linux_system_is_running(devices, reporting):
     release_lanes=('RC', 'Smoke', 'Regression', 'Nightly'),
     criticality='Core',
 )
-@pytest.mark.fone_identity('42a220a7d973377ada97e1c5bef960ef', testops_id=16378)
+@pytest.mark.fone_identity('42a220a7d973377ada97e1c5bef960ef', testops_id=16378,
+    legacy_full_name='tests.product.system.test_baseline#test_usb_identity_matches_host')
 def test_usb_identity_matches_host(devices, host_usb_devices, reporting):
     with reporting.step('Verify the DUT exposes its Flipper One USB gadget with a serial number'):
         gadgets = [item for item in devices['usb_gadgets']

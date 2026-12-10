@@ -27,7 +27,8 @@ class TestControlsInitialization:
     @pytest.mark.parametrize('name,expected_driver', board.INPUT_DEVICES,
                              ids=['buttons', 'touchpad', 'headset-detection', 'software-buttons', 'haptic', 'power-key'])
     @allure.title('Input device initialization: {name}')
-    @pytest.mark.fone_identity('c0475cddf168c37f1ceb34cbab1adbb3', testops_id=14946)
+    @pytest.mark.fone_identity('c0475cddf168c37f1ceb34cbab1adbb3', testops_id=14946,
+        legacy_full_name='tests.product.controls.test_initialization.TestControlsInitialization#test_input_device_initialized')
     def test_input_device_initialized(self, devices, name, expected_driver, reporting):
         device = require(devices['input'], f'input device {name}', name=name, driver=expected_driver,
                          reporting=reporting)
@@ -36,7 +37,8 @@ class TestControlsInitialization:
 
     @pytest.mark.parametrize('name', board.RGB_LEDS)
     @allure.title('RGB LED initialization: {name}')
-    @pytest.mark.fone_identity('bee674121d2c651d2d4330d40e849bfe', testops_id=14950)
+    @pytest.mark.fone_identity('bee674121d2c651d2d4330d40e849bfe', testops_id=14950,
+        legacy_full_name='tests.product.controls.test_initialization.TestControlsInitialization#test_rgb_led_initialized')
     def test_rgb_led_initialized(self, devices, name, reporting):
         led = require(devices['leds'], f'{name} RGB LED', name=f'flipper-one:rgb:{name}', driver='flipper-one-leds', reporting=reporting)
         with reporting.step(f'Verify the {name} LED has red, green and blue channels'):
@@ -44,6 +46,7 @@ class TestControlsInitialization:
 
     @pytest.mark.parametrize('name', board.STATUS_LEDS)
     @allure.title('Status LED initialization: {name}')
-    @pytest.mark.fone_identity('a67ae0fdc737b5509b93d5c624bc2656', testops_id=15190)
+    @pytest.mark.fone_identity('a67ae0fdc737b5509b93d5c624bc2656', testops_id=15190,
+        legacy_full_name='tests.product.controls.test_initialization.TestControlsInitialization#test_status_led_initialized')
     def test_status_led_initialized(self, devices, name, reporting):
         require(devices['leds'], f'yellow {name} LED', name=f'yellow:{name}', driver='leds-gpio', reporting=reporting)

@@ -5,7 +5,7 @@ import pytest
 from fone_testing.platforms.mcu import power_response as mcu_power
 from fone_testing.platforms.mcu import compute_response as mcu_compute
 from fone_testing.platforms.mcu import boot_response as mcu_boot
-from tests.framework.fakes.mcu import REPLIES, uptime_reply
+from tests.framework.fakes.mcu import REPLIES
 from fone_testing.platforms.mcu import firmware_response as mcu_firmware
 
 

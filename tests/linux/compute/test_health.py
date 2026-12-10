@@ -22,7 +22,8 @@ from tests.linux.boot.assertions import completed_reboot
 )
 class TestKernelHealthAfterLoad:
     @allure.title('Verify Linux kernel health after stress')
-    @pytest.mark.fone_identity('7b5f7fa9199808dcb8f6d2d4e2c4614e', testops_id=14941)
+    @pytest.mark.fone_identity('7b5f7fa9199808dcb8f6d2d4e2c4614e', testops_id=14941,
+        legacy_full_name='tests.product.compute.test_health.TestKernelHealthAfterLoad#test_post_stress_kernel_health')
     def test_post_stress_kernel_health(self, linux_before_workloads, reporting, dut: Dut):
         with reporting.step('Require the Linux identity recorded before workloads'):
             assert linux_before_workloads is not None, 'No Linux identity recorded before workloads'
@@ -45,7 +46,8 @@ class TestKernelHealthAfterLoad:
 )
 class TestKernelHealthAfterReboot:
     @allure.title('Verify Linux kernel health after reboot')
-    @pytest.mark.fone_identity('16b7122186bfa1ad8ca54d4272d2751f', testops_id=14943)
+    @pytest.mark.fone_identity('16b7122186bfa1ad8ca54d4272d2751f', testops_id=14943,
+        legacy_full_name='tests.product.compute.test_health.TestKernelHealthAfterReboot#test_kernel_health_after_planned_reboot')
     def test_kernel_health_after_planned_reboot(self, workload_baseline, planned_reboot, reporting, dut: Dut):
         require_baseline(workload_baseline, reporting)
         after = completed_reboot(planned_reboot, reporting)

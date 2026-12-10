@@ -77,7 +77,8 @@ def network_link(request, dut: Dut):
 class TestFunctionalNetworkLinks:
     @pytest.mark.parametrize('network_link', ['usb'], indirect=True)
     @allure.title('USB NCM exchanges complete finite payloads with its physical host')
-    @pytest.mark.fone_identity('69b940bfd68f35b566fd1845674a7141', testops_id=16368)
+    @pytest.mark.fone_identity('69b940bfd68f35b566fd1845674a7141', testops_id=16368,
+        legacy_full_name='tests.product.networking.links.test_functional_links.TestFunctionalNetworkLinks#test_usb_ncm_payload_exchange')
     def test_usb_ncm_payload_exchange(self, network_link, reporting, verify_selected_candidate):
         verify_selected_candidate()
         with network_link.connect('usb') as observed:
@@ -99,7 +100,8 @@ class TestFunctionalNetworkLinks:
     @pytest.mark.parametrize('band,name', [('5ghz', 'FlipperOne_5GHz_'), ('2ghz', 'FlipperOne_2GHz_')],
                              ids=['5ghz', '2ghz'])
     @allure.title('Router Wi-Fi AP serves its associated DHCP client and finite bidirectional traffic')
-    @pytest.mark.fone_identity('662870741a685e5d754f2c45c63a4046', testops_id=16376)
+    @pytest.mark.fone_identity('662870741a685e5d754f2c45c63a4046', testops_id=16376,
+        legacy_full_name='tests.product.networking.links.test_functional_links.TestFunctionalNetworkLinks#test_router_ap_payload_exchange')
     def test_router_ap_payload_exchange(self, request, dut: Dut, profile_session, reporting, band, name, ensure_router_profile, verify_selected_candidate):
         verify_selected_candidate()
         ensure_router_profile()

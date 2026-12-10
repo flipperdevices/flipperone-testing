@@ -50,6 +50,13 @@ class CandidatePreparation(Component):
                     or hashlib.sha256(mcu_path.read_bytes()).hexdigest() != suite.candidate['mcu']['sha256']):
                 raise Failure('Selected MCU image is missing or has a different SHA-256')
         self.lab.upload('the MCU image', mcu_path, 'upload-mcu', timeout=60)
+        if 'symbols' in suite.candidate['mcu']:
+            symbols = candidate_dir / 'mcu.elf'
+            with self.step('Verify the MCU ELF against the selected firmware publication'):
+                if (symbols.is_symlink() or not symbols.is_file() or symbols.stat().st_size > 64 * 1024**2
+                        or hashlib.sha256(symbols.read_bytes()).hexdigest() != suite.candidate['mcu']['symbols']['sha256']):
+                    raise Failure('Selected MCU ELF is missing or has a different SHA-256')
+            self.lab.upload('the MCU ELF', symbols, 'upload-mcu-symbols', timeout=60)
         if includes_linux:
             self.lab.upload('the Linux bundle', candidate_dir / 'bundle.tar.zst', 'upload', timeout=300)
         # Start the existing Linux runtime after an MCU-only flash so the

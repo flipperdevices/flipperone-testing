@@ -48,7 +48,8 @@ def verify_updated_boot(booted, original, updated, target, baseline, reporting):
 )
 class TestUserUpdate:
     @allure.title('Update the release profile with the shipped updater, boot it and preserve user data')
-    @pytest.mark.fone_identity('8bd97d0d54d50a1f45d411cec321ae22', testops_id=16965)
+    @pytest.mark.fone_identity('8bd97d0d54d50a1f45d411cec321ae22', testops_id=16965,
+        legacy_full_name='tests.product.profiles.test_[redacted]_update.TestUserUpdate#test_release_update_boot_and_persistence')
     def test_release_update_boot_and_persistence(self, dut: Dut, user_update_session, update_builds, reporting, verify_selected_candidate):
         verify_selected_candidate()
         source, target = update_builds
@@ -74,7 +75,8 @@ class TestUserUpdate:
             assert scenario.restored['update_guard'] == scenario.original['update_guard']
 
     @allure.title('Reject a corrupted real update package, reboot the unchanged profile and preserve data')
-    @pytest.mark.fone_identity('61a8b32596523c57af62437f586a3249', testops_id=16966)
+    @pytest.mark.fone_identity('61a8b32596523c57af62437f586a3249', testops_id=16966,
+        legacy_full_name='tests.product.profiles.test_[redacted]_update.TestUserUpdate#test_invalid_package_rejection_and_recovery')
     def test_invalid_package_rejection_and_recovery(self, dut: Dut, user_update_session, update_builds, reporting, verify_selected_candidate):
         verify_selected_candidate()
         source, target = update_builds

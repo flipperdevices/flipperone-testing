@@ -17,7 +17,8 @@ pytestmark = pytest.mark.fone_platform('linux')
 )
 class TestMcuInterconnect:
     @allure.title('Read the MCU interconnect protocol version from Linux over I2C')
-    @pytest.mark.fone_identity('01a0821848cb1c47539bca7167033c81', testops_id=17098)
+    @pytest.mark.fone_identity('01a0821848cb1c47539bca7167033c81', testops_id=17098,
+        legacy_full_name='tests.product.controls.test_mcu_interconnect.TestMcuInterconnect#test_linux_mcu_exchange')
     def test_linux_mcu_exchange(self, dut: Dut, checkpoint, reporting, verified_candidate_pair):
         verified_candidate_pair(checkpoint + '-exchange')
         observed = dut.linux.helpers.run(Path(__file__).with_name('interconnect_agent.py'), {'action': 'exchange'},
@@ -27,7 +28,8 @@ class TestMcuInterconnect:
             assert observed['protocol_version'] == 1, observed
 
     @allure.title('Control an RGB LED from Linux and verify the MCU register')
-    @pytest.mark.fone_identity('ceb4e184e8ab3bd5e08c79f7dce47236', testops_id=17097)
+    @pytest.mark.fone_identity('ceb4e184e8ab3bd5e08c79f7dce47236', testops_id=17097,
+        legacy_full_name='tests.product.controls.test_mcu_interconnect.TestMcuInterconnect#test_linux_mcu_device_control')
     def test_linux_mcu_device_control(self, dut: Dut, checkpoint, reporting, verified_candidate_pair):
         verified_candidate_pair(checkpoint + '-led')
         observed = dut.linux.helpers.run(Path(__file__).with_name('interconnect_agent.py'), {'action': 'led'},

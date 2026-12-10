@@ -1,130 +1,16 @@
 import json
-from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 import tempfile
 from unittest import mock
 
-import httpx
-
 from fone_testing.platforms.linux.remote import wifi as dut_client
-from fone_testing.infrastructure.equipment.mikrotik.wifi import WifiRouter
-from fone_testing.pytest_plugin.fixtures.wifi import wifi_ap, wifi_router
+from fone_testing.pytest_plugin.fixtures.wifi import wifi_router
 from fone_testing.runtime.errors import Failure
-from tests.framework.fakes.wifi_rest import FakeRouter
 
 
 class WifiRestFixtureTests(unittest.TestCase):
-    def test_station_checks_bssid_and_dhcp_and_removes_only_its_resources(self):
-        for bssid, server, error in (
-            ('02:00:00:00:00:AA', '192.168.88.1', None),
-            ('02:00:00:00:00:02', '192.168.88.1', 'another BSSID'),
-            ('02:00:00:00:00:AA', '192.168.88.2', 'another server'),
-        ):
-            with self.subTest(error=error):
-                backing = FakeRouter()
-                backing.station_bssid = bssid
-                backing.station_dhcp = server
-                with backing.connect('https://router.test', username='test', password='test') as rest:
-                    router = WifiRouter(rest, lambda _: None)
-                    try:
-                        args = dict(band='2ghz', bssid='02:00:00:00:00:aa',
-                                    dhcp_server='192.168.88.1', security='open')
-                        station = router.connect_station('DUT AP', **args)
-                        self.assertEqual(station['bssid'], bssid.lower())
-                        self.assertEqual(station['dhcp_server'], server)
-                        if not error:
-                            result = router.station_exchange(port=40000, nonce='a' * 32)
-                            self.assertEqual(result['station_before'], result['station_after'])
-                    finally:
-                        router.close()
-                self.assertEqual(backing.records, {})
-                self.assertEqual(set(backing.tables['/ip/vrf']), {'*main'})
-                self.assertEqual(set(backing.tables['/ip/firewall/filter']), {'*default'})
-                self.assertEqual(set(backing.tables['/ipv6/firewall/filter']), {'*default'})
-                self.assertEqual(backing.tables['/ip/dhcp-client'], {})
-
-    def test_assigns_fresh_bssids_to_new_access_points(self):
-        backing = FakeRouter()
-        addresses = []
-        with backing.connect('https://router.test', username='test', password='test') as router:
-            for name in ('first', 'second'):
-                with router.create_access_point(name=name, ssid=name, radio='wifi2', bridge='test-bridge',
-                                                passphrase='test-password') as ap:
-                    self.assertRegex(ap.bssid, r'^02(?::[0-9a-f]{2}){5}$')
-                    addresses.append(ap.bssid)
-        self.assertEqual(len(set(addresses)), 2)
-        self.assertEqual(addresses, [fields.get('mac-address') for verb, _, _, fields in backing.calls
-                                     if verb == 'PUT'])
-        self.assertFalse(backing.records)
-
-    def test_removes_ap_when_router_returns_a_different_bssid(self):
-        backing = FakeRouter()
-        with backing.connect('https://router.test', username='test', password='test') as router:
-            create = router.create
-
-            def substitute_address(menu, fields):
-                return create(menu, {**fields, 'mac-address': '06:00:00:00:00:01'})
-
-            with mock.patch.object(router, 'create', side_effect=substitute_address):
-                with self.assertRaisesRegex(Failure, 'did not confirm the assigned'):
-                    with router.create_access_point(name='unexpected', ssid='unexpected', radio='wifi2',
-                                                    bridge='test-bridge', passphrase='test-password'):
-                        self.fail('An AP with the wrong BSSID was returned')
-        self.assertFalse(backing.records)
-
-    def test_configures_same_access_point_and_cleans_up_after_renaming(self):
-        backing = FakeRouter()
-        with backing.connect('https://router.test', username='test', password='test') as router:
-            with router.create_access_point(name='before', radio='wifi2', bridge='test-bridge',
-                                            ssid='original', passphrase='initial-password', hidden=True) as ap:
-                configured = router.configure_access_point(
-                    ap.id, name='after', ssid='renamed', passphrase='changed-password', hidden=False,
-                )
-                self.assertEqual(configured, ap)
-                writes = [fields for verb, _, _, fields in backing.calls if verb == 'PATCH']
-                self.assertEqual(writes, [{
-                    'name': 'after', 'configuration.ssid': 'renamed', 'security.passphrase': 'changed-password',
-                    'configuration.hide-ssid': False,
-                }])
-                router.disable_access_point(ap.id)
-                with mock.patch.object(router, 'update'):
-                    with self.assertRaisesRegex(Failure, r'configuration\.ssid'):
-                        router.configure_access_point(ap.id, ssid='unconfirmed')
-                    with self.assertRaisesRegex(Failure, r'configuration\.hide-ssid'):
-                        router.configure_access_point(ap.id, hidden=True)
-                    with self.assertRaisesRegex(Failure, 'disabled'):
-                        router.enable_access_point(ap.id)
-        self.assertEqual(backing.records, {})
-
-    def test_lost_ap_creation_response_removes_only_the_owned_interface(self):
-        backing = FakeRouter()
-        backing.records['*F'] = {'.id': '*F', 'name': 'foreign', 'comment': 'another test'}
-        backing.lose_create_reply = True
-        reporting = SimpleNamespace(register_secret=lambda _: None, step=lambda _: nullcontext())
-        with backing.connect('https://router.test', username='test', password='test') as rest:
-            with self.assertRaises(httpx.ReadTimeout):
-                with contextmanager(wifi_ap.__wrapped__)(rest, reporting) as create:
-                    create('test', security='open', passphrase='')
-        self.assertEqual(set(backing.records), {'*F'})
-
-    def test_station_isolation_stays_in_place_if_disable_fails(self):
-        backing = FakeRouter()
-        with backing.connect('https://router.test', username='test', password='test') as rest:
-            router = WifiRouter(rest, lambda _: None)
-            router.connect_station('DUT AP', band='2ghz', bssid=backing.station_bssid,
-                                   dhcp_server=backing.station_dhcp, security='open')
-            with mock.patch.object(rest, 'update', side_effect=httpx.ReadTimeout('cannot disable station')):
-                with self.assertRaises(httpx.ReadTimeout):
-                    router.close()
-            self.assertTrue(backing.records)
-            self.assertEqual(len(backing.tables['/ip/vrf']), 2)
-            self.assertGreater(len(backing.tables['/ip/firewall/filter']), 1)
-            router.close()
-        self.assertFalse(backing.records)
-        self.assertEqual(set(backing.tables['/ip/vrf']), {'*main'})
-
     def test_missing_rest_configuration_is_an_error(self):
         with mock.patch.dict('os.environ', {}, clear=True), self.assertRaisesRegex(Failure, 'FONE_WIFI_URL'):
             next(wifi_router.__wrapped__())

@@ -81,7 +81,8 @@ class TestWifiConnectivity:
     @pytest.mark.parametrize('band', ['2ghz', '5ghz'])
     @pytest.mark.parametrize('security', ['open', 'wpa2', 'wpa3'])
     @allure.title('Wi-Fi connection: {security}, {band}')
-    @pytest.mark.fone_identity('f34cdcec9eedc8c1142ab433165fabae', testops_id=14931)
+    @pytest.mark.fone_identity('f34cdcec9eedc8c1142ab433165fabae', testops_id=14931,
+        legacy_full_name='tests.product.networking.wifi.test_connectivity.TestWifiConnectivity#test_wifi_connection')
     def test_wifi_connection(self, wifi_ap, dut: Dut, band, security, reporting):
         password = '' if security == 'open' else secrets.token_urlsafe(18)
         _, ap = wifi_ap(security, band=band, security=security, passphrase=password)
@@ -90,7 +91,8 @@ class TestWifiConnectivity:
         assert_wifi_connection(connection, ap, ap.subnet, reporting)
 
     @allure.title('Verify switching between Wi-Fi networks A, B and A')
-    @pytest.mark.fone_identity('ffeb2949f59ef8c5ac5408fdee890c98', testops_id=14924)
+    @pytest.mark.fone_identity('ffeb2949f59ef8c5ac5408fdee890c98', testops_id=14924,
+        legacy_full_name='tests.product.networking.wifi.test_connectivity.TestWifiConnectivity#test_wifi_switches_networks')
     def test_wifi_switches_networks(self, wifi_ap, dut: Dut, reporting):
         _, first = wifi_ap('first', passphrase=secrets.token_urlsafe(18))
         _, second = wifi_ap('second', band='5ghz', passphrase=secrets.token_urlsafe(18))
@@ -102,7 +104,8 @@ class TestWifiConnectivity:
             assert_wifi_connection(connection, ap, ap.subnet, reporting)
 
     @allure.title('Verify reconnection after Wi-Fi SSID and password rotation')
-    @pytest.mark.fone_identity('87e09b546312019e13bfdb848f9ba276', testops_id=14947)
+    @pytest.mark.fone_identity('87e09b546312019e13bfdb848f9ba276', testops_id=14947,
+        legacy_full_name='tests.product.networking.wifi.test_connectivity.TestWifiConnectivity#test_wifi_reconfigures_and_reconnects')
     def test_wifi_reconfigures_and_reconnects(self, wifi_ap, wifi_router, dut: Dut, reporting):
         ap_id, ap = wifi_ap('before', passphrase=secrets.token_urlsafe(18))
         reply = dut.linux.wifi.connect(ap)
@@ -118,7 +121,8 @@ class TestWifiConnectivity:
         assert_wifi_connection(connection, ap, ap.subnet, reporting)
 
     @allure.title('Rejoin Wi-Fi automatically after the original SSID is restored')
-    @pytest.mark.fone_identity('4df7cd7d9ee1524bc43d750d7a952d6c', testops_id=17427)
+    @pytest.mark.fone_identity('4df7cd7d9ee1524bc43d750d7a952d6c', testops_id=17427,
+        legacy_full_name='tests.product.networking.wifi.test_connectivity.TestWifiConnectivity#test_wifi_rejoins_after_ssid_restore')
     def test_wifi_rejoins_after_ssid_restore(self, wifi_ap, wifi_router, dut: Dut, reporting):
         ap_id, ap = wifi_ap('original', passphrase=secrets.token_urlsafe(18))
         with dut.linux.wifi.hold(ap) as station:
@@ -138,7 +142,8 @@ class TestWifiConnectivity:
 @pytest.mark.fone_metadata(intent='Business')
 class TestHiddenWifiConnectivity:
     @allure.title('Join a hidden Wi-Fi SSID and restore the original connection')
-    @pytest.mark.fone_identity('8b50e152df7ca39e0737765dbd7bb698', testops_id=16367)
+    @pytest.mark.fone_identity('8b50e152df7ca39e0737765dbd7bb698', testops_id=16367,
+        legacy_full_name='tests.product.networking.wifi.test_connectivity.TestHiddenWifiConnectivity#test_hidden_wifi_connection')
     def test_hidden_wifi_connection(self, wifi_ap, dut: Dut, reporting, verify_selected_candidate):
         verify_selected_candidate()
         _, ap = wifi_ap('hidden', hidden=True, passphrase=secrets.token_urlsafe(18))
@@ -152,7 +157,8 @@ class TestHiddenWifiConnectivity:
 @pytest.mark.fone_metadata(intent='Business')
 class TestWifiStationTransfer:
     @allure.title('Transfer reference data over Wi-Fi before and after an access point interruption')
-    @pytest.mark.fone_identity('4e0f360c7a468ee29b1a5ca4aca4d9fa', testops_id=17064)
+    @pytest.mark.fone_identity('4e0f360c7a468ee29b1a5ca4aca4d9fa', testops_id=17064,
+        legacy_full_name='tests.product.networking.wifi.test_connectivity.TestWifiStationTransfer#test_wifi_transfer_survives_interruption')
     def test_wifi_transfer_survives_interruption(self, wifi_ap, wifi_peer, dut: Dut, reporting, verify_selected_candidate):
         verify_selected_candidate()
         # WPA2 on 2.4 GHz; create() registers the passphrase with the report sanitizer.

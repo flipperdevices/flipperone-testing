@@ -192,15 +192,11 @@ class UserUpdateScenario(ProfileScenario):
         self.resources.known_hosts = path
         self.resources.ssh_strict_host_keys = True
 
-    @step('Boot profile {name} and wait for its default systemd target')
+    @step('Boot profile {name} and wait for systemd startup to complete')
     def boot(self, name, subvolume, *, cold=False):
         self._pin_boot_keys(name, subvolume)
         observed = super().boot(name, subvolume, cold=cold)
         self._drain_pending()
-        deadline = min(self.resources.deadline, time.time() + 60)
-        while observed['default_target_active'] != 'active' and time.time() < deadline:
-            time.sleep(2)
-            observed = self.runtime()
         return observed
 
     @step('Run the shipped updater to the selected target build')

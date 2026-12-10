@@ -194,8 +194,12 @@ profile selections does not change a case's history.
 The optional function marker `fone_identity(key, testops_id=...)` preserves a
 case's `testCaseId` and binds it to an existing TestOps case independently of its
 source path. Migrated tests keep the exact case key from their previous results.
-`fullName` shows the current source; the diagnostic `historyId` is computed from
-the case key and non-excluded parameters. It is not Allure Report 3's history key.
+`fullName` shows the current source. Migrated cases also keep the exact former
+published name in `fone_identity(..., legacy_full_name=...)`. The adapter computes
+`historyId` from that name and non-excluded parameters using the previous algorithm,
+so TestOps reruns keep their execution identity. New marked cases use their stable
+case key; unmarked cases use their current full name. Publication preserves the
+computed `historyId`. Allure Report 3 uses its own history key described above.
 See [stable case identity](pytest-metadata.md#stable-case-identity).
 
 Keep identities stable when the checked contract is unchanged. Retain run, attempt,
@@ -293,6 +297,11 @@ including the final leased-console snapshot collected after fixture teardown.
 The HTML links to `evidence/evidence-index.json` with sizes/SHA-256 and
 `evidence/run-evidence.zip`. These downloads live beside `report/index.html`
 in `report/evidence/`; full diagnostics are not embedded in the page.
+For MCU crashes, the page shows the observed MCU version, decoded addresses and
+the active thread's stack, plus a link to this download. ELF hashes, debugger and
+toolchain provenance, registers, other thread stacks and capture checks remain
+in `diagnostics/mcu-crashes/` inside the ZIP. A stack is shown as decoded only
+when the capture confirmed that the ELF matches the running firmware.
 S3 publication verifies both downloads before publishing the HTML entry point.
 Firmware/tool binaries, the lease and host raw captures are excluded. Exceeding a
 size limit fails explicitly.

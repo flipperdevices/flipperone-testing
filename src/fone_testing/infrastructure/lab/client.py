@@ -316,6 +316,22 @@ class Lab(Component):
         for password in lease_passwords(lease):
             if password not in self.resources.secrets:
                 self.resources.secrets.append(password)
+        # Wait for the host's automatic SWD snapshot before exporting the final
+        # event stream. This command observes the crash; it performs no reset.
+        for dut in lease['duts']:
+            flag = Path(log_dir) / dut['place'] / 'crash_detected.flag'
+            if flag.is_file():
+                report = output / 'diagnostics' / 'mcu-crashes' / (dut['place'] + '.json')
+                report.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    self.resources.commands.run(['fo', 'mcu-crash-report', dut['name'], '--report', str(report)],
+                                                'mcu-crash-report', timeout=150, check=False, purpose='diagnostic')
+                    if not report.is_file():
+                        write_json(report, {'ok': False, 'error': 'fo-lab returned no MCU crash report'})
+                except (Failure, OSError, ValueError) as error:
+                    write_json(report, {'ok': False, 'error': str(error)})
+                finally:
+                    self._scrub(report)
         exported = export_probe_events(log_dir, output / 'debug-probe-events',
                                        self.resources.secrets, lease=lease)
         from fone_testing.reporting.evidence.archive import transcripts

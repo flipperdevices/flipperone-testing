@@ -78,4 +78,8 @@ def exercise(action):
 
 
 if __name__ == '__main__':
-    print(json.dumps(exercise(json.load(sys.stdin)['action'])))
+    try:
+        print(json.dumps(exercise(json.load(sys.stdin)['action'])))
+    except Exception as error:
+        print(json.dumps({'error': type(error).__name__ + ': ' + str(error)}))
+        raise SystemExit(1)

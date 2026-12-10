@@ -20,7 +20,8 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.device_baseline]
     release_lanes=('RC', 'Smoke', 'Regression', 'Nightly'),
     criticality='Core',
 )
-@pytest.mark.fone_identity('b4b1a8e304796a972becc54cf94f4a7e', testops_id=16380)
+@pytest.mark.fone_identity('b4b1a8e304796a972becc54cf94f4a7e', testops_id=16380,
+    legacy_full_name='tests.product.power.test_baseline#test_battery_status_is_available')
 def test_battery_status_is_available(devices, reporting):
     batteries = [item for item in devices['power_supply'] if item['type'] == 'Battery']
     with reporting.step('Verify Linux exposes a battery power supply'):

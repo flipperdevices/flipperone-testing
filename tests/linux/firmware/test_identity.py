@@ -22,6 +22,7 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.linux_smoke, pytes
     criticality='Core',
 )
 @allure.title('Verify the prepared Linux runtime identity')
-@pytest.mark.fone_identity('cab54c6d372ee9c446d7e9297cd5b08c', testops_id=14932)
+@pytest.mark.fone_identity('cab54c6d372ee9c446d7e9297cd5b08c', testops_id=14932,
+    legacy_full_name='tests.product.firmware.test_identity#test_prepared_linux_identity')
 def test_prepared_linux_identity(linux_identity, expected_linux_identity, reporting):
     assert_linux_identity(linux_identity, expected_linux_identity, reporting)

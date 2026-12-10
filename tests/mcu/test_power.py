@@ -27,7 +27,8 @@ pytestmark = pytest.mark.fone_platform('mcu')
 )
 class TestMcuPowerBus:
     @allure.title('Verify the MCU reaches the power devices on its main I2C bus')
-    @pytest.mark.fone_identity('9264c040086656a7af7370c760ca5e8f', testops_id=15268)
+    @pytest.mark.fone_identity('9264c040086656a7af7370c760ca5e8f', testops_id=15268,
+        legacy_full_name='tests.product.power.test_mcu_standalone.TestMcuPowerBus#test_main_bus_devices')
     def test_main_bus_devices(self, reporting, dut: Dut, checkpoint, begin_mcu_observations):
         begin_mcu_observations()
         found = dut.mcu.i2c_devices('main', checkpoint=checkpoint)

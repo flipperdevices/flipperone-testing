@@ -71,7 +71,8 @@ def exercise(playback, analyzer, evidence):
     component='MediaBox', suite='Applications', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux', 'HDMI Display'), interfaces=('HDMI', 'UART'),
     release_lanes=('RC', 'Regression', 'Nightly'), criticality='High')
-@pytest.mark.fone_identity('c6ee22b408bbc6f91e491a1b73f0b6b8', testops_id=17133)
+@pytest.mark.fone_identity('c6ee22b408bbc6f91e491a1b73f0b6b8', testops_id=17133,
+    legacy_full_name='tests.product.display.test_mediabox_hdmi#test_mediabox_hdmi_smoke')
 def test_mediabox_hdmi_smoke(dut: Dut, lab: Lab, profile_session, reporting, verify_selected_candidate):
     verify_selected_candidate()
     playback = KodiPlayback(dut.linux.helpers, reporting)

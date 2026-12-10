@@ -28,6 +28,8 @@ python3 -m pytest --collect-only -q -c pyproject.toml . --fone-profile qualifica
 
 Collection resolves selectors and parametrization without preparing a DUT.
 Use the selector from another execution command to inspect that set.
+The optional local pre-commit hook collects all tests without running them.
+Enable it with `git config core.hooksPath .githooks`.
 The [qualification descriptor](../../tests/profiles/qualification.py)
 defines ordered selections, checkpoints, and the runtime each selection needs.
 Earlier testcase outcomes never determine whether another testcase runs.

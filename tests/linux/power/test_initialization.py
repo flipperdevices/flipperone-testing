@@ -28,7 +28,8 @@ class TestPowerInitialization:
                              ids=['pmic', 'charger', 'fuel-gauge', 'gpio-expander', 'ina4230-40', 'ina4230-41',
                                   'ina4230-43', 'ina4230-44', 'ina4230-46', 'ina219-45'])
     @allure.title('Power IC initialization: {compatible} at {name}')
-    @pytest.mark.fone_identity('c59aa5085754c98d66c90b981cc4dda9', testops_id=15187)
+    @pytest.mark.fone_identity('c59aa5085754c98d66c90b981cc4dda9', testops_id=15187,
+        legacy_full_name='tests.product.power.test_initialization.TestPowerInitialization#test_power_ic_initialized')
     def test_power_ic_initialized(self, devices, name, compatible, expected_driver, reporting):
         device = require(devices['i2c'], f'power IC at {name}', name=name, driver=expected_driver,
                          reporting=reporting)
@@ -38,14 +39,16 @@ class TestPowerInitialization:
     @pytest.mark.parametrize('name,kind,expected_driver', board.POWER_SUPPLIES,
                              ids=['battery', 'charger', 'usb-pd'])
     @allure.title('Power supply initialization: {name}')
-    @pytest.mark.fone_identity('7d5c495983af51fd0727a833e3ecacf9', testops_id=15189)
+    @pytest.mark.fone_identity('7d5c495983af51fd0727a833e3ecacf9', testops_id=15189,
+        legacy_full_name='tests.product.power.test_initialization.TestPowerInitialization#test_power_supply_initialized')
     def test_power_supply_initialized(self, devices, name, kind, expected_driver, reporting):
         require(devices['power_supply'], f'power supply {name}', name=name, type=kind, driver=expected_driver,
                 reporting=reporting)
 
     @allure.title('Verify the battery reports a healthy state')
     @pytest.mark.fone_metadata(component='Battery')
-    @pytest.mark.fone_identity('389c57fc3bfca013f711bf20b4721bcd', testops_id=15192)
+    @pytest.mark.fone_identity('389c57fc3bfca013f711bf20b4721bcd', testops_id=15192,
+        legacy_full_name='tests.product.power.test_initialization.TestPowerInitialization#test_battery_reports_healthy_state')
     def test_battery_reports_healthy_state(self, devices, reporting):
         battery = require(devices['power_supply'], 'Battery gauge', name=board.BATTERY_NAME, reporting=reporting)
         with reporting.step('Verify the battery is present and reports good health'):

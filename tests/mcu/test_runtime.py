@@ -36,7 +36,8 @@ class TestMcuRuntime:
         'desktop',
     ])
     @allure.title('MCU runtime health: {check}')
-    @pytest.mark.fone_identity('aa6f127a5bc0ded5bb4bc4521f71e33d', testops_id=14920)
+    @pytest.mark.fone_identity('aa6f127a5bc0ded5bb4bc4521f71e33d', testops_id=14920,
+        legacy_full_name='tests.product.system.test_mcu_runtime.TestMcuRuntime#test_mcu_runtime')
     def test_mcu_runtime(self, check, reporting, dut: Dut, checkpoint, mcu_log_evidence, mcu_runtime_mode, begin_mcu_observations):
         begin_mcu_observations()
         operation = {'heap': dut.mcu.heap, 'desktop': dut.mcu.desktop}[check]
@@ -57,7 +58,8 @@ class TestMcuRuntime:
     @allure.feature('MCU runtime diagnostics')
     @allure.title('Verify every MCU thread keeps stack headroom')
     @pytest.mark.fone_metadata(test_type='Non-functional')
-    @pytest.mark.fone_identity('d89eb0d301e1c0ce28008aaab07f0f9f', testops_id=15180)
+    @pytest.mark.fone_identity('d89eb0d301e1c0ce28008aaab07f0f9f', testops_id=15180,
+        legacy_full_name='tests.product.system.test_mcu_runtime.TestMcuRuntime#test_thread_stack_headroom')
     def test_thread_stack_headroom(self, reporting, dut: Dut, checkpoint, begin_mcu_observations):
         begin_mcu_observations()
         threads = dut.mcu.threads(checkpoint=checkpoint)['threads']
@@ -70,7 +72,8 @@ class TestMcuRuntime:
     @allure.feature('MCU power readings')
     @pytest.mark.fone_metadata(component='Battery')
     @allure.title('Verify MCU battery and charger readings are within limits')
-    @pytest.mark.fone_identity('4974456430c918a0f8e39568df91ba02', testops_id=15181)
+    @pytest.mark.fone_identity('4974456430c918a0f8e39568df91ba02', testops_id=15181,
+        legacy_full_name='tests.product.system.test_mcu_runtime.TestMcuRuntime#test_power_readings_within_limits')
     def test_power_readings_within_limits(self, reporting, dut: Dut, checkpoint, begin_mcu_observations):
         begin_mcu_observations()
         value = dut.mcu.power_status(checkpoint=checkpoint)
@@ -87,7 +90,8 @@ class TestMcuRuntime:
 
     @allure.feature('MCU applications')
     @allure.title('Verify the MCU registers the CPU control applications')
-    @pytest.mark.fone_identity('8e8c6b136330523cb4f80f8492d5ed2c', testops_id=15182)
+    @pytest.mark.fone_identity('8e8c6b136330523cb4f80f8492d5ed2c', testops_id=15182,
+        legacy_full_name='tests.product.system.test_mcu_runtime.TestMcuRuntime#test_cpu_control_apps_registered')
     def test_cpu_control_apps_registered(self, reporting, dut: Dut, checkpoint, begin_mcu_observations):
         begin_mcu_observations()
         apps = dut.mcu.apps(checkpoint=checkpoint)
@@ -98,7 +102,8 @@ class TestMcuRuntime:
     @allure.feature('MCU runtime identity')
     @pytest.mark.fone_metadata(component='Firmware', suite='Identity')
     @allure.title('Verify the prepared MCU identity')
-    @pytest.mark.fone_identity('aad6289e4d2c8397ca4e6b838e3c3c03', testops_id=14945)
+    @pytest.mark.fone_identity('aad6289e4d2c8397ca4e6b838e3c3c03', testops_id=14945,
+        legacy_full_name='tests.product.system.test_mcu_runtime.TestMcuRuntime#test_prepared_mcu_identity')
     def test_prepared_mcu_identity(self, reporting, dut: Dut, checkpoint, expected_mcu_identity, prepared_mcu_uid, begin_mcu_observations):
         begin_mcu_observations()
         value = dut.mcu.identity(checkpoint=checkpoint)
@@ -107,7 +112,8 @@ class TestMcuRuntime:
     @allure.feature('Embedded firmware selftests')
     @pytest.mark.fone_metadata(suite='Selftests')
     @allure.title('Verify the MCU embedded unit tests')
-    @pytest.mark.fone_identity('ad86f27c1f94cd7fe79affe7d4b83089', testops_id=14934)
+    @pytest.mark.fone_identity('ad86f27c1f94cd7fe79affe7d4b83089', testops_id=14934,
+        legacy_full_name='tests.product.system.test_mcu_runtime.TestMcuRuntime#test_embedded_unit_tests')
     def test_embedded_unit_tests(self, reporting, dut: Dut, checkpoint, begin_mcu_observations, mcu_units_preparation):
         mcu_units_preparation()
         begin_mcu_observations()
@@ -116,7 +122,8 @@ class TestMcuRuntime:
     @allure.feature('MCU runtime continuity')
     @allure.title('Verify MCU uptime continuity')
     @pytest.mark.fone_metadata(test_type='Non-functional')
-    @pytest.mark.fone_identity('4661d19f9d8242eea26664dfe3b6f82b', testops_id=14928)
+    @pytest.mark.fone_identity('4661d19f9d8242eea26664dfe3b6f82b', testops_id=14928,
+        legacy_full_name='tests.product.system.test_mcu_runtime.TestMcuRuntime#test_uptime_continuity')
     def test_uptime_continuity(self, mcu_observations, mcu_continuity_window, reporting, dut: Dut, checkpoint, begin_mcu_observations):
         begin_mcu_observations()
         before = mcu_observations.baselines.get(mcu_continuity_window)

@@ -19,7 +19,8 @@ pytestmark = [pytest.mark.fone_platform('linux')]
     component='MediaBox', suite='Applications', level='Integration', intent='Business',
     primary_system='CPU Linux', systems=('CPU Linux', 'HDMI Display', 'Storage'), interfaces=('CLI', 'HDMI'),
     release_lanes=('RC', 'Nightly', 'Regression'), criticality='High')
-@pytest.mark.fone_identity('a7c395489c54b0ed3654751a8e434b04', testops_id=16373)
+@pytest.mark.fone_identity('a7c395489c54b0ed3654751a8e434b04', testops_id=16373,
+    legacy_full_name='tests.product.applications.test_mediabox#test_mediabox_kodi_lifecycle')
 def test_mediabox_kodi_lifecycle(run_application, dut: Dut, profile_session, reporting, verify_selected_candidate):
     verify_selected_candidate()
     with profile_session('TV-Media-Box') as scenario:

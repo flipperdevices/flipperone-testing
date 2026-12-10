@@ -153,7 +153,7 @@ def pytest_configure(config):
     config.addinivalue_line('markers', 'fone_checkpoint(name): stable reporting checkpoint identity')
     config.addinivalue_line('markers', 'fone_metadata(**fields): product classification for Engineering View')
     config.addinivalue_line('markers', 'fone_support: preparation/evidence check excluded from product coverage')
-    config.addinivalue_line('markers', 'fone_identity(key, testops_id=None): stable Allure case key and existing TestOps case ID')
+    config.addinivalue_line('markers', 'fone_identity(key, testops_id=None, legacy_full_name=None): stable Allure case key, existing TestOps ID and pre-migration history name')
     enabled = bool(getattr(config.option, 'allure_report_dir', None))
     # Allure's automatic streams may contain UART output or credential-bearing exceptions.
     if enabled and hasattr(config.option, 'attach_capture'):
@@ -165,6 +165,7 @@ def pytest_configure(config):
     except SanitizationError as error:
         raise pytest.UsageError(str(error)) from None
     config._fone_reporting = Reporting(sanitizer, enabled)
+    config._fone_history_names = {}
     config._fone_started = round(time.time() * 1000)
     config._fone_counts = dict(passed=0, failed=0, skipped=0, errors=0)
     if enabled:
@@ -175,7 +176,11 @@ def pytest_configure(config):
             def scrub(self, item, result=False):
                 value = asdict(item)
                 sanitizer.discover(value)
-                cleaned = sanitizer.clean_result(value) if result else sanitizer.clean_json(value)
+                if result:
+                    history_name = config._fone_history_names.get(value.get('testCaseId'), value.get('fullName'))
+                    cleaned = sanitizer.clean_result(value, history_name=history_name)
+                else:
+                    cleaned = sanitizer.clean_json(value)
                 # Preserve the attrs model expected by the official serializer.
                 def apply(target, source):
                     for field in fields(type(target)):
@@ -233,7 +238,12 @@ def pytest_configure(config):
 def pytest_collection_modifyitems(items):
     for item in items:
         try:
-            _, testops_id = case_identity(item)
+            key, testops_id, legacy_full_name = case_identity(item)
+            if key is not None:
+                name = legacy_full_name or key
+                names = item.config._fone_history_names
+                if names.setdefault(key, name) != name:
+                    raise ValueError('One fone_identity key must keep the same history name')
             if testops_id is not None:
                 import allure
                 # The native label must exist before Allure filters a TestOps plan.
@@ -250,16 +260,20 @@ def pytest_collection_modifyitems(items):
 def case_identity(item):
     marker = item.get_closest_marker('fone_identity')
     if marker is None:
-        return None, None
+        return None, None, None
     if (len(marker.args) != 1 or not isinstance(marker.args[0], str)
             or not marker.args[0] or marker.args[0] != marker.args[0].strip()
-            or marker.kwargs.keys() - {'testops_id'}):
-        raise ValueError('fone_identity requires a nonempty stable key and optional testops_id')
+            or marker.kwargs.keys() - {'testops_id', 'legacy_full_name'}):
+        raise ValueError('fone_identity requires a nonempty stable key and optional testops_id/legacy_full_name')
+    legacy_full_name = marker.kwargs.get('legacy_full_name')
+    if legacy_full_name is not None and (not isinstance(legacy_full_name, str)
+            or not legacy_full_name or legacy_full_name != legacy_full_name.strip()):
+        raise ValueError('legacy_full_name must be a nonempty recorded fullName')
     testops_id = marker.kwargs.get('testops_id')
     if testops_id is not None and (not str(testops_id).isascii()
             or not str(testops_id).isdecimal() or int(testops_id) <= 0):
         raise ValueError('testops_id must be an existing positive numeric TestOps case ID')
-    return marker.args[0], str(testops_id) if testops_id is not None else None
+    return marker.args[0], str(testops_id) if testops_id is not None else None, legacy_full_name
 
 
 def checkpoint(item):
@@ -315,7 +329,7 @@ def pytest_runtest_setup(item):
                 allure.dynamic.label(name, facade.sanitizer.clean_text(value))
         allure.dynamic.label('run_profile', facade.sanitizer.clean_text(report_suite()))
     yield
-    key, _ = case_identity(item)
+    key, _, _ = case_identity(item)
     if facade.enabled and key is not None:
         from allure_commons import plugin_manager
         # The official setup wrapper has filled its path-derived case ID.

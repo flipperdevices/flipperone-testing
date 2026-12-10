@@ -1,6 +1,6 @@
+"""Product checks for system."""
 from fone_testing.sdk import Dut, Lab
 from tests.linux.boot.actions import reboot_linux
-"""Product checks for system."""
 import allure
 import pytest
 from tests.linux.firmware.assertions import assert_linux_identity
@@ -24,7 +24,8 @@ pytestmark = pytest.mark.fone_platform('linux')
 )
 class TestUsbRecovery:
     @allure.title('Verify the DUT USB device returns after reboot')
-    @pytest.mark.fone_identity('27a51605e80f51ff1c089fe070f2bfa3', testops_id=14938)
+    @pytest.mark.fone_identity('27a51605e80f51ff1c089fe070f2bfa3', testops_id=14938,
+        legacy_full_name='tests.product.system.test_usb.TestUsbRecovery#test_dut_usb_returns_after_reboot')
     def test_dut_usb_returns_after_reboot(self, reporting, dut: Dut, lab: Lab, expected_linux_identity):
         before = dut.linux.identity('before-usb-reboot')
         assert_linux_identity(before, expected_linux_identity, reporting)

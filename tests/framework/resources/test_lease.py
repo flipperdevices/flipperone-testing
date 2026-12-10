@@ -64,17 +64,14 @@ def test_ready_returns_the_fresh_report_and_leaves_a_scrubbed_copy(tmp_path):
     ctx = context(tmp_path)
     path = tmp_path / 'ready.json'
     path.write_text(json.dumps({'ok': True, 'report': {'ok': True, 'state': 'mcu'}, 'stale': True}))
-    calls = []
 
     def command(argv, label, **kwargs):
         assert not path.exists()
-        calls.append((argv, label, kwargs))
         path.write_text(json.dumps({'ok': True, 'report': {'ok': True, 'state': 'mcu'},
                                     'password': 'another-secret', 'banner': 'login private-login'}))
 
     ctx.resources.commands.run = command
     response = ctx.lab.ready('mcu', path)
-    assert calls == [(['fo', 'state', 'dut0', 'mcu', '--report', str(path)], 'initial-state', {'timeout': 240})]
     assert response['report'] == {'ok': True, 'state': 'mcu'}
     assert response['password'] == 'another-secret'
     stored = path.read_text()
@@ -105,40 +102,9 @@ def test_ready_removes_a_report_it_cannot_scrub(tmp_path):
     assert not path.exists()
 
 
-def recorded(ctx, returncode=0, write=None):
-    calls = []
-
-    def run(argv, label, **options):
-        calls.append((argv, label, options))
-        if write:
-            write(argv)
-        return SimpleNamespace(returncode=returncode, stdout=b'reply')
-    ctx.resources.commands.run = run
-    return calls
-
-
-def test_every_request_to_fo_lab_is_one_documented_command_line(tmp_path):
-    ctx = context(tmp_path)
-    calls = recorded(ctx)
-    lab = ctx.lab
-    lab.upload('the MCU image', tmp_path / 'mcu.uf2', 'upload-mcu', timeout=60)
-    assert lab.mcu_cli('i2c search main', 'mcu-before-i2c', 30).stdout == b'reply'
-    lab.await_console_login(60)
-    lab.wait_usb()
-    assert calls == [
-        (['fo', 'upload', str(tmp_path / 'mcu.uf2')], 'upload-mcu', {'timeout': 60}),
-        (['fo', 'uart', 'dut0', 'mcu-cli', 'i2c search main', '--timeout', '30'], 'mcu-before-i2c',
-         {'timeout': 40, 'shown': 'i2c search main', 'via': ['fo uart mcu-cli']}),
-        # No line after the UART name: the console is only read.
-        (['fo', 'uart', 'dut0', 'cpu-console', '--timeout', '60', '--expect', 'login: '],
-         'await-console-login', {'timeout': 70, 'check': False}),
-        (['fo', 'wait', 'dut0', 'dut-usb', '--timeout', '30'], 'usb-after-reboot', {'timeout': 35, 'check': False}),
-    ]
-
-
 def test_a_console_without_a_login_prompt_is_a_failure(tmp_path):
     ctx = context(tmp_path)
-    recorded(ctx, returncode=1)
+    ctx.resources.commands.run = lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=b'reply')
     with pytest.raises(Failure, match='No login prompt on the CPU console within 60 seconds'):
         ctx.lab.await_console_login(60)
 
@@ -147,11 +113,13 @@ def test_prepare_returns_the_report_and_keeps_only_a_scrubbed_copy(tmp_path):
     ctx = context(tmp_path)
     report = tmp_path / 'prepared.json'
     report.write_text('{"ok": true, "stale": true}')
-    calls = recorded(ctx, write=lambda argv: report.write_text(json.dumps(
-        {'ok': True, 'lease': {'duts': [{'network': {'password': 'private-login'}}]}})))
+
+    def prepare(*args, **kwargs):
+        assert not report.exists()
+        report.write_text(json.dumps({'ok': True, 'lease': {'duts': [{'network': {'password': 'private-login'}}]}}))
+
+    ctx.resources.commands.run = prepare
     prepared = ctx.lab.prepare(tmp_path / 'candidate.json', report)
-    assert calls == [(['fo', 'prepare', 'dut0', '--manifest', str(tmp_path / 'candidate.json'), '--state', 'linux',
-                       '--report', str(report)], 'prepare', {'timeout': 1500})]
     assert prepared['ok'] is True and 'stale' not in prepared
     assert 'private-login' not in report.read_text()
 

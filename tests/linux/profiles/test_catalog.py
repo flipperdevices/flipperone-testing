@@ -17,7 +17,8 @@ pytestmark = pytest.mark.fone_platform('linux')
 class TestProductProfiles:
     @allure.title('Running profile agrees with the mounted root and profile catalog')
     @pytest.mark.fone_requires_option('--expected-product-profile')
-    @pytest.mark.fone_identity('884ed1e0b6efe315377acb7a4a9e4f97', testops_id=16714)
+    @pytest.mark.fone_identity('884ed1e0b6efe315377acb7a4a9e4f97', testops_id=16714,
+        legacy_full_name='tests.product.profiles.test_catalog.TestProductProfiles#test_booted_profile_matches_root')
     def test_booted_profile_matches_root(self, product_profile_snapshot, expected_product_profile, reporting, verify_selected_candidate):
         verify_selected_candidate()
         expected = expected_product_profile
@@ -30,7 +31,8 @@ class TestProductProfiles:
             assert booted[0]['name'] == '@' + expected, 'Profile catalog disagrees with the mounted root'
 
     @allure.title('Every installed product profile has a complete kernel/initrd boot entry')
-    @pytest.mark.fone_identity('7e5b9a081f5905dd9f2abc72223bf9cb', testops_id=16712)
+    @pytest.mark.fone_identity('7e5b9a081f5905dd9f2abc72223bf9cb', testops_id=16712,
+        legacy_full_name='tests.product.profiles.test_catalog.TestProductProfiles#test_installed_profiles_have_boot_artifacts')
     def test_installed_profiles_have_boot_artifacts(self, product_profile_snapshot, reporting, verify_selected_candidate):
         verify_selected_candidate()
         value = product_profile_snapshot

@@ -105,14 +105,15 @@ class WifiClient(Component):
             result = json_reply(response.stdout, label)
             write_json(ctx.output / (label + '.json'), result)
             self.attach('Wi-Fi connections and restoration', result)
-        with self.step('Verify reported restoration of the DUT Wi-Fi settings'):
-            restoration = result.get('restoration')
-            if (not isinstance(restoration, dict)
-                    or restoration.get('temporary_profiles_removed') != len(aps)
-                    or restoration.get('radio') not in ('enabled', 'disabled')
-                    or restoration.get('autoconnect') not in ('yes', 'no')):
-                raise Failure('DUT did not confirm complete Wi-Fi restoration')
-            self.attach('Restored DUT Wi-Fi state', restoration)
+        if response.returncode == 0 and result.get('status') == 'passed':
+            with self.step('Verify reported restoration of the DUT Wi-Fi settings'):
+                restoration = result.get('restoration')
+                if (not isinstance(restoration, dict)
+                        or restoration.get('temporary_profiles_removed') != len(aps)
+                        or restoration.get('radio') not in ('enabled', 'disabled')
+                        or restoration.get('autoconnect') not in ('yes', 'no')):
+                    raise Failure('DUT did not confirm complete Wi-Fi restoration')
+                self.attach('Restored DUT Wi-Fi state', restoration)
         return {**result, 'exit_code': response.returncode}
 
     @contextmanager

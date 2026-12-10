@@ -19,7 +19,8 @@ pytestmark = [pytest.mark.fone_platform('linux'), pytest.mark.fone_metadata(
 @allure.epic('Applications')
 @allure.feature('FlipCTL readiness')
 @allure.title('Verify the active FlipCTL event loop answers desktop IPC')
-@pytest.mark.fone_identity('db5fbfc0e9a9da4fee1305688d541349', testops_id=16374)
+@pytest.mark.fone_identity('db5fbfc0e9a9da4fee1305688d541349', testops_id=16374,
+    legacy_full_name='tests.product.applications.test_flipctl#test_flipctl_ipc')
 def test_flipctl_ipc(dut: Dut, reporting, verify_selected_candidate):
     verify_selected_candidate()
     result = dut.flipctl.ping()
@@ -30,7 +31,8 @@ def test_flipctl_ipc(dut: Dut, reporting, verify_selected_candidate):
 @allure.epic('Applications')
 @allure.feature('FlipCTL remote display')
 @allure.title('Verify the remote panel serves a complete rendered grayscale frame')
-@pytest.mark.fone_identity('2f1d18bd36116d90d599c9328bd09bf1', testops_id=16375)
+@pytest.mark.fone_identity('2f1d18bd36116d90d599c9328bd09bf1', testops_id=16375,
+    legacy_full_name='tests.product.applications.test_flipctl#test_flipctl_remote_frame')
 def test_flipctl_remote_frame(dut: Dut, reporting, verify_selected_candidate):
     verify_selected_candidate()
     frame = dut.flipctl.frame()
@@ -42,7 +44,8 @@ def test_flipctl_remote_frame(dut: Dut, reporting, verify_selected_candidate):
 @allure.epic('Applications')
 @allure.feature('FlipCTL app manager')
 @allure.title('Discover and uninstall a user app without executing it or deleting adjacent data')
-@pytest.mark.fone_identity('e65feced7260bf3ac1ea57a683085fb6', testops_id=16371)
+@pytest.mark.fone_identity('e65feced7260bf3ac1ea57a683085fb6', testops_id=16371,
+    legacy_full_name='tests.product.applications.test_flipctl#test_app_manager_discover_and_remove')
 def test_app_manager_discover_and_remove(run_application, reporting, verify_selected_candidate):
     verify_selected_candidate()
     reply = run_application('apps-remove')
@@ -60,7 +63,8 @@ def test_app_manager_discover_and_remove(run_application, reporting, verify_sele
 @allure.epic('Applications')
 @allure.feature('FlipCTL app manager')
 @allure.title('Reject run and uninstall requests for an unknown app without changing installed apps')
-@pytest.mark.fone_identity('bb13e0912f0a8e5c6a8290c578e9df96', testops_id=16369)
+@pytest.mark.fone_identity('bb13e0912f0a8e5c6a8290c578e9df96', testops_id=16369,
+    legacy_full_name='tests.product.applications.test_flipctl#test_app_manager_rejects_unknown_app')
 def test_app_manager_rejects_unknown_app(run_application, reporting, verify_selected_candidate):
     verify_selected_candidate()
     reply = run_application('apps-unknown')
@@ -75,7 +79,8 @@ def test_app_manager_rejects_unknown_app(run_application, reporting, verify_sele
 @allure.epic('Applications')
 @allure.feature('FlipCTL app manager')
 @allure.title('Install the pinned Hello app, launch it, close through panel input and uninstall')
-@pytest.mark.fone_identity('126a23679fa9c7932239391281f7429f', testops_id=16372)
+@pytest.mark.fone_identity('126a23679fa9c7932239391281f7429f', testops_id=16372,
+    legacy_full_name='tests.product.applications.test_flipctl#test_app_manager_install_run_close_uninstall')
 def test_app_manager_install_run_close_uninstall(run_application, reporting, verify_selected_candidate):
     verify_selected_candidate()
     reply = run_application('apps-lifecycle')

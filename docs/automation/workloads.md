@@ -22,6 +22,8 @@ Preparation validates `/opt/fo-lab/toolchain.json`: Debian snapshot, compiler,
 installed package-list SHA-256, workload manifest/checksum-list hashes and every
 runtime file hash. Missing or incompatible dependencies stop preparation before
 source download. Package installation belongs to the image build.
+The snapshot defaults to the one pinned in that image's metadata. An explicit
+`--debian-snapshot` must match both the toolchain and its workload runtime.
 
 The step fetches only the selected kernel sources and rebuilds the selftests
 selected by the [builder](../../src/fone_testing/infrastructure/builds/workloads.py)

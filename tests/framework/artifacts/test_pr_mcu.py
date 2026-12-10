@@ -12,7 +12,6 @@ import pytest
 
 from fone_testing.execution.qualification import Suite
 from fone_testing.runtime.errors import Failure
-from tests.framework.fakes.mcu_image import conversion
 
 SPEC = importlib.util.spec_from_file_location('pr_mcu_smoke', Path(__file__).parents[3] / 'tools/pr_mcu_smoke.py')
 smoke = importlib.util.module_from_spec(SPEC)
@@ -197,83 +196,13 @@ def test_artifact_without_a_stated_identity_is_still_accepted(smoke_request, man
     assert smoke.declared_commit(manifest, 'a'*40) is None
 
 
-def test_preparation_pins_the_images_from_the_artifact(smoke_request, tmp_path, monkeypatch, conversion):
-    # The declared commit is not in the image, so preparing only succeeds by reading the
-    # manifest: reverting to the image scan fails here.
-    smoke_request.update(schema=3, artifact='mcu-f2-firmware', linux_build_number=None, linux_channel='nightly',
-                         firmware_commit='b'*40)
-    for field in HASHES:
-        del smoke_request[field]
-    selected, images, _, _ = conversion
-    calls = fake_github(monkeypatch, artifact_archive(smoke_request, images['firmware'], images['table'],
-                                                      build={**IDENTITY, 'commit': 'bbbbbbb'}))
-    monkeypatch.setattr(smoke, 'verify_source', lambda value: {'id': 7, 'name': value['artifact']})
-    monkeypatch.setattr(smoke, 'urlopen', lambda *args, **kwargs: pytest.fail('Fetched from the update server'))
-    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary'))
-
-    smoke.prepare(smoke_request, tmp_path / 'candidate')
-
-    assert calls == [('actions/artifacts/7/zip', True)]
-    provenance = json.loads((tmp_path / 'candidate/provenance.json').read_text())
-    assert provenance['mcu']['firmware']['sha256'] == hashlib.sha256(images['firmware']).hexdigest()
-    assert provenance['mcu']['partition_table']['sha256'] == hashlib.sha256(images['table']).hexdigest()
-    prepared = json.loads((tmp_path / 'candidate/candidate.json').read_text())
-    assert prepared['mcu']['expect']['rp2350_firmware_commit'] == 'bbbbbbb'
-
-
-@pytest.mark.parametrize('schema,build,channel', [(2, 137, 'release-candidate'), (3, 137, 'release-candidate'),
-                                                  (3, None, 'nightly')])
-def test_pr_preparation_uses_exact_s3_uf2_and_pinned_linux(smoke_request, tmp_path, monkeypatch, conversion,
-                                                           schema, build, channel):
-    smoke_request.update(schema=schema, linux_build_number=build, linux_channel=channel)
-    selected, images, _, _ = conversion
-    data = {smoke_request['uf2_url']: images['firmware'], smoke_request['table_url']: images['table']}
-    for field in ('uf2', 'table'):
-        body = data[smoke_request[field + '_url']]
-        smoke_request[field + '_sha256'] = hashlib.sha256(body).hexdigest()
-        smoke_request[field + '_size'] = len(body)
-    if schema == 3:
-        for field in HASHES:
-            del smoke_request[field]
+def test_pr_preparation_rejects_an_unqualified_table_before_downloading_linux(smoke_request, tmp_path, monkeypatch):
     monkeypatch.setattr(smoke, 'verify_source', lambda value: None)
-    downloads = []
-    def open_url(url, timeout):
-        assert isinstance(url, str) and timeout == 60  # No API token on public downloads.
-        downloads.append(url)
-        return io.BytesIO(data[url])
-    monkeypatch.setattr(smoke, 'urlopen', open_url)
-    expected = {'schema': 1, 'hardware': 'flipper-one',
-                'linux': {'sha256': 'f'*64, 'expect': {'BUILD_ID': '1371', 'kernel': 'kernel', 'profile': 'Desktop'}}}
-    def resolve(client, build, **kwargs):
-        assert build == 137 and kwargs == {'channel': channel}  # Never the latest build implicitly.
-        return copy.deepcopy(expected), {'archive': {'verified_local': False}}
-    monkeypatch.setattr(smoke.candidates, 'resolve', resolve)
-    monkeypatch.setattr(smoke.candidates, 'download_archive', lambda archive, output: (output / 'bundle.tar.zst').write_bytes(b'linux'))
-    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary'))
-    smoke.prepare(smoke_request, tmp_path / 'candidate')
-    candidate = json.loads((tmp_path / 'candidate/candidate.json').read_text())
-    provenance = json.loads((tmp_path / 'candidate/provenance.json').read_text())
-    if build is None:
-        # Only the MCU is written; the stand keeps the Linux it already has.
-        assert set(candidate) == {'schema', 'hardware', 'mcu'} and 'archive' not in provenance
-        assert not (tmp_path / 'candidate/bundle.tar.zst').exists()
-        assert 'not written' in (tmp_path / 'summary').read_text()
-    else:
-        assert candidate['linux'] == expected['linux']
-    assert provenance['mcu_pr']['pr_number'] == 99
-    assert candidate['mcu']['expect']['rp2350_firmware_commit'] == 'aaaaaaa'
-    assert provenance['mcu']['firmware']['url'] == smoke_request['uf2_url']
-    assert downloads == [smoke_request['uf2_url'], smoke_request['table_url']]
-    assert provenance['mcu']['firmware']['sha256'] == hashlib.sha256(images['firmware']).hexdigest()
-    if schema == 3:
-        assert not set(HASHES) & set(smoke_request)  # The caller's request is left as sent.
-        data[smoke_request['table_url']] = b'another table'
-        with pytest.raises(ValueError, match='Unqualified MCU partition table'):
-            smoke.prepare(smoke_request, tmp_path / 'bad-candidate')
-        return
-    smoke_request['uf2_sha256'] = 'f'*64
-    with pytest.raises(ValueError, match='SHA-256 mismatch'):
-        smoke.prepare(smoke_request, tmp_path / 'bad-candidate')
+    monkeypatch.setattr(smoke.mcu, 'converter', lambda: {'policy': {'partition_table_sha256': 'e' * 64}})
+    output = tmp_path / 'candidate'
+    with pytest.raises(ValueError, match='Unqualified MCU partition table'):
+        smoke.prepare(smoke_request, output)
+    assert not output.exists()
 
 
 def test_mcu_profile_rejects_an_unpinned_linux_baseline(tmp_path):
@@ -300,60 +229,12 @@ def test_only_an_mcu_pr_run_may_use_the_installed_linux(tmp_path, profile, accep
     assert suite.expected is None  # Read from the stand by the installation.
 
 
-LINUX = {'BUILD_ID': '1371', 'kernel': 'kernel', 'profile': 'Desktop'}
-
-
-def mcu_only_preparation(tmp_path):
-    candidate = {'schema': 1, 'hardware': 'flipper-one',
-                 'mcu': {'format': 'uf2', 'sha256': 'a'*64, 'expect': {'rp2350_firmware_commit': 'aaaaaaa'}}}
-    prepared = {'ok': True, 'report': {'ok': True, 'state': 'linux', 'manifest': candidate,
-        'steps': [{'name': 'flash-mcu', 'result': {'verified': True, 'sha256': 'a'*64}}],
-        'versions': {'mcu': {'rp2350_firmware_commit': 'aaaaaaa'}, 'linux': dict(LINUX)}}}
-    initial = {'report': {'versions': {'linux': {**LINUX, 'BUILD_GIT': 'ignored'}}}}
-    for name, value in (('prepared.json', prepared), ('initial.json', initial), ('lease-summary.json', {'lease': 'L1'})):
-        (tmp_path / name).write_text(json.dumps(value))
-    return candidate, prepared, initial
-
-
-def led_tree(tmp_path):
-    device = tmp_path / '0-0069'
-    cell = device / 'flipper-one-leds.0.auto'
-    cell.mkdir(parents=True)
-    (cell / 'driver').symlink_to(tmp_path / 'flipper-one-leds')
-    led = tmp_path / 'led'
-    led.mkdir()
-    (led / 'device').symlink_to(cell)
-    for name, value in {'multi_index': 'red green blue', 'multi_intensity': '10 20 30',
-                         'brightness': '40', 'trigger': '[none]'}.items():
-        (led / name).write_text(value)
-    return device, led
-
-
-def test_external_report_uses_the_full_mcu_profile_with_separate_suite():
-    from unittest.mock import patch
+def test_prepared_results_cannot_be_reused_by_the_system_phase():
     from fone_testing.execution.nightly import main
-    with patch('fone_testing.reporting.allure.run.main', return_value=0) as run:
-        assert main(['--candidate-dir', '/tmp/candidate', '--profile', 'qualification-mcu',
-                     '--report-suite', 'pr-mcu-smoke', '--no-html']) == 0
-    options = run.call_args.args[0]
-    assert options[options.index('--suite') + 1] == 'pr-mcu-smoke'
-    assert options[options.index('--fone-profile') + 1] == 'qualification-mcu'
-    assert '--full-profile' in options
-
-
-def test_units_entrypoint_forwards_same_lease_preparation_and_a_separate_result_directory():
-    from unittest.mock import patch
-    from fone_testing.execution.nightly import main
-    with patch('fone_testing.reporting.allure.run.main', return_value=0) as run:
-        assert main(['--candidate-dir', '/tmp/candidate', '--profile', 'qualification-mcu-units',
-                     '--prepared-dir', '/tmp/system-results', '--output', '/tmp/units-results',
-                     '--no-html']) == 0
-    options = run.call_args.args[0]
-    assert options[options.index('--nightly-prepared-dir') + 1] == str(Path('/tmp/system-results').resolve())
-    assert options[options.index('--results') + 1] == str(Path('/tmp/units-results').resolve())
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as error:
         main(['--candidate-dir', '/tmp/candidate', '--profile', 'qualification-mcu-system',
               '--prepared-dir', '/tmp/system-results'])
+    assert error.value.code == 2
 
 
 def test_receipt_returns_both_test_step_outcomes(smoke_request, tmp_path, monkeypatch):

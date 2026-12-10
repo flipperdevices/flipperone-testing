@@ -23,6 +23,7 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
 )
 class TestBluetoothInitialization:
     @allure.title('Verify the Bluetooth HCI driver')
-    @pytest.mark.fone_identity('7ecdce3aa577df7307f8db67a2564fc6', testops_id=14921)
+    @pytest.mark.fone_identity('7ecdce3aa577df7307f8db67a2564fc6', testops_id=14921,
+        legacy_full_name='tests.product.networking.bluetooth.test_initialization.TestBluetoothInitialization#test_bluetooth_initialized')
     def test_bluetooth_initialized(self, devices, reporting):
         require(devices['bluetooth'], 'On-board Bluetooth HCI', driver='btusb', usb_id='0e8d:7961', reporting=reporting)

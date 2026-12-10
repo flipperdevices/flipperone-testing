@@ -25,7 +25,8 @@ HAPTIC_EFFECT = 47  # DRV2605L Buzz 1, 100 %
 )
 class TestMcuHaptic:
     @allure.title('Verify the MCU haptic service accepts an effect request')
-    @pytest.mark.fone_identity('2a69f494864bac8dcb7eb76b3cb29859', testops_id=15269)
+    @pytest.mark.fone_identity('2a69f494864bac8dcb7eb76b3cb29859', testops_id=15269,
+        legacy_full_name='tests.product.controls.test_mcu_haptic.TestMcuHaptic#test_haptic_request_accepted')
     def test_haptic_request_accepted(self, reporting, dut: Dut, checkpoint, begin_mcu_observations):
         begin_mcu_observations()
         # RET: 0 confirms initialization and enqueueing, not I2C playback completion or vibration.

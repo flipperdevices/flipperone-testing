@@ -14,7 +14,7 @@ async function optionalFile(path) {
   catch (error) { if (error.code === "ENOENT") return Buffer.alloc(0); throw error; }
 }
 
-function standaloneHtml(html, evidence) {
+function standaloneHtml(html, evidence, crashes) {
   // Awesome 3.20.1 hardcodes these two analytics scripts even in single-file
   // mode. Remove the pinned template block; do not modify the installed package.
   const analytics = /\s*<script async src="https:\/\/www\.googletagmanager\.com\/gtag\/js\?id=G-LNDJ3J7WT0"><\/script>\s*<script>\s*window\.dataLayer[\s\S]*?<\/script>/g;
@@ -41,6 +41,20 @@ function standaloneHtml(html, evidence) {
       `<nav class="fone-evidence" aria-label="Run evidence"><a href="evidence/run-evidence.zip" download>Full diagnostics (ZIP, ${size} MiB)</a><a href="evidence/evidence-index.json" download>Evidence file index</a></nav>`;
     if (!html.includes("<body>")) throw new Error("Unexpected Allure body template");
     html = html.replace("<body>", "<body>" + links);
+    if (crashes?.length) {
+      const escape = (text) => String(text).replace(/[&<>"']/g, (char) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      })[char]);
+      const cards = crashes.map(({ version, stack }) => `<section class="fone-crash">` +
+        `<h2>MCU crash</h2><p>MCU version: <strong>${escape(version)}</strong></p>` +
+        `<pre>${escape(stack)}</pre><a href="evidence/run-evidence.zip" download>Artifacts and full diagnostics</a></section>`).join("");
+      const panel = `<style>.fone-crash{margin:12px 16px;padding:12px 16px;border:1px solid #dce4e5;border-radius:6px;` +
+        `background:#f8fafc;color:#334155;font:13px system-ui}.fone-crash h2{margin:0;font-size:16px}` +
+        `.fone-crash pre{max-height:24em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;` +
+        `font-family:ui-monospace,Consolas,monospace}` +
+        `.fone-crash a{color:#2563eb}</style>` + cards;
+      html = html.replace(links, links + panel);
+    }
   }
   if (Buffer.byteLength(html) > maxHtmlBytes) {
     // The caller retries with fewer earlier launches: history is the only growing part.
@@ -128,7 +142,7 @@ async function main() {
     }
     await report.done();
     const htmlPath = join(reportOutput, "index.html");
-    const html = standaloneHtml(await readFile(htmlPath, "utf8"), audit.evidence);
+    const html = standaloneHtml(await readFile(htmlPath, "utf8"), audit.evidence, audit.mcu_crashes);
     await writeFile(htmlPath, html);
     const historyRows = (await readFile(temporaryHistory, "utf8")).split("\n").filter(Boolean).map(JSON.parse);
     const added = historyRows.filter((row) => row.uuid === report.reportUuid);

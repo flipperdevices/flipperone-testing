@@ -172,7 +172,7 @@ jobs:
         if: always()
         run: |
           mkdir -p test-results
-          for name in candidate.json provenance.json; do
+          for name in candidate.json provenance.json mcu.elf; do
             for directory in nightly-selection nightly-candidate; do
               if [ -f "$RUNNER_TEMP/$directory/$name" ]; then
                 cp "$RUNNER_TEMP/$directory/$name" test-results/

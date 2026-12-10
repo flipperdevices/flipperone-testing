@@ -31,7 +31,7 @@ def active(value, original, expected, *, origin=False, reporting=None):
     baseline_failures = {line.split()[0] for line in original['runtime']['failed_units'].splitlines() if line.strip()}
     failures = {line.split()[0] for line in value['failed_units'].splitlines() if line.strip()}
     assert failures <= baseline_failures, 'Profile boot introduced failed systemd units: ' + str(failures - baseline_failures)
-    assert value['system_running'] in ('running', 'degraded')
+    assert value['system_running'] in ('running', 'degraded'), 'Systemd startup state: ' + value['system_running']
     assert re.fullmatch('[a-f0-9]{32}', value['profile']['machine_id'])
 
 

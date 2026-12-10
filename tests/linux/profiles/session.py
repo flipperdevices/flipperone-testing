@@ -53,10 +53,12 @@ class ProfileScenario(Component):
             require_available(self.resources)
         label = 'profile-' + self.request['kind'].lower() + '-' + action
         timeout = 210 if action == 'create' and 'stock_pack' in self.request else 90
+        # Finalization shares its remaining budget across handover and cleanup.
+        reserve = 10 if self.resources.cleanup_active else timeout
         value = self.helper.run(
             LIVE_AGENT, self.request,
             arguments=('live', action), support_files=(LINUX_REMOTE_ROOT / 'profiles.py',),
-            label=label, seconds=timeout - 5, timeout=timeout, reserve=timeout,
+            label=label, seconds=timeout - 5, timeout=timeout, reserve=reserve,
             mount_namespace=True, kill_after=3)
         if value['exit_code'] or value.get('status') != 'passed':
             raise Failure('Product profile ' + action + ': ' + str(value.get('error', value['exit_code'])))
@@ -165,6 +167,12 @@ class ProfileScenario(Component):
                 raise Failure('Profile handover did not mount the requested subvolume identity')
             if observed['boot_id'] == prior['boot_id'] and observed['ssh_invocation'] == prior['ssh_invocation']:
                 raise Failure('Profile handover did not produce a new kernel boot or SSH service invocation')
+        with self.step('Wait for the profile default target and systemd startup to complete'):
+            deadline = min(self.resources.deadline, time.time() + 60)
+            while (observed['default_target_active'] != 'active'
+                   or observed['system_running'] not in ('running', 'degraded')) and time.time() < deadline:
+                time.sleep(2)
+                observed = self.runtime()
         return observed
 
     @step('Read the running root, kernel and services again')

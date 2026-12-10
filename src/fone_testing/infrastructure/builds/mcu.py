@@ -57,7 +57,9 @@ def resolve_revision(client, revision, *, bundled=None):
     require(stamps['mcu-firmware']['branch'] == 'dev', 'Only published dev MCU revisions are supported')
     require(manifest['build']['builder'] == 'mcu-firmware', 'Unexpected MCU builder')
     build = successful_build(client, 12, manifest['build']['number'])
-    firmware = file_map(manifest['files'])['f2/flipperone-mcu-firmware.uf2']
+    files = file_map(manifest['files'])
+    firmware = files['f2/flipperone-mcu-firmware.uf2']
+    elf = files['f2/flipperone-mcu-firmware.elf']
     if bundled is not None:
         require(all(firmware[k] == bundled[k] for k in ('sha256', 'size')), 'MCU bundle/checksum mismatch')
     parser = Links()
@@ -69,6 +71,8 @@ def resolve_revision(client, revision, *, bundled=None):
     return {'revision': revision, 'branch': 'dev', 'target': '2', 'manifest_url': url,
             'converter': tool,
             'build': build, 'sourcestamps': manifest['sourcestamps'],
+            'symbols': {'url': ARTIFACTS + key + '/' + elf['path'],
+                        'sha256': elf['sha256'], 'size_bytes': elf['size']},
             'firmware': {'url': ARTIFACTS + key + '/' + firmware['path'],
                          'sha256': firmware['sha256'], 'size_bytes': firmware['size']},
             'partition_table': {'url': INDEX + table,
@@ -99,6 +103,11 @@ def validate_metadata(value, revision):
     tool = converter()
     require(value.get('converter') == tool, 'MCU converter does not match the saved selection')
     firmware, table = value['firmware'], value['partition_table']
+    if 'symbols' in value:
+        elf = value['symbols']
+        require(elf['url'] == base + '/f2/flipperone-mcu-firmware.elf'
+                and type(elf['size_bytes']) is int and 0 < elf['size_bytes'] <= 64 * 1024**2
+                and SHA256.fullmatch(elf['sha256']), 'Invalid MCU symbols constraints')
     require(type(firmware['size_bytes']) is int and 0 < firmware['size_bytes'] <= MAX_UF2_BYTES
             and SHA256.fullmatch(firmware['sha256']), 'Invalid MCU firmware constraints')
     require(re.fullmatch(re.escape(INDEX) + TABLE_NAME, table['url'])
@@ -114,9 +123,12 @@ def candidate_spec(value):
     runtime_commit = image['runtime_commit']
     require(re.fullmatch(r'[0-9a-f]{7,40}', runtime_commit)
             and value['revision'].startswith(runtime_commit), 'MCU runtime commit is not a source prefix')
-    return {'format': 'uf2', 'sha256': image['sha256'], 'expect': {
+    spec = {'format': 'uf2', 'sha256': image['sha256'], 'expect': {
         'rp2350_firmware_commit': runtime_commit, 'rp2350_firmware_commit_dirty': 'false',
         'rp2350_firmware_target': '2'}}
+    if 'symbols' in value:
+        spec['symbols'] = {'sha256': value['symbols']['sha256'], 'revision': value['revision'], 'target': value['target']}
+    return spec
 
 
 def runtime_commit(image, revision):
@@ -150,6 +162,8 @@ def download_image(value, output, *, open_url, declared_commit=None):
     tool = converter()
     require(value.get('converter') == tool, 'MCU converter does not match the saved selection')
     firmware, table = fetch(value['firmware']), fetch(value['partition_table'])
+    symbols = fetch(value['symbols']) if 'symbols' in value else None
+    require(symbols is None or symbols[:4] == b'\x7fELF', 'MCU symbols artifact is not ELF')
     require(value['partition_table']['sha256'] == tool['policy']['partition_table_sha256'],
             'Unqualified MCU partition table')
     with tempfile.TemporaryDirectory(dir=output, prefix='.mcu-convert-') as directory:
@@ -186,4 +200,8 @@ def download_image(value, output, *, open_url, declared_commit=None):
         finally:
             temporary.unlink(missing_ok=True)
     value['image'] = image_spec
+    if symbols is not None:
+        target = output / 'mcu.elf'
+        require(not target.is_symlink(), 'Refusing symlink MCU symbols')
+        target.write_bytes(symbols)
     return spec

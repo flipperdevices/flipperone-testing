@@ -23,7 +23,8 @@ from tests.linux.workloads.workload_parameters import WORKLOAD_PARAMETERS
 class TestEthernetTraffic:
     @pytest.mark.parametrize('direction', WORKLOAD_PARAMETERS['network']['directions'])
     @allure.title('Ethernet transfer: {direction}')
-    @pytest.mark.fone_identity('61068b9cca0cca2493d6eee78641a16a', testops_id=14937)
+    @pytest.mark.fone_identity('61068b9cca0cca2493d6eee78641a16a', testops_id=14937,
+        legacy_full_name='tests.product.networking.ethernet.test_traffic.TestEthernetTraffic#test_ethernet_transfer')
     def test_ethernet_transfer(self, direction, reporting, dut: Dut):
         selected = WORKLOAD_PARAMETERS['network']
         seconds = selected['seconds_per_direction']

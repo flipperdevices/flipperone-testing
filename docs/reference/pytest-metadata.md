@@ -75,8 +75,11 @@ when changing its title or source path. Checkpoints, report suites, workload
 profiles and parameter values still distinguish executions.
 
 For migrated tests, the key is the recorded `testCaseId` from the previous report.
-Keep that literal value; do not recalculate it from the new path. Their
-`testops_id=...` names the existing numeric case in the FlipperOne TestOps project.
+Keep that literal value; do not recalculate it from the new path. Also record
+`legacy_full_name='old.module.Class#test_method'` on the same marker, using the
+exact published `fullName`, including any redaction. This preserves the old
+`historyId` calculation for TestOps reruns. Keep both values when moving the test again.
+The `testops_id=...` value names the existing numeric case in the FlipperOne TestOps project.
 It supplies the native Allure ID label, including during test-plan selection.
 HTML history and TestOps binding use these two different identifiers.
 

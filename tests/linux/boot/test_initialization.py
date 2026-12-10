@@ -23,7 +23,8 @@ pytestmark = [pytest.mark.fone_platform("linux"), pytest.mark.linux_smoke, pytes
 )
 class TestClockInitialization:
     @allure.title('Verify the RTC is initialized and agrees with the system clock')
-    @pytest.mark.fone_identity('410d5bcb86603a2a866cddbb78270223', testops_id=14944)
+    @pytest.mark.fone_identity('410d5bcb86603a2a866cddbb78270223', testops_id=14944,
+        legacy_full_name='tests.product.boot.test_initialization.TestClockInitialization#test_rtc_initialized')
     def test_rtc_initialized(self, devices, reporting):
         rtc = require(devices['rtc'], 'HYM8563 RTC', driver='rtc-hym8563', reporting=reporting)
         with reporting.step('Verify the RTC device node exists and its date and time are readable'):

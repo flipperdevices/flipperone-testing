@@ -31,7 +31,8 @@ class UcsiDriverMissing(AssertionError):
 @pytest.mark.usefixtures('engineering_board')
 class TestFirmwareInitialization:
     @allure.title('Verify the Linux MCU driver is initialized')
-    @pytest.mark.fone_identity('cb1dd006f7f42c05785ed006d424a511', testops_id=14929)
+    @pytest.mark.fone_identity('cb1dd006f7f42c05785ed006d424a511', testops_id=14929,
+        legacy_full_name='tests.product.firmware.test_initialization.TestFirmwareInitialization#test_mcu_initialized')
     def test_mcu_initialized(self, devices, reporting):
         require_i2c(devices, 'flipper,one-mcu', 'flipper-one-mcu', reporting=reporting)
 
@@ -43,7 +44,8 @@ class TestFirmwareInitialization:
         )
         for name, expected_driver in board.MCU_FUNCTION_DRIVERS])
     @allure.title('MCU function initialization: {name}')
-    @pytest.mark.fone_identity('0ef1467717b73b572b963856525cb9e0', testops_id=15184)
+    @pytest.mark.fone_identity('0ef1467717b73b572b963856525cb9e0', testops_id=15184,
+        legacy_full_name='tests.product.firmware.test_initialization.TestFirmwareInitialization#test_mcu_function_initialized')
     def test_mcu_function_initialized(self, devices, name, expected_driver, reporting):
         function = require(devices['mcu_functions'], f'MCU function {name}', name=name, reporting=reporting)
         with reporting.step(f'Verify {name} is bound to the {expected_driver} driver'):
@@ -53,7 +55,8 @@ class TestFirmwareInitialization:
             assert driver == expected_driver, f'{name} is not bound to {expected_driver}: {function}'
 
     @allure.title('Verify the MCU registers the remaining MFD cells')
-    @pytest.mark.fone_identity('00f1b928196b12c3c3e0d7e024bb3bae', testops_id=15270)
+    @pytest.mark.fone_identity('00f1b928196b12c3c3e0d7e024bb3bae', testops_id=15270,
+        legacy_full_name='tests.product.firmware.test_initialization.TestFirmwareInitialization#test_mcu_cells_registered')
     def test_mcu_cells_registered(self, devices, reporting):
         functions = devices['mcu_functions']
         with reporting.step('Verify the MCU registers the power, regulators and thermal MFD cells'):

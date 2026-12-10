@@ -70,7 +70,7 @@ class Sanitizer:
             return value
         raise SanitizationError('Unsupported JSON evidence value')
 
-    def clean_result(self, value):
+    def clean_result(self, value, *, history_name=None):
         self.discover(value)
         for parameter in value.get('parameters') or []:
             if SENSITIVE.search(str(parameter.get('name', ''))):
@@ -85,8 +85,11 @@ class Sanitizer:
                 parameter['excluded'] = True
             if SENSITIVE.search(name) or name.lower() in ('lease', 'ready', 'environment'):
                 parameter['value'] = REDACTED
-        if result.get('fullName'):
-            identity = [result.get('testCaseId') or result['fullName'], sorted((str(p.get('name')), str(p.get('value')))
+        # Native results are sanitized again during publication. Keep the ID
+        # computed by the adapter with its test-owned migration metadata.
+        if result.get('fullName') and (history_name is not None or not result.get('historyId')):
+            name = self.clean_text(history_name) if history_name is not None else result['fullName']
+            identity = [name, sorted((str(p.get('name')), str(p.get('value')))
                         for p in result.get('parameters') or [] if not p.get('excluded'))]
             result['historyId'] = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
         return result
