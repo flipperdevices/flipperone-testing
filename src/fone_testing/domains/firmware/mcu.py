@@ -45,16 +45,22 @@ class Links(HTMLParser):
             self.links.extend(value for name, value in attrs if name == 'href')
 
 
-def resolve_revision(client, revision, *, bundled=None):
-    """Select one immutable successful dev MCU publication, independently of Linux."""
+def artifact_key(revision, ref):
+    require(isinstance(ref, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', ref),
+            'Invalid MCU source ref')
+    return f'mcu-firmware/mcu={revision}' + (f'__ref={ref}' if ref != 'dev' else '')
+
+
+def resolve_revision(client, revision, *, bundled=None, ref='dev'):
+    """Select an immutable successful MCU publication for the requested ref."""
     from fone_testing.domains.firmware.candidates import ARTIFACTS, REVISION, file_map, one, source_map, successful_build
     require(REVISION.fullmatch(revision), 'Expected a full MCU revision')
-    key = f'mcu-firmware/mcu={revision}'
+    key = artifact_key(revision, ref)
     url = ARTIFACTS + key + '/manifest.json'
     manifest = client.json(url)
     stamps = source_map(manifest['sourcestamps'])
     require(stamps['mcu-firmware']['revision'] == revision, 'MCU source revision mismatch')
-    require(stamps['mcu-firmware']['branch'] == 'dev', 'Only published dev MCU revisions are supported')
+    require(stamps['mcu-firmware']['branch'] == ref, 'MCU source ref mismatch')
     require(manifest['build']['builder'] == 'mcu-firmware', 'Unexpected MCU builder')
     build = successful_build(client, 12, manifest['build']['number'])
     firmware = file_map(manifest['files'])['f2/flipperone-mcu-firmware.uf2']
@@ -66,7 +72,7 @@ def resolve_revision(client, revision, *, bundled=None):
     # by the qualified converter; its publishing commit need not match firmware.
     table = one((v for v in parser.links if re.fullmatch(TABLE_NAME, v)), 'published dev partition table')
     tool = converter()
-    return {'revision': revision, 'branch': 'dev', 'target': '2', 'manifest_url': url,
+    return {'revision': revision, 'branch': ref, 'target': '2', 'manifest_url': url,
             'converter': tool,
             'build': build, 'sourcestamps': manifest['sourcestamps'],
             'firmware': {'url': ARTIFACTS + key + '/' + firmware['path'],
@@ -80,17 +86,20 @@ def resolve_metadata(client, bundle_manifest, sources):
     from fone_testing.domains.firmware.candidates import file_map, one
     revision = sources['mcu-firmware']['revision']
     item = one((v for v in bundle_manifest['items'] if v['name'] == 'mcu-firmware'), 'MCU bundle item')
-    key = f'mcu-firmware/mcu={revision}'
-    require(item['builder'] == 'mcu-firmware' and item['artifact_key'] == key, 'MCU artifact identity mismatch')
+    match = re.fullmatch(re.escape(f'mcu-firmware/mcu={revision}')
+                         + r'(?:__ref=([A-Za-z0-9][A-Za-z0-9._-]*))?', item['artifact_key'])
+    require(item['builder'] == 'mcu-firmware' and match is not None, 'MCU artifact identity mismatch')
+    ref = match.group(1) or 'dev'
+    require(item['artifact_key'] == artifact_key(revision, ref), 'MCU artifact identity mismatch')
     bundled = file_map(bundle_manifest['files'])['mcu/f2/flipperone-mcu-firmware.uf2']
-    return resolve_revision(client, revision, bundled=bundled)
+    return resolve_revision(client, revision, bundled=bundled, ref=ref)
 
 
 def validate_metadata(value, revision):
     from fone_testing.domains.firmware.candidates import ARTIFACTS, REVISION, SHA256
     require(REVISION.fullmatch(revision) and value['revision'] == revision
-            and value['branch'] == 'dev' and value['target'] == '2', 'Invalid selected MCU identity')
-    base = ARTIFACTS + f'mcu-firmware/mcu={revision}'
+            and value['target'] == '2', 'Invalid selected MCU identity')
+    base = ARTIFACTS + artifact_key(revision, value['branch'])
     require(value['manifest_url'] == base + '/manifest.json'
             and value['firmware']['url'] == base + '/f2/flipperone-mcu-firmware.uf2', 'Invalid MCU artifact URL')
     build = value['build']
