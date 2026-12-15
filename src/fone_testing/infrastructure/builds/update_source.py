@@ -2,6 +2,8 @@
 import re
 from urllib.error import HTTPError
 
+from fone_testing.platforms.linux.remote.profiles import Profile
+
 from fone_testing.infrastructure.builds.candidates import (
     BUILDBOT, RELEASE_CANDIDATE, Client, require, resolve,
 )
@@ -32,6 +34,9 @@ def release_source(target, client=None):
                 raise
             source = provenance['rootfs']['build_id']
             if int(source) < int(target):
+                require(provenance['rootfs']['profile'] == Profile.DESKTOP.canonical,
+                        f'Release {source} has no {Profile.DESKTOP} stock. '
+                        'Set FO_TEST_LINUX_UPDATE_SOURCE_BUILD to an older compatible build.')
                 return {'source': source, 'target': target,
                         'release_bundle': build['number'],
                         'rootfs_manifest_url': provenance['rootfs']['manifest_url'],

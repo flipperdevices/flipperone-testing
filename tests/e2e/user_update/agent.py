@@ -185,7 +185,7 @@ def preflight(s):
     if not Path('/sys/fs/cgroup/cgroup.controllers').is_file():
         raise RuntimeError('Tracked user-update probes require cgroup v2')
     value = profile.preflight(s)
-    stock = s.top / '@stock-snapshots' / ('@Desktop_' + s.request['source_build'] + '_stock')
+    stock = s.top / '@stock-snapshots' / ('@' + s.kind + '_' + s.request['source_build'] + '_stock')
     value['bootstrap_source'] = value['source']
     value['source'] = '@stock-snapshots/' + stock.name
     if stock.exists():
@@ -210,7 +210,7 @@ def preflight(s):
 
 def source_stock(s, stock):
     if device.output(['btrfs', 'property', 'get', str(stock), 'ro']) != 'ro=true':
-        raise RuntimeError('Selected release Desktop stock must be read-only')
+        raise RuntimeError('Selected release stock must be read-only')
     value = describe(stock)
     if value['build'] != s.request['source_build']:
         raise RuntimeError('Release stock identity differs from the selected source build')
@@ -314,7 +314,7 @@ def update(s):
     argv = ['update-profile', '--progress', s.request['target_build'], s.name]
     result = device.run_command(argv, timeout=UPDATE_BUDGET, check=False)
     result['argv'] = argv
-    stock = s.top / '@stock-snapshots' / ('@Desktop_' + s.request['target_build'] + '_stock')
+    stock = s.top / '@stock-snapshots' / ('@' + s.kind + '_' + s.request['target_build'] + '_stock')
     expected = None
     if stock.exists():
         if device.output(['btrfs', 'property', 'get', str(stock), 'ro']) != 'ro=true':
@@ -410,17 +410,23 @@ def invalid_candidate(s):
         if int(number) <= int(s.request['source_build']):
             continue
         stocks = s.top / '@stock-snapshots'
-        if (stocks / ('@Desktop_' + number + '_stock')).exists():
+        if (stocks / ('@' + s.kind + '_' + number + '_stock')).exists():
             continue
         files = {row['path']: row for row in manifest['files']}
-        pack = ('Desktop_' + number + '_stock_inc_pack.zst'
-                if (stocks / ('@Minimal_' + number + '_stock')).exists()
-                else 'Minimal_' + number + '_stock_pack.zst')
-        if pack in files and 'Desktop_' + number + '_stock_inc_pack.zst' in files:
-            candidate = (url, manifest, files[pack])
-            if number == s.request['target_build']:
-                return candidate
-            candidates.append((int(number), channel, candidate))
+        try:
+            roles = device.profile_packs(files, number, roles=(device.Profile.BASE, device.Profile.DESKTOP))
+        except ValueError:
+            continue
+        if roles[device.Profile.DESKTOP] != s.kind:
+            continue
+        base = roles[device.Profile.BASE]
+        pack = (f'{s.kind}_{number}_stock_inc_pack.zst'
+                if (stocks / f'@{base}_{number}_stock').exists()
+                else f'{base}_{number}_stock_pack.zst')
+        candidate = (url, manifest, files[pack])
+        if number == s.request['target_build']:
+            return candidate
+        candidates.append((int(number), channel, candidate))
     eligible = [row for row in candidates if row[1] == target_channel]
     if eligible:
         return max(eligible, key=lambda row: row[0])[2]
@@ -490,8 +496,15 @@ def added_stocks(s, catalog):
                 int(s.request['source_build']) < int(rejected)):
             raise RuntimeError('Unexpected recorded rejection build')
         builds.add(rejected)
-    pattern = r'@stock-snapshots/@(?:Desktop|Minimal)_(?:' + '|'.join(sorted(builds)) + ')_stock'
-    return sorted(name for name in additions if re.fullmatch(pattern, name))
+    owned = []
+    for build in builds:
+        for role in (device.Profile.DESKTOP, device.Profile.BASE):
+            names = [name for name in role.value if f'@stock-snapshots/@{name}_{build}_stock' in additions]
+            if names:
+                name = role.resolve(names)
+                if role is device.Profile.BASE or name == s.kind:
+                    owned.append(f'@stock-snapshots/@{name}_{build}_stock')
+    return sorted(owned)
 
 
 def cleanup_plan(s):

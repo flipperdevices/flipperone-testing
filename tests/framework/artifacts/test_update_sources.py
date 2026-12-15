@@ -17,7 +17,7 @@ def test_release_source_skips_target_newer_builds_and_non_releases(monkeypatch):
     client = Mock()
     client.json.return_value = {'builds': [bundle(9, 'nightly'), bundle(8, result=1), bundle(7), bundle(6)]}
     resolve = Mock(side_effect=[(None, {'rootfs': {'build_id': '101'}}),
-                               (None, {'rootfs': {'build_id': '100', 'manifest_url': 'https://example.invalid/rootfs'},
+                               (None, {'rootfs': {'build_id': '100', 'profile': 'Desktop-Computer', 'manifest_url': 'https://example.invalid/rootfs'},
                                        'metadata_sha256': {'manifest': 'verified'}})])
     monkeypatch.setattr(update_source, 'resolve', resolve)
     value = update_source.release_source('101', client)
@@ -40,7 +40,7 @@ def test_retired_release_does_not_hide_an_older_available_release(monkeypatch):
     client.json.return_value = {'builds': [bundle(8), bundle(7)]}
     monkeypatch.setattr(update_source, 'resolve', Mock(side_effect=[
         HTTPError('https://example.invalid/retired', 404, 'retired', {}, None),
-        (None, {'rootfs': {'build_id': '100', 'manifest_url': 'https://example.invalid/rootfs'},
+        (None, {'rootfs': {'build_id': '100', 'profile': 'Desktop-Computer', 'manifest_url': 'https://example.invalid/rootfs'},
                 'metadata_sha256': {}}),
     ]))
     assert update_source.release_source('101', client)['source'] == '100'
