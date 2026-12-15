@@ -3,7 +3,7 @@
 Design proposal against `main` at `98a6978`. The host contract is described
 in `flipperone-github-runner/docs/mcu-crash-plan.md` for
 [runner #9](https://github.com/flipperdevices/flipperone-github-runner/pull/9).
-This plan does not change current test behavior.
+This branch implements the case guard. Live qualification is pending.
 
 **Goal.** When the MCU crashes while a test waits for SSH, fail that case
 promptly, preserve its evidence and keep teardown available. Use the existing
@@ -21,16 +21,16 @@ Local SSH, offline tools and fake devices keep their existing behavior.
   job phase, lease, session and `channel=mcu-log`. A kernel panic or probe
   watchdog must retain its own classification. A missing flag is normal.
   Invalid or unreadable required evidence is an infrastructure error.
-- Keep the case's starting event identity on its existing run resources.
-  A new event stays visible through teardown even if test code catches an
+- Latch the first unexpected MCU fault on the current case.
+  The event stays visible through teardown even if test code catches an
   exception. Reading it never clears it. Use `event_id` for correlation.
   For older hosts use session, channel, timestamp and text as a best-effort
   identity. Never change files on the read-only mount.
-- Check for unaccounted faults before opening a case. Attribute gaps to
-  preparation or suite diagnostics. A prior incident must never silently
-  become the next case's starting state. Track handled events across cases.
-  The flag is only the latest observation. Preserve the journal check below
-  for overwritten flags, late writes and separate pytest invocations.
+- Check at setup before requesting device readiness. An existing MCU fault
+  blocks the case and carries the phase `before case`. The first fault stops
+  the run, so no acknowledgement state is needed across cases. The flag is
+  only the latest observation. Keep the final journal check for overwritten
+  flags, late writes and separate pytest invocations.
 
 ## 2. Bound the wait inside the existing command transport
 

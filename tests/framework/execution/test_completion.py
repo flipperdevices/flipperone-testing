@@ -68,20 +68,34 @@ from fone_testing.pytest_plugin.resource_skips import UnavailableResource
 
 pytestmark = pytest.mark.fone_support
 
+
+def crash():
+    flag = output.parent / 'logs' / 'fone01' / 'crash_detected.flag'
+    flag.write_text(json.dumps(dict(lease='one', session='session', phase='job',
+                                     event_id='new', at='now', channel='mcu-log', text='[CRASH] Main')))
+
+
 @pytest.fixture(autouse=True)
 def cleanup(request):
     yield
+    if mode == 'mcu-crash-teardown' and request.node.originalname == 'test_check':
+        crash()
     if mode == 'teardown-failed' and request.node.originalname == 'test_last':
         raise RuntimeError('Cleanup failed')
 
 @allure.title('Prepare the executor fixture')
 def test_prepare():
     event('prepare')
+    if mode == 'mcu-crash-preparation':
+        crash()
     assert mode != 'prepare-failed'
 
 @allure.title('Run a local check')
 def test_check():
     event('check')
+    if mode in ('mcu-crash', 'mcu-crash-no-cli', 'mcu-crash-assertion'):
+        crash()
+        assert mode != 'mcu-crash-assertion', 'original failure'
     if mode == 'interrupted':
         raise KeyboardInterrupt()
     if mode == 'skipped':
@@ -203,3 +217,54 @@ def test_a_late_fault_after_controller_collection_fails_the_same_native_case_and
     assert findings['diagnostics']['critical_console_faults'] == 1
     assert not any(attachment.get('name') == 'Qualification summary'
                    for record in records for attachment in record.get('attachments', []))
+
+
+@pytest.mark.parametrize('mode', ['mcu-crash', 'mcu-crash-teardown', 'mcu-crash-no-cli', 'mcu-crash-assertion',
+                                  'mcu-crash-preparation', 'mcu-crash-before'])
+def test_mcu_crash_fails_current_case_and_preserves_collection(tmp_path, monkeypatch, mode):
+    place = tmp_path / 'logs' / 'fone01'
+    place.mkdir(parents=True)
+    (place / 'session.json').write_text(json.dumps(dict(id='session', lease='one', phase='job', place='fone01')))
+    lease = tmp_path / 'lease.json'
+    lease.write_text(json.dumps(dict(lease='one', duts=[dict(name='dut0', place='fone01', kind='probe')])))
+    monkeypatch.setenv('FO_LEASE', str(lease))
+    monkeypatch.setenv('FO_LOG_DIR', str(place.parent))
+    monkeypatch.setenv('PATH', str(tmp_path))
+    if mode == 'mcu-crash-before':
+        (place / 'crash_detected.flag').write_text(json.dumps(dict(
+            lease='one', session='session', phase='job', event_id='new',
+            at='now', channel='mcu-log', text='[CRASH] Main')))
+    if mode != 'mcu-crash-no-cli':
+        cli = tmp_path / 'fo'
+        cli.write_text(f'#!{sys.executable}\n' + """
+import json,sys
+from pathlib import Path
+def entry(event_id):
+    return dict(session='session', lease='one', fault=dict(event_id=event_id),
+                symbols_verified_in_memory=True, decoded_exception='frame-' + event_id)
+assert sys.argv[1:4] == ['mcu-crash-report', 'dut0', '--report']
+Path(sys.argv[4]).write_text(json.dumps(dict(report=dict(crashes=[entry('old'), entry('new')]))))
+""")
+        cli.chmod(0o700)
+    result, output = run_profile(tmp_path, mode)
+    assert result.returncode == 1, result.stdout + result.stderr
+    events = (output / 'events.jsonl').read_text()
+    assert 'later' not in events and 'collect' in events
+    assert json.loads((output / 'summary.json').read_text())['status'] == 'failed'
+    checks = json.loads((output / 'native-checks.json').read_text())['checks']
+    preparation = mode in ('mcu-crash-preparation', 'mcu-crash-before')
+    expected = '::test_prepare[' if preparation else '::test_check['
+    assert checks[-1]['status'] == 'failed' and expected in checks[-1]['nodeid']
+    if mode == 'mcu-crash-before':
+        assert 'prepare' not in events
+    results = output / 'allure-results'
+    records = [json.loads(p.read_text()) for p in results.glob('*-result.json')]
+    title = 'Prepare the executor fixture' if preparation else 'Run a local check'
+    case = next(row for row in records if row['name'] == title)
+    assert case['status'] == 'failed', case
+    attached = {a['name']: (results / a['source']).read_text() for a in case['attachments']}
+    assert json.loads(attached['MCU crash'])['fault']['event_id'] == 'new'
+    if mode != 'mcu-crash-no-cli':
+        assert attached['MCU crash diagnostics'] == 'frame-new'
+    if mode == 'mcu-crash-assertion':
+        assert 'original failure' in result.stdout

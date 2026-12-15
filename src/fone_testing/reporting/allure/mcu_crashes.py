@@ -5,6 +5,11 @@ import re
 from fone_testing.reporting.evidence.files import read_json
 
 
+def fault_key(fault):
+    return fault.get('event_id') or (fault.get('session'), fault.get('channel'),
+                                     fault.get('at'), fault.get('text'))
+
+
 def crash_stack(crash):
     if crash.get('symbols_verified_in_memory') is not True:
         return 'Decoded stack unavailable; see artifacts for collection details.'
@@ -49,7 +54,7 @@ def crash_summaries(results, sources, sanitizer):
             value = read_json(path)
             report = value.get('report', value)
             for crash in report.get('crashes', []):
-                identity = crash.get('session'), crash.get('fault', {}).get('at')
+                identity = crash.get('session'), fault_key(crash.get('fault', {}))
                 if identity in seen:
                     continue
                 seen.add(identity)

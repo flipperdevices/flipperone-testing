@@ -8,6 +8,7 @@ from fone_testing.execution.qualification import Suite
 from fone_testing.execution.profiles import MCU_PROFILES
 from fone_testing.pytest_plugin.qualification_state import NightlyState, accepted
 from fone_testing.runtime.errors import Failure
+from fone_testing.pytest_plugin.crashes import guard_case
 
 
 def pytest_addoption(parser):
@@ -119,4 +120,5 @@ def nightly_guard(request):
     phase = request.node.get_closest_marker('nightly_phase')
     if phase is None:
         pytest.fail('Every nightly check must declare its completion phase')
+    guard_case(request, nightly.suite, request.getfixturevalue('after_teardown'))
     nightly.begin(request.node)

@@ -297,6 +297,27 @@ class Lab(Component):
             if self.reporting is not None:
                 self.reporting.attach_text('HDMI analyzer transcript', '\n'.join(analyzer.transcript))
 
+    def crash_report(self, dut, output):
+        """Read a pre-reset report. Older job images can lack this command."""
+        report = output / 'diagnostics' / 'mcu-crashes' / (dut['place'] + '.json')
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.unlink(missing_ok=True)
+        try:
+            result = self.resources.commands.run(['fo', 'mcu-crash-report', dut['name'], '--report', str(report)],
+                                                 'mcu-crash-report', timeout=150, check=False, purpose='diagnostic')
+            if not report.is_file():
+                error = ('Job CLI lacks mcu-crash-report support' if result.returncode == 2
+                         else 'fo-lab returned no MCU crash report')
+                write_json(report, {'ok': False, 'error': error})
+        except (Failure, OSError, ValueError) as error:
+            write_json(report, {'ok': False, 'error': str(error)})
+        finally:
+            self._scrub(report)
+        if not report.is_file():
+            return {'ok': False, 'error': 'Invalid MCU crash report'}
+        value = read_json(report)
+        return value.get('report', value)
+
     @step('Collect the leased console events and scrubbed transcripts')
     def console_evidence(self, *, directory: Path | None = None):
         from fone_testing.infrastructure.lab.lease import lease_passwords
@@ -321,17 +342,7 @@ class Lab(Component):
         for dut in lease['duts']:
             flag = Path(log_dir) / dut['place'] / 'crash_detected.flag'
             if flag.is_file():
-                report = output / 'diagnostics' / 'mcu-crashes' / (dut['place'] + '.json')
-                report.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    self.resources.commands.run(['fo', 'mcu-crash-report', dut['name'], '--report', str(report)],
-                                                'mcu-crash-report', timeout=150, check=False, purpose='diagnostic')
-                    if not report.is_file():
-                        write_json(report, {'ok': False, 'error': 'fo-lab returned no MCU crash report'})
-                except (Failure, OSError, ValueError) as error:
-                    write_json(report, {'ok': False, 'error': str(error)})
-                finally:
-                    self._scrub(report)
+                self.crash_report(dut, output)
         exported = export_probe_events(log_dir, output / 'debug-probe-events',
                                        self.resources.secrets, lease=lease)
         from fone_testing.reporting.evidence.archive import transcripts
