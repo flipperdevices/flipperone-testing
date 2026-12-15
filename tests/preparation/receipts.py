@@ -1,5 +1,6 @@
 """Installation and lease-bound preparation receipts."""
 from pathlib import Path
+from fone_testing.infrastructure.lab.contracts import preparation_manifest
 from fone_testing.runtime.artifacts import read_json
 from fone_testing.runtime.errors import Failure
 from fone_testing.runtime.steps import step
@@ -15,7 +16,8 @@ def _require(condition, detail):
 def assert_mcu_installation(candidate, receipt, reporting=None):
     report = receipt.get('report', {})
     _require(receipt.get('ok') is True and report.get('ok') is True, receipt)
-    _require(report.get('manifest') == candidate, receipt)
+    expected_manifest = preparation_manifest(candidate, receipt.get('symbols_rejection'))
+    _require(report.get('manifest') == expected_manifest, receipt)
     writes = [row for row in report.get('steps', []) if row.get('name') == 'flash-mcu']
     _require(len(writes) == 1, writes)
     _require(writes[0].get('result', {}).get('verified') is True, writes)

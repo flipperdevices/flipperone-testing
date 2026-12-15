@@ -17,7 +17,7 @@ import time
 import uuid
 import zlib
 
-from fone_testing.infrastructure.lab.contracts import network_from_lease
+from fone_testing.infrastructure.lab.contracts import network_from_lease, preparation_manifest
 from fone_testing.infrastructure.lab.lease import read_lease, ssh_network
 from fone_testing.reporting.evidence.redaction import scrub_json
 from fone_testing.runtime.artifacts import read_json, write_json
@@ -241,8 +241,26 @@ class Lab(Component):
         report = Path(report)
         report.unlink(missing_ok=True)
         try:
-            self.resources.commands.run(prepare_command(manifest, report), 'prepare', timeout=1500)
-            return read_json(report)
+            run = self.resources.commands.run
+            result = run(prepare_command(manifest, report), 'prepare', timeout=1500, check=False)
+            if result.returncode == 0:
+                return read_json(report)
+            # Never repeat a flash after a transport error, timeout or write failure.
+            failure = Failure(f'prepare: exit {result.returncode}: See sanitized controller evidence')
+            if result.returncode != 1 or not report.is_file():
+                raise failure
+            rejection = read_json(report)
+            candidate = read_json(manifest)
+            legacy = preparation_manifest(candidate, rejection)
+            if legacy == candidate:
+                raise failure
+            path = report.with_name('prepare-without-symbols.json')
+            write_json(path, legacy)
+            report.unlink()
+            run(prepare_command(path, report), 'prepare', timeout=1500)
+            receipt = {**read_json(report), 'symbols_rejection': rejection}
+            write_json(report, receipt)
+            return receipt
         finally:
             self._scrub(report)
 

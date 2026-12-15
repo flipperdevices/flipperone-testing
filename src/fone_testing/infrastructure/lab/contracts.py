@@ -1,4 +1,4 @@
-"""Prepared single-DUT lease validation."""
+"""Single-DUT lease and preparation contracts."""
 from fone_testing.infrastructure.lab.lease import ssh_network
 from fone_testing.runtime.errors import Failure
 
@@ -17,3 +17,13 @@ def network_from_lease(lease):
     if 'dut' not in dut.get('usb', {}):
         raise Failure('DUT USB was not leased')
     return ssh_network(dut)
+
+
+def preparation_manifest(candidate, rejection=None):
+    """Only legacy fo-lab rejects the extra symbols key before starting a write."""
+    if rejection != {'ok': False, 'error': 'mcu: requires sha256, format, expect'}:
+        return candidate
+    mcu = candidate.get('mcu')
+    if not isinstance(mcu, dict) or set(mcu) != {'sha256', 'format', 'expect', 'symbols'}:
+        return candidate
+    return {**candidate, 'mcu': {key: value for key, value in mcu.items() if key != 'symbols'}}

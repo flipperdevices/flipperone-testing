@@ -1,5 +1,6 @@
 """Lease access and fo-lab readiness with a fake command transport."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -117,6 +118,7 @@ def test_prepare_returns_the_report_and_keeps_only_a_scrubbed_copy(tmp_path):
     def prepare(*args, **kwargs):
         assert not report.exists()
         report.write_text(json.dumps({'ok': True, 'lease': {'duts': [{'network': {'password': 'private-login'}}]}}))
+        return SimpleNamespace(returncode=0)
 
     ctx.resources.commands.run = prepare
     prepared = ctx.lab.prepare(tmp_path / 'candidate.json', report)
@@ -128,10 +130,64 @@ def test_a_failed_prepare_does_not_leave_credentials_or_a_stale_report(tmp_path)
     ctx = context(tmp_path)
     report = tmp_path / 'prepared.json'
 
+    candidate = tmp_path / 'candidate.json'
+    candidate.write_text(json.dumps({'mcu': {'symbols': {}}}))
+
     def fail(argv, label, **options):
         report.write_text(json.dumps({'ok': False, 'lease': {'duts': [{'network': {'password': 'private-login'}}]}}))
-        raise Failure('prepare: exit 1: See sanitized controller evidence')
+        return SimpleNamespace(returncode=1)
     ctx.resources.commands.run = fail
     with pytest.raises(Failure, match='prepare: exit 1'):
-        ctx.lab.prepare(tmp_path / 'candidate.json', report)
+        ctx.lab.prepare(candidate, report)
     assert 'private-login' not in report.read_text()
+
+
+def test_prepare_omits_only_symbols_after_legacy_manifest_rejection(tmp_path):
+    ctx = context(tmp_path)
+    path, report = tmp_path / 'candidate.json', tmp_path / 'prepared.json'
+    candidate = {'linux': {'sha256': 'b' * 64}, 'mcu': {
+        'format': 'uf2', 'sha256': 'a' * 64, 'expect': {'rp2350_firmware_commit': 'abcdef12'},
+        'symbols': {'sha256': 'c' * 64, 'target': '2', 'revision': 'abcdef12' * 5}}}
+    path.write_text(json.dumps(candidate))
+    rejection = {'ok': False, 'error': 'mcu: requires sha256, format, expect'}
+    attempts = []
+
+    def prepare(argv, label, **options):
+        assert not report.exists()
+        attempts.append(json.loads(Path(argv[argv.index('--manifest') + 1]).read_text()))
+        if len(attempts) == 1:
+            report.write_text(json.dumps(rejection))
+            return SimpleNamespace(returncode=1)
+        report.write_text(json.dumps({'ok': True, 'report': {'manifest': attempts[-1]}}))
+
+    ctx.resources.commands.run = prepare
+    prepared = ctx.lab.prepare(path, report)
+    assert json.loads(path.read_text()) == candidate
+    expected = json.loads(path.read_text())
+    del expected['mcu']['symbols']
+    assert attempts == [candidate, expected]
+    assert prepared['report']['manifest'] == expected
+    assert prepared['symbols_rejection'] == rejection
+    assert json.loads(report.read_text()) == prepared
+
+
+@pytest.mark.parametrize('error,extra,code', [
+    ('MCU write failed', {}, 1),
+    ('mcu: requires sha256, format, expect', {'report': {'steps': []}}, 1),
+    ('mcu: requires sha256, format, expect', {}, 2),
+])
+def test_prepare_never_retries_other_failures(tmp_path, error, extra, code):
+    ctx = context(tmp_path)
+    path, report = tmp_path / 'candidate.json', tmp_path / 'prepared.json'
+    path.write_text(json.dumps({'mcu': {'sha256': 'a' * 64, 'format': 'uf2', 'expect': {}, 'symbols': {}}}))
+    calls = []
+
+    def fail(argv, label, **options):
+        calls.append(argv)
+        report.write_text(json.dumps({'ok': False, 'error': error, **extra}))
+        return SimpleNamespace(returncode=code)
+
+    ctx.resources.commands.run = fail
+    with pytest.raises(Failure, match='prepare: exit'):
+        ctx.lab.prepare(path, report)
+    assert len(calls) == 1
