@@ -209,8 +209,8 @@ manifest and workload settings as provenance.
 Candidate selection verifies build provenance and bundle hashes. The candidate
 lists every installed profile in `linux.profiles`. The current baseline boots
 Desktop-Computer and also installs Basic, Router and TV-Media-Box. The bundle and
-rootfs manifests must agree on one full base pack. Older bundles use Minimal
-and Desktop for the base and desktop respectively. A bundle without a required pack
+rootfs manifests must agree on the full Basic pack and all required increments.
+A bundle without a required pack
 is not selected, and an installation report that does not name the same
 profiles fails the installation case. The controller
 verifies tool hashes and kernel revision. Native timestamps describe execution;

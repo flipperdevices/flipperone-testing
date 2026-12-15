@@ -2,16 +2,13 @@
 import argparse
 from collections import Counter
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import subprocess
-import tarfile
 from urllib.request import HTTPRedirectHandler, build_opener
 
-from fone_testing.infrastructure.builds.candidates import (
-    MAX_METADATA_BYTES, download_archive, file_map, require, valid_bundle_url, write_json,
-)
-from fone_testing.platforms.linux.remote.profiles import Profile, profile_packs
+from fone_testing.infrastructure.builds.candidates import download_archive, valid_bundle_url, write_json
 from fone_testing.infrastructure.lab.client import prepare_command
+from fone_testing.platforms.linux.remote.profiles import Profile
 from fone_testing.reporting.evidence.redaction import scrub_json
 
 
@@ -20,32 +17,11 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def bundle_desktop(path, build_id):
-    """Read the leading manifest from the checksum-verified bundle without extracting files."""
-    import zstandard
-
-    with path.open('rb') as archive, zstandard.ZstdDecompressor().stream_reader(archive) as stream:
-        with tarfile.open(fileobj=stream, mode='r|') as bundle:
-            entry = next((item for item in bundle if not item.isdir()), None)
-            require(entry is not None and entry.isfile() and PurePosixPath(entry.name).name == 'manifest.json'
-                    and 0 < entry.size <= MAX_METADATA_BYTES, 'Expected a leading bundle manifest')
-            manifest = json.load(bundle.extractfile(entry))
-    files = file_map(manifest['files'])
-    roles = profile_packs(files, build_id, prefix='profile-packs/', roles=(Profile.DESKTOP, Profile.BASE))
-    return roles[Profile.DESKTOP]
-
-
 def download(args):
     if not valid_bundle_url(args.bundle_url, archive=True):
         raise SystemExit('Expected a direct .tar.zst URL on a Flipper artifact host')
 
     archive = {'url': args.bundle_url, 'size_bytes': args.bundle_size, 'sha256': args.bundle_sha256}
-    args.output.mkdir(parents=True, exist_ok=True)
-    args.results.mkdir(parents=True, exist_ok=True)
-    opener = build_opener(NoRedirect())
-    opener.addheaders = [('User-Agent', 'flipperone-system-tests/1'), ('Accept', '*/*')]
-    path = download_archive(archive, args.output, open_url=lambda url: opener.open(url, timeout=60))
-    desktop = bundle_desktop(path, args.build_id)
     candidate = {
         'schema': 1,
         'hardware': 'flipper-one',
@@ -53,11 +29,17 @@ def download(args):
             'format': 'bundle-tar-zst',
             'sha256': args.bundle_sha256,
             'data_policy': 'reset',
-            'expect': {'BUILD_ID': args.build_id, 'kernel': args.kernel_release, 'profile': desktop},
+            'expect': {'BUILD_ID': args.build_id, 'kernel': args.kernel_release, 'profile': Profile.DESKTOP},
         },
     }
+    args.output.mkdir(parents=True, exist_ok=True)
+    args.results.mkdir(parents=True, exist_ok=True)
     write_json(args.results / 'provenance.json', {'archive': archive})
     write_json(args.results / 'candidate.json', candidate)
+
+    opener = build_opener(NoRedirect())
+    opener.addheaders = [('User-Agent', 'flipperone-system-tests/1'), ('Accept', '*/*')]
+    download_archive(archive, args.output, open_url=lambda url: opener.open(url, timeout=60))
 
 
 def prepare(args):

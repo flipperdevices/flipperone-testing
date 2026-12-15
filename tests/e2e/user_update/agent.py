@@ -185,7 +185,7 @@ def preflight(s):
     if not Path('/sys/fs/cgroup/cgroup.controllers').is_file():
         raise RuntimeError('Tracked user-update probes require cgroup v2')
     value = profile.preflight(s)
-    stock = s.top / '@stock-snapshots' / ('@' + s.kind + '_' + s.request['source_build'] + '_stock')
+    stock = s.top / '@stock-snapshots' / s.kind.stock_name(s.request['source_build'])
     value['bootstrap_source'] = value['source']
     value['source'] = '@stock-snapshots/' + stock.name
     if stock.exists():
@@ -314,7 +314,7 @@ def update(s):
     argv = ['update-profile', '--progress', s.request['target_build'], s.name]
     result = device.run_command(argv, timeout=UPDATE_BUDGET, check=False)
     result['argv'] = argv
-    stock = s.top / '@stock-snapshots' / ('@' + s.kind + '_' + s.request['target_build'] + '_stock')
+    stock = s.top / '@stock-snapshots' / s.kind.stock_name(s.request['target_build'])
     expected = None
     if stock.exists():
         if device.output(['btrfs', 'property', 'get', str(stock), 'ro']) != 'ro=true':
@@ -410,19 +410,14 @@ def invalid_candidate(s):
         if int(number) <= int(s.request['source_build']):
             continue
         stocks = s.top / '@stock-snapshots'
-        if (stocks / ('@' + s.kind + '_' + number + '_stock')).exists():
+        if (stocks / s.kind.stock_name(number)).exists():
             continue
         files = {row['path']: row for row in manifest['files']}
-        try:
-            roles = device.profile_packs(files, number, roles=(device.Profile.BASE, device.Profile.DESKTOP))
-        except ValueError:
+        base = device.Profile.BASE
+        increment = s.kind.pack_name(number)
+        pack = increment if (stocks / base.stock_name(number)).exists() else base.pack_name(number)
+        if not {increment, pack} <= files.keys():
             continue
-        if roles[device.Profile.DESKTOP] != s.kind:
-            continue
-        base = roles[device.Profile.BASE]
-        pack = (f'{s.kind}_{number}_stock_inc_pack.zst'
-                if (stocks / f'@{base}_{number}_stock').exists()
-                else f'{base}_{number}_stock_pack.zst')
         candidate = (url, manifest, files[pack])
         if number == s.request['target_build']:
             return candidate
@@ -496,15 +491,9 @@ def added_stocks(s, catalog):
                 int(s.request['source_build']) < int(rejected)):
             raise RuntimeError('Unexpected recorded rejection build')
         builds.add(rejected)
-    owned = []
-    for build in builds:
-        for role in (device.Profile.DESKTOP, device.Profile.BASE):
-            names = [name for name in role.value if f'@stock-snapshots/@{name}_{build}_stock' in additions]
-            if names:
-                name = role.resolve(names)
-                if role is device.Profile.BASE or name == s.kind:
-                    owned.append(f'@stock-snapshots/@{name}_{build}_stock')
-    return sorted(owned)
+    expected = {'@stock-snapshots/' + kind.stock_name(build)
+                for build in builds for kind in (device.Profile.DESKTOP, device.Profile.BASE)}
+    return sorted(additions & expected)
 
 
 def cleanup_plan(s):

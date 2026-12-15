@@ -29,7 +29,7 @@ def test_mediabox_kodi_lifecycle(run_application, dut: Dut, profile_session, rep
         verify_created(original, created, reporting=reporting)
         booted = scenario.boot(created['name'], created['subvolume'])
         verify_active(booted, original, created, reporting=reporting)
-        reply = run_application('mediabox', media_profile=scenario.request['kind'])
+        reply = run_application('mediabox')
         result = assert_helper_completed(reply, reporting)
         with reporting.step('Verify Kodi survived startup, exited on stop and came back on start'):
             assert len(result['alive_samples']) == 3, result

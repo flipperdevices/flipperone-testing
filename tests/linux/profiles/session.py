@@ -38,7 +38,7 @@ class ProfileScenario(Component):
             raise ValueError('Unknown shipped product profile')
         if media_smoke and kind is not Profile.MEDIA_BOX:
             raise ValueError(f'MediaBox smoke requires {Profile.MEDIA_BOX}')
-        self.request = {'token': uuid.uuid4().hex, 'kind': kind.canonical}
+        self.request = {'token': uuid.uuid4().hex, 'kind': kind}
         if media_smoke:
             self.request['media_smoke'] = True
         self.original = None
@@ -84,7 +84,6 @@ class ProfileScenario(Component):
     @step('Record the original root, shipped golden base, configuration and boot catalog')
     def begin(self):
         self.original = self._probe('preflight')
-        self.request['kind'] = self.original['kind']
         self.request['original'] = self.original
         self.last = self.original['runtime']
         self.hosts[self.original['subvolume']['UUID']] = self.old_hosts

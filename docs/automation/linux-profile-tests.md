@@ -4,11 +4,10 @@ Nightly and Release Candidate include the profile catalog, Desktop-Computer/Basi
 scenarios and both real user-update cases. They install Basic alongside Desktop-Computer,
 Router and TV-Media-Box. The expected current profile comes from the pinned candidate.
 
-Use `Profile` from `fone_testing.sdk` in scenarios. Its [definition](../../src/fone_testing/platforms/linux/remote/profiles.py)
-lists names from newest to oldest. The resolver selects one name per role from
-the build. The device records the installed name at preflight and keeps it
-through cleanup. Two matching names are ambiguous and stop the operation.
-The lifecycle cases keep their original pytest IDs for TestOps history.
+Use `Profile` from `fone_testing.sdk` in scenarios. Update the
+[enum values](../../src/fone_testing/platforms/linux/remote/profiles.py) when
+shipped names change. The framework uses the member names for pytest case IDs
+and the values for manifests, stock snapshots and device operations.
 
 For a focused GitHub Actions rerun, run `test-features` with `scope=linux-profiles`.
 It expects the managed lease to start in Desktop-Computer and selects the catalog and
@@ -26,11 +25,13 @@ on interruption. The probe does not change profile files or boot order.
 
 ```sh
 python3 -m pytest tests/linux/profiles/test_catalog.py \
-  --expected-product-profile Desktop-Computer --system-output test-results/profiles \
+  --system-output test-results/profiles \
   --alluredir test-results/profiles/allure-results --allure-no-capture -v
 ```
 
-This observes the profile prepared by the lease; the option does not switch it.
+Standalone runs expect `Profile.DESKTOP` by default. Override the expected name
+with `--expected-product-profile` to check a different booted profile. The check
+leaves the active profile unchanged.
 The profile helpers already exist (`list-profiles`, `boot-profile`, `check-profile`)
 and flipctl consumes them, so functional coverage can start now. Passing catalog
 checks alone does not prove that every listed root boots or implements its role.
@@ -87,7 +88,7 @@ finish the test itself is reported as a failure. The finalizer has a bounded
 
 ```sh
 python3 -m pytest tests/linux/profiles/test_catalog.py tests/e2e/profiles/test_boot_lifecycle.py \
-  --expected-product-profile Desktop-Computer --system-timeout-seconds 1200 \
+  --system-timeout-seconds 1200 \
   --system-output test-results/profiles \
   --alluredir test-results/profiles/allure-results --allure-no-capture -v
 ```

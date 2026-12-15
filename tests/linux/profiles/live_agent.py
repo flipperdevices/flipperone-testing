@@ -51,7 +51,7 @@ def canonical_entries(top, names):
 
 
 def receive_media_stock(top, source, build, pack):
-    filename = f'{device.Profile.MEDIA_BOX}_{build}_stock_inc_pack.zst'
+    filename = device.Profile.MEDIA_BOX.pack_name(build)
     url = pack['url']
     if (not re.fullmatch(r'https://dl-linux-images\.flipp\.dev/rootfs/[A-Za-z0-9=_-]+/' + re.escape(filename), url)
             or not re.fullmatch('[a-f0-9]{64}', pack['sha256'])
@@ -103,16 +103,10 @@ class Scenario:
     """Names and paths of one test-owned clone under the mounted top-level volume."""
 
     def __init__(self, request, root, top):
-        self.original = request.get('original')
-        role = device.Profile.from_name(request['kind'])
-        if not self.original:
-            installed = [name for name in role.value if (top / ('@' + name)).is_dir()]
-            # HDMI smoke can fetch an absent MediaBox stock. Pin the name for cleanup.
-            if installed or not request.get('media_smoke'):
-                request = {**request, 'kind': role.resolve(installed)}
         self.request, self.root, self.top = request, root, top
-        self.token, self.kind = request['token'], request['kind']
+        self.token, self.kind = request['token'], device.Profile(request['kind'])
         self.name = '@' + self.kind + '_FoTest_' + self.token
+        self.original = request.get('original')
         self.origin_name = root['fsroot'].removeprefix('/') if not self.original else self.original['name']
         self.origin = top / self.origin_name
         self.target = top / self.name
@@ -180,8 +174,10 @@ def golden_base(s):
         build = device.os_release(s.origin).get('BUILD_ID', '')
         if not re.fullmatch(r'[0-9]{1,9}', build):
             raise RuntimeError('Booted root does not identify its MediaBox stock build')
-        stock_name = f'@{s.kind}_{build}_stock'
+        stock_name = s.kind.stock_name(build)
     else:
+        if not s.installed.is_dir():
+            raise RuntimeError('Shipped profile is not installed: @' + s.kind)
         stock_name = next(line.split('=', 1)[1] for line in (s.installed / 'etc/profile_origin').read_text().splitlines()
                           if line.startswith('origin_stock_name='))
     if not re.fullmatch('@' + re.escape(s.kind) + r'_[0-9]+_stock', stock_name):
@@ -209,7 +205,7 @@ def preflight(s):
                           stock_kernels=sorted(p.name for p in (stock / 'usr/lib/modules').iterdir()
                                                if (p / 'vmlinuz').is_file()),
                           stock_default_target=(stock / 'etc/systemd/system/default.target').readlink().name)
-    return {'kind': s.kind, 'name': s.origin_name, 'filesystem_uuid': s.root['uuid'],
+    return {'name': s.origin_name, 'filesystem_uuid': s.root['uuid'],
             'subvolume': device.subvolume(s.origin), 'guard': protected_profiles(s), 'runtime': base,
             'catalog': catalog, 'entries': canonical_entries(s.top, catalog),
             'source': '@stock-snapshots/' + stock.name,
@@ -329,7 +325,7 @@ def live(action, request):
     media_receive = action == 'create' and request.get('media_smoke') and 'stock_pack' in request
     device.start_budget(180 if media_receive else device.LIVE_BUDGET)
     validate_token(request)
-    if request.get('media_smoke') and not device.Profile.MEDIA_BOX.matches(request['kind']):
+    if request.get('media_smoke') and request['kind'] != device.Profile.MEDIA_BOX:
         raise ValueError(f'MediaBox smoke requires {device.Profile.MEDIA_BOX}')
     device.require_private_root()
     root = device.root_identity()

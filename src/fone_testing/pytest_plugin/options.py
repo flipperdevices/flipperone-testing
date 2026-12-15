@@ -1,12 +1,16 @@
 """Host pytest options for existing smoke execution contracts."""
 import pytest
 
+from fone_testing.platforms.linux.remote.profiles import Profile
+
+
 def pytest_addoption(parser):
     group = parser.getgroup('system-smoke')
     group.addoption('--system-output', default='test-results')
     group.addoption('--system-timeout-seconds', type=int, default=600,
                     help='Total managed smoke/feature run budget; profile/update scenarios need an explicit larger budget')
-    group.addoption('--expected-product-profile', help='Expected booted product profile name')
+    group.addoption('--expected-product-profile', default=Profile.DESKTOP,
+                    help='Expected booted product profile name (default: %(default)s)')
     group.addoption('--network-links-config', help='JSON topology for reserved USB NCM / Router AP data peers')
     group.addoption('--linux-smoke-with', action='append', default=[], metavar='SELECTOR',
                     help='Select Linux smoke plus the given repository-relative path or pytest node ID')

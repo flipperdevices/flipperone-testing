@@ -66,7 +66,7 @@ class Profiles(Component):
     @step('Upload and install the Router stock archive')
     def install_router(self, build: str, pack: dict, archive: Path) -> dict:
         ctx = self.resources
-        remote = f'{ctx.remote}/{Profile.ROUTER}_{build}_stock_inc_pack.zst'
+        remote = f'{ctx.remote}/{Profile.ROUTER.pack_name(build)}'
         pending = None
         try:
             ctx.shell.upload(remote, archive.read_bytes(), 'upload-router-stock')

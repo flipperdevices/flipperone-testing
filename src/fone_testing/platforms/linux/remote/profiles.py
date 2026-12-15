@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Profile catalog and real product lifecycle observations in private mount namespaces."""
-from enum import Enum
+from enum import StrEnum
 import hashlib
 import json
 import os
@@ -16,48 +16,19 @@ import tempfile
 import time
 
 
-class Profile(Enum):
-    """Shipped names by role, newest to oldest. Shared by the host and DUT."""
-    DESKTOP = ('Desktop-Computer', 'Desktop')
-    BASE = ('Basic', 'Minimal')
-    ROUTER = ('Router',)
-    MEDIA_BOX = ('TV-Media-Box',)
+class Profile(StrEnum):
+    """Shipped Linux profiles shared by the host and DUT."""
+    DESKTOP = 'Desktop-Computer'
+    BASE = 'Basic'
+    ROUTER = 'Router'
+    MEDIA_BOX = 'TV-Media-Box'
 
-    @property
-    def canonical(self):
-        return self.value[0]
+    def pack_name(self, build):
+        suffix = 'stock_pack' if self is Profile.BASE else 'stock_inc_pack'
+        return f'{self}_{build}_{suffix}.zst'
 
-    @classmethod
-    def from_name(cls, name):
-        for role in cls:
-            if role.matches(name):
-                return role
-        raise ValueError(f'Unknown shipped profile: {name}')
-
-    def matches(self, name):
-        return name in self.value
-
-    def resolve(self, names):
-        found = [name for name in names if self.matches(name)]
-        if len(found) != 1:
-            raise ValueError(f'Expected exactly one {self.name} profile, found {found}')
-        return found[0]
-
-    def __str__(self):
-        return self.canonical
-
-
-def profile_packs(files, build, *, prefix="", roles=Profile):
-    """Resolve each role from the packs present in this build's manifest."""
-    packs = [path.removeprefix(prefix) for path in files if path.startswith(prefix)]
-    full = [path for path in packs if path.endswith('_stock_pack.zst')]
-    suffix = f'_{build}_stock_pack.zst'
-    if len(full) != 1 or not full[0].endswith(suffix):
-        raise ValueError(f'Expected one full profile pack for build {build}')
-    base = full[0].removesuffix(suffix)
-    suffix = f'_{build}_stock_inc_pack.zst'
-    increments = [path.removesuffix(suffix) for path in packs if path.endswith(suffix)]
-    return {role: role.resolve([base] if role is Profile.BASE else increments) for role in roles}
+    def stock_name(self, build):
+        return f'@{self}_{build}_stock'
 
 
 # The host stops waiting after 90 s for one live action (ProfileScenario._probe) and after
@@ -280,9 +251,7 @@ def os_release(path):
 
 
 def receive_stock(top, source, build, pack, archive):
-    stocks = top / '@stock-snapshots'
-    base = Profile.BASE.resolve(name for name in Profile.BASE.value if (stocks / f'@{name}_{build}_stock').exists())
-    parent = stocks / f'@{base}_{build}_stock'
+    parent = top / '@stock-snapshots' / Profile.BASE.stock_name(build)
     parent_ids = re.findall(r'^\s*(?:Received )?UUID:\s*([a-f0-9-]{36})$',
                             output(['btrfs', 'subvolume', 'show', str(parent)]), re.M)
     if archive.stat().st_size != pack['size'] or file_digest(archive) != pack['sha256']:
@@ -306,10 +275,10 @@ def install_router_profile(request):
     start_budget(150)
     build = os_release(ROOT).get('BUILD_ID', '')
     archive = Path(request['archive'])
-    router = Profile.ROUTER.canonical
-    name = f'@{router}_{build}_stock'
+    router = Profile.ROUTER
+    name = router.stock_name(build)
     if (not re.fullmatch(r'[0-9]{1,9}', build)
-            or archive.name != f'{router}_{build}_stock_inc_pack.zst'
+            or archive.name != router.pack_name(build)
             or not re.fullmatch(r'/var/tmp/fone-nightly-[a-f0-9]{12}', str(archive.parent))):
         raise ValueError('Router stock does not match the running rootfs')
 

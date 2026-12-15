@@ -18,7 +18,7 @@ def expected_product_profile(suite, pytestconfig):
     expected = (suite.expected.get('profile') if getattr(suite, 'profile', None)
                 else pytestconfig.getoption('--expected-product-profile'))
     if not expected:
-        pytest.fail('Profile behavior requires an explicit --expected-product-profile')
+        pytest.fail('Missing expected product profile')
     return expected
 
 
@@ -38,7 +38,7 @@ def profile_session(suite, lab: Lab):
 @pytest.fixture
 def ensure_router_profile(dut: Dut, expected_linux_identity, reporting):
     def ensure():
-        if any(Profile.ROUTER.matches(row['name'].removeprefix('@')) for row in dut.linux.profiles.snapshot()['profiles']):
+        if any(row['name'] == f'@{Profile.ROUTER}' for row in dut.linux.profiles.snapshot()['profiles']):
             return
         from fone_testing.infrastructure.builds.profile_stock import profile_stock_pack
         from fone_testing.infrastructure.builds.candidates import download_archive
