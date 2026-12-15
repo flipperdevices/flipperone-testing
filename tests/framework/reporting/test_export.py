@@ -543,3 +543,28 @@ def test_empty_product_upload_is_explicit_and_does_not_create_output(tmp_path):
     with pytest.raises(ValueError, match='No product results'):
         export_results(source, output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize('captured', [True, False])
+def test_mcu_crash_audit_joins_host_capture_to_case_once_even_after_recovery(tmp_path, captured):
+    source, output = tmp_path / 'source', tmp_path / 'report'
+    directory = native(source, status='failed', exit_code=1)
+    fault = {'session': 's', 'event_id': 'event', 'text': '\x1b[0mUsageFault: pc=0x1000C730'}
+    record = json.loads((directory / 'one-result.json').read_text())
+    for name, value in [('MCU crash', {'fault': fault}), ('MCU crash recovery', {'ok': captured})]:
+        filename = f"{len(record['attachments'])}-attachment.json"
+        record['attachments'].append({'name': name, 'source': filename, 'type': 'application/json'})
+        (directory / filename).write_text(json.dumps(value))
+    (directory / 'one-result.json').write_text(json.dumps(record))
+    if captured:
+        path = source / 'diagnostics/mcu-crashes/fone01.json'
+        path.parent.mkdir(parents=True)
+        crash = {'session': 's', 'fault': fault, 'firmware': {'rp2350_firmware_version': '0.2.0-rc3'}}
+        path.write_text(json.dumps({'report': {'crashes': [crash, crash]}}))
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+        audit = finish(source, output, suite='pr-mcu-smoke', source_status='failure')['audit']
+    crash, = audit['mcu_crashes']
+    assert crash['kind'] == 'UsageFault' and crash['test'] == record['name']
+    assert crash['version'] == ('0.2.0-rc3' if captured else 'Unknown')
+    assert crash['recovered'] is captured
+    assert (output / 'report/evidence/run-evidence.zip').is_file()

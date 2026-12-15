@@ -70,6 +70,12 @@ in `publication.json`; the GitHub job summary links to the report and shows
 reporting step outcomes. Publication errors fail the publication step while
 preserving the test records. Artifact collection runs after ordinary reporting errors.
 
+When an MCU crashes, the GitHub Actions job summary lists the affected test,
+fault type, MCU version and recovery outcome when available. It links to the
+verified Allure page, diagnostics ZIP and file index from the same attempt.
+If S3 publication fails, use the GitHub artifact link to download the report
+and sanitized evidence. The failed case keeps its verdict after recovery.
+
 | Artifact | Retention / contents |
 | --- | --- |
 | `allure-<suite>-<run_id>-<attempt>` | 30 days; HTML, sanitized native records, evidence and publication metadata |

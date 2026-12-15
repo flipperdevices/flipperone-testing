@@ -429,7 +429,7 @@ def finish(results, output, *, suite, source_status='success', run_id='local',
                  'test_results_source': 'Native allure-pytest results; no JUnit reconstruction or phase duplication.'}
         audit = sanitizer.clean_json(audit)
         from .mcu_crashes import crash_summaries
-        audit['mcu_crashes'] = crash_summaries(results, sources, sanitizer)
+        audit['mcu_crashes'] = crash_summaries(results, sources, sanitizer, native, records)
         write_json(native / 'export-audit.json', audit)
         if suite in ('nightly-linux', 'nightly-mcu') or audit['mcu_crashes']:
             from fone_testing.reporting.evidence.archive import package

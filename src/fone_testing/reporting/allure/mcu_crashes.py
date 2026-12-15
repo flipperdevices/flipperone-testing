@@ -32,7 +32,40 @@ def crash_stack(crash):
     return text or 'Decoded stack unavailable; see artifacts for collection details.'
 
 
-def crash_summaries(results, sources, sanitizer):
+def _case_crashes(native, records):
+    # The guard attaches one incident after fixture teardown. It can still
+    # identify the failing test when the host could not collect a backtrace.
+    cases = {}
+    for record in records:
+        attachments = {a['name']: a['source'] for a in record.get('attachments') or []
+                       if a.get('name') in ('MCU crash', 'MCU crash recovery') and a.get('type') == 'application/json'}
+        if 'MCU crash' not in attachments:
+            continue
+        marker = read_json(native / attachments['MCU crash'])
+        fault = marker.get('fault') if isinstance(marker, dict) else None
+        if not isinstance(fault, dict) or not isinstance(fault.get('session'), str):
+            continue
+        if not all(isinstance(fault.get(k, ''), str) for k in ('event_id', 'at', 'channel', 'text')):
+            continue
+        case = {'test': record.get('name'), 'fault': fault}
+        if 'MCU crash recovery' in attachments:
+            recovery = read_json(native / attachments['MCU crash recovery'])
+            if isinstance(recovery, dict) and recovery.get('event_id', fault.get('event_id')) == fault.get('event_id'):
+                case['recovered'] = recovery.get('ok')
+        cases.setdefault((fault['session'], fault_key(fault)), case)
+    return cases
+
+
+def _summary(crash, version, case, sanitizer):
+    fault = case.get('fault') or crash.get('fault', {})
+    kind = re.search(r'(HardFault|BusFault|MemManage|UsageFault)[:!]', str(fault.get('text', '')))
+    return sanitizer.clean_json({'version': version, 'stack': crash_stack(crash),
+                                 'kind': kind[1] if kind else 'MCU crash',
+                                 'test': case.get('test'), 'recovered': case.get('recovered')})
+
+
+def crash_summaries(results, sources, sanitizer, native, records):
+    cases = _case_crashes(native, records)
     summaries, seen = [], set()
     for root in sorted({Path(results), *(source.parent for source in sources)}):
         snapshot = root / 'probe-evidence.json'
@@ -64,5 +97,7 @@ def crash_summaries(results, sources, sanitizer):
                     firmware = next((v for v in observed if v.get('rp2350_firmware_commit')
                                      and revision.startswith(v['rp2350_firmware_commit'])), {})
                 version = firmware.get('rp2350_firmware_version') or firmware.get('rp2350_firmware_commit') or 'Unknown'
-                summaries.append(sanitizer.clean_json({'version': version, 'stack': crash_stack(crash)}))
+                summaries.append(_summary(crash, version, cases.pop(identity, {}), sanitizer))
+    for case in cases.values():
+        summaries.append(_summary({}, 'Unknown', case, sanitizer))
     return summaries

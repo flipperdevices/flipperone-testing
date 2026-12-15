@@ -279,11 +279,14 @@ runs:
         python3 - <<'PY'
         import os
         from pathlib import Path
+        from fone_testing.reporting.allure.ci_summary import report_links
         e = os.environ
         text = (f"## Allure — {e['REPORT_SUITE']}\n\n"
                 f"Tests: **{e['SOURCE_STATUS']}** · Report: **{e['RENDER_OUTCOME']}** · S3: **{e['PUBLISH_OUTCOME']}** · TestOps: **{e['TESTOPS_OUTCOME']}** · TestOps metrics: **{e['TESTOPS_METRICS_OUTCOME']}** · History: **{e['HISTORY_OUTCOME']}**\n\n")
-        if e.get('ARTIFACT_URL'):
-            text += f"[Download report and sanitized evidence]({e['ARTIFACT_URL']})\n"
+        text += report_links(Path(e['RUNNER_TEMP'], 'allure-report'),
+                             rendered=e['RENDER_OUTCOME'] == 'success',
+                             published=e['PUBLISH_OUTCOME'] == 'success',
+                             artifact_url=e.get('ARTIFACT_URL'))
         with Path(e['GITHUB_STEP_SUMMARY']).open('a') as stream:
             stream.write(text)
         PY
