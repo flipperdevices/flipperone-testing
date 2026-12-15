@@ -38,7 +38,7 @@ Run the focused `mediabox-hdmi-smoke` scope in `test-features` on a place
 with the `hdmi-rx` UART in its lease. The test selects the analyzer's 1080p EDID
 and boots an isolated clone of the same build's stock MediaBox. If the stock
 is missing, it verifies and receives the official increment against the
-installed Minimal base.
+installed Basic base.
 
 The smoke opens the bundled synthetic H.264 clip in Kodi and checks 1080p60
 lock and receiver CRC through play, pause and resume. It allows time for the

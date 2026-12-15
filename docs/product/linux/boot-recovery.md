@@ -38,7 +38,7 @@ the image source; it differs from a test set or execution schedule.
 Check Download & verify and Stream in the installer:
 data integrity, network interruption, verification failure, and storage exhaustion.
 Retain differences in error handling and warnings.
-Check mandatory Minimal and selected additional profiles.
+Check mandatory Basic and selected additional profiles.
 
 For UFS, account for logical unit changes through Reprovision UFS.
 Before the operation, identify data to be removed and data to be retained.

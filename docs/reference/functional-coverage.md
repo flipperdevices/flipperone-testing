@@ -38,7 +38,7 @@ Nightly qualifies one candidate with separate Linux and MCU leases. Together the
 select their declared qualification checks, including preparation and repeated checkpoints.
 The collected profile plan and each run's native inventory are the source of
 truth for the selected cases. Runtime baselines,
-profile catalog checks, Desktop/Minimal boot and rollback, physical MediaBox HDMI
+profile catalog checks, Desktop-Computer/Basic boot and rollback, physical MediaBox HDMI
 playback and both real user-update cases are mandatory. SD file verification is
 selected too; an absent card is reported as an explicit resource skip.
 Every feature and user-update case checks live Linux/MCU identity before acting.

@@ -138,7 +138,7 @@ Peer identities and known-host files must already exist at the configured paths
 inside the job; the action does not create credentials or reserve equipment.
 An absent configuration leaves the two cases to report their own setup errors.
 
-The candidate installs the Router profile beside Desktop. The AP cases need a
+The candidate installs the Router profile beside Desktop-Computer. The AP cases need a
 separate management path and a reserved peer; they do not change the installed
 Router profile itself.
 

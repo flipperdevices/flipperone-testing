@@ -13,7 +13,7 @@ reads Linux build/kernel/profile and MCU identity again; an earlier successful
 install is not used as proof of the current image. A mismatch fails the current
 case rather than attributing a baseline observation to the candidate.
 
-Full Nightly and Release Candidate also run the profile catalog, Desktop/Minimal
+Full Nightly and Release Candidate also run the profile catalog, Desktop-Computer/Basic
 boot and rollback, physical MediaBox HDMI playback and the two live user-update
 cases. See [profile scenarios](linux-profile-tests.md),
 [coverage boundaries](../reference/functional-coverage.md) and
@@ -129,7 +129,7 @@ restarted to make the lifecycle fixture pass.
 
 ## TV Media Box
 
-The lab installs the TV Media Box profile next to Desktop. The case clones it
+The lab installs the TV Media Box profile next to Desktop-Computer. The case clones it
 from its golden stock, boots the clone with the shipped `boot-profile` command
 and returns to the original root afterwards, exactly as the
 [profile boot cases](linux-profile-tests.md) do; the installed profile itself is
@@ -192,7 +192,7 @@ explicit target.
 
 Replace the symbolic build values with actual numeric rootfs builds. The source
 must be older than the target and publish the booted profile's kind and its
-Minimal dependency. When no source is supplied in a standalone run, the installed
+Basic dependency. When no source is supplied in a standalone run, the installed
 stock can serve as the source only if the target is newer.
 
 In qualification the running stock normally already matches the selected target.

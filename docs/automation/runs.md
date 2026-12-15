@@ -47,7 +47,7 @@ Use collection to inspect the current selection; qualification records the
 resolved plan and actual execution in `native-checks.json`.
 
 Linux qualification includes the read-only runtime checks, complete profile
-catalog and Desktop/Minimal boot/rollback scenarios, MediaBox HDMI playback,
+catalog and Desktop-Computer/Basic boot/rollback scenarios, MediaBox HDMI playback,
 real user updates and corrupt-package recovery. The HDMI receiver must be
 leased as `hdmi-rx`. SD write/read verification runs when media is available; see
 [storage preparation](../product/compute-storage.md).
