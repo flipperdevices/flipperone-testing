@@ -297,6 +297,36 @@ class Lab(Component):
             if self.reporting is not None:
                 self.reporting.attach_text('HDMI analyzer transcript', '\n'.join(analyzer.transcript))
 
+    def reboot_after_crash(self, guard):
+        """Resume this candidate only after fo-lab confirms the same incident and runtime."""
+        ctx = self.resources
+        require_available(ctx)
+        event_id = guard.fault['event_id']
+        ctx.network = ctx.runtime_state = None
+        report = ctx.output / 'mcu-crash-reboot.json'
+        report.unlink(missing_ok=True)
+        try:
+            ctx.commands.run(['fo', 'mcu-crash-reboot', guard.dut['name'], event_id, '--report', str(report)],
+                             'mcu-crash-reboot', timeout=240)
+            response = read_json(report)
+        finally:
+            self._scrub(report)
+        result = response.get('report', {})
+        state = result.get('state')
+        if (response.get('ok') is not True or result.get('ok') is not True
+                or result.get('event_id') != event_id or state not in ('linux', 'integration', 'mcu-standalone', 'mcu')):
+            raise Failure('No verified runtime after MCU crash')
+        lease = read_lease()
+        current = lease.get('duts', [])
+        if (lease.get('lease') != guard.lease or len(current) != 1
+                or current[0].get('place') != guard.dut['place'] or current[0].get('name') != guard.dut['name']):
+            raise Failure('DUT lease changed during MCU recovery')
+        if state in ('linux', 'integration'):
+            ctx.network = ssh_network(current[0])
+            ctx.shell.run(['true'], 'ssh-after-mcu-crash', timeout=20)
+        ctx.runtime_state = state
+        return state
+
     def crash_report(self, dut, output):
         """Read a pre-reset report. Older job images can lack this command."""
         report = output / 'diagnostics' / 'mcu-crashes' / (dut['place'] + '.json')

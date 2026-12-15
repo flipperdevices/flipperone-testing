@@ -37,8 +37,8 @@ jobs:
       env:
         FO_DUTS: '1'
         FO_TAGS: real
-        FO_UARTS: cpu-console,mcu-cli,probe-cli
-        FO_USB: dut
+        FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
+        FO_USB: probe,dut
         FO_SUITE: linux
         FO_STATE: linux
     steps:

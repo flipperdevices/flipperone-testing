@@ -169,8 +169,9 @@ filename or storage cleanup call.
 Managed qualification and smoke cases check the leased `dut0` crash flag
 at setup, after the test body and after finalizers. Foreground SSH commands
 and transfers also check during waits, at most one second apart. An MCU
-fault stops subsequent cases and leaves cleanup and diagnostic commands
-available. Attachments identify the fault by lease, session and event ID.
+fault fails the case and leaves cleanup and diagnostics available. The next
+case can run after a verified in-lease reboot and a matching host acknowledgement.
+Attachments identify the fault by lease, session and event ID.
 Older flags fall back to the channel, timestamp and text. A missing or
 unverified stack does not cancel the failure. See the [implementation and
 rollout plan](../automation/mcu-crash-plan.md).

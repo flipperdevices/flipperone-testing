@@ -117,3 +117,22 @@ def test_wait_slice_does_not_replace_overall_timeout(leased, tmp_path):
     with pytest.raises(CommandTimeout, match='within 1.3 seconds'):
         ctx.resources.shell.run(['true'], 'slow', timeout=1.3)
     assert 'partial' in (tmp_path / 'slow.log').read_text()
+
+
+def test_reboot_refreshes_linux_on_a_lease_without_dut_usb(leased, tmp_path, monkeypatch):
+    ctx, flag = leased
+    guard = ctx.resources.crash_guard
+    guard.fault = event()
+    ctx.resources.crash_guard = None
+    lease = Path(os.environ['FO_LEASE'])
+    def reboot(argv, label, timeout):
+        updated = json.loads(lease.read_text())
+        updated['duts'][0]['network'] = dict(username='test', address='192.0.2.2')
+        lease.write_text(json.dumps(updated))
+        Path(argv[-1]).write_text(json.dumps(dict(ok=True, report=dict(
+            ok=True, state='linux', event_id='example'))))
+    monkeypatch.setattr(ctx.resources.commands, 'run', reboot)
+    calls = []
+    monkeypatch.setattr(ctx.resources.shell, 'run', lambda *a, **k: calls.append(ctx.resources.network['address']))
+    assert ctx.lab.reboot_after_crash(guard) == 'linux'
+    assert calls == ['192.0.2.2']

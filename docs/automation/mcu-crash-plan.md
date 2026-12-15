@@ -3,7 +3,7 @@
 Design proposal against `main` at `98a6978`. The host contract is described
 in `flipperone-github-runner/docs/mcu-crash-plan.md` for
 [runner #9](https://github.com/flipperdevices/flipperone-github-runner/pull/9).
-This branch implements the case guard. Live qualification is pending.
+The case guard also owns post-capture recovery for managed tests.
 
 **Goal.** When the MCU crashes while a test waits for SSH, fail that case
 promptly, preserve its evidence and keep teardown available. Use the existing
@@ -27,8 +27,8 @@ Local SSH, offline tools and fake devices keep their existing behavior.
   For older hosts use session, channel, timestamp and text as a best-effort
   identity. Never change files on the read-only mount.
 - Check at setup before requesting device readiness. An existing MCU fault
-  blocks the case and carries the phase `before case`. The first fault stops
-  the run, so no acknowledgement state is needed across cases. The flag is
+  blocks the case and carries the phase `before case`. Ignore only the exact event ID
+  in the same session’s `recovered_mcu_event` field. The flag is
   only the latest observation. Keep the final journal check for overwritten
   flags, late writes and separate pytest invocations.
 
@@ -69,12 +69,15 @@ lease. Match reports by `fault.event_id` when available. Preserve verified
 stacks in Allure and distinguish missing CLI, missing ELF and failed capture.
 The fault alone must fail qualification. No raw RAM or ELF in job artifacts.
 
-For the first version stop further product cases on the affected DUT after
-an unexpected crash. Run evidence collection and owner cleanup even on early
-stop. The original failing case must keep CI red if the final console test
-cannot run. Leave baseline restoration to fo-lab. Continuing independent cases
-requires confirmed recovery and renewed readiness. Defer intentional-crash
-exceptions until a scenario can identify exactly which event it expects.
+After finalizers, attach the matching scrubbed capture, including UART, registers,
+thread stacks and verified addresses, to the failing case. Request
+`fo mcu-crash-reboot dut0 EVENT_ID` once. The host owns reset and firmware
+verification. Refresh the lease and prove SSH access on Linux. Attach the
+recovery result to the original case. A successful recovery admits the next
+independent test. The original case stays failed and the overall run stays red.
+A missing acknowledgement, a failed recovery, an interrupted or quarantined DUT,
+or a failed mandatory preparation still stops the run. Never reflash the baseline
+between cases. Final baseline restoration belongs to fo-lab after lease release.
 
 ## Rollout order
 

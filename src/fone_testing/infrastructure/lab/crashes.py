@@ -17,6 +17,7 @@ class CrashGuard:
                 or metadata.get('phase') != 'job' or not metadata.get('id')):
             raise Failure('Console session does not match the leased DUT')
         self.session = metadata['id']
+        self.recovered = metadata.get('recovered_mcu_event')
         self.fault = None
 
     @classmethod
@@ -31,7 +32,7 @@ class CrashGuard:
         return cls(Path(directory), lease['lease'], dut)
 
     def check(self, output=None):
-        # The first unexpected MCU fault ends this run. Keep it even if a
+        # Latch the first MCU fault in this case. Keep it even if a
         # watchdog or kernel panic subsequently replaces the shared flag.
         if self.fault is None:
             try:
@@ -44,7 +45,7 @@ class CrashGuard:
                     or flag.get('lease') != self.lease or flag.get('phase') != 'job'
                     or not all(isinstance(flag.get(k), str) and flag[k] for k in ('channel', 'at', 'text'))):
                 raise Failure('Invalid or foreign console fault evidence')
-            if flag['channel'] != 'mcu-log':
+            if flag['channel'] != 'mcu-log' or (self.recovered and flag.get('event_id') == self.recovered):
                 return
             self.fault = flag
         raise McuCrashed(self.dut['name'], self.fault, output)

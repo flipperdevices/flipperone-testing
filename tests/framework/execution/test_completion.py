@@ -69,16 +69,16 @@ from fone_testing.pytest_plugin.resource_skips import UnavailableResource
 pytestmark = pytest.mark.fone_support
 
 
-def crash():
+def crash(key='new'):
     flag = output.parent / 'logs' / 'fone01' / 'crash_detected.flag'
     flag.write_text(json.dumps(dict(lease='one', session='session', phase='job',
-                                     event_id='new', at='now', channel='mcu-log', text='[CRASH] Main')))
+                                     event_id=key, at='now', channel='mcu-log', text='[CRASH] Main')))
 
 
 @pytest.fixture(autouse=True)
 def cleanup(request):
     yield
-    if mode == 'mcu-crash-teardown' and request.node.originalname == 'test_check':
+    if mode in ('mcu-crash-teardown', 'mcu-crash-teardown-recovered') and request.node.originalname == 'test_check':
         crash()
     if mode == 'teardown-failed' and request.node.originalname == 'test_last':
         raise RuntimeError('Cleanup failed')
@@ -93,9 +93,10 @@ def test_prepare():
 @allure.title('Run a local check')
 def test_check():
     event('check')
-    if mode in ('mcu-crash', 'mcu-crash-no-cli', 'mcu-crash-assertion'):
+    if mode in ('mcu-crash', 'mcu-crash-no-cli', 'mcu-crash-assertion', 'mcu-crash-recovered',
+                'mcu-crash-repeat', 'mcu-crash-stale-ack', 'mcu-crash-assertion-recovered'):
         crash()
-        assert mode != 'mcu-crash-assertion', 'original failure'
+        assert not mode.startswith('mcu-crash-assertion'), 'original failure'
     if mode == 'interrupted':
         raise KeyboardInterrupt()
     if mode == 'skipped':
@@ -107,6 +108,8 @@ def test_check():
 @allure.title('Run an independent later check')
 def test_later():
     event('later')
+    if mode == 'mcu-crash-repeat':
+        crash('again')
 
 @allure.title('Observe removable media')
 def test_sd():
@@ -220,7 +223,9 @@ def test_a_late_fault_after_controller_collection_fails_the_same_native_case_and
 
 
 @pytest.mark.parametrize('mode', ['mcu-crash', 'mcu-crash-teardown', 'mcu-crash-no-cli', 'mcu-crash-assertion',
-                                  'mcu-crash-preparation', 'mcu-crash-before'])
+                                  'mcu-crash-preparation', 'mcu-crash-before', 'mcu-crash-recovered',
+                                  'mcu-crash-repeat', 'mcu-crash-stale-ack', 'mcu-crash-assertion-recovered',
+                                  'mcu-crash-teardown-recovered'])
 def test_mcu_crash_fails_current_case_and_preserves_collection(tmp_path, monkeypatch, mode):
     place = tmp_path / 'logs' / 'fone01'
     place.mkdir(parents=True)
@@ -237,24 +242,37 @@ def test_mcu_crash_fails_current_case_and_preserves_collection(tmp_path, monkeyp
     if mode != 'mcu-crash-no-cli':
         cli = tmp_path / 'fo'
         cli.write_text(f'#!{sys.executable}\n' + """
-import json,sys
+import json, os, sys
 from pathlib import Path
 def entry(event_id):
     return dict(session='session', lease='one', fault=dict(event_id=event_id),
                 symbols_verified_in_memory=True, decoded_exception='frame-' + event_id)
+if sys.argv[1] == 'mcu-crash-reboot':
+    mode = os.environ['CHECK_MODE']
+    if not mode.endswith('-recovered') and mode not in ('mcu-crash-repeat', 'mcu-crash-stale-ack'):
+        sys.exit('DUT failed to reboot')
+    key = sys.argv[3]
+    assert sys.argv[2] == 'dut0' and sys.argv[4] == '--report'
+    session = Path(os.environ['FO_LOG_DIR']) / 'fone01' / 'session.json'
+    session.write_text(json.dumps({**json.loads(session.read_text()), 'recovered_mcu_event': 'old' if mode == 'mcu-crash-stale-ack' else key}))
+    Path(sys.argv[5]).write_text(json.dumps(dict(ok=True,report=dict(ok=True,state='mcu',event_id=key))))
+    sys.exit(0)
 assert sys.argv[1:4] == ['mcu-crash-report', 'dut0', '--report']
-Path(sys.argv[4]).write_text(json.dumps(dict(report=dict(crashes=[entry('old'), entry('new')]))))
+Path(sys.argv[4]).write_text(json.dumps(dict(report=dict(crashes=[entry('old'), entry('new'), entry('again')]))))
 """)
         cli.chmod(0o700)
     result, output = run_profile(tmp_path, mode)
     assert result.returncode == 1, result.stdout + result.stderr
     events = (output / 'events.jsonl').read_text()
-    assert 'later' not in events and 'collect' in events
+    recovered = mode.endswith('-recovered') or mode == 'mcu-crash-repeat'
+    assert ('later' in events) == recovered and 'collect' in events
     assert json.loads((output / 'summary.json').read_text())['status'] == 'failed'
     checks = json.loads((output / 'native-checks.json').read_text())['checks']
     preparation = mode in ('mcu-crash-preparation', 'mcu-crash-before')
     expected = '::test_prepare[' if preparation else '::test_check['
-    assert checks[-1]['status'] == 'failed' and expected in checks[-1]['nodeid']
+    assert next(row for row in checks if expected in row['nodeid'])['status'] == 'failed'
+    if recovered:
+        assert checks[-1]['status'] == 'passed' and 'last' in events
     if mode == 'mcu-crash-before':
         assert 'prepare' not in events
     results = output / 'allure-results'
@@ -266,5 +284,12 @@ Path(sys.argv[4]).write_text(json.dumps(dict(report=dict(crashes=[entry('old'), 
     assert json.loads(attached['MCU crash'])['fault']['event_id'] == 'new'
     if mode != 'mcu-crash-no-cli':
         assert attached['MCU crash diagnostics'] == 'frame-new'
-    if mode == 'mcu-crash-assertion':
+        assert json.loads(attached['MCU crash capture'])['fault']['event_id'] == 'new'
+    if recovered:
+        assert json.loads(attached['MCU crash recovery'])['ok']
+        later = next(row for row in records if row['name'] == 'Run an independent later check')
+        assert later['status'] == ('failed' if mode == 'mcu-crash-repeat' else 'passed')
+    else:
+        assert not json.loads(attached['MCU crash recovery'])['ok']
+    if mode.startswith('mcu-crash-assertion'):
         assert 'original failure' in result.stdout

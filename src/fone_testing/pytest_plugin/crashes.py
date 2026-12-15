@@ -21,6 +21,7 @@ def attach_crash(controller, guard):
         if match is None:
             details = report.get('error') or 'No matching host capture'
         else:
+            reporting.attach_json('MCU crash capture', match)
             details = '\n'.join(filter(None, (match.get('error'), match.get('storage_error'),
                                               match.get('symbols_error'), crash_stack(match))))
     except (OSError, ValueError, Failure, KeyError, TypeError, AttributeError) as error:
@@ -42,8 +43,23 @@ def guard_case(request, controller, after_teardown):
         try:
             guard.check()
         except McuCrashed as crash:
-            item.session.shouldfail = str(crash)
-            attach_crash(controller, guard)
+            try:
+                attach_crash(controller, guard)
+                event_id = guard.fault.get('event_id')
+                if not event_id:
+                    raise Failure('Cannot acknowledge a crash without an event ID')
+                state = controller.lab.reboot_after_crash(guard)
+                resumed = CrashGuard.managed()
+                if not resumed or resumed.session != guard.session or resumed.recovered != event_id:
+                    raise Failure('Missing MCU crash recovery acknowledgement')
+                resumed.check()
+                controller._device_inventories = {}
+                recovery = dict(ok=True, state=state, event_id=event_id)
+            except Exception as error:
+                # A recovery failure never replaces the test's original verdict.
+                item.session.shouldfail = f'{crash}; recovery failed: {error}'
+                recovery = dict(ok=False, error=str(error))
+            controller.resources.reporting.attach_json('MCU crash recovery', recovery)
             if not item.stash.get(_FAILED, False):
                 raise
 
