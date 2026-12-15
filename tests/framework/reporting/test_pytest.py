@@ -159,6 +159,31 @@ def FUNCTION(reporting):
     assert ids[0] != ids[2]
 
 
+def test_profile_history_uses_role_and_displays_shipped_name(tmp_path):
+    from fone_testing.sdk import Profile
+    result, _, records = run_pytest(tmp_path, '''
+import pytest
+from fone_testing.sdk import Profile
+
+@pytest.mark.parametrize('kind', [Profile.DESKTOP, Profile.BASE, 'ordinary'])
+def test_boot(kind):
+    pass
+''')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len({record['historyId'] for record in records}) == 3
+    cases = {}
+    for record in records:
+        params = {p['name']: p for p in record['parameters']}
+        cases[params['case_id']['value']] = record, params['kind']
+    assert not cases[repr('ordinary')][1].get('excluded')
+    for role in (Profile.DESKTOP, Profile.BASE):
+        record, kind = cases[repr(role.name)]
+        assert kind['value'] == repr(role.value)
+        assert kind['excluded'] is True
+        kind['value'] = repr('renamed')
+        assert Sanitizer().clean_result(record, history_name=record['fullName'])['historyId'] == record['historyId']
+
+
 def test_native_history_keeps_linux_and_mcu_execution_contexts_separate(tmp_path):
     source = 'def test_contract():\n    assert True\n'
     history = []

@@ -3,14 +3,7 @@ from pathlib import Path
 import pytest
 
 from fone_testing.execution.profiles import REPORT_SUITES, RUNTIMES
-from fone_testing.platforms.linux.remote.profiles import Profile
 from fone_testing.runtime.paths import PROJECT_ROOT
-
-
-def pytest_make_parametrize_id(val):
-    """Keep case IDs independent of shipped Linux profile names."""
-    if isinstance(val, Profile):
-        return val.name
 
 
 def pytest_addoption(parser):
