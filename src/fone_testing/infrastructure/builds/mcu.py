@@ -6,6 +6,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 import re
 import tempfile
+from urllib.error import HTTPError
 
 import fone_testing.infrastructure.lab.tools as lab_tools
 
@@ -45,16 +46,34 @@ class Links(HTMLParser):
             self.links.extend(value for name, value in attrs if name == 'href')
 
 
-def resolve_revision(client, revision, *, bundled=None):
-    """Select one immutable successful dev MCU publication, independently of Linux."""
-    from fone_testing.infrastructure.builds.candidates import ARTIFACTS, REVISION, file_map, one, source_map, successful_build
-    require(REVISION.fullmatch(revision), 'Expected a full MCU revision')
+def artifact_keys(revision, ref):
+    """New publications include their exact ref. Only dev also had unqualified keys."""
     key = f'mcu-firmware/mcu={revision}'
-    url = ARTIFACTS + key + '/manifest.json'
-    manifest = client.json(url)
+    qualified = f'{key}__ref={ref}'
+    return (qualified, key) if ref == 'dev' else (qualified,)
+
+
+def resolve_revision(client, revision, *, bundled=None, ref='dev', key=None):
+    """Resolve the bundle's exact publication or a standalone dev revision."""
+    from fone_testing.infrastructure.builds.candidates import (
+        ARTIFACTS, REVISION, file_map, mcu_publication_ref, one, source_map, successful_build,
+    )
+    require(REVISION.fullmatch(revision), 'Expected a full MCU revision')
+    keys = artifact_keys(revision, ref)
+    if key is not None:
+        require(key in keys, 'MCU artifact identity mismatch')
+        keys = (key,)
+    for key in keys:
+        url = ARTIFACTS + key + '/manifest.json'
+        try:
+            manifest = client.json(url)
+            break
+        except HTTPError as error:
+            if error.code != 404 or key == keys[-1]:
+                raise
     stamps = source_map(manifest['sourcestamps'])
     require(stamps['mcu-firmware']['revision'] == revision, 'MCU source revision mismatch')
-    require(stamps['mcu-firmware']['branch'] == 'dev', 'Only published dev MCU revisions are supported')
+    require(mcu_publication_ref(stamps['mcu-firmware']['branch']) == ref, 'MCU publication ref mismatch')
     require(manifest['build']['builder'] == 'mcu-firmware', 'Unexpected MCU builder')
     build = successful_build(client, 12, manifest['build']['number'])
     files = file_map(manifest['files'])
@@ -68,7 +87,7 @@ def resolve_revision(client, revision, *, bundled=None):
     # by the qualified converter; its publishing commit need not match firmware.
     table = one((v for v in parser.links if re.fullmatch(TABLE_NAME, v)), 'published dev partition table')
     tool = converter()
-    return {'revision': revision, 'branch': 'dev', 'target': '2', 'manifest_url': url,
+    return {'revision': revision, 'branch': ref, 'target': '2', 'manifest_url': url,
             'converter': tool,
             'build': build, 'sourcestamps': manifest['sourcestamps'],
             'symbols': {'url': ARTIFACTS + key + '/' + elf['path'],
@@ -80,23 +99,24 @@ def resolve_revision(client, revision, *, bundled=None):
 
 
 
-def resolve_metadata(client, bundle_manifest, sources):
+def resolve_metadata(client, bundle_manifest, sources, ref):
     from fone_testing.infrastructure.builds.candidates import file_map, one
     revision = sources['mcu-firmware']['revision']
     item = one((v for v in bundle_manifest['items'] if v['name'] == 'mcu-firmware'), 'MCU bundle item')
-    key = f'mcu-firmware/mcu={revision}'
-    require(item['builder'] == 'mcu-firmware' and item['artifact_key'] == key, 'MCU artifact identity mismatch')
+    require(item['builder'] == 'mcu-firmware' and isinstance(item['artifact_key'], str),
+            'Unexpected MCU artifact builder or key')
     bundled = file_map(bundle_manifest['files'])['mcu/f2/flipperone-mcu-firmware.uf2']
-    return resolve_revision(client, revision, bundled=bundled)
+    return resolve_revision(client, revision, bundled=bundled, ref=ref, key=item['artifact_key'])
 
 
-def validate_metadata(value, revision):
+def validate_metadata(value, revision, ref='dev'):
     from fone_testing.infrastructure.builds.candidates import ARTIFACTS, REVISION, SHA256
     require(REVISION.fullmatch(revision) and value['revision'] == revision
-            and value['branch'] == 'dev' and value['target'] == '2', 'Invalid selected MCU identity')
-    base = ARTIFACTS + f'mcu-firmware/mcu={revision}'
-    require(value['manifest_url'] == base + '/manifest.json'
-            and value['firmware']['url'] == base + '/f2/flipperone-mcu-firmware.uf2', 'Invalid MCU artifact URL')
+            and value['branch'] == ref and value['target'] == '2', 'Invalid selected MCU identity')
+    bases = [ARTIFACTS + key for key in artifact_keys(revision, ref)]
+    base = next((base for base in bases if value['manifest_url'] == base + '/manifest.json'), None)
+    require(base and value['firmware']['url'] == base + '/f2/flipperone-mcu-firmware.uf2',
+            'Invalid MCU artifact URL')
     build = value['build']
     require(build['builderid'] == 12 and build['complete'] is True and build['results'] == 0,
             'MCU build is not successful')

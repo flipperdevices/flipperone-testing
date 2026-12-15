@@ -167,6 +167,15 @@ def file_map(files):
     return result
 
 
+def mcu_publication_ref(ref):
+    """Keep the original pin in provenance. Artifact keys always use short tags."""
+    if ref == "dev":
+        return ref
+    tag = isinstance(ref, str) and re.fullmatch(r"(?:refs/tags/)?([0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+)", ref)
+    require(tag, "Unsupported MCU publication ref")
+    return tag.group(1)
+
+
 def validate_pins(pins, sources, channel):
     require(set(pins) == set(PIN_POLICY), "Bundle pin set changed")
     require(set(sources) == {*PIN_POLICY, "update-bundles"}, "Bundle source set does not match pin policy")
@@ -178,7 +187,14 @@ def validate_pins(pins, sources, channel):
         else:
             require(isinstance(pin.get("ref"), str) and pin["ref"]
                     and pin.get("revision") == sources[name]["revision"], f"Invalid release pin: {name}")
-        require(sources[name].get("branch") == pin["ref"], f"Unexpected source branch: {name}")
+        if name != "mcu-firmware":
+            require(sources[name].get("branch") == pin["ref"], f"Unexpected source branch: {name}")
+
+    # A tagged MCU can retain dev in the bundle stamp. The component must match the tag.
+    ref = mcu_publication_ref(pins["mcu-firmware"]["ref"])
+    branch = sources["mcu-firmware"].get("branch")
+    require(branch == "dev" or mcu_publication_ref(branch) == ref, "Unexpected source branch: mcu-firmware")
+    return ref
 
 
 def validate_policy(props, manifest, channel):
@@ -188,10 +204,10 @@ def validate_policy(props, manifest, channel):
     require(definition.get("schema") == 1, "Unsupported bundle definition schema")
     require(manifest.get("schema") == 1, "Unsupported bundle manifest schema")
     sources = source_map(manifest["sourcestamps"])
-    validate_pins(definition["pins"], sources, channel)
+    mcu_ref = validate_pins(definition["pins"], sources, channel)
     for name, source in sources.items():
         require(props["got_revision"].get(name) == source["revision"], f"Buildbot revision mismatch: {name}")
-    return sources
+    return sources, mcu_ref
 
 
 def kernel_release(files, revision):
@@ -229,7 +245,7 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     directory = publication.path.rstrip("/") + "/"
     manifest_url = publication._replace(path=directory + "manifest.json").geturl()
     manifest = client.json(manifest_url)
-    sources = validate_policy(props, manifest, channel)
+    sources, mcu_ref = validate_policy(props, manifest, channel)
     bundle = manifest["bundle"]
     require(bundle["channel"] == channel and bundle["build"]["number"] == build["number"]
             and bundle["build"]["builder"] == "update-bundle", "Bundle build identity mismatch")
@@ -294,8 +310,8 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     }
     if with_mcu:
         from fone_testing.infrastructure.builds.mcu import resolve_metadata, validate_metadata
-        provenance['mcu'] = resolve_metadata(client, manifest, sources)
-        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'])
+        provenance['mcu'] = resolve_metadata(client, manifest, sources, mcu_ref)
+        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'], mcu_ref)
         provenance['metadata_sha256'] = dict(client.evidence)
     return candidate, provenance
 
@@ -368,7 +384,7 @@ def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
     now = time.time() if now is None else now
     validate_age(build, now, channel, max_age_hours)
     sources = source_map(provenance["sourcestamps"])
-    validate_pins(provenance["pins"], sources, channel)
+    mcu_ref = validate_pins(provenance["pins"], sources, channel)
     kernel, rootfs = provenance["kernel"], provenance["rootfs"]
     matching_sources(kernel["sourcestamps"], sources, ["linux-mainline", "buildscripts"])
     matching_sources(rootfs["sourcestamps"], sources,
@@ -394,7 +410,7 @@ def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
     }}
     if 'mcu' in provenance:
         from fone_testing.infrastructure.builds.mcu import candidate_spec, validate_metadata
-        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'])
+        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'], mcu_ref)
         if 'image' in provenance['mcu']:
             expected['mcu'] = candidate_spec(provenance['mcu'])
             provenance['mcu']['image']['verified_local'] = False

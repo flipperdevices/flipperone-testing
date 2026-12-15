@@ -1,9 +1,14 @@
 # MCU Firmware and Runtime Checks
 
-Qualification installs Linux and MCU from one successful dev update bundle.
+Qualification installs Linux and MCU from one successful Nightly or Release Candidate bundle.
 Its manifest pins both revisions. The MCU component build must have succeeded,
 and the f2 UF2 checksum must match both manifests.
-A bundle may reuse an MCU revision from an earlier Linux bundle.
+The MCU artifact key must match the pinned revision and publication ref.
+An RC pin can use `0.2.0-rc3` or `refs/tags/0.2.0-rc3`. The selection retains
+the original pin and uses the short tag in the artifact key.
+Tagged RCs can list `dev` as the source branch, but the component manifest
+must match the pinned tag. Only dev publications can use legacy keys without
+`__ref`. A bundle may reuse an MCU revision from an earlier Linux bundle.
 
 ## Image conversion
 
