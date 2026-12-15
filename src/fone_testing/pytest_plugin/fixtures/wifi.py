@@ -7,8 +7,8 @@ from uuid import uuid4
 
 import pytest
 
-from fone_testing.domains.networking.wifi.client import WifiNetwork
-from fone_testing.domains.networking.wifi.router import (
+from fone_testing.platforms.linux.wifi import WifiNetwork
+from fone_testing.infrastructure.equipment.mikrotik.wifi import (
     RADIOS, TEST_BRIDGE, TEST_GATEWAY, TEST_SUBNET, WifiRouter,
 )
 from fone_testing.infrastructure.equipment.mikrotik import MikroTik
@@ -60,4 +60,4 @@ def wifi_peer(wifi_router, reporting):
 @pytest.fixture
 def wifi_client(dut):
     """Convenience fixture for the shared Wi-Fi component."""
-    return dut.wifi
+    return dut.linux.wifi

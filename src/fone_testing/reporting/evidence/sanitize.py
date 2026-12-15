@@ -9,52 +9,15 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from fone_testing.reporting.evidence import redaction, strict_json
-from fone_testing.reporting.evidence.files import is_link, open_readonly, write_atomic
+from fone_testing.reporting.evidence import redaction
+from fone_testing.reporting.evidence.files import (
+    MAX_FILE, MAX_FILES, MAX_TOTAL, SanitizationError, is_link, parse_json, read_file, safe_attachment_path, write_atomic,
+)
 from fone_testing.reporting.evidence.redaction import REDACTED, SENSITIVE_KEY as SENSITIVE, scrub_json, scrub_text
 
-MAX_FILE = 8 * 1024 * 1024
-MAX_TOTAL = 64 * 1024 * 1024
-MAX_FILES = 4096
 VOLATILE = re.compile(r'^(?:run[ _-]?id|build[ _-]?id|rootfs|kernel|commit|version|lease|ready|environment)$', re.I)
 RAW_CAPTURE = re.compile(r'(?:raw[ _-]*(?:uart|serial|console)|(?:uart|serial|console)[ _-]*(?:raw|rx|tx|capture)|serial\.jsonl)', re.I)
 MIME = {'application/json': '.json', 'text/plain': '.txt', 'text/csv': '.csv', 'image/svg+xml': '.svg'}
-
-
-class SanitizationError(ValueError):
-    pass
-
-
-def safe_attachment_path(path, *, root=None, limit=MAX_FILE):
-    """Return a bounded regular file; refuse symlinks, including ancestors."""
-    path = Path(path).absolute()
-    if any(is_link(p) for p in (path, *path.parents)):
-        raise SanitizationError('Symlink evidence is not permitted')
-    if root is not None and path.parent != Path(root).absolute():
-        raise SanitizationError('Attachment must be a direct child of the results directory')
-    if not path.is_file() or not 0 <= path.stat().st_size <= limit:
-        raise SanitizationError('Evidence must be a bounded regular file')
-    return path
-
-
-def read_file(path, *, root=None, limit=MAX_FILE):
-    path = safe_attachment_path(path, root=root, limit=limit)
-    with os.fdopen(open_readonly(path), 'rb') as stream:
-        body = stream.read(limit + 1)
-    if len(body) > limit:
-        raise SanitizationError('Evidence exceeds its size limit')
-    return body
-
-
-def parse_json(body):
-    try:
-        return strict_json.loads(body)
-    except ValueError:
-        raise SanitizationError('Invalid JSON evidence') from None
-
-
-def write_json(path, value):
-    write_atomic(path, json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + '\n')
 
 
 class Sanitizer:
@@ -107,7 +70,7 @@ class Sanitizer:
             return value
         raise SanitizationError('Unsupported JSON evidence value')
 
-    def clean_result(self, value):
+    def clean_result(self, value, *, history_name=None):
         self.discover(value)
         for parameter in value.get('parameters') or []:
             if SENSITIVE.search(str(parameter.get('name', ''))):
@@ -116,25 +79,17 @@ class Sanitizer:
         if result.get('parameters'):
             result['parameters'] = [p for p in result['parameters']
                                     if p.get('name') != '_fone_profile_case']
-        # Preserve existing history when moving product checks into their suites.
-        # Runtime parameters still keep Linux, MCU and integration histories apart.
-        for current, stable in (
-            ('tests.integration.test_nightly', 'tests.nightly.test_linux'),
-            ('tests.linux.test_devices.TestLinuxDevices', 'tests.preparation.test_linux_devices'),
-        ):
-            full_name = result.get('fullName', '')
-            if isinstance(full_name, str) and full_name.startswith((current + '#', current + '.')):
-                result['fullName'] = stable + full_name[len(current):]
-                result['testCaseId'] = hashlib.md5(result['fullName'].encode()).hexdigest()
-                break
         for parameter in result.get('parameters') or []:
             name = str(parameter.get('name', ''))
             if SENSITIVE.search(name) or VOLATILE.fullmatch(name):
                 parameter['excluded'] = True
             if SENSITIVE.search(name) or name.lower() in ('lease', 'ready', 'environment'):
                 parameter['value'] = REDACTED
-        if result.get('fullName'):
-            identity = [result['fullName'], sorted((str(p.get('name')), str(p.get('value')))
+        # Native results are sanitized again during publication. Keep the ID
+        # computed by the adapter with its test-owned migration metadata.
+        if result.get('fullName') and (history_name is not None or not result.get('historyId')):
+            name = self.clean_text(history_name) if history_name is not None else result['fullName']
+            identity = [name, sorted((str(p.get('name')), str(p.get('value')))
                         for p in result.get('parameters') or [] if not p.get('excluded'))]
             result['historyId'] = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
         return result
@@ -183,11 +138,12 @@ class Sanitizer:
         files = list(directory.iterdir())
         if len(files) > MAX_FILES:
             raise SanitizationError('Too many result files')
-        bodies, records = {}, {}
+        bodies, records, total = {}, {}, 0
         for path in files:
             body = read_file(path, root=directory)
             bodies[path.name] = body
-            if sum(map(len, bodies.values())) > MAX_TOTAL:
+            total += len(body)
+            if total > MAX_TOTAL:
                 raise SanitizationError('Results exceed the total size limit')
             if (re.fullmatch(r'[A-Za-z0-9_-]+-(?:result|container|perf)\.json', path.name)
                     or path.name in ('fone-run.json', 'fone-metrics.json')):

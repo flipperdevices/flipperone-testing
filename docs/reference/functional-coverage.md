@@ -35,14 +35,15 @@ whether this testcase executes. An absent peer or service fails the selected
 case's setup or action; it does not create a success or a cascade of skips.
 
 Nightly qualifies one candidate with separate Linux and MCU leases. Together they
-select all 121 product parameter variants: 240 Linux executions and 23 MCU
-executions including preparation and repeated checkpoints. Runtime baselines,
+select their declared qualification checks, including preparation and repeated checkpoints.
+The collected profile plan and each run's native inventory are the source of
+truth for the selected cases. Runtime baselines,
 profile catalog checks, Desktop/Minimal boot and rollback, physical MediaBox HDMI
 playback and both real user-update cases are mandatory. SD file verification is
 selected too; an absent card is reported as an explicit resource skip.
 Every feature and user-update case checks live Linux/MCU identity before acting.
-There is no separate opt-in product subset outside this full plan; focused
-workflows remain available for reruns.
+Other component or E2E cases may be run independently. Adding one does not
+implicitly change a scheduled profile; focused workflows remain available for reruns.
 
 Peers, graphical sessions and real older update artifacts still require their
 documented resource contracts. Missing requirements fail visibly. Collection

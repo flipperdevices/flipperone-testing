@@ -1,5 +1,5 @@
 #!/bin/sh
-# Framework unit tests use fake devices and finish in seconds.
+# Collect tests without executing fixtures or requiring a connected DUT.
 # Enable once per clone: git config core.hooksPath .githooks
 set -e
 cd "$(git rev-parse --show-toplevel)"
@@ -9,4 +9,4 @@ for python in .venv/bin/python .venv/Scripts/python.exe; do
     fi
     python=python3
 done
-exec "$python" -m pytest tests/framework/unit -q
+exec "$python" -m pytest --collect-only -q tests

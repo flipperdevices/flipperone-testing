@@ -11,11 +11,9 @@ from pathlib import Path, PurePosixPath
 import re
 import tarfile
 
-from fone_testing.domains.compute.selftests import SELFTESTS
 from fone_testing.reporting.evidence import redaction, strict_json
-from fone_testing.reporting.evidence.files import open_readonly
+from fone_testing.reporting.evidence.files import MAX_FILE, open_readonly
 from fone_testing.reporting.evidence.probe import EvidenceError
-from fone_testing.reporting.evidence.sanitize import MAX_FILE
 
 
 MAX_ARCHIVE = 64 * 1024 * 1024
@@ -33,7 +31,6 @@ DUT_NAMES = {
     'storage.json', 'storage-fio.json',
     'selftests.json', 'network-server.json', 'final-check.json', 'final-dmesg.log',
     'new-dmesg.log', 'kernel-events.json', 'network-counters-final.json', 'telemetry.csv',
-    *('selftest-' + name.replace('/', '-') + '.log' for name in SELFTESTS),
 }
 
 
@@ -68,7 +65,7 @@ def selected_dut(name):
     if path.parts[:1] != ('results',):
         return False
     if len(path.parts) == 2:
-        return path.name in DUT_NAMES
+        return path.name in DUT_NAMES or bool(re.fullmatch(r'selftest-[A-Za-z0-9][A-Za-z0-9_.-]{0,180}\.log', path.name))
     return (len(path.parts) == 4 and path.parts[1] == 'history'
             and re.fullmatch(r'(?:final-check|network-server)-[0-9]+', path.parts[2])
             and path.name in DUT_NAMES)
@@ -215,7 +212,8 @@ def failure_excerpt(value):
 
 def measurement_inputs(evidence):
     docs = {name: evidence.json(name) for name in ROOT_JSON}
-    stages = {name: evidence.json(name + '.json', True) for name in ('baseline', 'cpu', 'memory', 'storage', 'selftests', 'final-check')}
+    stages = {name: evidence.json(name + '.json', True) for name in (
+        'baseline', 'cpu', 'memory', 'memory-stress', 'storage', 'selftests', 'final-check')}
     histories = [evidence.parse_json(data) for name, data in sorted(evidence.dut.items())
                  if re.fullmatch(r'results/history/final-check-[0-9]+/final-check.json', name)]
     faults = list(docs['probe-evidence.json'].get('faults', []))

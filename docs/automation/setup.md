@@ -31,17 +31,18 @@ On Linux:
 
 ~~~sh
 python3 -m pytest
-python3 -m pytest tests/framework/unit
-python3 -m pytest tests/framework/integration
-python3 -m pytest --collect-only tests/product
+python3 -m pytest tests/framework/transport
+python3 -m pytest tests/framework/execution tests/framework/reporting
+python3 -m pytest --collect-only tests/mcu tests/linux tests/flipctl tests/e2e
 ~~~
 
-Default execution selects `tests/framework` and uses fake devices.
-After `git config core.hooksPath .githooks`, every commit first runs
-`tests/framework/unit` with `.venv` Python when present.
-Run integration tests and product collection before review.
+Default execution selects `tests/framework`: transport, execution, reporting,
+artifacts and resource lifetimes, using local processes and protocol fixtures.
+Collect the affected product suite after changing its cases. Adding a product
+case does not require a companion framework test or an update to a catalog check.
+Run focused framework checks when changing shared transport, execution or reporting.
 Product collection does not prepare or access hardware.
-Keep test bodies, assertions, and metadata in `tests/product`;
+Keep test bodies, assertions, and metadata in `tests/mcu`, `tests/linux`, `tests/flipctl` and `tests/e2e`;
 see [architecture](../reference/architecture.md).
 
 ## Device access

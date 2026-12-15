@@ -1,9 +1,20 @@
-"""Read regular evidence files without following links or accepting replacement."""
+"""Bounded evidence files and structured JSON at the publication boundary."""
 import errno
+import json
 import os
 from pathlib import Path
 import stat
 import tempfile
+
+from . import strict_json
+
+MAX_FILE = 8 * 1024 * 1024
+MAX_TOTAL = 64 * 1024 * 1024
+MAX_FILES = 16_384
+
+
+class SanitizationError(ValueError):
+    pass
 
 
 def is_link(path):
@@ -49,3 +60,41 @@ def write_atomic(path, text):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def safe_attachment_path(path, *, root=None, limit=MAX_FILE):
+    """Return a bounded regular file; refuse symlinks, including ancestors."""
+    path = Path(path).absolute()
+    if any(is_link(p) for p in (path, *path.parents)):
+        raise SanitizationError('Symlink evidence is not permitted')
+    if root is not None and path.parent != Path(root).absolute():
+        raise SanitizationError('Attachment must be a direct child of the results directory')
+    if not path.is_file() or not 0 <= path.stat().st_size <= limit:
+        raise SanitizationError('Evidence must be a bounded regular file')
+    return path
+
+
+def read_file(path, *, root=None, limit=MAX_FILE):
+    path = safe_attachment_path(path, root=root, limit=limit)
+    with os.fdopen(open_readonly(path), 'rb') as stream:
+        body = stream.read(limit + 1)
+    if len(body) > limit:
+        raise SanitizationError('Evidence exceeds its size limit')
+    return body
+
+
+def parse_json(body):
+    try:
+        return strict_json.loads(body)
+    except ValueError:
+        raise SanitizationError('Invalid JSON evidence') from None
+
+
+def read_json(path, *, root=None, limit=MAX_FILE):
+    return parse_json(read_file(path, root=root, limit=limit))
+
+
+def write_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(path, json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + '\n')

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 from datetime import datetime
-import hashlib
 import io
 import json
 import re
@@ -11,6 +10,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from fone_testing.reporting.evidence.redaction import REDACTED, is_sensitive_key
+from fone_testing.runtime.workload import normalized_parameters, workload_profile_id
 from . import inputs
 from .charts import temperature_svg
 from .metric_definitions import METRICS
@@ -23,14 +23,6 @@ ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 
 
 MAX_OUTPUT = 96 * 1024 * 1024
-
-
-def digest(value):
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
 
 
 def milliseconds(value):
@@ -97,49 +89,70 @@ def numeric_option(value, suffix=''):
 
 
 def profile_parameters(model):
-    """Only measured/declared configuration participates; never current defaults."""
+    """Use recorded configuration and reject contradictions in its declaration."""
     declared = model['docs']['summary.json'].get('workload_parameters', {})
     allowed = {'cpu': ('seconds', 'workers', 'method', 'verify'),
                'memory': ('budget_seconds', 'vm_seconds', 'vm_workers', 'vm_total_mib',
                           'verify', 'memtester_mib', 'memtester_iterations'),
                'storage': ('budget_seconds', 'size_mib', 'verification'),
-               'network': ('seconds_per_direction', 'directions')}
+               'network': ('seconds_per_direction', 'streams', 'directions')}
     parameters = {group: {key: declared.get(group, {}).get(key) for key in keys
                          if declared.get(group, {}).get(key) is not None}
                   for group, keys in allowed.items()}
+
+    def observed(group, name, value):
+        if value is None:
+            return
+        declared_value = parameters[group].get(name)
+        if declared_value is not None and declared_value != value:
+            raise inputs.EvidenceError(
+                f'Declared and executed {group}.{name} disagree: {declared_value!r} != {value!r}')
+        parameters[group][name] = value
+
     stages = model['stages']
     argv = stages['cpu'].get('argv', [])
     observed_cpu = numeric_option(flag(argv, '--timeout'), 's')
     if observed_cpu is not None:
-        if parameters['cpu'].get('seconds', observed_cpu) != observed_cpu:
-            raise inputs.EvidenceError('Declared and executed CPU profiles disagree')
-        parameters['cpu'].setdefault('seconds', observed_cpu)
-        parameters['cpu'].setdefault('workers', 'all' if flag(argv, '--cpu') == '0' else flag(argv, '--cpu'))
-        parameters['cpu'].setdefault('method', flag(argv, '--cpu-method'))
-        parameters['cpu'].setdefault('verify', '--verify' in argv)
+        observed('cpu', 'seconds', observed_cpu)
+        workers = flag(argv, '--cpu')
+        observed('cpu', 'workers', 'all' if workers == '0' else numeric_option(workers))
+        observed('cpu', 'method', flag(argv, '--cpu-method'))
+        observed('cpu', 'verify', '--verify' in argv)
     memory = stages['memory']
     argv = memory.get('argv', [])
     if len(argv) >= 3:
-        parameters['memory'].setdefault('memtester_mib', numeric_option(argv[1], 'M'))
-        parameters['memory'].setdefault('memtester_iterations', numeric_option(argv[2]))
-    command = stages['storage'].get('command', {})
+        observed('memory', 'memtester_mib', numeric_option(argv[1], 'M'))
+        observed('memory', 'memtester_iterations', numeric_option(argv[2]))
+    observed('memory', 'budget_seconds', memory.get('budget_seconds'))
+    stress = memory.get('vm_stress') or stages.get('memory-stress', {})
+    argv = stress.get('argv', [])
+    if argv:
+        observed('memory', 'vm_seconds', numeric_option(flag(argv, '--timeout'), 's'))
+        observed('memory', 'vm_workers', numeric_option(flag(argv, '--vm')))
+        observed('memory', 'vm_total_mib', numeric_option(flag(argv, '--vm-bytes'), 'M'))
+        observed('memory', 'verify', '--verify' in argv)
+    storage = stages['storage']
+    observed('storage', 'budget_seconds', storage.get('budget_seconds'))
+    command = storage.get('command', {})
     size = numeric_option(flag(command.get('argv', []), '--size'))
     if size is not None:
-        parameters['storage'].setdefault('size_mib', size / 1048576)
-        parameters['storage'].setdefault('verification', 'crc32c-full-write-read'
-                                         if flag(command.get('argv', []), '--verify') == 'crc32c' else 'unknown')
-    forward = model['docs']['iperf-forward.json'].get('start', {}).get('test_start', {})
-    if inputs.number(forward.get('duration')):
-        parameters['network'].setdefault('seconds_per_direction', forward['duration'])
-        parameters['network'].setdefault('directions', ['forward', 'reverse'])
+        observed('storage', 'size_mib', size / 1048576)
+        observed('storage', 'verification', 'crc32c-full-write-read'
+                 if flag(command.get('argv', []), '--verify') == 'crc32c' else 'unknown')
+    directions = []
+    for direction in ('forward', 'reverse'):
+        transfer = model['docs']['iperf-' + direction + '.json'].get('start', {}).get('test_start', {})
+        observed('network', 'streams', numeric_option(transfer.get('num_streams')))
+        if inputs.number(transfer.get('duration')):
+            observed('network', 'seconds_per_direction', transfer['duration'])
+            directions.append(direction)
+    if directions:
+        planned_directions = parameters['network'].get('directions', [])
+        if planned_directions and any(direction not in planned_directions for direction in directions):
+            raise inputs.EvidenceError('Executed network directions disagree with the declaration')
+        parameters['network'].setdefault('directions', directions)
     # Integer and float JSON representations must yield identical history IDs.
-    def normalized(value):
-        if isinstance(value, dict):
-            return {k: normalized(v) for k, v in value.items() if v is not None}
-        if isinstance(value, list):
-            return [normalized(v) for v in value]
-        return int(value) if isinstance(value, float) and value.is_integer() else value
-    return normalized(parameters)
+    return normalized_parameters(parameters)
 
 
 class Measurements:
@@ -150,9 +163,7 @@ class Measurements:
         self.summary = self.docs['summary.json']
         parameters = profile_parameters(self.model)
         self.profile_parameters = parameters
-        seconds = parameters['cpu'].get('seconds')
-        prefix = 'cpu' + str(int(seconds)) if inputs.number(seconds) else 'unknown'
-        self.profile_id = prefix + '-' + digest(canonical(parameters))[:12]
+        self.profile_id = workload_profile_id(parameters)
         self.start = milliseconds(self.summary.get('started_at'))
         self.stop = milliseconds(self.summary.get('finished_at'))
         if self.start is None:

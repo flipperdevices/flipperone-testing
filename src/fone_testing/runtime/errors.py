@@ -1,31 +1,42 @@
 """Infrastructure/operation failures, distinct from product assertions."""
+from contextlib import contextmanager
 
 
 class Failure(RuntimeError):
     pass
 
 
+class ProtocolError(Failure):
+    """The device reply could not be decoded using its protocol."""
+
+
 class ConnectionLost(Failure):
     """The DUT SSH transport failed; Linux checks require a live connection."""
-
-
-class LoadMonitoringFailed(Failure):
-    """Boot/thermal monitoring no longer permits additional workloads."""
-
-
-class RemovableStorageUnavailable(Failure):
-    """Automatic discovery found no SD card attached to the DUT."""
 
 
 class CommandTimeout(Failure):
     """A bounded command did not finish; its partial output is in the command log."""
 
 
-def require_available(context):
+def require_available(resources, *, purpose='operation'):
     """Fail before new device operations after unsafe cleanup or termination."""
-    reason = getattr(context, 'quarantined', None)
+    if purpose not in ('operation', 'cleanup', 'diagnostic'):
+        raise ValueError('Unknown command purpose: ' + str(purpose))
+    if purpose != 'operation' or getattr(resources, 'cleanup_active', False):
+        return
+    reason = getattr(resources, 'quarantined', None)
     if reason:
         raise Failure('DUT controller is quarantined: ' + str(reason))
-    if (getattr(context, 'user_update_interrupted', False)
-            and not getattr(context, 'user_update_cleanup_active', False)):
-        raise Failure('User-update run was interrupted; no new DUT operations are allowed')
+    if getattr(resources, 'interrupted', False):
+        raise Failure('Run was interrupted; no new DUT operations are allowed')
+
+
+@contextmanager
+def cleanup_access(resources):
+    """An explicit owner finalizer may drain writers and restore a blocked DUT."""
+    previous = getattr(resources, 'cleanup_active', False)
+    resources.cleanup_active = True
+    try:
+        yield
+    finally:
+        resources.cleanup_active = previous

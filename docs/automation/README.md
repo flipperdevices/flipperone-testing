@@ -7,6 +7,7 @@ and [priorities](../strategy/priorities.md).
 
 | Document | Purpose |
 | --- | --- |
+| [Add or change a test](adding-tests.md) | Test body, profile selection, local collection, and results |
 | [Environment setup](setup.md) | Python dependencies, framework validation, and device access |
 | [Execution profiles](runs.md) | Inspect selection, prepare a profile, and run checks |
 | [Workload preparation](workloads.md) | Builder environment, bundle preparation, and verification |

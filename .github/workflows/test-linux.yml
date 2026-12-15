@@ -72,12 +72,12 @@ jobs:
           FONE_WIFI_PASSWORD: ${{ secrets.FO_WIFI_REST_PASSWORD }}
           FONE_WIFI_CA_B64: ${{ vars.FO_WIFI_REST_CA_B64 }}
         run: |
-          wifi_tests=tests/product/networking/wifi
-          router_ap_tests=tests/product/networking/links/test_functional_links.py::TestFunctionalNetworkLinks::test_router_ap_payload_exchange
+          wifi_tests=tests/linux/networking/wifi
+          router_ap_tests=tests/linux/networking/links/test_functional_links.py::TestFunctionalNetworkLinks::test_router_ap_payload_exchange
           case "$LINUX_SUITE" in
-            smoke) set -- tests/product --linux-smoke-with "$wifi_tests" --linux-smoke-with "$router_ap_tests" ;;
+            smoke) set -- tests/mcu tests/linux tests/flipctl tests/e2e --linux-smoke-with "$wifi_tests" --linux-smoke-with "$router_ap_tests" ;;
             wifi) set -- "$wifi_tests" "$router_ap_tests" ;;
-            baseline) set -- tests/product -m 'device_baseline and not linux_smoke' ;;
+            baseline) set -- tests/mcu tests/linux tests/flipctl tests/e2e -m 'device_baseline and not linux_smoke' ;;
           esac
           python3 -m fone_testing.reporting.allure.run \
             --suite "$REPORT_SUITE" --results test-results --no-html --full-profile -- \

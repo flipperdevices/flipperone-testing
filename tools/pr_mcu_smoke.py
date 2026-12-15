@@ -11,7 +11,7 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 import zipfile
 
-from fone_testing.domains.firmware import candidates, mcu
+from fone_testing.infrastructure.builds import candidates, mcu
 from fone_testing.reporting.allure import publication
 from fone_testing.reporting.allure.config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
 from fone_testing.reporting.allure.history import GitHub

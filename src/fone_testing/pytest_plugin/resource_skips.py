@@ -2,5 +2,8 @@
 import pytest
 
 
-class MissingRemovableMedia(pytest.skip.Exception):
-    """The SD integrity case cannot run because the DUT has no SD card."""
+class UnavailableResource(pytest.skip.Exception):
+    """A resource the selected plan may explicitly allow to be absent."""
+    def __init__(self, resource: str, reason: str):
+        super().__init__(reason)
+        self.resource = resource

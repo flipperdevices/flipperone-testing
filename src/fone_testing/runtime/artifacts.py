@@ -1,4 +1,4 @@
-"""Small structured evidence files shared by controllers and components."""
+"""Trusted local run-state JSON. Published evidence uses reporting.evidence.files."""
 import json
 from pathlib import Path
 
