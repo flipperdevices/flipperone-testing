@@ -1,4 +1,4 @@
-"""Reject damaged MCU downloads before invoking the offline converter."""
+"""Validate MCU downloads and identify the firmware in converted images."""
 import hashlib
 import io
 import subprocess
@@ -8,6 +8,13 @@ import pytest
 
 from fone_testing.infrastructure.builds import mcu
 from fone_testing.infrastructure.lab import tools as lab_tools
+
+
+def test_runtime_commit_accepts_the_commit_folded_into_the_build_name():
+    # The compiler can reuse the build name's suffix for the commit literal.
+    payload = b'repetren_mcu-ui-rework-04122026-aaaaaaa\0'
+    image = bytes(32) + payload.ljust(256, b'\0') + bytes(224)
+    assert mcu.runtime_commit(image, 'a' * 40) == 'aaaaaaa'
 
 
 @pytest.mark.parametrize('part', ['firmware', 'partition_table'])

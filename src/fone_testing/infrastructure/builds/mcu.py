@@ -152,14 +152,19 @@ def candidate_spec(value):
 
 
 def runtime_commit(image, revision):
-    """Read the exact NUL-terminated SHA literal from verified UF2 payloads.
+    """Read the SHA the image embeds for the source revision.
 
-    Builders abbreviate git SHAs differently. The full source revision remains
-    pinned; missing or ambiguous literals fail. Exclude UF2 headers and padding
-    before matching, because a string may span multiple payload pages.
+    Builders abbreviate git SHAs differently, and the compiler may store the
+    commit as the tail of a longer literal when the build name ends with it
+    (CI names images branch-date-commit), so a match is bounded by
+    non-hexadecimal characters rather than by NUL terminators. The full source
+    revision remains pinned and every distinct value found must be a prefix of
+    it; missing or ambiguous values fail. Exclude UF2 headers and padding
+    before matching, because a literal may span multiple payload pages.
     """
     payload = b''.join(image[i+32:i+288] for i in range(0, len(image), 512))
-    values = {v.decode('ascii') for v in re.findall(rb'\x00([0-9a-f]{7,40})(?=\x00)', payload)
+    values = {v.decode('ascii')
+              for v in re.findall(rb'(?<![0-9a-f])([0-9a-f]{7,40})(?![0-9a-f])', payload)
               if revision.startswith(v.decode('ascii'))}
     require(len(values) == 1, 'Missing or ambiguous embedded MCU commit')
     return values.pop()
