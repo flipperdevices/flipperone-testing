@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Profile catalog and real product lifecycle observations in private mount namespaces."""
+from enum import Enum
 import hashlib
 import json
 import os
@@ -13,6 +14,50 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+class Profile(Enum):
+    """Shipped names by role, newest to oldest. Shared by the host and DUT."""
+    DESKTOP = ('Desktop-Computer', 'Desktop')
+    BASE = ('Basic', 'Minimal')
+    ROUTER = ('Router',)
+    MEDIA_BOX = ('TV-Media-Box',)
+
+    @property
+    def canonical(self):
+        return self.value[0]
+
+    @classmethod
+    def from_name(cls, name):
+        for role in cls:
+            if role.matches(name):
+                return role
+        raise ValueError(f'Unknown shipped profile: {name}')
+
+    def matches(self, name):
+        return name in self.value
+
+    def resolve(self, names):
+        found = [name for name in names if self.matches(name)]
+        if len(found) != 1:
+            raise ValueError(f'Expected exactly one {self.name} profile, found {found}')
+        return found[0]
+
+    def __str__(self):
+        return self.canonical
+
+
+def profile_packs(files, build, *, prefix="", roles=Profile):
+    """Resolve each role from the packs present in this build's manifest."""
+    packs = [path.removeprefix(prefix) for path in files if path.startswith(prefix)]
+    full = [path for path in packs if path.endswith('_stock_pack.zst')]
+    suffix = f'_{build}_stock_pack.zst'
+    if len(full) != 1 or not full[0].endswith(suffix):
+        raise ValueError(f'Expected one full profile pack for build {build}')
+    base = full[0].removesuffix(suffix)
+    suffix = f'_{build}_stock_inc_pack.zst'
+    increments = [path.removesuffix(suffix) for path in packs if path.endswith(suffix)]
+    return {role: role.resolve([base] if role is Profile.BASE else increments) for role in roles}
 
 
 # The host stops waiting after 90 s for one live action (ProfileScenario._probe) and after
@@ -235,7 +280,9 @@ def os_release(path):
 
 
 def receive_stock(top, source, build, pack, archive):
-    parent = top / '@stock-snapshots' / f'@Minimal_{build}_stock'
+    stocks = top / '@stock-snapshots'
+    base = Profile.BASE.resolve(name for name in Profile.BASE.value if (stocks / f'@{name}_{build}_stock').exists())
+    parent = stocks / f'@{base}_{build}_stock'
     parent_ids = re.findall(r'^\s*(?:Received )?UUID:\s*([a-f0-9-]{36})$',
                             output(['btrfs', 'subvolume', 'show', str(parent)]), re.M)
     if archive.stat().st_size != pack['size'] or file_digest(archive) != pack['sha256']:
@@ -248,7 +295,7 @@ def receive_stock(top, source, build, pack, archive):
     fields = header[0].split()
     if (fields[:2] != ['snapshot', './' + source.name]
             or not any('parent_uuid=' + uuid in fields for uuid in parent_ids)):
-        raise RuntimeError('Profile snapshot name or Minimal parent UUID does not match the DUT')
+        raise RuntimeError('Profile snapshot name or base parent UUID does not match the DUT')
     run_command(['receive-snapshot', '-y', str(archive)], timeout=65)
 
 
@@ -259,14 +306,15 @@ def install_router_profile(request):
     start_budget(150)
     build = os_release(ROOT).get('BUILD_ID', '')
     archive = Path(request['archive'])
-    name = f'@Router_{build}_stock'
+    router = Profile.ROUTER.canonical
+    name = f'@{router}_{build}_stock'
     if (not re.fullmatch(r'[0-9]{1,9}', build)
-            or archive.name != f'Router_{build}_stock_inc_pack.zst'
+            or archive.name != f'{router}_{build}_stock_inc_pack.zst'
             or not re.fullmatch(r'/var/tmp/fone-nightly-[a-f0-9]{12}', str(archive.parent))):
         raise ValueError('Router stock does not match the running rootfs')
 
     def install(top):
-        if (top / '@Router').is_dir():
+        if (top / ('@' + router)).is_dir():
             return {'created': False}
         stock = top / '@stock-snapshots' / name
         if not stock.exists():
@@ -275,7 +323,7 @@ def install_router_profile(request):
                 or os_release(stock).get('BUILD_ID') != build
                 or not (stock / 'usr/lib/systemd/systemd').is_file()):
             raise RuntimeError('Router stock is not a read-only bootable root of the running build')
-        output(['create-profile', '-y', '@stock-snapshots/' + name, '@Router'], timeout=SLOW)
+        output(['create-profile', '-y', '@stock-snapshots/' + name, '@' + router], timeout=SLOW)
         return {'created': True, 'build': build}
 
     return on_top_level('UUID=' + root_identity()['uuid'], False, 'fone-router-stock-', install)

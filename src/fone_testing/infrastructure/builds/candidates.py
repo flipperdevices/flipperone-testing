@@ -22,6 +22,12 @@ from urllib.parse import quote, urlparse, urlsplit
 from urllib.request import Request, urlopen
 
 
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from fone_testing.platforms.linux.remote.profiles import Profile, profile_packs
+
+
 BUILDBOT = "https://linux-images.flipp.dev/api/v2"
 ARTIFACTS = "https://dl-linux-images.flipp.dev/"
 BUNDLE_HOSTS = frozenset({
@@ -31,9 +37,6 @@ BUNDLE_HOSTS = frozenset({
 })
 BUNDLE_ARCHIVE_SUFFIX = ".tar.zst"
 MAX_ARTIFACT_BYTES = 8 * 1024**3
-# Every profile the lab installs. Desktop is the one it boots; the others are
-# booted by the cases that need them, so each must be in the bundle.
-INSTALLED_PROFILES = ("Desktop", "Minimal", "Router", "TV-Media-Box")
 MAX_METADATA_BYTES = 16 * 1024**2
 MAX_AGE_HOURS = 48
 NIGHTLY = "nightly"
@@ -276,7 +279,12 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     rootfs_number = rootfs["build"]["number"]
     successful_build(client, 11, rootfs_number)
     rootfs_files = file_map(rootfs["files"])
-    for profile, suffix in (("Minimal", "stock_pack"), *((name, "stock_inc_pack") for name in INSTALLED_PROFILES if name != "Minimal")):
+    profiles = profile_packs(rootfs_files, rootfs_number)
+    require(profile_packs(files, rootfs_number, prefix="profile-packs/") == profiles,
+            "Bundle and rootfs profile names differ")
+    desktop = profiles[Profile.DESKTOP]
+    for role, profile in profiles.items():
+        suffix = "stock_pack" if role is Profile.BASE else "stock_inc_pack"
         name = f"{profile}_{rootfs_number}_{suffix}.zst"
         actual = files.get("profile-packs/" + name)
         expected = rootfs_files.get(name)
@@ -293,8 +301,8 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     release, package = kernel_release(kernel_files.values(), revision)
     candidate = {"schema": 1, "hardware": "flipper-one", "linux": {
         "format": "bundle-tar-zst", "sha256": digest, "data_policy": "reset",
-        "expect": {"BUILD_ID": str(rootfs_number), "kernel": release, "profile": "Desktop"},
-        "profiles": list(INSTALLED_PROFILES),
+        "expect": {"BUILD_ID": str(rootfs_number), "kernel": release, "profile": desktop},
+        "profiles": list(profiles.values()),
     }}
     archive_url = publication._replace(path=directory + quote(filename, safe="")).geturl()
     provenance = {
@@ -303,7 +311,8 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
         "archive": {"url": archive_url, "sha256": digest, "size_bytes": size, "filename": "bundle.tar.zst", "verified_local": False},
         "manifest_url": manifest_url, "checksums_url": checksums_url,
         "sourcestamps": manifest["sourcestamps"], "pins": props["bundle_def"]["pins"],
-        "rootfs": {"build_id": str(rootfs_number), "profile": "Desktop", "manifest_url": rootfs_url, "build": rootfs["build"], "sourcestamps": rootfs["sourcestamps"]},
+        "rootfs": {"build_id": str(rootfs_number), "profile": desktop, "profiles": list(profiles.values()),
+                   "manifest_url": rootfs_url, "build": rootfs["build"], "sourcestamps": rootfs["sourcestamps"]},
         "kernel": {"release": release, "revision": revision, "buildscripts_revision": scripts,
                    "manifest_url": kernel_url, "build": kernel["build"], "package": package, "sourcestamps": kernel["sourcestamps"]},
         "metadata_sha256": dict(client.evidence),
@@ -396,7 +405,11 @@ def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
             and kernel["buildscripts_revision"] == sources["buildscripts"]["revision"],
             "Prepared kernel revision mismatch")
     release, _ = kernel_release([kernel["package"]], kernel["revision"])
-    require(release == kernel["release"] and rootfs["profile"] == "Desktop"
+    # Older saved selections recorded just the boot profile in rootfs metadata.
+    names = rootfs.get("profiles", candidate.get("linux", {}).get("profiles", []))
+    profiles = {role: role.resolve(names) for role in Profile}
+    desktop = profiles[Profile.DESKTOP]
+    require(release == kernel["release"] and rootfs["profile"] == desktop
             and rootfs["build_id"] == str(rootfs["build"]["number"]),
             "Prepared kernel/rootfs identity mismatch")
     require(valid_bundle_url(archive["url"], archive=True)
@@ -405,8 +418,8 @@ def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
             and SHA256.fullmatch(archive["sha256"]), "Invalid prepared archive size/SHA-256")
     expected = {"schema": 1, "hardware": "flipper-one", "linux": {
         "format": "bundle-tar-zst", "sha256": archive["sha256"], "data_policy": "reset",
-        "expect": {"BUILD_ID": rootfs["build_id"], "kernel": release, "profile": "Desktop"},
-        "profiles": list(INSTALLED_PROFILES),
+        "expect": {"BUILD_ID": rootfs["build_id"], "kernel": release, "profile": desktop},
+        "profiles": list(profiles.values()),
     }}
     if 'mcu' in provenance:
         from fone_testing.infrastructure.builds.mcu import candidate_spec, validate_metadata
@@ -436,8 +449,6 @@ def write_selection_summary(path, provenance, *, mcu_only):
 
 
 def main(argv=None):
-    if not __package__:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     selection = parser.add_mutually_exclusive_group()
