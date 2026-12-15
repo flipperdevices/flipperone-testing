@@ -1,14 +1,10 @@
 """Run a selected qualification profile with native Allure reporting."""
 import argparse
-import hashlib
-import json
 from pathlib import Path
 import sys
 
 from fone_testing.runtime.paths import PROJECT_ROOT
-from fone_testing.execution.profiles import (
-    MCU_PROFILES, MCU_QUALIFICATION_SECONDS, QUALIFICATION_SECONDS, REPORT_SUITES, WORKLOAD_PARAMETERS,
-)
+from fone_testing.execution.profiles import MCU_PROFILES, REPORT_SUITES
 
 
 def main(argv=None):
@@ -36,8 +32,6 @@ def main(argv=None):
         parser.error('--prepared-dir requires --profile qualification-mcu-units')
     if args.report_suite and not mcu:
         parser.error('--report-suite requires an MCU qualification profile')
-    default_timeout = MCU_QUALIFICATION_SECONDS if mcu else QUALIFICATION_SECONDS
-    timeout = default_timeout if args.timeout_seconds is None else args.timeout_seconds
     options = ['--suite', args.report_suite or REPORT_SUITES[args.profile],
                '--results', str(Path(args.output).resolve()), '--full-profile']
     if args.no_html:
@@ -46,12 +40,9 @@ def main(argv=None):
                '-c', str(root / 'pyproject.toml'), str(root), '--fone-profile', args.profile, '-v',
                '--nightly-candidate-dir', str(Path(args.candidate_dir).resolve()),
                '--nightly-tools-dir', str(Path(args.tools_dir).resolve()),
-               '--nightly-output', str(Path(args.output).resolve()),
-               '--nightly-timeout-seconds', str(timeout)]
-    if not mcu:
-        parameters = json.dumps(WORKLOAD_PARAMETERS, sort_keys=True, separators=(',', ':'))
-        profile = 'cpu120-' + hashlib.sha256(parameters.encode()).hexdigest()[:12]
-        options += ['--fone-workload-profile', profile]
+               '--nightly-output', str(Path(args.output).resolve())]
+    if args.timeout_seconds is not None:
+        options += ['--nightly-timeout-seconds', str(args.timeout_seconds)]
     if args.started_at is not None:
         options += ['--nightly-started-at', str(args.started_at)]
     if args.prepared_dir:

@@ -3,7 +3,7 @@ import argparse
 import os
 from pathlib import Path
 
-from fone_testing.domains.firmware import candidates, mcu
+from fone_testing.infrastructure.builds import candidates, mcu
 
 
 def prepare(revision, output, *, build_number=None, channel='nightly'):

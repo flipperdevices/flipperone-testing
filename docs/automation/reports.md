@@ -26,12 +26,19 @@ Use a fresh results directory for each execution. The wrapper writes:
 | `allure-results/` | Native pytest results, fixtures and attachments |
 | `allure-results/fone-run.json` | Execution boundaries, pytest exit status and result UUIDs |
 | `allure-report/report/index.html` | Standalone report |
+| `allure-report/report/evidence/` | Separate full diagnostic ZIP and its file index for Nightly reports |
 
 The framework command uses no hardware. Managed product runs require an existing
 lease; the local device baseline uses explicit SSH access. Commands and limits
 are listed in [execution profiles](runs.md). `--no-html` collects native
 records for later rendering. Rendering preserves a failed or interrupted pytest
 exit status.
+
+Qualification exports its final summary and measured diagnostics at pytest session
+completion, after teardown and deferred console checks. Small JSON/SVG summaries
+appear in Global Attachments for the run; complete tables and large diagnostics
+remain in the evidence ZIP. The latest successful console snapshot is canonical;
+a failed newer capture invalidates it instead of presenting the older one as final.
 
 ## Test authoring
 
@@ -192,6 +199,14 @@ retrieval matches the uploaded bytes. `publication.json` and
 `publication-summary.md` record the outcome.
 
 `QA_AWS_ACCESS_KEY_ID` and `QA_AWS_SECRET_ACCESS_KEY` are scoped to publication.
-S3 contains the HTML with embedded evidence; native records are also retained in
-the report artifact. Evidence selection and redaction rules are defined in
+S3 contains the HTML and the separate `evidence/run-evidence.zip` and
+`evidence/evidence-index.json` downloads under the same run/attempt prefix.
+The page links to these files without embedding them. Both downloads are checked
+against the generator's size/SHA-256 inventory, conditionally uploaded and
+verified through anonymous GET before the HTML is published. An HTML page
+containing evidence links is rejected before upload if their inventory or files
+are missing. Keep `generation-audit.json` and both downloads beside the HTML for
+publication. Download the whole report artifact to use its relative links
+offline. Native records are also
+retained in the report artifact. Evidence selection and redaction rules are defined in
 [result contract](../reference/result-contract.md#evidence).

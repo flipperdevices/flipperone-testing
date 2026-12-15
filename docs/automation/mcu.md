@@ -1,9 +1,14 @@
 # MCU Firmware and Runtime Checks
 
-Qualification installs Linux and MCU from one successful dev update bundle.
+Qualification installs Linux and MCU from one successful Nightly or Release Candidate bundle.
 Its manifest pins both revisions. The MCU component build must have succeeded,
 and the f2 UF2 checksum must match both manifests.
-A bundle may reuse an MCU revision from an earlier Linux bundle.
+The MCU artifact key must match the pinned revision and publication ref.
+An RC pin can use `0.2.0-rc3` or `refs/tags/0.2.0-rc3`. The selection retains
+the original pin and uses the short tag in the artifact key.
+Tagged RCs can list `dev` as the source branch, but the component manifest
+must match the pinned tag. Only dev publications can use legacy keys without
+`__ref`. A bundle may reuse an MCU revision from an earlier Linux bundle.
 
 ## Image conversion
 
@@ -39,7 +44,7 @@ Tests retain the original MCU baseline as the hardware-UID reference.
 
 The [profile descriptor](../../tests/profiles/qualification.py) defines selected
 checks, checkpoints, and dependencies.
-[MCU runtime tests](../../tests/product/system/test_mcu_runtime.py)
+[MCU runtime tests](../../tests/mcu/test_runtime.py)
 define property assertions, comparison tolerances, and command completion criteria.
 Use [collection and run results](runs.md#inspect-selected-tests)
 for the current selection and actual outcomes.
@@ -47,7 +52,7 @@ for the current selection and actual outcomes.
 MCU qualification flashes and verifies the selected MCU image, then enters
 `mcu-standalone` with Linux and the CPU app stopped.
 The desktop must report `no app is running`.
-The [standalone power-bus check](../../tests/product/power/test_mcu_standalone.py)
+The [standalone power-bus check](../../tests/mcu/test_power.py)
 scans the MCU `main` I2C bus for the GPIO expander, USB-PD controller,
 USB-C mux, fuel gauge, and charger. It runs only with Linux stopped,
 when the MCU alone drives the shared bus.
@@ -60,16 +65,22 @@ MCU continuity across reboots of the selected Linux image.
 
 Runtime identity must match the selected firmware and original hardware UID.
 Continuity comparisons use observations from the checkpoints selected by the profile.
+The test-owned fixtures in [mcu_fixtures.py](../../tests/fixtures/mcu.py) keep
+standalone, Linux-online and smoke baselines separate. Qualification records them
+at the explicit preparation steps. Smoke captures once after runtime preparation,
+before the first MCU check. A missing or failed capture fails continuity without
+taking a new baseline during that check; other reachable diagnostics still run.
+The MCU log is optional evidence, read once per checkpoint. Identity expectations
+and the prepared hardware UID are supplied as fixtures to the product tests.
 Missing output, timeout, incomplete embedded tests, or `FAILED` fail
 the corresponding check.
-`charger.enabled` must be `0` or `1`.
+`charger.enabled` must be `0` or `1`, and a reading the device did not take is reported as `n/a` rather than as a number.
 
-Runtime diagnostics check thread stack headroom (`top 0`), battery and
-charger readings (`power info`), and registration of the CPU control apps
-(`desktop list_apps`). The runtime tests and
-[board expectations](../../tests/product/board_expectations.py) define the limits.
+Runtime diagnostics check thread stack headroom (`top 0`) and registration of the CPU control apps (`desktop list_apps`).
+Battery and charger readings (`power info`) are checked at the standalone checkpoint only, because Linux drives the same power ICs.
+The runtime tests and [board expectations](../../tests/linux/board_expectations.py) define the limits.
 
-The [haptic check](../../tests/product/controls/test_mcu_haptic.py) runs only in
+The [haptic check](../../tests/mcu/test_haptic.py) runs only in
 qualification because the lab baseline firmware predates `hmi_test`.
 `RET: 0` means the service accepted the request into its queue.
 The check does not verify completion of the asynchronous I2C operation
@@ -111,10 +122,11 @@ the source MCU artifact. No token is passed in request JSON or sent to signed
 artifact storage URLs.
 
 One hardware job holds one runner allocation and lease across two separate steps:
-`qualification-mcu-system` (25 checks, including installation and standalone
+`qualification-mcu-system` (including installation and standalone
 embedded units), then `qualification-mcu-units` (the Linux-online embedded unit
-command). Their disjoint selections cover the same 26 cases as the complete
-`qualification-mcu` profile. Test bodies are shared with nightly.
+command). Together their selections cover the complete
+`qualification-mcu` profile. Each step also checks its own console observation
+window, with distinct `system-final` and `units-final` checkpoints. Test bodies are shared with nightly.
 The second step validates the preparation's lease ID, rechecks both live
 identities, and uses that prepared pair without another flash. It still runs
 after a system testcase failure when preparation is valid. Both step outcomes
@@ -137,9 +149,14 @@ the internal PR head, Build workflow and source, derives the only acceptable URL
 from the PR branch and commit, and reads both images from that artifact when the
 request names one: the archive is size-bounded, its signed download is followed
 without the API token, and the `manifest.json` inside it must name the same two
-published files. Without an artifact the URLs are the source and the `publish`
-job must have succeeded. Either way each image is read once and its size and
-SHA-256 pinned in provenance. The partition table must match the converter's
+published files and state the build identity the firmware compiled in (`schema`
+2, `build.commit` and `build.dirty`). That declared commit must be a prefix of
+the PR head and the tree must be clean. A manifest that states no identity,
+which is what firmware from before this contract produces, is accepted and the
+commit is read back out of the converted image instead; a published image, which
+has no manifest, is always read that way. Without an artifact the URLs are the
+source and the `publish` job must have succeeded. Either way each image is read once and its size
+and SHA-256 pinned in provenance. The partition table must match the converter's
 qualified hash. Schema 2 requests, which also carry caller-side hashes and sizes,
 remain accepted.
 The fo-lab converter validates layout and embedded commit before preparation.

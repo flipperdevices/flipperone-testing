@@ -8,34 +8,37 @@ import tarfile
 from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.artifacts import read_json
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import Failure, LoadMonitoringFailed, RemovableStorageUnavailable
-from fone_testing.runtime.paths import AGENTS_ROOT
 from fone_testing.runtime.steps import step
 
 
+# The standalone runner uses this filename for the retained UFS fixture.
+STORAGE_REFERENCE = ".storage-reference.bin"
+
+
 class Workloads(Component):
-    @step('Verify the workload bundle and kernel revision')
-    def validate_bundle(self, revision):
-        ctx = self.context
-        tools_dir = Path(ctx.args.tools_dir).resolve()
+    @step('Read the workload bundle manifest and file checksums')
+    def bundle(self, tools_dir: Path) -> dict:
+        ctx = self.resources
+        tools_dir = Path(tools_dir).resolve()
         tools_manifest = read_json(tools_dir / 'manifest.json')
-        if tools_manifest.get('kernel_revision') != revision:
-            raise Failure('prepared selftests do not match selected kernel revision; rebuild nightly tools')
         shutil.copyfile(tools_dir / 'manifest.json', ctx.output / 'tools-manifest.json')
         # The build creates this checksum list for the complete staged runtime.
         ctx.commands.run(['sha256sum', '-c', 'SHA256SUMS'], 'tools-checksums', cwd=tools_dir, timeout=120)
-        return tools_dir
+        return tools_manifest
 
     @step('Install verified workload tools on Linux')
-    def install(self, revision):
-        ctx = self.context
-        tools_dir = self.validate_bundle(revision)
+    def install(self, tools_dir: Path, *, runner: Path, support_files: tuple[Path, ...] = ()) -> None:
+        ctx = self.resources
+        tools_dir = Path(tools_dir).resolve()
         archive = Path(os.getenv('RUNNER_TEMP', '/tmp')) / ('nightly-tools-' + ctx.run_id + '.tar.gz')
         try:
             with self.step('Pack the workload tools and the DUT runner'):
                 with tarfile.open(archive, 'w:gz') as tar:
                     tar.add(tools_dir, arcname='tools')
-                    tar.add(AGENTS_ROOT / 'workloads.py', arcname='dut_runner.py')
+                    tar.add(runner, arcname='dut_runner.py')
+                    for source in support_files:
+                        tar.add(source, arcname=source.name)
+            ctx.remote_evidence_excludes.update(('tools', 'dut_runner.py', *(source.name for source in support_files)))
             ctx.remote_created = True
             with self.step('Upload and extract the tools on the DUT'):
                 ctx.shell.extract(archive, ctx.remote, 'upload-tools', timeout=240)
@@ -49,8 +52,8 @@ class Workloads(Component):
         finally:
             archive.unlink(missing_ok=True)
 
-    def _stage(self, name, *extra, timeout=650):
-        ctx = self.context
+    def run(self, name: str, *extra: str, timeout: int = 650) -> dict:
+        ctx = self.resources
         argv = ['sudo', '-n', 'env', f'PATH={ctx.remote}/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                 'python3', ctx.remote + '/dut_runner.py', '--output', ctx.remote + '/results', name, *extra]
         if name == 'storage-removable':
@@ -63,20 +66,26 @@ class Workloads(Component):
             # Only this locally authored runner's structured result is attached.
             # fo prepare/state and UART responses are deliberately excluded.
             ctx.reporting.attach_json('DUT workload result', value)
-        if value.get('telemetry', {}).get('error'):
-            raise LoadMonitoringFailed('Workload monitoring failed: ' + value['telemetry']['error'])
-        if (name == 'storage-removable' and response.returncode == 1
-                and value.get('status') == 'missing_removable'):
-            raise RemovableStorageUnavailable(value['error'])
-        if response.returncode or value.get('status') != 'pass':
-            raise Failure('Workload ' + name + ' failed: ' + value.get('error', 'DUT runner failed'))
-        return value
+        return {**value, 'exit_code': response.returncode}
 
     @step('Record the workload baseline')
     def baseline(self):
-        return self._stage('baseline', timeout=90)
+        return self.run('baseline', timeout=90)
 
-    @step('Check Linux kernel health after workloads or reboot')
+    @step('Read Linux kernel health after workloads or reboot')
     def health(self, *, expected_boot_id=None):
         args = ('--expected-boot-id', expected_boot_id) if expected_boot_id else ()
-        return self._stage('final-check', *args, timeout=90)
+        return self.run('final-check', *args, timeout=90)
+
+    @step('Run the CPU computation workload')
+    def cpu(self, *, seconds: int) -> dict:
+        return self.run('cpu', '--seconds', str(seconds), timeout=seconds + 40)
+
+    @step('Run RAM stress and a complete memory integrity pass')
+    def memory(self, *, memory: str, iterations: int, seconds: int) -> dict:
+        return self.run('memory', '--memory', memory, '--iterations', str(iterations), '--timeout', str(seconds), timeout=seconds + 30)
+
+    @step('Execute kernel selftest {binary}')
+    def selftest(self, binary: str) -> dict:
+        self.attach('Selected kernel selftest', {'binary': binary})
+        return self.run('selftests', '--selftest-dir', self.resources.remote + '/tools/selftests', '--test', binary, timeout=160)

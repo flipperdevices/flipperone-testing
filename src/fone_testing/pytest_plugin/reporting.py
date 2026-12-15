@@ -9,9 +9,10 @@ import time
 
 import pytest
 
+from fone_testing.platforms.linux.remote.profiles import Profile
 from fone_testing.pytest_plugin.taxonomy import case_labels, case_metadata
-from fone_testing.runtime.paths import PROJECT_ROOT
-from fone_testing.reporting.evidence.sanitize import MAX_FILE, MIME, RAW_CAPTURE, Sanitizer, SanitizationError, parse_json, read_file, write_json
+from fone_testing.reporting.evidence.files import MAX_FILE, SanitizationError, parse_json, read_file, write_json
+from fone_testing.reporting.evidence.sanitize import MIME, RAW_CAPTURE, Sanitizer
 
 
 class Reporting:
@@ -23,12 +24,28 @@ class Reporting:
         self.sanitizer.register_secret(value)
 
     @contextmanager
-    def step(self, title):
+    def step(self, title, *, timing: tuple[int, int] | None = None):
         title = self.sanitizer.clean_text(title)
         if self.enabled:
-            import allure
-            with allure.step(title):
-                yield
+            from allure_commons import plugin_manager
+            from allure_commons._allure import StepContext
+            context = StepContext(title, {})
+            recorded = None
+            try:
+                with context:
+                    if timing is not None:
+                        for plugin in plugin_manager.get_plugins():
+                            logger = getattr(plugin, 'allure_logger', None)
+                            recorded = logger.get_item(context.uuid) if logger is not None else None
+                            if recorded is not None:
+                                recorded.start = timing[0]
+                                break
+                    yield
+            finally:
+                if recorded is not None:
+                    # The listener stamps stop when the context closes. Keep its
+                    # status/parent, replacing only the replay clock with DUT timing.
+                    recorded.stop = timing[1]
         else:
             yield
 
@@ -109,6 +126,27 @@ class Reporting:
             allure.attach(body, name=name, attachment_type=mime, extension=MIME[mime][1:])
 
 
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    yield
+    if 'after_teardown' not in (item.funcargs or {}) or not item.config._fone_reporting.enabled:
+        return
+    # Deferred assertions are part of this native case, including their time.
+    from allure_commons import plugin_manager
+    for plugin in plugin_manager.get_plugins():
+        logger = getattr(plugin, 'allure_logger', None)
+        result = logger.get_test(None) if logger is not None else None
+        if result is not None:
+            result.stop = round(time.time() * 1000)
+            break
+
+
+def pytest_make_parametrize_id(val):
+    """Keep case IDs independent of shipped Linux profile names."""
+    if isinstance(val, Profile):
+        return val.name
+
+
 def pytest_addoption(parser):
     group = parser.getgroup('fone-reporting')
     group.addoption('--fone-checkpoint', default='default', help='Stable checkpoint identity for repeated device checks')
@@ -122,6 +160,7 @@ def pytest_configure(config):
     config.addinivalue_line('markers', 'fone_checkpoint(name): stable reporting checkpoint identity')
     config.addinivalue_line('markers', 'fone_metadata(**fields): product classification for Engineering View')
     config.addinivalue_line('markers', 'fone_support: preparation/evidence check excluded from product coverage')
+    config.addinivalue_line('markers', 'fone_identity(key, testops_id=None, legacy_full_name=None): stable Allure case key, existing TestOps ID and pre-migration history name')
     enabled = bool(getattr(config.option, 'allure_report_dir', None))
     # Allure's automatic streams may contain UART output or credential-bearing exceptions.
     if enabled and hasattr(config.option, 'attach_capture'):
@@ -133,6 +172,7 @@ def pytest_configure(config):
     except SanitizationError as error:
         raise pytest.UsageError(str(error)) from None
     config._fone_reporting = Reporting(sanitizer, enabled)
+    config._fone_history_names = {}
     config._fone_started = round(time.time() * 1000)
     config._fone_counts = dict(passed=0, failed=0, skipped=0, errors=0)
     if enabled:
@@ -143,7 +183,11 @@ def pytest_configure(config):
             def scrub(self, item, result=False):
                 value = asdict(item)
                 sanitizer.discover(value)
-                cleaned = sanitizer.clean_result(value) if result else sanitizer.clean_json(value)
+                if result:
+                    history_name = config._fone_history_names.get(value.get('testCaseId'), value.get('fullName'))
+                    cleaned = sanitizer.clean_result(value, history_name=history_name)
+                else:
+                    cleaned = sanitizer.clean_json(value)
                 # Preserve the attrs model expected by the official serializer.
                 def apply(target, source):
                     for field in fields(type(target)):
@@ -153,6 +197,7 @@ def pytest_configure(config):
                         elif isinstance(old, list) and old and hasattr(type(old[0]), '__attrs_attrs__'):
                             for child, replacement in zip(old, new):
                                 apply(child, replacement)
+                            del old[len(new):]
                         else:
                             setattr(target, field.name, new)
                 apply(item, cleaned)
@@ -200,20 +245,42 @@ def pytest_configure(config):
 def pytest_collection_modifyitems(items):
     for item in items:
         try:
+            key, testops_id, legacy_full_name = case_identity(item)
+            if key is not None:
+                name = legacy_full_name or key
+                names = item.config._fone_history_names
+                if names.setdefault(key, name) != name:
+                    raise ValueError('One fone_identity key must keep the same history name')
+            if testops_id is not None:
+                import allure
+                # The native label must exist before Allure filters a TestOps plan.
+                item.add_marker(allure.id(testops_id))
             metadata = case_metadata(item)
             if item.get_closest_marker('fone_support') and metadata is not None:
                 raise ValueError('Preparation checks must not declare product metadata')
-            if Path(item.path).is_relative_to(PROJECT_ROOT / 'tests/product'):
-                if metadata is None and not item.get_closest_marker('fone_support'):
-                    raise ValueError('Product checks require fone_metadata')
-                if metadata is not None and 'test_type' not in metadata:
-                    raise ValueError('Product checks require test_type')
-                if not getattr(item.obj, '__allure_display_name__', None):
-                    raise ValueError('Product checks require allure.title')
             if metadata is not None and 'test_type' in metadata:
                 item.add_marker('functional' if metadata['test_type'] == 'Functional' else 'nonfunctional')
         except ValueError as error:
             raise pytest.UsageError(f'{item.nodeid}: {error}') from None
+
+
+def case_identity(item):
+    marker = item.get_closest_marker('fone_identity')
+    if marker is None:
+        return None, None, None
+    if (len(marker.args) != 1 or not isinstance(marker.args[0], str)
+            or not marker.args[0] or marker.args[0] != marker.args[0].strip()
+            or marker.kwargs.keys() - {'testops_id', 'legacy_full_name'}):
+        raise ValueError('fone_identity requires a nonempty stable key and optional testops_id/legacy_full_name')
+    legacy_full_name = marker.kwargs.get('legacy_full_name')
+    if legacy_full_name is not None and (not isinstance(legacy_full_name, str)
+            or not legacy_full_name or legacy_full_name != legacy_full_name.strip()):
+        raise ValueError('legacy_full_name must be a nonempty recorded fullName')
+    testops_id = marker.kwargs.get('testops_id')
+    if testops_id is not None and (not str(testops_id).isascii()
+            or not str(testops_id).isdecimal() or int(testops_id) <= 0):
+        raise ValueError('testops_id must be an existing positive numeric TestOps case ID')
+    return marker.args[0], str(testops_id) if testops_id is not None else None, legacy_full_name
 
 
 def checkpoint(item):
@@ -241,7 +308,7 @@ def pytest_runtest_protocol(item, nextitem):
             item.config._fone_counts = {**counts, 'errors': counts['errors'] + 1}
 
 
-@pytest.hookimpl(hookwrapper=True, trylast=True)
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_setup(item):
     facade = item.config._fone_reporting
     if facade.enabled:
@@ -254,6 +321,10 @@ def pytest_runtest_setup(item):
             # Allure represents distinct bytes values as the same type string.
             # Pytest's stable collection ID keeps those actual cases separate.
             allure.dynamic.parameter('case_id', facade.sanitizer.clean_text(callspec.id))
+            # The role is already in case_id. Keep the shipped name for display only.
+            for name, value in callspec.params.items():
+                if isinstance(value, Profile):
+                    allure.dynamic.parameter(name, value, excluded=True)
         allure.dynamic.parameter('run_id', facade.sanitizer.clean_text(os.getenv('GITHUB_RUN_ID', 'local')), excluded=True)
         metadata = case_metadata(item)
         scope = 'support' if item.get_closest_marker('fone_support') else 'product' if metadata else 'framework'
@@ -269,6 +340,17 @@ def pytest_runtest_setup(item):
                 allure.dynamic.label(name, facade.sanitizer.clean_text(value))
         allure.dynamic.label('run_profile', facade.sanitizer.clean_text(report_suite()))
     yield
+    key, _, _ = case_identity(item)
+    if facade.enabled and key is not None:
+        from allure_commons import plugin_manager
+        # The official setup wrapper has filled its path-derived case ID.
+        # Replace it before serialization, including for setup failures/skips.
+        for plugin in plugin_manager.get_plugins():
+            logger = getattr(plugin, 'allure_logger', None)
+            result = logger.get_test(None) if logger is not None else None
+            if result is not None:
+                result.testCaseId = key
+                break
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)

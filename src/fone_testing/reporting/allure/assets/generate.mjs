@@ -14,7 +14,7 @@ async function optionalFile(path) {
   catch (error) { if (error.code === "ENOENT") return Buffer.alloc(0); throw error; }
 }
 
-function standaloneHtml(html) {
+function standaloneHtml(html, evidence, crashes) {
   // Awesome 3.20.1 hardcodes these two analytics scripts even in single-file
   // mode. Remove the pinned template block; do not modify the installed package.
   const analytics = /\s*<script async src="https:\/\/www\.googletagmanager\.com\/gtag\/js\?id=G-LNDJ3J7WT0"><\/script>\s*<script>\s*window\.dataLayer[\s\S]*?<\/script>/g;
@@ -30,6 +30,32 @@ function standaloneHtml(html) {
   for (const match of html.matchAll(/<(script|link)\b[^>]*\b(?:src|href)\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
     if (!match[2].startsWith("data:")) throw new Error("Report has an external asset dependency");
   }
+  if (evidence) {
+    if (evidence.delivery !== "external" || evidence.global_attachments !== 0 ||
+        evidence.archive !== "evidence/run-evidence.zip" || evidence.manifest !== "evidence/evidence-index.json" ||
+        !Number.isSafeInteger(evidence.zip_bytes) || evidence.zip_bytes <= 0) {
+      throw new Error("Invalid external evidence inventory");
+    }
+    const size = (evidence.zip_bytes / 1048576).toFixed(1);
+    const links = `<style>.fone-evidence{display:flex;flex-wrap:wrap;gap:16px;padding:8px 16px;border-bottom:1px solid #dce4e5;background:#f8fafc;color:#334155;font:13px system-ui}.fone-evidence a{color:#2563eb}</style>` +
+      `<nav class="fone-evidence" aria-label="Run evidence"><a href="evidence/run-evidence.zip" download>Full diagnostics (ZIP, ${size} MiB)</a><a href="evidence/evidence-index.json" download>Evidence file index</a></nav>`;
+    if (!html.includes("<body>")) throw new Error("Unexpected Allure body template");
+    html = html.replace("<body>", "<body>" + links);
+    if (crashes?.length) {
+      const escape = (text) => String(text).replace(/[&<>"']/g, (char) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      })[char]);
+      const cards = crashes.map(({ version, stack }) => `<section class="fone-crash">` +
+        `<h2>MCU crash</h2><p>MCU version: <strong>${escape(version)}</strong></p>` +
+        `<pre>${escape(stack)}</pre><a href="evidence/run-evidence.zip" download>Artifacts and full diagnostics</a></section>`).join("");
+      const panel = `<style>.fone-crash{margin:12px 16px;padding:12px 16px;border:1px solid #dce4e5;border-radius:6px;` +
+        `background:#f8fafc;color:#334155;font:13px system-ui}.fone-crash h2{margin:0;font-size:16px}` +
+        `.fone-crash pre{max-height:24em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;` +
+        `font-family:ui-monospace,Consolas,monospace}` +
+        `.fone-crash a{color:#2563eb}</style>` + cards;
+      html = html.replace(links, links + panel);
+    }
+  }
   if (Buffer.byteLength(html) > maxHtmlBytes) {
     // The caller retries with fewer earlier launches: history is the only growing part.
     throw Object.assign(new Error("Standalone report exceeds 16 MiB"), { exitCode: oversizedExit });
@@ -41,7 +67,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     results: { type: "string" }, output: { type: "string" }, history: { type: "string" },
     "report-url": { type: "string" }, help: { type: "boolean" },
-    evidence: { type: "string" },
+    diagnostics: { type: "string" },
   } });
   if (values.help) {
     console.log("node src/fone_testing/reporting/allure/assets/generate.mjs --results DIR --output DIR --history FILE [--report-url HTTPS_URL]");
@@ -78,9 +104,13 @@ async function main() {
   await writeFile(temporaryHistory, originalHistory);
   try {
     const config = createConfig(audit, { output: reportOutput, history: temporaryHistory });
-    if (values.evidence) {
-      const evidenceDirectory = resolve(values.evidence);
-      config.globalAttachments = (await readdir(evidenceDirectory)).sort().map((name) => join(evidenceDirectory, name));
+    const diagnostics = audit.diagnostic_attachments ?? [];
+    if (!Array.isArray(diagnostics) || !diagnostics.every((item) => /^[a-z0-9-]+\.(json|svg)$/.test(item.name))) {
+      throw new Error("Invalid run diagnostics inventory");
+    }
+    if (values.diagnostics) {
+      // Allure treats these as glob patterns, including on Windows.
+      config.globalAttachments = diagnostics.map((item) => join(resolve(values.diagnostics), item.name).replaceAll("\\", "/"));
     }
     // Validated evidence supplies CI metadata. Do not let the rendering job's
     // identity, credentials or Allure environment settings reach the renderer.
@@ -93,13 +123,18 @@ async function main() {
     await report.readDirectory(results);
     const loadedMetrics = await report.store.allMetrics();
     const globalAttachments = await report.store.allGlobalAttachments();
-    if (audit.evidence && globalAttachments.length !== audit.evidence.global_attachments) {
-      throw new Error("Loaded global attachments differ from evidence inventory");
+    if (globalAttachments.length !== diagnostics.length) {
+      throw new Error("Loaded global attachments differ from run diagnostics inventory");
     }
     const tests = await report.store.allTestResults({ includeRetries: true });
     if (!tests.length) throw new Error("No test results were loaded");
     if (audit.expected_results !== undefined && tests.length !== audit.expected_results) {
       throw new Error("Loaded test results differ from native result count");
+    }
+    const visible = await report.store.allTestResults();
+    const failed = (test) => ["failed", "broken"].includes(test.status);
+    if ((tests.some(failed) || !["success", "passed"].includes(audit.source_status)) && !visible.some(failed)) {
+      throw new Error("Loaded test outcomes hide the source failure");
     }
     const metricIdentity = (metric) => JSON.stringify([metric.id, metric.key, metric.value, metric.start, metric.stop]);
     if (JSON.stringify(loadedMetrics.map(metricIdentity).sort()) !== JSON.stringify(audit.metrics.map(metricIdentity).sort())) {
@@ -107,7 +142,7 @@ async function main() {
     }
     await report.done();
     const htmlPath = join(reportOutput, "index.html");
-    const html = standaloneHtml(await readFile(htmlPath, "utf8"));
+    const html = standaloneHtml(await readFile(htmlPath, "utf8"), audit.evidence, audit.mcu_crashes);
     await writeFile(htmlPath, html);
     const historyRows = (await readFile(temporaryHistory, "utf8")).split("\n").filter(Boolean).map(JSON.parse);
     const added = historyRows.filter((row) => row.uuid === report.reportUuid);
@@ -142,7 +177,7 @@ async function main() {
 main().catch((error) => {
   // Never print untrusted JSON bodies or a renderer stack containing input data.
   console.error(`Allure generation failed: ${error.code ?? error.name ?? "Error"}`);
-  if (error.message && /^(--|Input,|Report URL|Output directory|Export audit|Unsupported export|Invalid,|No test|Loaded test|Loaded performance|Allure did not|History |Unexpected Allure|Missing English|Report has|Standalone report)/.test(error.message)) {
+  if (error.message && /^(--|Input,|Report URL|Output directory|Export audit|Unsupported export|Invalid,|Invalid run diagnostics|No test|Loaded test|Loaded performance|Loaded global attachments|Allure did not|History |Unexpected Allure|Missing English|Report has|Standalone report)/.test(error.message)) {
     console.error(error.message);
   }
   process.exitCode = error.exitCode ?? 1;

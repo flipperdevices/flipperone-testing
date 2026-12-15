@@ -1,4 +1,4 @@
-"""Explicit SSH connection for baseline and selected live user-update cases."""
+"""Explicit SSH connection to the current Linux runtime."""
 import os
 from pathlib import Path
 
@@ -15,18 +15,18 @@ class LocalDut(RunContext):
             raise Failure('Invalid local DUT SSH port')
         if identity and not Path(identity).is_file():
             raise Failure('DUT SSH identity file is missing')
-        self.network = {'address': host, 'username': username, 'port': port}
-        self.shell = LocalSsh(self, password=os.environ.get('FONE_DUT_PASSWORD'), identity=identity)
-        self.shell.prepare()
+        self.resources.network = {'address': host, 'username': username, 'port': port}
+        self.resources.shell = LocalSsh(self.resources, password=os.environ.get('FONE_DUT_PASSWORD'), identity=identity)
+        self.resources.shell.prepare()
         observed = self.dut.linux.identity('baseline-start')
         self.expected = observed.as_dict()
         if not observed.build_id or not observed.kernel or not observed.profile:
             raise Failure('Local DUT Linux identity is incomplete')
-        self.reporting.attach_json('Baseline runtime', {
+        self.resources.reporting.attach_json('Baseline runtime', {
             'connection': 'direct-ssh', 'identity': self.expected,
             'expectation': 'Observed start-of-run identity; firmware selection is not performed',
         })
 
     def close(self):
-        if isinstance(self.shell, LocalSsh):
-            self.shell.close()
+        if isinstance(self.resources.shell, LocalSsh):
+            self.resources.shell.close()

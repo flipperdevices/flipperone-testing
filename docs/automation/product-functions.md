@@ -6,14 +6,14 @@ its own observations and temporary state; it neither consumes the result of a
 previous case nor skips after another case fails. Missing software, equipment,
 artifact selection or execution budget fails that case's prerequisite.
 
-These 13 core feature cases are mandatory in nightly qualification's
+These core feature cases are mandatory in nightly qualification's
 `functional-features` phase. They run after workload and reboot observations,
 against the same selected candidate and lease. Before each new case, the guard
 reads Linux build/kernel/profile and MCU identity again; an earlier successful
 install is not used as proof of the current image. A mismatch fails the current
 case rather than attributing a baseline observation to the candidate.
 
-Full Nightly and Release Candidate also run the profile catalog, Desktop/Minimal
+Full Nightly and Release Candidate also run the profile catalog, Desktop-Computer/Basic
 boot and rollback, physical MediaBox HDMI playback and the two live user-update
 cases. See [profile scenarios](linux-profile-tests.md),
 [coverage boundaries](../reference/functional-coverage.md) and
@@ -112,7 +112,7 @@ Failures retain the observed app PID/window and a bounded set of panel
 input/render lifecycle messages before removing the private fixture.
 
 ```sh
-python3 -m pytest tests/product/applications/test_flipctl.py \
+python3 -m pytest tests/flipctl/test_apps.py \
   --system-timeout-seconds 1800 --system-output test-results/applications \
   --alluredir test-results/applications/allure-results -v
 ```
@@ -129,7 +129,7 @@ restarted to make the lifecycle fixture pass.
 
 ## TV Media Box
 
-The lab installs the TV Media Box profile next to Desktop. The case clones it
+The lab installs the TV Media Box profile next to Desktop-Computer. The case clones it
 from its golden stock, boots the clone with the shipped `boot-profile` command
 and returns to the original root afterwards, exactly as the
 [profile boot cases](linux-profile-tests.md) do; the installed profile itself is
@@ -137,7 +137,7 @@ never booted or changed. In the clone `kodi.service` starts Kodi under Cage once
 `kodi-display-gate` sees a connected HDMI or DP display, so the DUT needs one.
 
 ```sh
-python3 -m pytest tests/product/applications/test_mediabox.py \
+python3 -m pytest tests/e2e/mediabox/test_lifecycle.py \
   --system-timeout-seconds 900 --system-output test-results/mediabox -v
 ```
 
@@ -176,18 +176,23 @@ mount path whose unmount failed; such a failure remains visible for recovery.
 Run long standalone scenarios separately with sufficient session time:
 
 ```sh
-python3 -m pytest tests/product/profiles/test_lifecycle.py::test_profile_create_snapshot_restore_delete \
+python3 -m pytest tests/linux/profiles/test_lifecycle.py::test_profile_create_snapshot_restore_delete \
   --system-timeout-seconds 1800 --system-output test-results/profiles -v
 
 FO_TEST_LINUX_UPDATE_BUILD=TARGET_ROOTFS_BUILD \
 FO_TEST_LINUX_UPDATE_SOURCE_BUILD=OLDER_ROOTFS_BUILD \
-python3 -m pytest tests/product/profiles/test_lifecycle.py::test_linux_profile_update_and_rollback \
+python3 -m pytest tests/linux/profiles/test_lifecycle.py::test_linux_profile_update_and_rollback \
   --system-timeout-seconds 2400 --system-output test-results/linux-update -v
 ```
 
+Both profile update variants also accept `--user-update-source-build` and
+`--user-update-target-build`; CLI options take precedence over the environment.
+Qualification pins the target to the selected candidate and rejects a different
+explicit target.
+
 Replace the symbolic build values with actual numeric rootfs builds. The source
 must be older than the target and publish the booted profile's kind and its
-Minimal dependency. When no source is supplied in a standalone run, the installed
+Basic dependency. When no source is supplied in a standalone run, the installed
 stock can serve as the source only if the target is newer.
 
 In qualification the running stock normally already matches the selected target.

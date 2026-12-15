@@ -1,0 +1,6 @@
+[
+  {"binary": "pidfd/pidfd_open_test"},
+  {"binary": "membarrier/membarrier_test_single_thread"},
+  {"binary": "membarrier/membarrier_test_multi_thread"},
+  {"binary": "rseq/basic_test", "sources": ["rseq/basic_test.c", "rseq/rseq.c"]}
+]

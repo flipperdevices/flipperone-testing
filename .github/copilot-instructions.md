@@ -8,11 +8,17 @@ lines. Avoid speculative findings, style-only comments and unrelated refactors.
 
 ## Repository context
 
-- `tests/product` owns product scenarios, acceptance assertions and case metadata.
+- `tests/mcu`, `tests/linux`, `tests/flipctl` and `tests/e2e` owns product scenarios, acceptance assertions and case metadata.
 - `src/fone_testing` owns reusable device operations, execution and reporting.
-- `tests/framework` validates the framework with fake devices and local processes.
-- `tests/profiles` selects product checks, phases, checkpoints and prerequisites;
-  `tests/support` contains preparation checks.
+  Clients return observations and exit codes and own resource cleanup. Product
+  sequences, expected values, verdicts and atomic test helpers live under
+  `tests/mcu`, `tests/linux`, `tests/flipctl` and `tests/e2e`; transport framing and resource-safety guards stay in adapters.
+  `platforms/linux/remote` contains standalone device IO modules executed on ONE;
+  adjacent Linux clients run on the test host.
+- `tests/framework` checks shared mechanisms with protocol fixtures and local processes,
+  grouped into transport, execution, reporting, artifacts and resource lifetimes.
+- `tests/profiles` selects product checks, phases, checkpoints and runtime readiness;
+  `tests/preparation` contains preparation checks; `tests/fixtures` owns shared fixtures.
 - `tools` contains CLI entry points and standalone checks; `docs` describes their
   intended behavior and external contracts.
 
@@ -37,14 +43,14 @@ reviewing a profile, device operation or acceptance criterion.
 - Device commands, polling, transfers and workloads need bounded timeouts and
   meaningful failure diagnostics. Arbitrary sleeps must not replace readiness
   checks. Consider reconnects and stale observations across reboot/checkpoints.
-- Changed parsers, adapters and execution/reporting policy should have focused
-  framework regression coverage, including relevant failure paths. Fakes must
-  preserve the contract being checked.
+- Use focused framework checks when shared transport, execution or reporting
+  behavior changes. Adding a product case does not require a matching fake,
+  catalog assertion or framework test.
 
 ## Results and CI
 
-- Product cases require `allure.title` and `fone_metadata` with `component`,
-  `suite` and `level`. Preserve case identity and meaningful parameter/checkpoint
+- Product cases may use `allure.title` and `fone_metadata` for report labels.
+  When metadata is supplied, use valid `component`, `suite` and `level` values. Preserve case identity and meaningful parameter/checkpoint
   history; preparation and framework outcomes must not become product coverage.
 - Failed, broken, skipped, interrupted or missing mandatory checks must not become
   a successful qualification. Report rendering/upload cannot hide test failure.
@@ -53,7 +59,7 @@ reviewing a profile, device operation or acceptance criterion.
 - Review workflow permissions, secret handling and fork guards. A workflow using
   `pull_request_target` must not check out or execute PR code with secrets.
 - Distinguish framework validation from hardware coverage. Default `python3 -m
-  pytest` runs `tests/framework`; `python3 -m pytest --collect-only tests/product`
+  pytest` runs the focused `tests/framework` checks; `python3 -m pytest --collect-only tests/mcu tests/linux tests/flipctl tests/e2e`
   checks collection without running device checks. Do not assume the review
   environment has a DUT, lease or lab credentials. State only checks actually run;
   never treat successful collection as a passing product test.

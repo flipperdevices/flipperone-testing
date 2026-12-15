@@ -6,8 +6,9 @@ from pathlib import Path
 import subprocess
 from urllib.request import HTTPRedirectHandler, build_opener
 
-from fone_testing.domains.firmware.candidates import download_archive, valid_bundle_url, write_json
+from fone_testing.infrastructure.builds.candidates import download_archive, valid_bundle_url, write_json
 from fone_testing.infrastructure.lab.client import prepare_command
+from fone_testing.platforms.linux.remote.profiles import Profile
 from fone_testing.reporting.evidence.redaction import scrub_json
 
 
@@ -28,7 +29,7 @@ def download(args):
             'format': 'bundle-tar-zst',
             'sha256': args.bundle_sha256,
             'data_policy': 'reset',
-            'expect': {'BUILD_ID': args.build_id, 'kernel': args.kernel_release, 'profile': 'Desktop'},
+            'expect': {'BUILD_ID': args.build_id, 'kernel': args.kernel_release, 'profile': Profile.DESKTOP},
         },
     }
     args.output.mkdir(parents=True, exist_ok=True)

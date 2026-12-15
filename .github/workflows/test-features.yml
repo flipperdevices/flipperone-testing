@@ -102,25 +102,24 @@ jobs:
           budget_seconds=4800
           case "$FEATURE_SCOPE" in
             all)
-              set -- tests/product/applications tests/product/profiles/test_lifecycle.py \
-                tests/product/networking/links \
-                tests/product/networking/wifi/test_connectivity.py::TestWifiStationTransfer \
-                tests/product/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity
+              set -- tests/flipctl tests/e2e/mediabox/test_lifecycle.py tests/linux/profiles/test_lifecycle.py \
+                tests/linux/networking/links \
+                tests/linux/networking/wifi/test_connectivity.py::TestWifiStationTransfer \
+                tests/linux/networking/wifi/test_connectivity.py::TestHiddenWifiConnectivity
               ;;
             app-manager-lifecycle)
-              set -- tests/product/applications/test_flipctl.py::test_app_manager_install_run_close_uninstall
+              set -- tests/flipctl/test_apps.py::test_app_manager_install_run_close_uninstall
               ;;
             linux-profiles)
               budget_seconds=1200
-              set -- tests/product/profiles/test_catalog.py tests/product/profiles/test_boot_lifecycle.py \
-                --expected-product-profile Desktop
+              set -- tests/linux/profiles/test_catalog.py tests/e2e/profiles/test_boot_lifecycle.py
               ;;
             mediabox-hdmi-smoke)
               budget_seconds=1200
-              set -- tests/product/display/test_mediabox_hdmi.py
+              set -- tests/e2e/mediabox/test_mediabox_hdmi.py
               ;;
             user-update)
-              set -- tests/product/profiles/test_user_update.py
+              set -- tests/e2e/user_update/test_user_update.py
               ;;
             *) echo 'Unknown feature scope' >&2; exit 2 ;;
           esac

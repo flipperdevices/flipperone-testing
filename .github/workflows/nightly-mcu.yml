@@ -187,7 +187,7 @@ jobs:
         if: always()
         run: |
           mkdir -p test-results
-          for name in candidate.json provenance.json; do
+          for name in candidate.json provenance.json mcu.elf; do
             source="$RUNNER_TEMP/nightly-candidate/$name"
             if [ -f "$source" ]; then cp "$source" test-results/; fi
           done

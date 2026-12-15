@@ -14,12 +14,14 @@ import zipfile
 from fone_testing.reporting.evidence.probe import event_time, lease_identity, parse_object
 from fone_testing.reporting.allure.inputs import Evidence
 from .redaction import REDACTED, is_sensitive_key
-from .sanitize import MAX_FILE, MAX_TOTAL, RAW_CAPTURE, SanitizationError, read_file
+from .files import MAX_FILE, MAX_TOTAL, SanitizationError, read_file
+from .sanitize import RAW_CAPTURE
 
 TEXT_SUFFIXES = {'.json', '.jsonl', '.log', '.txt', '.csv', '.xml', '.svg'}
 CAPTURE = re.compile(r'^(cpu-console|mcu-cli|mcu-log|probe-cli|programmer-mcu|programmer-linux)\.(rx|tx|stderr)\.bin(?:\.(\d+))?$')
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 MAX_ENTRIES = 2048
+DIAGNOSTIC_DIRS = {'debug-probe-events', 'diagnostic-transcripts', 'diagnostics'}
 
 
 def transcripts(source, destination, sanitizer, *, lease):
@@ -121,8 +123,8 @@ def package(results, native, output, sanitizer, *, session_sources=()):
 
     for current, dirs, files in os.walk(results, followlinks=False):
         relative = Path(current).relative_to(results)
-        dirs[:] = [d for d in dirs if (relative == Path('.') and d in ('debug-probe-events', 'diagnostic-transcripts'))
-                   or (relative.parts and relative.parts[0] in ('debug-probe-events', 'diagnostic-transcripts'))]
+        dirs[:] = [d for d in dirs if (relative == Path('.') and d in DIAGNOSTIC_DIRS)
+                   or (relative.parts and relative.parts[0] in DIAGNOSTIC_DIRS)]
         for d in dirs:
             if (Path(current) / d).is_symlink():
                 raise SanitizationError('Symlink evidence is not permitted')
@@ -183,9 +185,9 @@ def package(results, native, output, sanitizer, *, session_sources=()):
             entry.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(entry, body)
     (output / 'run-evidence.zip').write_bytes(packed.getvalue())
-    # The archive holds the only copy of each diagnostic. A second, uncompressed
-    # copy of every file used to take over a quarter of the standalone report.
+    # Keep full diagnostics as a separate download, outside the HTML size budget.
     return {'files': len(cleaned), 'expanded_bytes': sum(map(len, cleaned.values())),
             'zip_bytes': len(packed.getvalue()), 'zip_sha256': hashlib.sha256(packed.getvalue()).hexdigest(),
-            'global_attachments': 2, 'manifest': 'evidence/evidence-index.json',
+            'manifest_bytes': len(index), 'manifest_sha256': hashlib.sha256(index).hexdigest(),
+            'global_attachments': 0, 'delivery': 'external', 'manifest': 'evidence/evidence-index.json',
             'archive': 'evidence/run-evidence.zip'}
