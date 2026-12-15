@@ -1,5 +1,5 @@
 """User-facing Linux update, package rejection and persistence across real boots."""
-from fone_testing.sdk import Dut
+from fone_testing.sdk import Dut, Profile
 import allure
 import pytest
 
@@ -63,7 +63,7 @@ class TestUserUpdate:
                 assert updated['command']['returncode'] == 0, updated['command']
                 assert updated['target']['build'] == target
                 assert updated['target']['subvolume']['UUID'] != created['subvolume']['UUID']
-                stock = '@stock-snapshots/@Desktop_' + target + '_stock'
+                stock = '@stock-snapshots/' + Profile.DESKTOP.stock_name(target)
                 assert updated['target']['subvolume']['Parent UUID'] == updated['observation']['catalog'][stock]['uuid']
             booted = scenario.boot(updated['target']['name'], updated['target']['subvolume'], cold=True)
             verify_updated_boot(booted, scenario.original, updated, target, baseline, reporting)

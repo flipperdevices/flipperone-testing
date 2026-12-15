@@ -9,6 +9,7 @@ import uuid
 
 from fone_testing.platforms.linux.helpers import LinuxHelper
 from fone_testing.runtime.component import Component
+from fone_testing.sdk import Profile
 from fone_testing.runtime.errors import ConnectionLost, Failure, require_available, cleanup_access
 from fone_testing.runtime.paths import LINUX_REMOTE_ROOT
 from fone_testing.runtime.steps import step
@@ -28,15 +29,15 @@ HANDOVER_FINISH = 60  # the next profile shows a console login prompt within thi
 LIVE_AGENT = Path(__file__).with_name('live_agent.py')
 
 class ProfileScenario(Component):
-    def __init__(self, resources: DeviceResources, kind: str, *, lab: Lab, media_smoke=False):
+    def __init__(self, resources: DeviceResources, kind: Profile, *, lab: Lab, media_smoke=False):
         require_available(resources)
         super().__init__(resources)
         self.lab = lab
         self.helper: LinuxHelper = LinuxHelper(resources)
-        if kind not in ('Desktop', 'Minimal', 'Router', 'TV-Media-Box'):
+        if not isinstance(kind, Profile):
             raise ValueError('Unknown shipped product profile')
-        if media_smoke and kind != 'TV-Media-Box':
-            raise ValueError('MediaBox smoke requires TV-Media-Box')
+        if media_smoke and kind is not Profile.MEDIA_BOX:
+            raise ValueError(f'MediaBox smoke requires {Profile.MEDIA_BOX}')
         self.request = {'token': uuid.uuid4().hex, 'kind': kind}
         if media_smoke:
             self.request['media_smoke'] = True
@@ -220,7 +221,7 @@ class ProfileScenario(Component):
 
 
 @contextmanager
-def profile_scenario(resources: DeviceResources, kind: str, *, lab: Lab, media_smoke=False) -> Iterator[ProfileScenario]:
+def profile_scenario(resources: DeviceResources, kind: Profile, *, lab: Lab, media_smoke=False) -> Iterator[ProfileScenario]:
     scenario = (ProfileScenario(resources, kind, lab=lab, media_smoke=True) if media_smoke
                 else ProfileScenario(resources, kind, lab=lab))
     scenario.begin()

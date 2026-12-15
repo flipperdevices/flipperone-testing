@@ -14,9 +14,9 @@ and execution profile separately.
 
 | Profile, if declared | Main outcome |
 | --- | --- |
-| Minimal | Expected services and available control |
+| Basic | Expected services and available control |
 | No Graphics | Control with graphics services and video outputs disabled |
-| Desktop | Working session, input, application action, and exit |
+| Desktop-Computer | Working session, input, application action, and exit |
 | TV Media Box | Media player launch, display, audio, and control |
 | Router | WAN/LAN, client connection, and traffic transfer |
 | Network Sniffer | Interface selection, capture, and access to results |

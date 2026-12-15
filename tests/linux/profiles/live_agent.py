@@ -51,7 +51,7 @@ def canonical_entries(top, names):
 
 
 def receive_media_stock(top, source, build, pack):
-    filename = f'TV-Media-Box_{build}_stock_inc_pack.zst'
+    filename = device.Profile.MEDIA_BOX.pack_name(build)
     url = pack['url']
     if (not re.fullmatch(r'https://dl-linux-images\.flipp\.dev/rootfs/[A-Za-z0-9=_-]+/' + re.escape(filename), url)
             or not re.fullmatch('[a-f0-9]{64}', pack['sha256'])
@@ -93,7 +93,6 @@ def install_media_clip(target, clip, token):
                      f'XDG_CACHE_HOME={home}/.cache XDG_DATA_HOME={home}/.local/share\n')
 
 
-KINDS = ('Desktop', 'Minimal', 'Router', 'TV-Media-Box')
 PRODUCT_TOOLS = ('create-profile', 'create-snapshot', 'delete-profile', 'delete-snapshot', 'boot-profile')
 # Only these write through the top-level mount (the sentinel in the original profile).
 # Every other change is made by a product tool on its own mount, or through /.
@@ -105,8 +104,8 @@ class Scenario:
 
     def __init__(self, request, root, top):
         self.request, self.root, self.top = request, root, top
-        self.token, self.kind = request['token'], request['kind']
-        self.name = clone_name(request)
+        self.token, self.kind = request['token'], device.Profile(request['kind'])
+        self.name = '@' + self.kind + '_FoTest_' + self.token
         self.original = request.get('original')
         self.origin_name = root['fsroot'].removeprefix('/') if not self.original else self.original['name']
         self.origin = top / self.origin_name
@@ -116,11 +115,9 @@ class Scenario:
         self.state = device.ROOT / ('etc/fone-profile-state-' + self.token)
 
 
-def clone_name(request):
-    token, kind = request['token'], request['kind']
-    if not re.fullmatch('[a-f0-9]{32}', token) or kind not in KINDS:
+def validate_token(request):
+    if not re.fullmatch('[a-f0-9]{32}', request['token']):
         raise ValueError('Invalid profile scenario identity')
-    return '@' + kind + '_FoTest_' + token
 
 
 def owned_snapshot(s, path):
@@ -177,13 +174,13 @@ def golden_base(s):
         build = device.os_release(s.origin).get('BUILD_ID', '')
         if not re.fullmatch(r'[0-9]{1,9}', build):
             raise RuntimeError('Booted root does not identify its MediaBox stock build')
-        stock_name = f'@TV-Media-Box_{build}_stock'
+        stock_name = s.kind.stock_name(build)
     else:
         if not s.installed.is_dir():
             raise RuntimeError('Shipped profile is not installed: @' + s.kind)
         stock_name = next(line.split('=', 1)[1] for line in (s.installed / 'etc/profile_origin').read_text().splitlines()
                           if line.startswith('origin_stock_name='))
-    if not re.fullmatch('@' + s.kind + r'_[0-9]+_stock', stock_name):
+    if not re.fullmatch('@' + re.escape(s.kind) + r'_[0-9]+_stock', stock_name):
         raise RuntimeError('Installed profile does not identify a shipped golden base')
     stock = s.top / '@stock-snapshots' / stock_name
     if s.request.get('media_smoke') and not stock.exists():
@@ -327,9 +324,9 @@ def live(action, request):
     """
     media_receive = action == 'create' and request.get('media_smoke') and 'stock_pack' in request
     device.start_budget(180 if media_receive else device.LIVE_BUDGET)
-    clone_name(request)
-    if request.get('media_smoke') and request['kind'] != 'TV-Media-Box':
-        raise ValueError('MediaBox smoke requires TV-Media-Box')
+    validate_token(request)
+    if request.get('media_smoke') and request['kind'] != device.Profile.MEDIA_BOX:
+        raise ValueError(f'MediaBox smoke requires {device.Profile.MEDIA_BOX}')
     device.require_private_root()
     root = device.root_identity()
     original = request.get('original')

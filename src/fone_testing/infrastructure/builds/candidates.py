@@ -22,6 +22,12 @@ from urllib.parse import quote, urlparse, urlsplit
 from urllib.request import Request, urlopen
 
 
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from fone_testing.platforms.linux.remote.profiles import Profile
+
+
 BUILDBOT = "https://linux-images.flipp.dev/api/v2"
 ARTIFACTS = "https://dl-linux-images.flipp.dev/"
 BUNDLE_HOSTS = frozenset({
@@ -31,9 +37,6 @@ BUNDLE_HOSTS = frozenset({
 })
 BUNDLE_ARCHIVE_SUFFIX = ".tar.zst"
 MAX_ARTIFACT_BYTES = 8 * 1024**3
-# Every profile the lab installs. Desktop is the one it boots; the others are
-# booted by the cases that need them, so each must be in the bundle.
-INSTALLED_PROFILES = ("Desktop", "Minimal", "Router", "TV-Media-Box")
 MAX_METADATA_BYTES = 16 * 1024**2
 MAX_AGE_HOURS = 48
 NIGHTLY = "nightly"
@@ -167,6 +170,28 @@ def file_map(files):
     return result
 
 
+def validate_profile_packs(rootfs, bundle, build):
+    for files, prefix in ((rootfs, ""), (bundle, "profile-packs/")):
+        bases = [path for path in files if path.startswith(prefix) and path.endswith("_stock_pack.zst")]
+        require(len(bases) <= 1, "Multiple full profile packs")
+    for profile in Profile:
+        name = profile.pack_name(build)
+        actual = bundle.get("profile-packs/" + name)
+        expected = rootfs.get(name)
+        require(actual is not None and expected is not None
+                and all(actual[field] == expected[field] for field in ("sha256", "size")),
+                f"Missing or incoherent {profile} profile pack")
+
+
+def mcu_publication_ref(ref):
+    """Keep the original pin in provenance. Artifact keys always use short tags."""
+    if ref == "dev":
+        return ref
+    tag = isinstance(ref, str) and re.fullmatch(r"(?:refs/tags/)?([0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+)", ref)
+    require(tag, "Unsupported MCU publication ref")
+    return tag.group(1)
+
+
 def validate_pins(pins, sources, channel):
     require(set(pins) == set(PIN_POLICY), "Bundle pin set changed")
     require(set(sources) == {*PIN_POLICY, "update-bundles"}, "Bundle source set does not match pin policy")
@@ -178,7 +203,14 @@ def validate_pins(pins, sources, channel):
         else:
             require(isinstance(pin.get("ref"), str) and pin["ref"]
                     and pin.get("revision") == sources[name]["revision"], f"Invalid release pin: {name}")
-        require(sources[name].get("branch") == pin["ref"], f"Unexpected source branch: {name}")
+        if name != "mcu-firmware":
+            require(sources[name].get("branch") == pin["ref"], f"Unexpected source branch: {name}")
+
+    # A tagged MCU can retain dev in the bundle stamp. The component must match the tag.
+    ref = mcu_publication_ref(pins["mcu-firmware"]["ref"])
+    branch = sources["mcu-firmware"].get("branch")
+    require(branch == "dev" or mcu_publication_ref(branch) == ref, "Unexpected source branch: mcu-firmware")
+    return ref
 
 
 def validate_policy(props, manifest, channel):
@@ -188,10 +220,10 @@ def validate_policy(props, manifest, channel):
     require(definition.get("schema") == 1, "Unsupported bundle definition schema")
     require(manifest.get("schema") == 1, "Unsupported bundle manifest schema")
     sources = source_map(manifest["sourcestamps"])
-    validate_pins(definition["pins"], sources, channel)
+    mcu_ref = validate_pins(definition["pins"], sources, channel)
     for name, source in sources.items():
         require(props["got_revision"].get(name) == source["revision"], f"Buildbot revision mismatch: {name}")
-    return sources
+    return sources, mcu_ref
 
 
 def kernel_release(files, revision):
@@ -229,7 +261,7 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     directory = publication.path.rstrip("/") + "/"
     manifest_url = publication._replace(path=directory + "manifest.json").geturl()
     manifest = client.json(manifest_url)
-    sources = validate_policy(props, manifest, channel)
+    sources, mcu_ref = validate_policy(props, manifest, channel)
     bundle = manifest["bundle"]
     require(bundle["channel"] == channel and bundle["build"]["number"] == build["number"]
             and bundle["build"]["builder"] == "update-bundle", "Bundle build identity mismatch")
@@ -260,12 +292,7 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     rootfs_number = rootfs["build"]["number"]
     successful_build(client, 11, rootfs_number)
     rootfs_files = file_map(rootfs["files"])
-    for profile, suffix in (("Minimal", "stock_pack"), *((name, "stock_inc_pack") for name in INSTALLED_PROFILES if name != "Minimal")):
-        name = f"{profile}_{rootfs_number}_{suffix}.zst"
-        actual = files.get("profile-packs/" + name)
-        expected = rootfs_files.get(name)
-        require(actual is not None and expected is not None
-                and all(actual[field] == expected[field] for field in ("sha256", "size")), f"Missing or incoherent {profile} profile pack")
+    validate_profile_packs(rootfs_files, files, rootfs_number)
     revision = sources["linux-mainline"]["revision"]
     scripts = sources["buildscripts"]["revision"]
     kernel_url = ARTIFACTS + f"linux-mainline/linux={revision}__scripts={scripts}/manifest.json"
@@ -277,8 +304,8 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     release, package = kernel_release(kernel_files.values(), revision)
     candidate = {"schema": 1, "hardware": "flipper-one", "linux": {
         "format": "bundle-tar-zst", "sha256": digest, "data_policy": "reset",
-        "expect": {"BUILD_ID": str(rootfs_number), "kernel": release, "profile": "Desktop"},
-        "profiles": list(INSTALLED_PROFILES),
+        "expect": {"BUILD_ID": str(rootfs_number), "kernel": release, "profile": Profile.DESKTOP},
+        "profiles": list(Profile),
     }}
     archive_url = publication._replace(path=directory + quote(filename, safe="")).geturl()
     provenance = {
@@ -287,15 +314,15 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
         "archive": {"url": archive_url, "sha256": digest, "size_bytes": size, "filename": "bundle.tar.zst", "verified_local": False},
         "manifest_url": manifest_url, "checksums_url": checksums_url,
         "sourcestamps": manifest["sourcestamps"], "pins": props["bundle_def"]["pins"],
-        "rootfs": {"build_id": str(rootfs_number), "profile": "Desktop", "manifest_url": rootfs_url, "build": rootfs["build"], "sourcestamps": rootfs["sourcestamps"]},
+        "rootfs": {"build_id": str(rootfs_number), "profile": Profile.DESKTOP, "manifest_url": rootfs_url, "build": rootfs["build"], "sourcestamps": rootfs["sourcestamps"]},
         "kernel": {"release": release, "revision": revision, "buildscripts_revision": scripts,
                    "manifest_url": kernel_url, "build": kernel["build"], "package": package, "sourcestamps": kernel["sourcestamps"]},
         "metadata_sha256": dict(client.evidence),
     }
     if with_mcu:
         from fone_testing.infrastructure.builds.mcu import resolve_metadata, validate_metadata
-        provenance['mcu'] = resolve_metadata(client, manifest, sources)
-        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'])
+        provenance['mcu'] = resolve_metadata(client, manifest, sources, mcu_ref)
+        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'], mcu_ref)
         provenance['metadata_sha256'] = dict(client.evidence)
     return candidate, provenance
 
@@ -368,7 +395,7 @@ def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
     now = time.time() if now is None else now
     validate_age(build, now, channel, max_age_hours)
     sources = source_map(provenance["sourcestamps"])
-    validate_pins(provenance["pins"], sources, channel)
+    mcu_ref = validate_pins(provenance["pins"], sources, channel)
     kernel, rootfs = provenance["kernel"], provenance["rootfs"]
     matching_sources(kernel["sourcestamps"], sources, ["linux-mainline", "buildscripts"])
     matching_sources(rootfs["sourcestamps"], sources,
@@ -380,7 +407,7 @@ def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
             and kernel["buildscripts_revision"] == sources["buildscripts"]["revision"],
             "Prepared kernel revision mismatch")
     release, _ = kernel_release([kernel["package"]], kernel["revision"])
-    require(release == kernel["release"] and rootfs["profile"] == "Desktop"
+    require(release == kernel["release"] and rootfs["profile"] == Profile.DESKTOP
             and rootfs["build_id"] == str(rootfs["build"]["number"]),
             "Prepared kernel/rootfs identity mismatch")
     require(valid_bundle_url(archive["url"], archive=True)
@@ -389,12 +416,12 @@ def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
             and SHA256.fullmatch(archive["sha256"]), "Invalid prepared archive size/SHA-256")
     expected = {"schema": 1, "hardware": "flipper-one", "linux": {
         "format": "bundle-tar-zst", "sha256": archive["sha256"], "data_policy": "reset",
-        "expect": {"BUILD_ID": rootfs["build_id"], "kernel": release, "profile": "Desktop"},
-        "profiles": list(INSTALLED_PROFILES),
+        "expect": {"BUILD_ID": rootfs["build_id"], "kernel": release, "profile": Profile.DESKTOP},
+        "profiles": list(Profile),
     }}
     if 'mcu' in provenance:
         from fone_testing.infrastructure.builds.mcu import candidate_spec, validate_metadata
-        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'])
+        validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'], mcu_ref)
         if 'image' in provenance['mcu']:
             expected['mcu'] = candidate_spec(provenance['mcu'])
             provenance['mcu']['image']['verified_local'] = False
@@ -420,8 +447,6 @@ def write_selection_summary(path, provenance, *, mcu_only):
 
 
 def main(argv=None):
-    if not __package__:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     selection = parser.add_mutually_exclusive_group()

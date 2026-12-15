@@ -1,11 +1,16 @@
 # Product profiles
 
-Nightly and Release Candidate include the profile catalog, Desktop/Minimal boot
-scenarios and both real user-update cases. They install Minimal alongside Desktop,
+Nightly and Release Candidate include the profile catalog, Desktop-Computer/Basic boot
+scenarios and both real user-update cases. They install Basic alongside Desktop-Computer,
 Router and TV-Media-Box. The expected current profile comes from the pinned candidate.
 
+Use `Profile` from `fone_testing.sdk` in scenarios. Update the
+[enum values](../../src/fone_testing/platforms/linux/remote/profiles.py) when
+shipped names change. The framework uses the member names for pytest case IDs
+and the values for manifests, stock snapshots and device operations.
+
 For a focused GitHub Actions rerun, run `test-features` with `scope=linux-profiles`.
-It expects the managed lease to start in Desktop and selects the catalog and
+It expects the managed lease to start in Desktop-Computer and selects the catalog and
 profile boot/rollback scenarios.
 
 The first two read-only cases compare the expected product profile with the
@@ -20,18 +25,20 @@ on interruption. The probe does not change profile files or boot order.
 
 ```sh
 python3 -m pytest tests/linux/profiles/test_catalog.py \
-  --expected-product-profile Desktop --system-output test-results/profiles \
+  --system-output test-results/profiles \
   --alluredir test-results/profiles/allure-results --allure-no-capture -v
 ```
 
-This observes the profile prepared by the lease; the option does not switch it.
+Standalone runs expect `Profile.DESKTOP` by default. Override the expected name
+with `--expected-product-profile` to check a different booted profile. The check
+leaves the active profile unchanged.
 The profile helpers already exist (`list-profiles`, `boot-profile`, `check-profile`)
 and flipctl consumes them, so functional coverage can start now. Passing catalog
 checks alone does not prove that every listed root boots or implements its role.
 
 ## Real profile creation, changes, rollback and return
 
-The two lifecycle cases use the shipped `Desktop` and `Minimal` profiles and
+The two lifecycle cases use the shipped `Desktop-Computer` and `Basic` profiles and
 resolve their actual golden bases from `/etc/profile_origin`. They require an
 installed read-only `@stock-snapshots/@<kind>_<build>_stock` containing the real
 systemd product root. There are no placeholder kernel/initrd fixtures or loop
@@ -81,7 +88,7 @@ finish the test itself is reported as a failure. The finalizer has a bounded
 
 ```sh
 python3 -m pytest tests/linux/profiles/test_catalog.py tests/e2e/profiles/test_boot_lifecycle.py \
-  --expected-product-profile Desktop --system-timeout-seconds 1200 \
+  --system-timeout-seconds 1200 \
   --system-output test-results/profiles \
   --alluredir test-results/profiles/allure-results --allure-no-capture -v
 ```
@@ -95,7 +102,8 @@ the scenario. These cases are included in Linux qualification and can also run o
 
 `tests/e2e/user_update/test_user_update.py` contains two independent cases for
 issue #34. Select the latest release's numeric rootfs build as the source and
-freeze a newer published target. The selected release Desktop stock is checked
+freeze a newer published target. Both builds must ship Desktop-Computer.
+The selected release stock is checked
 against its actual `BUILD_ID` and read-only property; the pristine clone must
 have that stock as its Btrfs parent. The original sentinel remains in place
 through bootstrap and pristine clone creation.
@@ -104,11 +112,11 @@ fetch the source stock, then discards that clone and creates a pristine one from
 the verified release. Only preparation uses `--force`; the measured update does
 not. The original running profile is not updated.
 The running original profile may have package changes. Each case creates and
-boots its own Desktop clone from the selected release stock.
+boots its own Desktop-Computer clone from the selected release stock.
 
 ```sh
 python3 -m pytest tests/e2e/user_update/test_user_update.py \
-  --user-update-source-build 1371 --user-update-target-build 1386 \
+  --user-update-source-build 1589 --user-update-target-build 1609 \
   --system-timeout-seconds 4800 --system-output test-results/user-update \
   --alluredir test-results/user-update/allure-results --allure-no-capture -v
 ```
@@ -116,7 +124,7 @@ python3 -m pytest tests/e2e/user_update/test_user_update.py \
 The existing `FO_TEST_LINUX_UPDATE_SOURCE_BUILD` and
 `FO_TEST_LINUX_UPDATE_BUILD` variables can supply the same values. The CLI
 options take precedence. The example freezes the release rootfs and a published
-target observed on 17 November 2026. Resolve later release and target identities
+target observed on 15 December 2026. Resolve later release and target identities
 from their manifests before selecting new values.
 
 The positive case uses the shipped `update-profile` CLI, boots the updated root
@@ -138,8 +146,8 @@ cleanup before profile deletion, including when deletion subsequently fails.
 The account passwd home must match the supported product home before any fixture
 write. Neither backup contents nor connection secrets become report evidence.
 
-The negative case verifies a real published Minimal package (or Desktop increment
-when its Minimal base is already installed), flips its last byte,
+The negative case verifies a real published Basic package (or Desktop-Computer increment
+when its Basic base is already installed), flips its last byte,
 and serves that copy with the unchanged build manifest on an ephemeral localhost
 HTTP server. The shipped updater receives the mirror using its supported
 `FLIPPER_UPDATE_URL` setting. The case requires a checksum diagnostic, a failing
@@ -216,8 +224,8 @@ The FlipCTL button path and firmware's cold-boot media selection are recorded
 separately in the manual acceptance evidence.
 
 For a managed hardware run, dispatch the existing `test-features` workflow with
-`scope=user-update`, `linux_update_source_build=1371` and
-`linux_update_build=1386`, selecting the branch or commit under test. This scope
+`scope=user-update`, `linux_update_source_build=1589` and
+`linux_update_build=1609`, selecting the branch or commit under test. This scope
 runs exactly the two cases, skips unrelated AP/topology setup, and retains the
 native results, diagnostics and Allure report. The job uses the normal `fone-lab`
 lease and Linux baseline restoration.

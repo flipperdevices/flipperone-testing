@@ -1,5 +1,5 @@
 """Boot actual shipped Flipper profiles and verify persistence, rollback and return."""
-from fone_testing.sdk import Dut
+from fone_testing.sdk import Dut, Profile
 import allure
 import pytest
 from tests.linux.profiles.assertions import (
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.fone_platform('linux')
     interfaces=('CLI', 'UART'), release_lanes=('RC', 'Regression', 'Nightly'), criticality='Core',
 )
 class TestProfileLifecycle:
-    @pytest.mark.parametrize('kind', ['Desktop', 'Minimal'])
+    @pytest.mark.parametrize('kind', [Profile.DESKTOP, Profile.BASE])
     @allure.title('Create, boot, modify and roll back the shipped {kind} profile, then restore the original')
     @pytest.mark.fone_identity('b4aa47782e0c35e4c70064f5feb95048', testops_id=16713,
         legacy_full_name='tests.product.profiles.test_boot_lifecycle.TestProfileLifecycle#test_create_change_rollback_return')

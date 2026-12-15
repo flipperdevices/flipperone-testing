@@ -1,5 +1,5 @@
 """TV Media Box: boot the shipped profile and watch Kodi as a service on the main display."""
-from fone_testing.sdk import Dut
+from fone_testing.sdk import Dut, Profile
 import allure
 import pytest
 from tests.assertions import assert_helper_completed
@@ -23,7 +23,7 @@ pytestmark = [pytest.mark.fone_platform('linux')]
     legacy_full_name='tests.product.applications.test_mediabox#test_mediabox_kodi_lifecycle')
 def test_mediabox_kodi_lifecycle(run_application, dut: Dut, profile_session, reporting, verify_selected_candidate):
     verify_selected_candidate()
-    with profile_session('TV-Media-Box') as scenario:
+    with profile_session(Profile.MEDIA_BOX) as scenario:
         original = scenario.original
         created = scenario.create()
         verify_created(original, created, reporting=reporting)

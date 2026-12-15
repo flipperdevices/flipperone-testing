@@ -112,8 +112,7 @@ jobs:
               ;;
             linux-profiles)
               budget_seconds=1200
-              set -- tests/linux/profiles/test_catalog.py tests/e2e/profiles/test_boot_lifecycle.py \
-                --expected-product-profile Desktop
+              set -- tests/linux/profiles/test_catalog.py tests/e2e/profiles/test_boot_lifecycle.py
               ;;
             mediabox-hdmi-smoke)
               budget_seconds=1200

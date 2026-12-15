@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from fone_testing.platforms.linux.remote.profiles import Profile
 from fone_testing.pytest_plugin.taxonomy import case_labels, case_metadata
 from fone_testing.reporting.evidence.files import MAX_FILE, SanitizationError, parse_json, read_file, write_json
 from fone_testing.reporting.evidence.sanitize import MIME, RAW_CAPTURE, Sanitizer
@@ -138,6 +139,12 @@ def pytest_runtest_teardown(item):
         if result is not None:
             result.stop = round(time.time() * 1000)
             break
+
+
+def pytest_make_parametrize_id(val):
+    """Keep case IDs independent of shipped Linux profile names."""
+    if isinstance(val, Profile):
+        return val.name
 
 
 def pytest_addoption(parser):
@@ -314,6 +321,10 @@ def pytest_runtest_setup(item):
             # Allure represents distinct bytes values as the same type string.
             # Pytest's stable collection ID keeps those actual cases separate.
             allure.dynamic.parameter('case_id', facade.sanitizer.clean_text(callspec.id))
+            # The role is already in case_id. Keep the shipped name for display only.
+            for name, value in callspec.params.items():
+                if isinstance(value, Profile):
+                    allure.dynamic.parameter(name, value, excluded=True)
         allure.dynamic.parameter('run_id', facade.sanitizer.clean_text(os.getenv('GITHUB_RUN_ID', 'local')), excluded=True)
         metadata = case_metadata(item)
         scope = 'support' if item.get_closest_marker('fone_support') else 'product' if metadata else 'framework'

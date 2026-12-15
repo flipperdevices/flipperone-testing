@@ -1,5 +1,5 @@
 """Physical MediaBox boot and playback smoke on an analyzer-equipped lease."""
-from fone_testing.sdk import Dut, Lab
+from fone_testing.sdk import Dut, Profile, Lab
 from itertools import groupby
 from pathlib import Path
 
@@ -81,7 +81,7 @@ def test_mediabox_hdmi_smoke(dut: Dut, lab: Lab, profile_session, reporting, ver
         with lab.hdmi_analyzer() as analyzer:
             with reporting.step('Configure the leased analyzer EDID for 1080p60'):
                 analyzer.select_1080p()
-            with profile_session('TV-Media-Box', media_smoke=True) as profile:
+            with profile_session(Profile.MEDIA_BOX, media_smoke=True) as profile:
                 clip = Path(__file__).with_name('fixtures') / 'mediabox-smoke.mp4'
                 clone = profile.create(media_clip=clip)
                 booted = profile.boot(clone['name'], clone['subvolume'])

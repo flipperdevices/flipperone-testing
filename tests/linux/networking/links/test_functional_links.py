@@ -1,8 +1,8 @@
 """Finite product-network traffic using explicitly reserved independent peers.
 
-The access point case boots a clone of the Router profile first: Desktop runs no access point.
+The access point case boots a clone of the Router profile first. The desktop has no access point.
 """
-from fone_testing.sdk import Dut
+from fone_testing.sdk import Dut, Profile
 from ipaddress import IPv4Interface, IPv4Network
 import hashlib
 
@@ -108,7 +108,7 @@ class TestFunctionalNetworkLinks:
         access_point = dut.linux.access_point
         try:
             access_point.set_country(COUNTRY)
-            with profile_session('Router') as scenario:
+            with profile_session(Profile.ROUTER) as scenario:
                 original = scenario.original
                 created = scenario.create()
                 verify_created(original, created, reporting=reporting)

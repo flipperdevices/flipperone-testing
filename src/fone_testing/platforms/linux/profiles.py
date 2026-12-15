@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 from fone_testing.infrastructure.transports.commands import json_reply
+from fone_testing.platforms.linux.remote.profiles import Profile
 from fone_testing.runtime.component import Component
 from fone_testing.runtime.paths import LINUX_REMOTE_ROOT
 from fone_testing.runtime.steps import step
@@ -65,7 +66,7 @@ class Profiles(Component):
     @step('Upload and install the Router stock archive')
     def install_router(self, build: str, pack: dict, archive: Path) -> dict:
         ctx = self.resources
-        remote = f'{ctx.remote}/Router_{build}_stock_inc_pack.zst'
+        remote = f'{ctx.remote}/{Profile.ROUTER.pack_name(build)}'
         pending = None
         try:
             ctx.shell.upload(remote, archive.read_bytes(), 'upload-router-stock')
