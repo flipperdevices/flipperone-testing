@@ -519,7 +519,7 @@ def kodi_samples(seconds, needed=3):
     return samples if len(samples) == needed else []
 
 
-def mediabox():
+def mediabox(profile):
     """Kodi as the TV Media Box profile ships it: a boot-time service on the main display.
 
     A started unit is not playback and not even a window, so the process is watched
@@ -528,7 +528,7 @@ def mediabox():
     with step('Verify the booted profile is TV Media Box and its main display is connected'):
         origin = next((line.partition('=')[2] for line in Path('/etc/profile_origin').read_text().splitlines()
                        if line.startswith('origin_stock_name=')), '')
-        if not origin.startswith('@TV-Media-Box_'):
+        if not origin.startswith(f'@{profile}_'):
             raise RuntimeError('MediaBox scenario must run in the TV Media Box profile, not in ' + (origin or 'an unknown one'))
         # The same connectors the profile's kodi-display-gate waits for before it starts Kodi.
         displays = sorted(path.parent.name for pattern in ('card*-HDMI-A-1/status', 'card*-DP-1/status')
@@ -581,7 +581,7 @@ def main():
     panel = Flipctl(request.get('port', 8899))
     actions = {'apps-remove': lambda: app_remove(panel),
                'apps-lifecycle': app_lifecycle,
-               'apps-unknown': lambda: app_unknown(panel), 'mediabox': mediabox}
+               'apps-unknown': lambda: app_unknown(panel), 'mediabox': lambda: mediabox(request['media_profile'])}
     try:
         result = {'ok': True, 'observation': actions[request['action']]()}
     except Exception as error:

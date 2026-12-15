@@ -12,6 +12,7 @@ import uuid
 from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, require_available
 from fone_testing.runtime.paths import LINUX_REMOTE_ROOT
+from fone_testing.sdk import Profile
 from fone_testing.runtime.steps import step
 from tests.linux.profiles.session import HANDOVER_START, LIVE_AGENT, ProfileScenario
 from fone_testing.runtime.resources import DeviceResources
@@ -20,7 +21,7 @@ from fone_testing.infrastructure.lab.client import Lab
 
 class UserUpdateScenario(ProfileScenario):
     def __init__(self, resources: DeviceResources, source_build: str, target_build: str, *, lab: Lab, local: bool = False):
-        super().__init__(resources, 'Desktop', lab=lab)
+        super().__init__(resources, Profile.DESKTOP, lab=lab)
         if any(not isinstance(build, str) or not re.fullmatch('[1-9][0-9]*', build)
                for build in (source_build, target_build)):
             raise ValueError('Select numeric release source and newer target rootfs builds')

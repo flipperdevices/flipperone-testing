@@ -585,7 +585,7 @@ def cleanup(s):
 def main(argv, request):
     try:
         action = argv[1]
-        profile.clone_name(request)
+        profile.validate_token(request)
         device.require_private_root()
         budget = UPDATE_BUDGET + 100 if action in ('create', 'update', 'reject') else device.LIVE_BUDGET
         if action == 'cleanup':

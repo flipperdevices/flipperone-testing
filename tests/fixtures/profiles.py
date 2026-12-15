@@ -3,7 +3,7 @@ from functools import partial
 from pathlib import Path
 import tempfile
 import pytest
-from fone_testing.sdk import Dut, Lab
+from fone_testing.sdk import Dut, Lab, Profile
 from fone_testing.runtime.paths import LINUX_REMOTE_ROOT
 from tests.linux.profiles.session import profile_scenario
 
@@ -38,12 +38,12 @@ def profile_session(suite, lab: Lab):
 @pytest.fixture
 def ensure_router_profile(dut: Dut, expected_linux_identity, reporting):
     def ensure():
-        if any(row['name'] == '@Router' for row in dut.linux.profiles.snapshot()['profiles']):
+        if any(Profile.ROUTER.matches(row['name'].removeprefix('@')) for row in dut.linux.profiles.snapshot()['profiles']):
             return
         from fone_testing.infrastructure.builds.profile_stock import profile_stock_pack
         from fone_testing.infrastructure.builds.candidates import download_archive
         build = expected_linux_identity['BUILD_ID']
-        pack = profile_stock_pack('Router', build)
+        pack = profile_stock_pack(Profile.ROUTER, build)
         with tempfile.TemporaryDirectory() as directory:
             archive = download_archive({**pack, 'size_bytes': pack['size']}, directory)
             reply = dut.linux.profiles.install_router(build, pack, archive)

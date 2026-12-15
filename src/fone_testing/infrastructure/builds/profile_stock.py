@@ -1,17 +1,18 @@
 """Locate a shipped profile increment for the rootfs already on the DUT."""
 import re
 
+from fone_testing.platforms.linux.remote.profiles import Profile
 from fone_testing.infrastructure.builds.candidates import (
     ARTIFACTS, REVISION, Client, file_map, properties, require, successful_build,
 )
 
 
 def media_stock_pack(build, client=None):
-    return profile_stock_pack('TV-Media-Box', build, client)
+    return profile_stock_pack(Profile.MEDIA_BOX, build, client)
 
 
 def profile_stock_pack(kind, build, client=None):
-    require(kind in ('TV-Media-Box', 'Router'), 'Unsupported incremental stock profile')
+    require(kind in (Profile.MEDIA_BOX, Profile.ROUTER), 'Unsupported incremental stock profile')
     require(re.fullmatch(r'[0-9]{1,9}', build), 'Invalid stock rootfs build')
     client = client or Client()
     number = int(build)

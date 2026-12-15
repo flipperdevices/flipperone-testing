@@ -6,7 +6,7 @@ def pytest_addoption(parser):
     group.addoption('--system-output', default='test-results')
     group.addoption('--system-timeout-seconds', type=int, default=600,
                     help='Total managed smoke/feature run budget; profile/update scenarios need an explicit larger budget')
-    group.addoption('--expected-product-profile', help='Expected booted profile name, such as Desktop')
+    group.addoption('--expected-product-profile', help='Expected booted product profile name')
     group.addoption('--network-links-config', help='JSON topology for reserved USB NCM / Router AP data peers')
     group.addoption('--linux-smoke-with', action='append', default=[], metavar='SELECTOR',
                     help='Select Linux smoke plus the given repository-relative path or pytest node ID')
