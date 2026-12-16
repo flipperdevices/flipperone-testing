@@ -44,6 +44,14 @@ def guard_case(request, controller, after_teardown):
             guard.check()
         except McuCrashed as crash:
             try:
+                # Both the workflow gate and the units process require this
+                # binding. Withhold it even if recovery is interrupted after
+                # the host acknowledges the reset but before SSH is usable.
+                binding = controller.resources.output / 'lease-summary.json'
+                pending = binding.with_name('lease-summary.recovering.json')
+                prepared = binding.exists()
+                if prepared:
+                    binding.replace(pending)
                 attach_crash(controller, guard)
                 event_id = guard.fault.get('event_id')
                 if not event_id:
@@ -54,6 +62,8 @@ def guard_case(request, controller, after_teardown):
                     raise Failure('Missing MCU crash recovery acknowledgement')
                 resumed.check()
                 controller._device_inventories = {}
+                if prepared:
+                    pending.replace(binding)
                 recovery = dict(ok=True, state=state, event_id=event_id)
             except Exception as error:
                 # A recovery failure never replaces the test's original verdict.

@@ -71,8 +71,13 @@ pytestmark = pytest.mark.fone_support
 
 def crash(key='new'):
     flag = output.parent / 'logs' / 'fone01' / 'crash_detected.flag'
-    flag.write_text(json.dumps(dict(lease='one', session='session', phase='job',
-                                     event_id=key, at='now', channel='mcu-log', text='[CRASH] Main')))
+    fault = dict(lease='one', session='session', phase='job',
+                 event_id=key, at='now', channel='mcu-log', text='[CRASH] Main')
+    with flag.with_name('events.jsonl').open('a') as stream:
+        print(json.dumps(dict(fault, event='fault')), file=stream)
+    if mode == 'mcu-crash-repeat':
+        fault.update(channel='probe-cli', event_id='watchdog')
+    flag.write_text(json.dumps(fault))
 
 
 @pytest.fixture(autouse=True)
@@ -93,7 +98,7 @@ def test_prepare():
 @allure.title('Run a local check')
 def test_check():
     event('check')
-    if mode in ('mcu-crash', 'mcu-crash-no-cli', 'mcu-crash-assertion', 'mcu-crash-recovered',
+    if mode in ('mcu-crash', 'mcu-crash-no-cli', 'mcu-crash-assertion', 'mcu-crash-recovered', 'mcu-crash-ssh',
                 'mcu-crash-repeat', 'mcu-crash-stale-ack', 'mcu-crash-assertion-recovered'):
         crash()
         assert not mode.startswith('mcu-crash-assertion'), 'original failure'
@@ -140,7 +145,7 @@ def run_profile(tmp_path, mode):
     (support / 'test_cases.py').write_text(CASES)
     output = tmp_path / 'results'
     command = [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
-               '--confcutdir', str(project), '.', '--fone-profile', 'qualification',
+               '--confcutdir', str(project), '--rootdir', str(project), '.', '--fone-profile', 'qualification',
                '--nightly-candidate-dir', str(project / 'candidate'),
                '--nightly-timeout-seconds', '60',
                '--nightly-output', str(output), '--alluredir', str(output / 'allure-results')]
@@ -222,19 +227,21 @@ def test_a_late_fault_after_controller_collection_fails_the_same_native_case_and
                    for record in records for attachment in record.get('attachments', []))
 
 
-@pytest.mark.parametrize('mode', ['mcu-crash', 'mcu-crash-teardown', 'mcu-crash-no-cli', 'mcu-crash-assertion',
-                                  'mcu-crash-preparation', 'mcu-crash-before', 'mcu-crash-recovered',
-                                  'mcu-crash-repeat', 'mcu-crash-stale-ack', 'mcu-crash-assertion-recovered',
-                                  'mcu-crash-teardown-recovered'])
-def test_mcu_crash_fails_current_case_and_preserves_collection(tmp_path, monkeypatch, mode):
+def managed_profile(tmp_path, monkeypatch, mode):
     place = tmp_path / 'logs' / 'fone01'
     place.mkdir(parents=True)
     (place / 'session.json').write_text(json.dumps(dict(id='session', lease='one', phase='job', place='fone01')))
     lease = tmp_path / 'lease.json'
-    lease.write_text(json.dumps(dict(lease='one', duts=[dict(name='dut0', place='fone01', kind='probe')])))
+    dut = dict(name='dut0', place='fone01', kind='probe', state='linux', usb={'dut': {}},
+               uarts=dict.fromkeys(('cpu-console', 'mcu-cli', 'mcu-log', 'probe-cli')),
+               network=dict(username='test', address='192.0.2.1'))
+    lease.write_text(json.dumps(dict(lease='one', duts=[dut])))
     monkeypatch.setenv('FO_LEASE', str(lease))
     monkeypatch.setenv('FO_LOG_DIR', str(place.parent))
     monkeypatch.setenv('PATH', str(tmp_path))
+    ssh = tmp_path / 'ssh'
+    ssh.write_text(f'#!{sys.executable}\nraise SystemExit({255 if mode == "mcu-crash-ssh" else 0})\n')
+    ssh.chmod(0o700)
     if mode == 'mcu-crash-before':
         (place / 'crash_detected.flag').write_text(json.dumps(dict(
             lease='one', session='session', phase='job', event_id='new',
@@ -249,19 +256,30 @@ def entry(event_id):
                 symbols_verified_in_memory=True, decoded_exception='frame-' + event_id)
 if sys.argv[1] == 'mcu-crash-reboot':
     mode = os.environ['CHECK_MODE']
-    if not mode.endswith('-recovered') and mode not in ('mcu-crash-repeat', 'mcu-crash-stale-ack'):
+    if not mode.endswith('-recovered') and mode not in ('mcu-crash-repeat', 'mcu-crash-stale-ack', 'mcu-crash-ssh'):
         sys.exit('DUT failed to reboot')
     key = sys.argv[3]
     assert sys.argv[2] == 'dut0' and sys.argv[4] == '--report'
     session = Path(os.environ['FO_LOG_DIR']) / 'fone01' / 'session.json'
+    with session.with_name('events.jsonl').open('a') as stream:
+        print(json.dumps(dict(event='mcu-crash-recovered', event_id=key)), file=stream)
     session.write_text(json.dumps({**json.loads(session.read_text()), 'recovered_mcu_event': 'old' if mode == 'mcu-crash-stale-ack' else key}))
-    Path(sys.argv[5]).write_text(json.dumps(dict(ok=True,report=dict(ok=True,state='mcu',event_id=key))))
+    state = 'linux' if mode in ('mcu-crash-ssh', 'mcu-crash-recovered') else 'mcu'
+    Path(sys.argv[5]).write_text(json.dumps(dict(ok=True,report=dict(ok=True,state=state,event_id=key))))
     sys.exit(0)
 assert sys.argv[1:4] == ['mcu-crash-report', 'dut0', '--report']
 Path(sys.argv[4]).write_text(json.dumps(dict(report=dict(crashes=[entry('old'), entry('new'), entry('again')]))))
 """)
         cli.chmod(0o700)
-    result, output = run_profile(tmp_path, mode)
+    return run_profile(tmp_path, mode)
+
+
+@pytest.mark.parametrize('mode', ['mcu-crash', 'mcu-crash-teardown', 'mcu-crash-no-cli', 'mcu-crash-assertion',
+                                  'mcu-crash-preparation', 'mcu-crash-before', 'mcu-crash-recovered',
+                                  'mcu-crash-repeat', 'mcu-crash-stale-ack', 'mcu-crash-assertion-recovered',
+                                  'mcu-crash-teardown-recovered'])
+def test_mcu_crash_fails_current_case_and_preserves_collection(tmp_path, monkeypatch, mode):
+    result, output = managed_profile(tmp_path, monkeypatch, mode)
     assert result.returncode == 1, result.stdout + result.stderr
     events = (output / 'events.jsonl').read_text()
     recovered = mode.endswith('-recovered') or mode == 'mcu-crash-repeat'
@@ -293,3 +311,56 @@ Path(sys.argv[4]).write_text(json.dumps(dict(report=dict(crashes=[entry('old'), 
         assert not json.loads(attached['MCU crash recovery'])['ok']
     if mode.startswith('mcu-crash-assertion'):
         assert 'original failure' in result.stdout
+    if mode == 'mcu-crash-repeat':
+        journal = tmp_path / 'logs' / 'fone01' / 'events.jsonl'
+        rows = [json.loads(line) for line in journal.read_text().splitlines()]
+        assert [r['event_id'] for r in rows if r['event'] == 'mcu-crash-recovered'] == ['new', 'again']
+
+
+@pytest.mark.parametrize('mode', ['mcu-crash-ssh', 'mcu-crash-recovered', 'failed'])
+def test_mcu_units_reuse_after_failed_system_case(tmp_path, monkeypatch, mode):
+    from types import SimpleNamespace
+    from fone_testing.execution.qualification import Suite
+    from fone_testing.runtime.artifacts import write_json
+    from tests.preparation.candidate import CandidatePreparation
+
+    prepared = tmp_path / 'results'
+    linux = dict(BUILD_ID='build', kernel='kernel', profile='desktop')
+    candidate = dict(mcu=dict(sha256='digest', expect=dict(version='test')))
+    write_json(tmp_path / 'candidate.json', candidate)
+    write_json(prepared / 'lease-summary.json', dict(lease='one'))
+    write_json(prepared / 'initial.json', dict(report=dict(versions=dict(linux=linux))))
+    write_json(prepared / 'prepared.json', dict(ok=True, report=dict(
+        ok=True, state='linux', manifest=candidate, versions=dict(linux=linux, mcu=dict(version='test')),
+        steps=[dict(name='flash-mcu', result=dict(verified=True, sha256='digest'))])))
+    result, output = managed_profile(tmp_path, monkeypatch, mode)
+    assert result.returncode == 1, result.stdout + result.stderr
+    checks = json.loads((output / 'native-checks.json').read_text())['checks']
+    assert next(row for row in checks if '::test_check[' in row['nodeid'])['status'] == 'failed'
+    if mode != 'failed':
+        session = tmp_path / 'logs' / 'fone01' / 'session.json'
+        assert json.loads(session.read_text())['recovered_mcu_event'] == 'new'
+        assert (output / 'ssh-after-mcu-crash.log').is_file()
+
+    github_output = tmp_path / 'github-output'
+    github_output.touch()
+    root = Path(__file__).resolve().parents[3]
+    gate = subprocess.run([sys.executable, str(root / 'tools/check_mcu_preparation.py'),
+                           '--candidate-dir', tmp_path, '--prepared-dir', output],
+                          env={**os.environ, 'PYTHONPATH': str(root / 'src'), 'GITHUB_OUTPUT': str(github_output)},
+                          capture_output=True, text=True, timeout=10)
+    units = Suite(SimpleNamespace(output=tmp_path / 'units', started_at=None, timeout_seconds=60,
+                                  profile='qualification-mcu-units'))
+    units.candidate = candidate
+    preparation = CandidatePreparation(units)
+    if mode == 'mcu-crash-ssh':
+        assert gate.returncode == 1 and 'MCU units blocked' in gate.stderr
+        assert not github_output.read_text()
+        with pytest.raises(FileNotFoundError, match='lease-summary.json'):
+            preparation.reuse_preparation(output)
+        assert units.resources.network is None
+    else:
+        assert gate.returncode == 0, gate.stderr
+        assert github_output.read_text() == 'ready=true\n'
+        preparation.reuse_preparation(output)
+        assert units.resources.network['address'] == '192.0.2.1'

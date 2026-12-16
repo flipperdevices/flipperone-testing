@@ -133,9 +133,11 @@ after a system testcase failure when preparation is valid. Both step outcomes
 must pass; missing, skipped, failed or cancelled tests cannot pass the final gate.
 Separate result directories feed one Allure report. An installation or MCU
 readback-verification failure stops qualification immediately after recording
-that failure and collecting diagnostics. The unit step requires a successful
-same-lease preparation receipt; it is not started after failed preparation.
-A failed product testcase after successful preparation does not suppress units.
+that failure and collecting diagnostics. During MCU crash recovery the guard
+moves `lease-summary.json` to `lease-summary.recovering.json`. Both the workflow
+gate and the units process require the original file. The guard restores it only
+after verifying recovery, including SSH when Linux is running. The original
+testcase stays failed even when recovery succeeds and units can proceed.
 
 The common workflow retains `mcu_stage: all | system | units` for future
 separate-runner scheduling. Current PR calls always use `all`. A standalone units

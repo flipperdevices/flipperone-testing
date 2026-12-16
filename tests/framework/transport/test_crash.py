@@ -11,6 +11,9 @@ import pytest
 
 from fone_testing.infrastructure.lab.crashes import CrashGuard
 from fone_testing.runtime.context import RunContext
+from fone_testing.runtime.errors import Failure, McuCrashed, cleanup_access
+
+pytest_plugins = ('pytester',)
 
 
 @pytest.fixture
@@ -41,7 +44,7 @@ def ssh(tmp_path, source):
     path.chmod(0o700)
 
 
-@pytest.mark.parametrize('mode', ['wait', 'transfer', 'exit255', 'sshpass'])
+@pytest.mark.parametrize('mode', ['wait', 'transfer', 'exit255', 'sshpass', 'overwritten'])
 def test_fault_interrupts_only_live_operations(leased, tmp_path, mode):
     ctx, flag = leased
     if mode == 'sshpass':
@@ -54,7 +57,12 @@ import os,time
 from pathlib import Path
 Path({str(pid)!r}).write_text(str(os.getpid()))
 print('partial output',flush=True)
-Path({str(flag)!r}).write_text({json.dumps(event())!r})
+flag = Path({str(flag)!r})
+if {mode!r} == 'overwritten':
+    flag.with_name('events.jsonl').write_text({json.dumps(dict(event(), event='fault'))!r} + '\\n')
+    flag.write_text({json.dumps(event(channel='probe-cli', event_id='watchdog'))!r})
+else:
+    flag.write_text({json.dumps(event())!r})
 if {mode!r} == 'exit255':
     raise SystemExit(255)
 time.sleep(5)
@@ -73,6 +81,83 @@ time.sleep(5)
     ssh(tmp_path, 'print("ok")')
     for purpose in ('diagnostic', 'cleanup'):
         assert ctx.resources.shell.run(['true'], purpose, purpose=purpose).returncode == 0
+    with cleanup_access(ctx.resources):
+        assert ctx.resources.shell.run(['true'], 'finalizer').returncode == 0
+
+
+def test_smoke_without_console_check_catches_overwritten_crash(leased, pytester, monkeypatch):
+    _, flag = leased
+    monkeypatch.setenv('PATH', str(pytester.path))  # No real fo commands.
+    pytester.makeini(f'[pytest]\npythonpath = {Path(__file__).resolve().parents[3] / "src"}')
+    pytester.makeconftest("""
+        from fone_testing.runtime.prepared import PreparedDut
+        pytest_plugins = ('fone_testing.pytest_plugin.reporting', 'fone_testing.pytest_plugin.fixtures')
+        PreparedDut.prepare = lambda *args: None
+    """)
+    pytester.makepyfile(f"""
+        from pathlib import Path
+        import pytest
+
+        @pytest.mark.fone_platform('mcu')
+        def test_smoke(suite):
+            flag = Path({str(flag)!r})
+            flag.with_name('events.jsonl').write_text({json.dumps(dict(event(), event='fault'))!r} + '\\n')
+            flag.write_text({json.dumps(event(channel='cpu-console', event_id='panic'))!r})
+    """)
+    result = pytester.runpytest_subprocess('-q')
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(['*MCU crash on dut0 (example)*'])
+
+
+def test_no_fault_and_first_mcu_flag_need_no_journal(leased, monkeypatch):
+    ctx, flag = leased
+    guard = ctx.resources.crash_guard
+    monkeypatch.setattr(guard, '_journal_faults', lambda: pytest.fail('Unexpected journal read'))
+    guard.check()
+    flag.write_text(json.dumps(event()))
+    with pytest.raises(McuCrashed, match='example'):
+        guard.check()
+
+
+def test_journal_ignores_each_acknowledged_incident_and_retries_partial_append(leased):
+    _, flag = leased
+    session = flag.with_name('session.json')
+    session.write_text(json.dumps(dict(json.loads(session.read_text()), recovered_mcu_event='second')))
+    flag.write_text(json.dumps(event(channel='probe-cli', event_id='watchdog')))
+    journal = flag.with_name('events.jsonl')
+    with journal.open('w') as stream:
+        for key in ('first', 'second'):
+            print(json.dumps(event(event='fault', event_id=key)), file=stream)
+            print(json.dumps(dict(event='mcu-crash-recovered', event_id=key)), file=stream)
+    guard = CrashGuard.managed()
+    guard.check()
+    line = json.dumps(event(event='fault', event_id='third'))
+    with journal.open('a') as stream:
+        stream.write(line[:12])
+    guard.check()
+    with journal.open('a') as stream:
+        print(line[12:], file=stream)
+    with pytest.raises(McuCrashed, match='third'):
+        guard.check()
+
+
+def test_foreign_recovery_cannot_hide_a_journal_fault(leased):
+    ctx, flag = leased
+    flag.write_text(json.dumps(event(channel='probe-cli', event_id='watchdog')))
+    with flag.with_name('events.jsonl').open('w') as stream:
+        print(json.dumps(event(event='fault')), file=stream)
+        print(json.dumps(dict(event='mcu-crash-recovered', session='other', event_id='example')), file=stream)
+    with pytest.raises(Failure, match='foreign'):
+        ctx.resources.crash_guard.check()
+
+
+@pytest.mark.parametrize('fields', [dict(lease='other'), dict(session='prior'), dict(phase='restore')])
+def test_foreign_journal_fault_is_not_a_product_crash(leased, fields):
+    ctx, flag = leased
+    flag.write_text(json.dumps(event(channel='cpu-console')))
+    flag.with_name('events.jsonl').write_text(json.dumps(event(event='fault', **fields)) + '\n')
+    with pytest.raises(Failure, match='foreign'):
+        ctx.resources.crash_guard.check()
 
 
 def test_slow_stdin_across_wait_slice(leased, tmp_path):
@@ -84,7 +169,6 @@ def test_slow_stdin_across_wait_slice(leased, tmp_path):
 
 
 def test_foreign_flag_is_not_a_product_crash(leased):
-    from fone_testing.runtime.errors import Failure
     ctx, flag = leased
     flag.write_text(json.dumps(event(session='prior')))
     with pytest.raises(Failure, match='foreign'):

@@ -27,10 +27,12 @@ Local SSH, offline tools and fake devices keep their existing behavior.
   For older hosts use session, channel, timestamp and text as a best-effort
   identity. Never change files on the read-only mount.
 - Check at setup before requesting device readiness. An existing MCU fault
-  blocks the case and carries the phase `before case`. Ignore only the exact event ID
-  in the same session’s `recovered_mcu_event` field. The flag is
-  only the latest observation. Keep the final journal check for overwritten
-  flags, late writes and separate pytest invocations.
+  blocks the case and carries the phase `before case`. When a flag exists
+  for another channel or after a recovery, read the session's `events.jsonl`
+  incrementally, including during SSH waits and smoke tests. Ignore only
+  IDs acknowledged by `mcu-crash-recovered` in this journal or by the
+  session's `recovered_mcu_event`. Keep the final console check for the
+  whole lease, including recovered incidents.
 
 ## 2. Bound the wait inside the existing command transport
 
