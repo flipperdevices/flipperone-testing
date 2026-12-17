@@ -15,8 +15,6 @@ pytestmark = [
 ]
 
 MCU = {
-    'format': 'uf2',
-    'sha256': '594622de7f2801d4ac7d36fe025524e387b84d128e64795a34eed01555729cb6',
     'expect': {'rp2350_firmware_commit': 'ed8ef07c', 'rp2350_firmware_commit_dirty': 'false',
                'rp2350_firmware_target': '2'},
     'symbols': {'revision': 'ed8ef07c3eb06e7f140a22be0877e11adde6b409', 'target': '2',
@@ -34,10 +32,6 @@ def test_usage_fault_during_ssh(suite):
     guard = ctx.crash_guard
     assert guard and guard.dut['place'] == 'fone01'
     assert suite.candidate['mcu']['expect'] == MCU['expect']
-    manifest = ctx.output / 'candidate.json'
-    manifest.write_text(json.dumps({'schema': 1, 'hardware': 'flipper-one', 'mcu': MCU}))
-    suite.lab.prepare(manifest, ctx.output / 'prepared.json')
-    suite.lab.refresh_network()
     (ctx.output / 'boot-before.txt').write_text(str(boot_id(suite, 'ssh-before')))
     uart = ['fo', 'uart', guard.dut['name'], 'mcu-cli']
     subprocess.run([*uart, 'crash', '--expect', 'Usage: crash'], check=True, timeout=10, capture_output=True)
