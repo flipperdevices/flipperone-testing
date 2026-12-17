@@ -18,9 +18,9 @@ on:
         type: string
         default: ''
       suite:
-        description: Execution profile
+        description: Execution profile (mcu-crash deliberately crashes and reboots fone01)
         type: choice
-        options: [smoke, baseline, wifi, features]
+        options: [smoke, baseline, wifi, features, mcu-crash]
         default: smoke
       linux_update_build:
         description: Features only; explicit newer rootfs build for the independent profile update case
@@ -45,7 +45,7 @@ jobs:
     name: ${{ inputs.suite == 'wifi' && 'wifi' || 'linux' }}
     if: inputs.suite != 'features'
     env:
-      REPORT_SUITE: ${{ inputs.suite == 'baseline' && 'baseline-complement' || inputs.suite == 'wifi' && 'wifi-connectivity' || 'linux-smoke' }}
+      REPORT_SUITE: ${{ inputs.suite == 'mcu-crash' && 'mcu-crash' || inputs.suite == 'baseline' && 'baseline-complement' || inputs.suite == 'wifi' && 'wifi-connectivity' || 'linux-smoke' }}
       LINUX_SUITE: ${{ inputs.suite }}
     runs-on: [fone-lab]
     timeout-minutes: 30
@@ -56,13 +56,13 @@ jobs:
         FO_TAGS: real
         FO_UARTS: cpu-console,mcu-cli,mcu-log,probe-cli
         FO_USB: probe,dut
-        FO_SUITE: linux
+        FO_SUITE: ${{ inputs.suite == 'mcu-crash' && 'mcu' || 'linux' }}
         FO_STATE: linux
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-tests
       - uses: ./.github/actions/setup-functional
-        if: inputs.suite != 'baseline'
+        if: inputs.suite != 'baseline' && inputs.suite != 'mcu-crash'
         with:
           network_links_json: ${{ vars.FONE_NETWORK_LINKS_JSON }}
       - name: Run the selected Linux product checks
@@ -76,6 +76,7 @@ jobs:
           router_ap_tests=tests/linux/networking/links/test_functional_links.py::TestFunctionalNetworkLinks::test_router_ap_payload_exchange
           case "$LINUX_SUITE" in
             smoke) set -- tests/mcu tests/linux tests/flipctl tests/e2e --linux-smoke-with "$wifi_tests" --linux-smoke-with "$router_ap_tests" ;;
+            mcu-crash) set -- tools/mcu_crash_smoke.py ;;
             wifi) set -- "$wifi_tests" "$router_ap_tests" ;;
             baseline) set -- tests/mcu tests/linux tests/flipctl tests/e2e -m 'device_baseline and not linux_smoke' ;;
           esac
@@ -97,6 +98,8 @@ jobs:
         uses: ./.github/actions/allure-report
         with:
           suite: ${{ env.REPORT_SUITE }}
+          upload_testops: ${{ inputs.suite != 'mcu-crash' }}
+          restore_history: ${{ inputs.suite != 'mcu-crash' }}
           source_status: ${{ job.status }}
           github_token: ${{ github.token }}
           testops_token: ${{ secrets.ALLURE_TOKEN }}
