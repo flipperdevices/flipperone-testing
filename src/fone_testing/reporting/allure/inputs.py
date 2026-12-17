@@ -13,7 +13,7 @@ import tarfile
 
 from fone_testing.reporting.evidence import redaction, strict_json
 from fone_testing.reporting.evidence.files import MAX_FILE, open_readonly
-from fone_testing.reporting.evidence.probe import EvidenceError
+from fone_testing.reporting.evidence.probe import EvidenceError, MAX_EVENT_BYTES
 
 
 MAX_ARCHIVE = 64 * 1024 * 1024
@@ -226,7 +226,7 @@ def measurement_inputs(evidence):
         if len(paths) > 32:
             raise EvidenceError('Too many probe event streams')
         for path in paths:
-            raw = evidence.read(path.relative_to(evidence.root).as_posix())
+            raw = evidence.read(path.relative_to(evidence.root).as_posix(), limit=MAX_EVENT_BYTES)
             for line in raw.splitlines():
                 if not line.strip():
                     continue

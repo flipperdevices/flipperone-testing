@@ -421,6 +421,25 @@ def test_latest_console_capture_replaces_the_canonical_snapshot_and_failed_captu
         assert not (tmp_path / 'probe-evidence.json').exists()
 
 
+def test_merged_probe_journal_can_exceed_the_regular_attachment_limit(tmp_path):
+    from fone_testing.reporting.allure.inputs import Evidence, measurement_inputs
+    from fone_testing.reporting.evidence.files import MAX_FILE
+
+    root = tmp_path / 'results'
+    journal = root / 'debug-probe-events/one/events.jsonl'
+    journal.parent.mkdir(parents=True)
+    line = json.dumps({'event': 'activity', 'text': 'x' * 65536}) + '\n'
+    journal.write_text(line * (MAX_FILE // len(line) + 1) + '{"event":"fault","text":"panic"}\n')
+    assert len(measurement_inputs(Evidence(root))['faults']) == 1
+    output = tmp_path / 'evidence'
+    package(root, native(root), output, Sanitizer())
+    with zipfile.ZipFile(output / 'run-evidence.zip') as archive:
+        assert b'panic' in archive.read('runner/debug-probe-events/one/events.jsonl')
+    journal.rename(root / 'other.jsonl')
+    with pytest.raises(SanitizationError):
+        package(root, root / 'allure-results', tmp_path / 'bad', Sanitizer())
+
+
 def test_bundle_contains_all_dut_logs_history_metadata_and_native_evidence(tmp_path):
     root = tmp_path / 'results'
     root.mkdir()

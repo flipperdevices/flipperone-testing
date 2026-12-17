@@ -172,7 +172,7 @@ def test_journal_limits_apply_across_rotation(leased, monkeypatch, limit):
     flag.write_text(json.dumps(event(channel='probe-cli')))
     flag.with_name('events.jsonl.1').write_text(journal(START))
     flag.with_name('events.jsonl').write_text(journal(dict(event='next')))
-    monkeypatch.setattr('fone_testing.infrastructure.lab.crashes.' + limit,
+    monkeypatch.setattr('fone_testing.reporting.evidence.probe.' + limit,
                         len(journal(START)) if limit == 'MAX_EVENT_BYTES' else 1)
     with pytest.raises(Failure, match='journal'):
         ctx.resources.crash_guard.check()

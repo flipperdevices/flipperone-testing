@@ -1,6 +1,7 @@
 """Export sanitized probe metadata; raw console captures stay on the lab host."""
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from datetime import datetime
@@ -18,6 +19,7 @@ MAX_EVENT_LINE_BYTES = 256 * 1024
 MAX_EVENT_BYTES = 32 * 1024 * 1024
 MAX_EVENTS = 100_000
 MAX_FAULTS = 1000
+MAX_SEGMENTS = 32  # fo-lab includes the active journal in this limit.
 
 
 class EvidenceError(ValueError):
@@ -76,16 +78,67 @@ def event_time(value):
         raise EvidenceError("Probe metadata requires timezone-aware timestamps") from None
 
 
-def export_probe_events(source, destination, secrets=(), *, lease=None):
-    """Atomically publish only sanitized per-DUT session.json and events.jsonl.
+@contextmanager
+def journal_segments(path, *, since_inode=None):
+    """Pin the active journal first, then yield retained files oldest first."""
+    with ExitStack() as stack:
+        def segment(file):
+            stream = stack.enter_context(os.fdopen(open_readonly(file), 'rb'))
+            return stream, os.fstat(stream.fileno())
 
-    Destination must be absent or empty. The returned manifest contains relative
-    exported paths, an omitted_file_count, and sanitized fault event records
-    carrying source_file. Raw captures and rotations are deliberately omitted.
-    Every DUT in the required lease contract must have matching job metadata and
-    an event stream beginning at session-start. Missing or invalid evidence
-    aborts the entire export; absence can never mean an absence of faults.
-    """
+        active = segment(path)
+        segments = [active]
+        if active[1].st_ino != since_inode:
+            suffixes = (p.name.removeprefix(path.name + '.') for p in path.parent.glob(path.name + '.*'))
+            oldest = max((int(s) for s in suffixes if s.isdecimal()), default=0)
+            if oldest >= MAX_SEGMENTS:
+                raise EvidenceError('Too many console journal segments')
+            for index in range(1, oldest + 1):
+                try:
+                    prior = segment(path.with_name(f'{path.name}.{index}'))
+                except FileNotFoundError:
+                    raise EvidenceError('Gap in console journal segments') from None
+                segments.append(prior)
+                if prior[1].st_ino == since_inode:
+                    break
+            else:
+                if since_inode is not None:
+                    raise EvidenceError('Lost console journal cursor')
+            if path.stat().st_ino != active[1].st_ino:
+                raise EvidenceError('Console journal rotated while opening segments')
+        yield segments[::-1]
+
+
+def journal_rows(segments, *, allow_partial=False):
+    """Apply the byte and record limits to the whole snapshot."""
+    if sum(info.st_size - stream.tell() for stream, info in segments) > MAX_EVENT_BYTES:
+        raise EvidenceError('Console journal exceeds size limit')
+    count = 0
+    for stream, info in segments:
+        before = count
+        offset = stream.tell()
+        while offset < info.st_size:
+            line = stream.readline(min(MAX_EVENT_LINE_BYTES + 1, info.st_size - offset))
+            if not line or len(line) > MAX_EVENT_LINE_BYTES:
+                raise EvidenceError('Truncated or oversized console journal record')
+            if not line.endswith(b'\n'):
+                if allow_partial and stream is segments[-1][0]:
+                    stream.seek(offset)
+                    return
+                raise EvidenceError('Incomplete console journal record')
+            offset += len(line)
+            if not line.strip():
+                continue
+            count += 1
+            if count > MAX_EVENTS:
+                raise EvidenceError('Console journal exceeds record limit')
+            yield count, parse_object(line.decode('utf-8'), f'events.jsonl, line {count}')
+        if not allow_partial and count == before:
+            raise EvidenceError('Empty console journal segment')
+
+
+def export_probe_events(source, destination, secrets=(), *, lease=None):
+    """Atomically publish sanitized session metadata and one ordered journal per DUT."""
     source, destination = Path(source), Path(destination)
     secrets = (secrets,) if isinstance(secrets, str) else tuple(secrets)
     lease_id, places = lease_identity(lease)
@@ -97,83 +150,56 @@ def export_probe_events(source, destination, secrets=(), *, lease=None):
     if source.resolve() == destination.resolve() or source.resolve() in destination.resolve().parents:
         raise EvidenceError("Probe destination must be outside the source")
     file_count = sum(1 for _ in files_without_symlinks(source))
-    selected = []
-    for place in places:
-        dut = source / place
-        if dut.is_symlink() or not dut.is_dir():
-            raise EvidenceError(f"Missing real probe evidence directory for {place}")
-        for name in ("session.json", "events.jsonl"):
-            path = dut / name
-            if path.is_symlink() or not path.is_file():
-                raise EvidenceError(f"Missing real probe metadata: {place}/{name}")
-            selected.append(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=".probe-evidence-", dir=destination.parent))
     exported, faults, sessions = [], [], {}
-    started = {}
     try:
-        for path in selected:
-            relative = path.relative_to(source)
-            target = temporary / relative
-            target.parent.mkdir(exist_ok=True)
-            place = relative.parts[0]
-            if path.name == "session.json":
-                try:
-                    with os.fdopen(open_readonly(path), 'rb') as stream:
-                        raw = stream.read(MAX_SESSION_BYTES + 1)
-                    if len(raw) > MAX_SESSION_BYTES:
-                        raise EvidenceError('Probe session metadata exceeds size limit')
-                    value = parse_object(raw.decode('utf-8'), str(relative))
-                except (OSError, UnicodeError):
-                    raise EvidenceError(f'Cannot read probe metadata: {relative}') from None
-                if (value.get("lease") != lease_id or value.get("place") != place
-                        or value.get("phase") != "job" or not isinstance(value.get("id"), str)
-                        or not value["id"]):
-                    raise EvidenceError(f"Probe session does not match leased DUT: {place}")
-                sessions[place] = value["id"]
-                started[place] = event_time(value.get("started"))
-                rendered = json.dumps(scrub_json(value, secrets), indent=2) + "\n"
-            else:
-                total, number = 0, 0
-                try:
-                    with os.fdopen(open_readonly(path), 'rb') as stream, target.open('w', encoding='utf-8') as output:
-                        while line := stream.readline(MAX_EVENT_LINE_BYTES + 1):
-                            total += len(line)
-                            if len(line) > MAX_EVENT_LINE_BYTES or total > MAX_EVENT_BYTES:
-                                raise EvidenceError('Probe events exceed size limit')
-                            if not line.strip():
-                                continue
-                            number += 1
-                            if number > MAX_EVENTS:
-                                raise EvidenceError('Probe events exceed record limit')
-                            line = line.decode('utf-8')
-                            value = parse_object(line, f"{relative}, line {number}")
-                            if not isinstance(value.get("event"), str) or not value["event"]:
-                                raise EvidenceError(f"Missing event type in {relative}, line {number}")
-                            if number == 1 and (value["event"] != "session-start" or value.get("phase") != "job"):
-                                raise EvidenceError(f"Probe event history lacks session-start: {place}")
-                            if number > 1 and value["event"] == "session-start":
-                                raise EvidenceError(f"Probe event history contains another session: {place}")
-                            if (event_time(value.get("at")) < started[place]
-                                    or ("lease" in value and value["lease"] != lease_id)
-                                    or ("session" in value and value["session"] != sessions[place])):
-                                raise EvidenceError(f"Probe event does not match leased session: {place}, line {number}")
-                            sanitized = scrub_json(value, secrets)
-                            if value.get("event") == "fault":
-                                if len(faults) >= MAX_FAULTS:
-                                    raise EvidenceError('Probe faults exceed record limit')
-                                faults.append({**sanitized, "source_file": relative.as_posix()})
-                            output.write(json.dumps(sanitized) + '\n')
-                except (OSError, UnicodeError):
-                    raise EvidenceError(f'Cannot read probe metadata: {relative}') from None
-                if not number:
-                    raise EvidenceError(f"Probe event history is empty: {place}")
-            if path.name == 'session.json':
-                target.write_text(rendered, encoding='utf-8')
-            exported.append(relative.as_posix())
+        for place in places:
+            dut = source / place
+            if dut.is_symlink() or not dut.is_dir():
+                raise EvidenceError(f"Missing real probe evidence directory for {place}")
+            target = temporary / place
+            target.mkdir()
+            with os.fdopen(open_readonly(dut / "session.json"), "rb") as stream:
+                raw = stream.read(MAX_SESSION_BYTES + 1)
+            if len(raw) > MAX_SESSION_BYTES:
+                raise EvidenceError("Probe session metadata exceeds size limit")
+            session = parse_object(raw.decode("utf-8"), f"{place}/session.json")
+            if (session.get("lease") != lease_id or session.get("place") != place
+                    or session.get("phase") != "job" or not isinstance(session.get("id"), str)
+                    or not session["id"]):
+                raise EvidenceError(f"Probe session does not match leased DUT: {place}")
+            sessions[place] = session["id"]
+            started = event_time(session.get("started"))
+            rendered = json.dumps(scrub_json(session, secrets), indent=2) + "\n"
+            (target / "session.json").write_text(rendered, encoding="utf-8")
+
+            relative = f"{place}/events.jsonl"
+            with (journal_segments(dut / "events.jsonl") as segments,
+                  (target / "events.jsonl").open("w", encoding="utf-8") as output):
+                for number, value in journal_rows(segments):
+                    event = value.get("event")
+                    if not isinstance(event, str) or not event:
+                        raise EvidenceError(f"Missing event type in {relative}, line {number}")
+                    if number == 1 and (event != "session-start" or value.get("phase") != "job"):
+                        raise EvidenceError(f"Probe event history lacks session-start: {place}")
+                    if number > 1 and event == "session-start":
+                        raise EvidenceError(f"Probe event history contains another session: {place}")
+                    if (event_time(value.get("at")) < started or value.get("lease", lease_id) != lease_id
+                            or value.get("session", session["id"]) != session["id"]):
+                        raise EvidenceError(f"Probe event does not match leased session: {place}, line {number}")
+                    sanitized = scrub_json(value, secrets)
+                    if event == "fault":
+                        if len(faults) >= MAX_FAULTS:
+                            raise EvidenceError("Probe faults exceed record limit")
+                        faults.append({**sanitized, "source_file": relative})
+                    output.write(json.dumps(sanitized) + "\n")
+            exported.extend((f"{place}/session.json", relative))
         os.replace(temporary, destination)
+    except (OSError, UnicodeError):
+        raise EvidenceError(f"Cannot export probe metadata for {place}") from None
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
-    return {"files": exported, "omitted_file_count": file_count - len(selected), "faults": faults,
+    return {"files": exported, "omitted_file_count": file_count - len(exported), "faults": faults,
             "lease": lease_id, "sessions": sessions}

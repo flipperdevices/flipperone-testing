@@ -11,7 +11,7 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 
-from fone_testing.reporting.evidence.probe import event_time, lease_identity, parse_object
+from fone_testing.reporting.evidence.probe import MAX_EVENT_BYTES, event_time, lease_identity, parse_object
 from fone_testing.reporting.allure.inputs import Evidence
 from .redaction import REDACTED, is_sensitive_key
 from .files import MAX_FILE, MAX_TOTAL, SanitizationError, read_file
@@ -106,6 +106,12 @@ def clean_body(name, body, sanitizer):
     return name, sanitizer.clean_text(ANSI.sub('', text)).encode()
 
 
+def file_limit(name):
+    if re.fullmatch(r'runner/(?:diagnostics/console-final/)?debug-probe-events/[^/]+/events\.jsonl', name):
+        return MAX_EVENT_BYTES
+    return MAX_FILE
+
+
 def package(results, native, output, sanitizer, *, session_sources=()):
     """Publish all collected diagnostics, with an index and no extra test cases."""
     results, native, output = Path(results), Path(native), Path(output)
@@ -117,7 +123,7 @@ def package(results, native, output, sanitizer, *, session_sources=()):
         if name in selected:
             raise SanitizationError('Duplicate evidence path')
         total += len(body)
-        if len(body) > MAX_FILE or total > MAX_TOTAL or len(selected) >= MAX_ENTRIES:
+        if total > MAX_TOTAL or len(selected) >= MAX_ENTRIES:
             raise SanitizationError('Run evidence exceeds publication limits')
         selected[name] = body
 
@@ -134,7 +140,8 @@ def package(results, native, output, sanitizer, *, session_sources=()):
             if path.suffix not in TEXT_SUFFIXES or RAW_CAPTURE.search(name) or filename == 'lease.json':
                 omitted.append({'path': name, 'reason': 'Not a publishable text diagnostic; DUT archive contents are expanded below.'})
                 continue
-            add('runner/' + name, read_file(path))
+            entry = 'runner/' + name
+            add(entry, read_file(path, limit=file_limit(entry)))
     evidence = Evidence(results, select_dut=lambda name:
                         name.startswith('results/') and Path(name).suffix in TEXT_SUFFIXES
                         and not RAW_CAPTURE.search(name))
@@ -168,7 +175,7 @@ def package(results, native, output, sanitizer, *, session_sources=()):
     cleaned = dict(clean_body(name, body, sanitizer) for name, body in selected.items())
     if len(cleaned) != len(selected):
         raise SanitizationError('Sanitized evidence paths collide')
-    if any(len(body) > MAX_FILE for body in cleaned.values()) or sum(map(len, cleaned.values())) > MAX_TOTAL:
+    if any(len(body) > file_limit(name) for name, body in cleaned.items()) or sum(map(len, cleaned.values())) > MAX_TOTAL:
         raise SanitizationError('Sanitized run evidence exceeds publication limits')
     manifest = {'schema': 1, 'files': [
         {'path': name, 'bytes': len(body), 'sha256': hashlib.sha256(body).hexdigest()}
