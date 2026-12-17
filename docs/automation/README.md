@@ -12,7 +12,6 @@ and [priorities](../strategy/priorities.md).
 | [Execution profiles](runs.md) | Inspect selection, prepare a profile, and run checks |
 | [Workload preparation](workloads.md) | Builder environment, bundle preparation, and verification |
 | [MCU firmware and runtime](mcu.md) | Image conversion, installation, standalone mode, and runtime checks |
-| [MCU crash handling plan](mcu-crash-plan.md) | Proposed SSH interruption, test verdicts and evidence |
 | [Wi-Fi test access points](wifi.md) | Router setup, temporary AP ownership, and cleanup |
 | [Functional network links](network-functions.md) | Independent USB NCM/AP peers, finite traffic, and scope limits |
 | [Functional product checks](product-functions.md) | FlipCTL, apps, MediaBox, profiles, and Linux update transactions |
