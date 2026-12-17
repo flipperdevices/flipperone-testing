@@ -587,3 +587,31 @@ def test_mcu_crash_audit_joins_host_capture_to_case_once_even_after_recovery(tmp
     assert crash['version'] == ('0.2.0-rc3' if captured else 'Unknown')
     assert crash['recovered'] is captured
     assert (output / 'report/evidence/run-evidence.zip').is_file()
+    trace = (output / 'report/evidence/mcu-crash-1.txt').read_text()
+    assert 'UsageFault: pc=0x1000C730' in trace and 'Event event' in trace
+    assert record['name'] in trace and 'No verified symbols' in trace
+    assert len(audit['evidence']['stacks']) == 1
+
+
+def test_each_crash_gets_its_own_sanitized_trace_with_only_verified_symbols(tmp_path):
+    source, output = tmp_path / 'source', tmp_path / 'report'
+    native(source, status='failed', exit_code=1)
+    captures = source / 'diagnostics/mcu-crashes'
+    captures.mkdir(parents=True)
+    records = [dict(session='s', fault=dict(event_id=event, text='UsageFault: pc=0x1000C730'),
+                    symbols_verified_in_memory=verified,
+                    decoded_exception='cli_command_crash at cli.c:584',
+                    registers_and_stacks='Thread 1 (main):\n#0  0x10032376 in handler () at fault.c:180\n'
+                                         'Thread 2 (other):\n#0  0x10000000 in task () password=private')
+               for event, verified in [('one', True), ('two', False)]]
+    (captures / 'fone01.json').write_text(json.dumps({'crashes': records}))
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+        audit = finish(source, output, suite='unit', source_status='failure')['audit']
+    directory = output / 'report/evidence'
+    first, second = [path.read_text() for path in sorted(directory.glob('mcu-crash-*.txt'))]
+    assert 'Event one' in first and 'cli.c:584' in first and 'fault.c:180' in first
+    assert 'Thread 2' in first and 'private' not in first
+    assert 'Event two' in second and '0x10032376' in second
+    assert 'handler' not in second and 'cli_command_crash' not in second
+    assert [entry['sha256'] for entry in audit['evidence']['stacks']] == [
+        hashlib.sha256(text.encode()).hexdigest() for text in (first, second)]

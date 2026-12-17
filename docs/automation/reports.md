@@ -71,8 +71,11 @@ reporting step outcomes. Publication errors fail the publication step while
 preserving the test records. Artifact collection runs after ordinary reporting errors.
 
 When an MCU crashes, the GitHub Actions job summary lists the affected test,
-fault type, MCU version and recovery outcome when available. It links to the
-verified Allure page, diagnostics ZIP and file index from the same attempt.
+fault type, MCU version and recovery outcome when available. Each **Stack trace**
+link opens that incident’s sanitized text directly in the browser. The file
+includes decoded frames only when fo-lab verified the symbols against the
+running MCU. Otherwise it shows available addresses and the capture limitation.
+The verified Allure page, diagnostics ZIP and file index remain available below.
 If S3 publication fails, use the GitHub artifact link to download the report
 and sanitized evidence. The failed case keeps its verdict after recovery.
 
@@ -207,11 +210,13 @@ retrieval matches the uploaded bytes. `publication.json` and
 `QA_AWS_ACCESS_KEY_ID` and `QA_AWS_SECRET_ACCESS_KEY` are scoped to publication.
 S3 contains the HTML and the separate `evidence/run-evidence.zip` and
 `evidence/evidence-index.json` downloads under the same run/attempt prefix.
-The page links to these files without embedding them. Both downloads are checked
+The page links to these files without embedding them. Crash runs also publish
+`evidence/mcu-crash-<n>.txt` for each incident, numbered from 1 in summary order.
+All evidence files are checked
 against the generator's size/SHA-256 inventory, conditionally uploaded and
 verified through anonymous GET before the HTML is published. An HTML page
 containing evidence links is rejected before upload if their inventory or files
-are missing. Keep `generation-audit.json` and both downloads beside the HTML for
+are missing. Keep `generation-audit.json` and the evidence directory beside the HTML for
 publication. Download the whole report artifact to use its relative links
 offline. Native records are also
 retained in the report artifact. Evidence selection and redaction rules are defined in

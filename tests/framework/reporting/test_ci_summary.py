@@ -63,6 +63,19 @@ def test_crash_summary_uses_verified_publication_and_keeps_raw_data_out(tmp_path
     assert text.count(ARTIFACT) == 1
 
 
+def test_every_incident_links_to_its_own_verified_stack_even_after_the_tenth(tmp_path):
+    crashes = [dict(kind='UsageFault', test=f'case-{i}', version='rc3') for i in range(1, 13)]
+    evidence = [dict(name=f'mcu-crash-{i}.txt', url=f'https://qa.example/{i}.txt') for i in range(12, 0, -1)]
+    (tmp_path / 'audit.json').write_text(json.dumps({'mcu_crashes': crashes}))
+    (tmp_path / 'publication.json').write_text(json.dumps({
+        'status': 'published', 'report_url': 'https://qa.example/report', 'evidence': evidence}))
+    text = report_links(tmp_path, rendered=True, published=True, artifact_url=ARTIFACT)
+    rows = [line for line in text.splitlines() if line.startswith('- ')]
+    assert len(rows) == 12
+    for i, row in enumerate(rows, 1):
+        assert f'`case-{i}`' in row and f'[Stack trace](https://qa.example/{i}.txt)' in row
+
+
 def test_partial_publication_keeps_only_the_github_artifact(tmp_path):
     (tmp_path / 'audit.json').write_text(json.dumps({'mcu_crashes': [{'kind': 'BusFault', 'version': 'Unknown'}]}))
     (tmp_path / 'publication.json').write_text(json.dumps({

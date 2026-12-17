@@ -151,6 +151,31 @@ class PublishReport(unittest.TestCase):
             self.assertTrue(state['idempotent'])
             self.assertTrue(all(row['idempotent'] for row in state['evidence']))
 
+    def test_stack_is_verified_and_opens_inline_and_cannot_be_substituted(self):
+        from fone_testing.reporting.allure.mcu_crashes import write_stacks
+        from fone_testing.reporting.evidence.sanitize import Sanitizer
+        with tempfile.TemporaryDirectory() as directory:
+            self.evidence(directory)
+            root = Path(directory)
+            audit = root / 'generation-audit.json'
+            data = json.loads(audit.read_text())
+            data['evidence']['stacks'] = write_stacks(root / 'evidence', ['#0 crash()'], Sanitizer())
+            audit.write_text(json.dumps(data))
+            client, verified = FakeS3(), []
+            code, _, state = self.invoke(directory, client=client,
+                verification=lambda url, body, **kwargs: verified.append(url))
+            self.assertEqual(code, 0)
+            stack = client.writes[-2]
+            self.assertTrue(stack['Key'].endswith('/123/2/evidence/mcu-crash-1.txt'))
+            self.assertEqual(stack['ContentDisposition'], 'inline')
+            self.assertEqual(stack['ContentType'], 'text/plain; charset=utf-8')
+            self.assertEqual(stack['Body'], b'#0 crash()')
+            self.assertEqual(verified[-2], state['evidence'][-1]['url'])
+            (root / 'evidence/mcu-crash-1.txt').write_text('#1 crash()')
+            client = FakeS3()
+            self.assertEqual(self.invoke(directory, client=client)[0], 1)
+            self.assertFalse(client.writes)
+
     def test_missing_or_changed_evidence_is_rejected_before_upload(self):
         for change in ('missing', 'changed', 'copied-html', 'missing-audit', 'missing-index'):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:

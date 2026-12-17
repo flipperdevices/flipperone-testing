@@ -3,6 +3,7 @@ import re
 
 from fone_testing.reporting.evidence.files import read_json
 from .config import https_url
+from .mcu_crashes import stack_name
 
 
 def _code(value):
@@ -25,8 +26,17 @@ def report_links(directory, *, rendered, published, artifact_url):
     if not crashes:
         link = _link('Download report and sanitized evidence', artifact_url)
         return link + '\n' if link else ''
+    urls = {}
+    links = []
+    if published:
+        state = read_json(directory / 'publication.json')
+        if state['status'] == 'published':
+            urls = {item['name']: item['url'] for item in state.get('evidence', [])}
+            links = [_link('Allure report', state['report_url']),
+                     _link('Diagnostics ZIP', urls.get('run-evidence.zip')),
+                     _link('Evidence index', urls.get('evidence-index.json'))]
     lines = [f'### MCU crashes ({len(crashes)})', '']
-    for crash in crashes[:10]:
+    for number, crash in enumerate(crashes, 1):
         details = [_code(crash['kind'])]
         if crash.get('test'):
             details.append(_code(crash['test']))
@@ -36,18 +46,11 @@ def report_links(directory, *, rendered, published, artifact_url):
             details.append('DUT recovered')
         elif crash.get('recovered') is False:
             details.append('**DUT recovery failed**')
+        trace = _link('Stack trace', urls.get(stack_name(number)))
+        if trace:
+            details.append(trace)
         lines.append('- ' + ' · '.join(details))
-    if len(crashes) > 10:
-        lines.append(f'- {len(crashes) - 10} more in the report')
     lines.append('')
-    links = []
-    if published:
-        state = read_json(directory / 'publication.json')
-        if state['status'] == 'published':
-            urls = {item['name']: item['url'] for item in state.get('evidence', [])}
-            links = [_link('Allure report', state['report_url']),
-                     _link('Diagnostics ZIP', urls.get('run-evidence.zip')),
-                     _link('Evidence index', urls.get('evidence-index.json'))]
     links.append(_link('GitHub artifact', artifact_url))
     lines.append(' · '.join(filter(None, links)) or 'No diagnostic artifacts were published.')
     return '\n'.join(lines) + '\n'

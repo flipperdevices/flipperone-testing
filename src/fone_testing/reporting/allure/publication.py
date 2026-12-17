@@ -17,11 +17,13 @@ from urllib.request import Request, urlopen
 
 from fone_testing.reporting.evidence.files import MAX_FILE, MAX_TOTAL, read_file, read_json, write_json
 from fone_testing.reporting.evidence.redaction import environment_secrets, scrub_text
+from fone_testing.reporting.allure.mcu_crashes import stack_name
 from fone_testing.reporting.allure.config import DEFAULT_BUCKET, DEFAULT_REGION, report_prefix
 
 
 MAX_REPORT_BYTES = 16 * 1024 * 1024
 CONTENT_TYPE = "text/html; charset=utf-8"
+STACK_TYPE = "text/plain; charset=utf-8"
 
 
 class PublicationError(ValueError):
@@ -127,7 +129,7 @@ class EvidenceLinks(HTMLParser):
 
 
 def evidence_files(html, body):
-    """Read only the two downloads declared by the completed report generator."""
+    """Check the generated inventory before publishing any evidence."""
     directory = html.parent / 'evidence'
     audit = html.parent / 'generation-audit.json'
     try:
@@ -137,22 +139,25 @@ def evidence_files(html, body):
             if directory.exists() or links:
                 raise ValueError('Evidence downloads have no generation inventory')
             return []
+        expected = {
+            'run-evidence.zip': ('application/zip', MAX_TOTAL + MAX_FILE, evidence.get('zip_bytes'), evidence.get('zip_sha256')),
+            'evidence-index.json': ('application/json', MAX_FILE, evidence.get('manifest_bytes'), evidence.get('manifest_sha256')),
+        }
+        for number, stack in enumerate(evidence.get('stacks', []), 1):
+            expected[stack_name(number)] = (STACK_TYPE, MAX_FILE, stack.get('bytes'), stack.get('sha256'))
         if (links != {'evidence/run-evidence.zip', 'evidence/evidence-index.json'}
                 or evidence.get('delivery') != 'external'
                 or evidence.get('archive') != 'evidence/run-evidence.zip'
                 or evidence.get('manifest') != 'evidence/evidence-index.json'
                 or directory.is_symlink() or not directory.is_dir()
-                or {path.name for path in directory.iterdir()} != {'run-evidence.zip', 'evidence-index.json'}):
+                or {path.name for path in directory.iterdir()} != set(expected)):
             raise ValueError('Invalid evidence inventory')
         files = []
-        for name, kind, mime, limit in (
-                ('run-evidence.zip', 'zip', 'application/zip', MAX_TOTAL + MAX_FILE),
-                ('evidence-index.json', 'manifest', 'application/json', MAX_FILE)):
-            body = read_file(directory / name, root=directory, limit=limit)
-            digest = hashlib.sha256(body).hexdigest()
-            if len(body) != evidence.get(kind + '_bytes') or digest != evidence.get(kind + '_sha256'):
+        for name, (mime, limit, size, checksum) in expected.items():
+            content = read_file(directory / name, root=directory, limit=limit)
+            if len(content) != size or hashlib.sha256(content).hexdigest() != checksum:
                 raise ValueError('Evidence bytes differ from the generation inventory')
-            files.append((name, body, digest, mime))
+            files.append((name, content, checksum, mime))
         return files
     except (OSError, ValueError, TypeError, AttributeError):
         raise PublicationError('Evidence downloads are missing, unsafe or differ from the generated report') from None
@@ -240,14 +245,15 @@ def main(argv=None):
             evidence_url = public_url(args.bucket, args.region, args.public_base_url, evidence_key)
             state.update(stage='evidence-upload')
             write_json(args.output, state)
+            disposition = 'inline' if mime == STACK_TYPE else f'attachment; filename="{name}"'
             reused = put_report(client, args.bucket, evidence_key, content, checksum,
-                                content_type=mime, disposition='attachment; filename="' + name + '"')
+                                content_type=mime, disposition=disposition)
             state.update(stage='evidence-verification')
             write_json(args.output, state)
             verify_public(evidence_url, content, accept=mime)
             state['evidence'].append({'name': name, 'key': evidence_key, 'url': evidence_url,
                                       'sha256': checksum, 'size_bytes': len(content), 'idempotent': reused})
-        # Publish the entry point only after both linked downloads are available.
+        # Publish the entry point only after all evidence is available.
         state.update(stage='upload')
         write_json(args.output, state)
         idempotent = put_report(client, args.bucket, key, body, digest)
