@@ -33,6 +33,13 @@ Local SSH, offline tools and fake devices keep their existing behavior.
   IDs acknowledged by `mcu-crash-recovered` in this journal or by the
   session's `recovered_mcu_event`. Keep the final console check for the
   whole lease, including recovered incidents.
+- On rotation, resume at the previous inode and byte offset, then read
+  newer segments in order through `events.jsonl.1` and the active file.
+  A fresh reader requires `session-start` in rotated history. A lost
+  cursor, a missing segment or an incomplete archived record fails the
+  check. Only an unfinished active line can wait for the next poll.
+  Each poll accepts at most 32 segments, 32 MiB, 100,000 records and
+  256 KiB per line. Exceeding a limit is an infrastructure failure.
 
 ## 2. Bound the wait inside the existing command transport
 
@@ -74,7 +81,10 @@ The fault alone must fail qualification. No raw RAM or ELF in job artifacts.
 After finalizers, attach the matching scrubbed capture, including UART, registers,
 thread stacks and verified addresses, to the failing case. Request
 `fo mcu-crash-reboot dut0 EVENT_ID` once. The host owns reset and firmware
-verification. Refresh the lease and prove SSH access on Linux. Attach the
+verification. A watchdog or panic that supersedes the MCU fault prevents
+the host from authorizing that reset. The original crash still fails the
+case and the missing recovery blocks subsequent tests and preparation reuse.
+After a successful reset, refresh the lease and prove SSH access on Linux. Attach the
 recovery result to the original case. A successful recovery admits the next
 independent test. The original case stays failed and the overall run stays red.
 A missing acknowledgement, a failed recovery, an interrupted or quarantined DUT,
