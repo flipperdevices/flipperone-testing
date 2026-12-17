@@ -178,11 +178,7 @@ fo-lab then restores only the MCU after the lease. MCU repository variable
 explicit build): that bundle is downloaded, written and verified as in nightly,
 and its number, manifests, identities and hashes are pinned in provenance.
 Nightly, not the PR run, covers the latest Linux. The receiver ref is `FONE_SYSTEM_TESTS_REF` (normally `main`) and its workflow
-is `FONE_SYSTEM_TESTS_WORKFLOW` (normally `pr-mcu-smoke.yml`). Before either draft
-PR is merged, use ref `ssecsd/issue-10-mcu-system-smoke` and workflow
-`nightly-mcu.yml`: that registered workflow accepts `mcu_request` and uses the
-same PR run name, full profile and receipt. Remove overrides after registration
-of the dedicated PR entry on the default branch.
+is `FONE_SYSTEM_TESTS_WORKFLOW` (normally `pr-mcu-smoke.yml`).
 
 PR reports use `pr-mcu-smoke` without history or TestOps. Allure HTML is published
 using system-testing's existing S3 secrets and archived with sanitized evidence.
