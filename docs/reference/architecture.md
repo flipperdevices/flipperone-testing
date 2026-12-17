@@ -166,7 +166,16 @@ test releases the file after its read; fixture teardown is the fallback.
 Resource owners declare remote evidence exclusions, so the runner has no UFS
 filename or storage cleanup call.
 
-Each qualification ends with `tests/e2e/test_console.py`, which reads
+Managed qualification and smoke cases check the leased `dut0` crash flag
+at setup, after the test body and after finalizers. Foreground SSH commands
+and transfers also check during waits, at most one second apart. An MCU
+fault fails the case and leaves cleanup and diagnostics available. The next
+case can run after a verified in-lease reboot and a matching host acknowledgement.
+Attachments identify the fault by lease, session and event ID.
+Older flags fall back to the channel, timestamp and text. A missing or
+unverified stack does not cancel the failure.
+
+A complete qualification ends with `tests/e2e/test_console.py`, which reads
 the leased console evidence and asserts that no critical fault occurred. The
 runner collects and sanitizes evidence independently of that product verdict.
 This test explicitly registers its assertion with `after_teardown`. The callback

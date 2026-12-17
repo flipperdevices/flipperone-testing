@@ -1,16 +1,9 @@
-import importlib.util
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from fone_testing.reporting.evidence import redaction
-
-
-SPEC = importlib.util.spec_from_file_location(
-    "nightly_evidence", Path(__file__).parents[3] / "src/fone_testing/reporting/evidence/probe.py")
-evidence = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(evidence)
+from fone_testing.reporting.evidence import probe as evidence, redaction
 
 
 class EvidenceExport(unittest.TestCase):
@@ -57,7 +50,7 @@ class EvidenceExport(unittest.TestCase):
                     "secret_info": {"value": "x"}, "message": "uses " + secret}],
                 notice="Default credentials: user / not-supplied-secret")
             omitted = ["cpu-console.tx.bin", "cpu-console.tx.bin.1", "cpu-console.rx.bin",
-                       "mcu-cli.tx.bin", "serial.jsonl", "serial.jsonl.1", "events.jsonl.1", "unknown.json"]
+                       "mcu-cli.tx.bin", "serial.jsonl", "serial.jsonl.1", "unknown.json"]
             for name in omitted:
                 (dut / name).write_text("RAW-SECRET")
             (dut / "nested").mkdir()
@@ -77,6 +70,51 @@ class EvidenceExport(unittest.TestCase):
             self.assertEqual(session["nested"][0]["secret_info"], "[redacted]")
             self.assertEqual(session["lease"], "lease-123")
             self.assertEqual(json.loads((destination / "fone01/events.jsonl").read_text().splitlines()[2])["count"], 2)
+
+    def test_rotated_events_export_one_ordered_scrubbed_stream(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, destination = Path(directory) / "source", Path(directory) / "export"
+            dut = source / "fone01"
+            fault = dict(event="fault", event_id="one", channel="mcu-log", text="crash secret")
+            ack = dict(event="mcu-crash-recovered", event_id="one")
+            self.metadata(dut, [fault, ack, {"event": "done"}])
+            active = dut / "events.jsonl"
+            start, crash, recovered, done = active.read_text().splitlines(keepends=True)
+            (dut / "events.jsonl.2").write_text(start + crash)
+            (dut / "events.jsonl.1").write_text(recovered)
+            active.write_text(done)
+
+            manifest = self.export(source, destination, ("secret",))
+            output = destination / "fone01"
+            self.assertEqual(sorted(p.name for p in output.iterdir()), ["events.jsonl", "session.json"])
+            rows = [json.loads(line) for line in (output / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([row["event"] for row in rows], ["session-start", "fault", "mcu-crash-recovered", "done"])
+            self.assertEqual(rows[1]["text"], "crash [redacted]")
+            self.assertEqual(rows[1]["event_id"], rows[2]["event_id"])
+            self.assertEqual(manifest["faults"], [dict(rows[1], source_file="fone01/events.jsonl")])
+
+    def test_invalid_archive_aborts_export(self):
+        for case in ("gap", "empty", "lost-start", "foreign", "symlink", "partial"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                source, destination = Path(directory) / "source", Path(directory) / "export"
+                dut = source / "fone01"
+                self.metadata(dut, [{"event": "fault", "session": "other" if case == "foreign" else self.session["id"]}])
+                active = dut / "events.jsonl"
+                archive = dut / ("events.jsonl.2" if case in ("gap", "empty") else "events.jsonl.1")
+                active.replace(archive)
+                active.write_text(json.dumps(dict(event="done", at=self.session["started"])) + "\n")
+                if case == "empty":
+                    (dut / "events.jsonl.1").touch()
+                elif case == "lost-start":
+                    archive.write_text(active.read_text())
+                elif case == "symlink":
+                    archive.rename(source / "outside")
+                    archive.symlink_to(source / "outside")
+                elif case == "partial":
+                    archive.write_text(archive.read_text() + '{"event":')
+                with self.assertRaises(evidence.EvidenceError):
+                    self.export(source, destination)
+                self.assertFalse(destination.exists())
 
     def test_symlinks_are_not_exported_or_followed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -106,7 +144,7 @@ class EvidenceExport(unittest.TestCase):
                 source, destination = root / "source", root / "export"
                 dut = source / "fone01"
                 self.metadata(dut)
-                (dut / "events.jsonl").write_text(malformed)
+                (dut / "events.jsonl").write_text(malformed + "\n")
                 with self.assertRaises(evidence.EvidenceError) as caught:
                     self.export(source, destination)
                 self.assertNotIn("SENSITIVE", str(caught.exception))
@@ -191,7 +229,7 @@ class EvidenceExport(unittest.TestCase):
             with self.subTest(rows=rows), tempfile.TemporaryDirectory() as directory:
                 source, destination = Path(directory) / "source", Path(directory) / "export"
                 self.metadata(source / "fone01")
-                (source / "fone01/events.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
+                (source / "fone01/events.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
                 with self.assertRaises(evidence.EvidenceError):
                     self.export(source, destination)
                 self.assertFalse(destination.exists())
@@ -211,10 +249,14 @@ class EvidenceExport(unittest.TestCase):
     def test_oversized_or_excessive_events_abort_without_partial_export(self):
         from unittest.mock import patch
         for limit, value in (('MAX_SESSION_BYTES', 8), ('MAX_EVENT_LINE_BYTES', 8),
-                             ('MAX_EVENT_BYTES', 8), ('MAX_EVENTS', 1), ('MAX_FAULTS', 0)):
+                             ('MAX_EVENT_BYTES', 100), ('MAX_EVENTS', 1), ('MAX_FAULTS', 0)):
             with self.subTest(limit=limit), tempfile.TemporaryDirectory() as directory:
                 source, destination = Path(directory) / 'source', Path(directory) / 'export'
                 self.metadata(source / 'fone01', [{'event': 'fault', 'message': 'observed fault'}])
+                active = source / 'fone01/events.jsonl'
+                start, fault = active.read_bytes().splitlines(keepends=True)
+                active.with_name('events.jsonl.1').write_bytes(start)
+                active.write_bytes(fault)
                 with patch.object(evidence, limit, value), self.assertRaises(evidence.EvidenceError):
                     self.export(source, destination)
                 self.assertFalse(destination.exists())

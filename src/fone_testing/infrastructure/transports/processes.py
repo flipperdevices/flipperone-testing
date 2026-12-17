@@ -2,6 +2,8 @@
 import os
 import signal
 import subprocess
+import time
+import tempfile
 
 
 def spawn(argv, **kwargs):
@@ -39,12 +41,42 @@ def stop(process):
             send(kill=True)  # The leader can exit while a descendant still runs.
 
 
-def run(argv, *, input=None, timeout, **kwargs):
+def _communicate(process, input, timeout, check_wait):
+    if check_wait is None:
+        return process.communicate(input, timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            stdout, stderr = process.communicate(input, timeout=min(1, max(0, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired as expired:
+            check_wait(expired.stdout)
+            if time.monotonic() >= deadline:
+                expired.timeout = timeout
+                raise
+        else:
+            check_wait(stdout)
+            return stdout, stderr
+
+
+def run(argv, *, input=None, timeout, check_wait=None, **kwargs):
+    if check_wait is not None:
+        check_wait()
+        if input is not None:
+            # communicate(None) after a timeout cannot resume a partially
+            # written stdin pipe. Give ssh a private, seekable input instead.
+            with tempfile.TemporaryFile() as stream:
+                stream.write(input)
+                stream.seek(0)
+                return _run(argv, None, timeout, check_wait, stdin=stream, **kwargs)
     if input is not None:
         kwargs['stdin'] = subprocess.PIPE
+    return _run(argv, input, timeout, check_wait, **kwargs)
+
+
+def _run(argv, input, timeout, check_wait, **kwargs):
     with spawn(argv, **kwargs) as process:
         try:
-            stdout, stderr = process.communicate(input, timeout=timeout)
+            stdout, stderr = _communicate(process, input, timeout, check_wait)
             return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
         except subprocess.TimeoutExpired as expired:
             stop(process)

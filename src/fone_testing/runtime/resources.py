@@ -23,6 +23,7 @@ class DeviceResources:
         self.runtime_state: str | None = None
         self.quarantined: str | None = None
         self.interrupted: bool = False
+        self.crash_guard = None
         self.cleanup_active: bool = False
         self.ssh_strict_host_keys: bool = False
         self.remote_evidence_excludes: set[str] = set()

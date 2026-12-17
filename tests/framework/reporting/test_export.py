@@ -421,6 +421,25 @@ def test_latest_console_capture_replaces_the_canonical_snapshot_and_failed_captu
         assert not (tmp_path / 'probe-evidence.json').exists()
 
 
+def test_merged_probe_journal_can_exceed_the_regular_attachment_limit(tmp_path):
+    from fone_testing.reporting.allure.inputs import Evidence, measurement_inputs
+    from fone_testing.reporting.evidence.files import MAX_FILE
+
+    root = tmp_path / 'results'
+    journal = root / 'debug-probe-events/one/events.jsonl'
+    journal.parent.mkdir(parents=True)
+    line = json.dumps({'event': 'activity', 'text': 'x' * 65536}) + '\n'
+    journal.write_text(line * (MAX_FILE // len(line) + 1) + '{"event":"fault","text":"panic"}\n')
+    assert len(measurement_inputs(Evidence(root))['faults']) == 1
+    output = tmp_path / 'evidence'
+    package(root, native(root), output, Sanitizer())
+    with zipfile.ZipFile(output / 'run-evidence.zip') as archive:
+        assert b'panic' in archive.read('runner/debug-probe-events/one/events.jsonl')
+    journal.rename(root / 'other.jsonl')
+    with pytest.raises(SanitizationError):
+        package(root, root / 'allure-results', tmp_path / 'bad', Sanitizer())
+
+
 def test_bundle_contains_all_dut_logs_history_metadata_and_native_evidence(tmp_path):
     root = tmp_path / 'results'
     root.mkdir()
@@ -543,3 +562,56 @@ def test_empty_product_upload_is_explicit_and_does_not_create_output(tmp_path):
     with pytest.raises(ValueError, match='No product results'):
         export_results(source, output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize('captured', [True, False])
+def test_mcu_crash_audit_joins_host_capture_to_case_once_even_after_recovery(tmp_path, captured):
+    source, output = tmp_path / 'source', tmp_path / 'report'
+    directory = native(source, status='failed', exit_code=1)
+    fault = {'session': 's', 'event_id': 'event', 'text': '\x1b[0mUsageFault: pc=0x1000C730'}
+    record = json.loads((directory / 'one-result.json').read_text())
+    for name, value in [('MCU crash', {'fault': fault}), ('MCU crash recovery', {'ok': captured})]:
+        filename = f"{len(record['attachments'])}-attachment.json"
+        record['attachments'].append({'name': name, 'source': filename, 'type': 'application/json'})
+        (directory / filename).write_text(json.dumps(value))
+    (directory / 'one-result.json').write_text(json.dumps(record))
+    if captured:
+        path = source / 'diagnostics/mcu-crashes/fone01.json'
+        path.parent.mkdir(parents=True)
+        crash = {'session': 's', 'fault': fault, 'firmware': {'rp2350_firmware_version': '0.2.0-rc3'}}
+        path.write_text(json.dumps({'report': {'crashes': [crash, crash]}}))
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+        audit = finish(source, output, suite='pr-mcu-smoke', source_status='failure')['audit']
+    crash, = audit['mcu_crashes']
+    assert crash['kind'] == 'UsageFault' and crash['test'] == record['name']
+    assert crash['version'] == ('0.2.0-rc3' if captured else 'Unknown')
+    assert crash['recovered'] is captured
+    assert (output / 'report/evidence/run-evidence.zip').is_file()
+    trace = (output / 'report/evidence/mcu-crash-1.txt').read_text()
+    assert 'UsageFault: pc=0x1000C730' in trace and 'Event event' in trace
+    assert record['name'] in trace and 'No verified symbols' in trace
+    assert len(audit['evidence']['stacks']) == 1
+
+
+def test_each_crash_gets_its_own_sanitized_trace_with_only_verified_symbols(tmp_path):
+    source, output = tmp_path / 'source', tmp_path / 'report'
+    native(source, status='failed', exit_code=1)
+    captures = source / 'diagnostics/mcu-crashes'
+    captures.mkdir(parents=True)
+    records = [dict(session='s', fault=dict(event_id=event, text='UsageFault: pc=0x1000C730'),
+                    symbols_verified_in_memory=verified,
+                    decoded_exception='cli_command_crash at cli.c:584',
+                    registers_and_stacks='Thread 1 (main):\n#0  0x10032376 in handler () at fault.c:180\n'
+                                         'Thread 2 (other):\n#0  0x10000000 in task () password=private')
+               for event, verified in [('one', True), ('two', False)]]
+    (captures / 'fone01.json').write_text(json.dumps({'crashes': records}))
+    with patch('fone_testing.reporting.allure.finish.subprocess.run', side_effect=renderer):
+        audit = finish(source, output, suite='unit', source_status='failure')['audit']
+    directory = output / 'report/evidence'
+    first, second = [path.read_text() for path in sorted(directory.glob('mcu-crash-*.txt'))]
+    assert 'Event one' in first and 'cli.c:584' in first and 'fault.c:180' in first
+    assert 'Thread 2' in first and 'private' not in first
+    assert 'Event two' in second and '0x10032376' in second
+    assert 'handler' not in second and 'cli_command_crash' not in second
+    assert [entry['sha256'] for entry in audit['evidence']['stacks']] == [
+        hashlib.sha256(text.encode()).hexdigest() for text in (first, second)]

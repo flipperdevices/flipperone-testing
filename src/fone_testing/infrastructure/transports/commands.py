@@ -20,7 +20,7 @@ import time
 from .processes import run as run_process, spawn, stop, alive
 
 from fone_testing.reporting.evidence.redaction import scrub_json, scrub_text
-from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, require_available
+from fone_testing.runtime.errors import CommandTimeout, ConnectionLost, Failure, McuCrashed, require_available
 
 SSH_USERNAME = re.compile(r'[a-z_][a-z0-9_-]*')
 
@@ -137,6 +137,13 @@ class Commands:
         with ctx.reporting.command_step(title + label, parameters) as add:
             yield add
 
+    def _wait_options(self, argv, purpose):
+        guard = getattr(self.resources, 'crash_guard', None)
+        if (guard is not None and purpose == 'operation' and not self.resources.cleanup_active
+                and argv[0] in ('ssh', 'sshpass')):
+            return {'check_wait': guard.check}
+        return {}
+
     def _log_command(self, log, argv):
         """The whole command line opens its log; the report step shows only what runs."""
         log.write(safe_output(('COMMAND ' + shlex.join(argv) + '\n').encode(), self.resources.secrets))
@@ -151,7 +158,12 @@ class Commands:
                 try:
                     proc = run_process(argv, input=input, stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT, env=ctx.env, cwd=cwd,
-                        timeout=timeout if purpose == 'cleanup' else ctx.remaining(timeout))
+                        timeout=timeout if purpose == 'cleanup' else ctx.remaining(timeout),
+                        **self._wait_options(argv, purpose))
+                except McuCrashed as crash:
+                    log.write(safe_output(crash.output or b'', ctx.secrets))
+                    crash.output = None
+                    raise
                 except subprocess.TimeoutExpired as expired:
                     # Keep what the command printed before it hung. The message names
                     # the label only: an argv can carry a whole agent script.
@@ -173,7 +185,8 @@ class Commands:
             self._log_command(log, argv)
             try:
                 proc = run_process(argv, stdin=stdin, stdout=stdout or log, stderr=log,
-                                   env=ctx.env, timeout=timeout if purpose == 'cleanup' else ctx.remaining(timeout))
+                                   env=ctx.env, timeout=timeout if purpose == 'cleanup' else ctx.remaining(timeout),
+                                   **self._wait_options(argv, purpose))
             except subprocess.TimeoutExpired as expired:
                 raise CommandTimeout(f'{label}: no result within {expired.timeout:g} seconds') from None
             add('exit_code', proc.returncode)

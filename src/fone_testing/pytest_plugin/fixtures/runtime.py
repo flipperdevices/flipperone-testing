@@ -7,6 +7,7 @@ import pytest
 from fone_testing.runtime.prepared import PreparedDut, smoke_state
 from fone_testing.runtime.local import LocalDut
 from fone_testing.runtime.errors import ConnectionLost
+from fone_testing.pytest_plugin.crashes import guard_case, record_failure
 
 AfterTeardown = Callable[[Callable[[], None]], None]
 _FINAL_CHECKS = pytest.StashKey[list[Callable[[], None]]]()
@@ -70,7 +71,7 @@ def _suite_controller(request, reporting) -> Iterator[RunContext]:
 
 
 @pytest.fixture
-def suite(_suite_controller: RunContext, reporting) -> RunContext:
+def suite(_suite_controller: RunContext, reporting, request, after_teardown) -> RunContext:
     """Share successful preparation, never pytest's cached setup exception."""
     controller = _suite_controller
     if getattr(controller.resources, 'quarantined', None):
@@ -79,6 +80,8 @@ def suite(_suite_controller: RunContext, reporting) -> RunContext:
     if getattr(controller.resources, 'interrupted', False):
         pytest.exit('Run interrupted; refusing another DUT case', returncode=143)
     preparation = getattr(controller, '_smoke_preparation', None)
+    if preparation is not None:
+        guard_case(request, controller, after_teardown)
     if preparation is not None and not getattr(controller, '_smoke_prepared', False):
         platform, state = preparation
         with reporting.step('Prepare ' + platform + ' smoke state: ' + state):
@@ -89,7 +92,9 @@ def suite(_suite_controller: RunContext, reporting) -> RunContext:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    yield
+    outcome = yield
+    if outcome.get_result().failed:
+        record_failure(item)
     controller = item.funcargs.get('_suite_controller')
     if (call.excinfo is not None and isinstance(call.excinfo.value, ConnectionLost)
             and controller is not None and hasattr(controller, '_smoke_preparation')):

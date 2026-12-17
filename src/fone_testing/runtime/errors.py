@@ -40,3 +40,11 @@ def cleanup_access(resources):
         yield
     finally:
         resources.cleanup_active = previous
+
+
+class McuCrashed(AssertionError):
+    """A product fault, never eligible for a transport retry."""
+    def __init__(self, dut, fault, output=None):
+        self.output = output
+        identity = fault.get('event_id') or fault['at']
+        super().__init__(f'MCU crash on {dut} ({identity})')
