@@ -1,10 +1,21 @@
-# Flipper One — RC 0.2.0 Test Report
+# Flipper One FlipperOS 0.2.0 — RC Test Report
 
 Date: December 17, 2026  
 Device: Flipper One f2  
 Builds: RC2 #177 and RC3 #181  
 Launch: [TestOps #64885](https://flipper.testops.cloud/launch/64885)  
 Report status: Draft
+
+| Component | [RC2 #177](https://github.com/flipperdevices/flipperone-update-bundles/blob/v0.2.0-rc2/bundle.yaml) | [RC3 #181](https://github.com/flipperdevices/flipperone-update-bundles/blob/v0.2.0-rc3/bundle.yaml) |
+| --- | --- | --- |
+| Hardware revision | `f2` | `f2` |
+| MCU firmware | `0.2.0-rc2` (`51570a6c`) | `0.2.0-rc3` (`ed8ef07c`) |
+| Linux kernel (mainline) | `7.4.0-rc5` (`3f22a88c3dcc`) | `7.4.0-rc6` (`dca9d97fa144`) |
+| Linux build scripts | `50659fa7` | `8c0b63cf` |
+| FlipCTL | `ada2dfaa` | `dfb60940` |
+| Boot menu | `a08eb006` | `a08eb006` |
+| Installer | `28857efa` | `a9e64a22` |
+| Recovery | `c59cdbd6` | `331ab527` |
 
 ## 1. Test Results
 
