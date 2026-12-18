@@ -3,6 +3,7 @@ import hashlib
 from pathlib import Path
 import shutil
 
+from fone_testing.infrastructure.builds.mcu import FIRMWARE_NAME, MAX_UF2_BYTES
 from fone_testing.infrastructure.lab.contracts import network_from_lease
 from fone_testing.infrastructure.lab.lease import read_lease
 from fone_testing.runtime.artifacts import read_json, write_json
@@ -43,10 +44,10 @@ class CandidatePreparation(Component):
         if not includes_linux:
             # No Linux is written: every later identity check expects the one already installed.
             suite.expected = installed_linux(suite.initial)
-        mcu_path = candidate_dir / 'mcu-swd.uf2'
+        mcu_path = candidate_dir / FIRMWARE_NAME
         with self.step('Verify the selected MCU image against its SHA-256'):
             if (mcu_path.is_symlink() or not mcu_path.is_file()
-                    or mcu_path.stat().st_size > 32 * 1024**2
+                    or mcu_path.stat().st_size > MAX_UF2_BYTES
                     or hashlib.sha256(mcu_path.read_bytes()).hexdigest() != suite.candidate['mcu']['sha256']):
                 raise Failure('Selected MCU image is missing or has a different SHA-256')
         self.lab.upload('the MCU image', mcu_path, 'upload-mcu', timeout=60)

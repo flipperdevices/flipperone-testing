@@ -43,7 +43,7 @@ def validate_request(value):
     hashed = value['schema'] == 2
     for key in ('run_id', 'run_attempt', 'pr_number'):
         require(type(value.get(key)) is int and value[key] > 0, 'Invalid ' + key)
-    hashes = (('uf2_sha256', 64), ('table_sha256', 64)) if hashed else ()
+    hashes = (('uf2_sha256', 64),) if hashed else ()
     for key, size in (('firmware_commit', 40), ('source_sha', 40), *hashes):
         require(isinstance(value.get(key), str) and re.fullmatch('[0-9a-f]{' + str(size) + '}', value[key]),
                 'Invalid ' + key)
@@ -55,14 +55,13 @@ def validate_request(value):
     artifact = value.get('artifact')
     require(artifact is None or (isinstance(artifact, str) and ARTIFACT_NAME.fullmatch(artifact)),
             'Invalid artifact')
-    for field in ('uf2', 'table'):
-        url = value.get(field + '_url')
-        require(isinstance(url, str) and url.startswith(FIRMWARE_BASE), 'Invalid ' + field + ' URL')
-        parsed = urlsplit(url)
-        require(not parsed.query and not parsed.fragment
-                and not any(part in ('.', '..') for part in parsed.path.split('/')), 'Invalid image path')
-        size = value.get(field + '_size')
-        require(not hashed or (type(size) is int and 0 < size <= mcu.MAX_UF2_BYTES), 'Invalid ' + field + ' size')
+    url = value.get('uf2_url')
+    require(isinstance(url, str) and url.startswith(FIRMWARE_BASE), 'Invalid uf2 URL')
+    parsed = urlsplit(url)
+    require(not parsed.query and not parsed.fragment
+            and not any(part in ('.', '..') for part in parsed.path.split('/')), 'Invalid image path')
+    size = value.get('uf2_size')
+    require(not hashed or (type(size) is int and 0 < size <= mcu.MAX_UF2_BYTES), 'Invalid uf2 size')
     return value
 
 
@@ -94,10 +93,8 @@ def verify_source(value, get=api):
     branch = pr['head']['ref']
     base = FIRMWARE_BASE + quote(branch, safe='/') + '/'
     suffix = re.escape(quote(branch.replace('/', '_'), safe='')) + r'-[0-9]{8}-' + value['firmware_commit'][:8] + r'\.uf2'
-    for field, prefix in (('uf2', 'flipper-one-mcu-f2-firmware-'), ('table', 'flipper-one-mcu-partition-table-')):
-        url = value[field + '_url']
-        require(url.startswith(base) and re.fullmatch(re.escape(base + prefix) + suffix, url),
-                'MCU image URL does not match the source PR and commit')
+    require(re.fullmatch(re.escape(base + 'flipper-one-mcu-f2-firmware-') + suffix, value['uf2_url']),
+            'MCU image URL does not match the source PR and commit')
     return artifact
 
 
@@ -122,55 +119,43 @@ def declared_commit(manifest, revision):
     return commit
 
 
-def artifact_images(value, artifact):
-    """Read the requested images and the declared commit out of the run's artifact."""
+def artifact_image(value, artifact):
+    """Read the requested UF2 and the declared commit out of the run's artifact."""
     client = GitHub(SOURCE, os.environ['MCU_PR_TEST_TOKEN'])
     archive = client.get(f"actions/artifacts/{artifact['id']}/zip", archive=True)
-    uf2, table = (value[field + '_url'].rsplit('/', 1)[-1] for field in ('uf2', 'table'))
+    uf2 = value['uf2_url'].rsplit('/', 1)[-1]
     with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
         entries = {entry.filename: entry for entry in bundle.infolist()}
         require(len(entries) == len(bundle.infolist()), 'Firmware artifact has duplicate entries')
-        require(set(entries) >= {uf2, table, 'manifest.json'}, 'Firmware artifact does not carry the images')
-        for name, limit in ((uf2, mcu.MAX_UF2_BYTES), (table, mcu.MAX_UF2_BYTES),
-                            ('manifest.json', MAX_MANIFEST_BYTES)):
+        require(set(entries) >= {uf2, 'manifest.json'}, 'Firmware artifact does not carry the images')
+        for name, limit in ((uf2, mcu.MAX_UF2_BYTES), ('manifest.json', MAX_MANIFEST_BYTES)):
             require(entries[name].file_size <= limit and not stat.S_ISLNK(entries[name].external_attr >> 16),
                     'Firmware artifact entry is invalid')
         manifest = json.loads(bundle.read('manifest.json'))
-        # The manifest names what the artifact holds, so it has to agree with the URLs already
-        # checked against the PR branch and commit, and it has to come from this very run.
-        require(manifest.get('components', {}).get('firmware_uf2') == uf2
-                and manifest.get('components', {}).get('partition_table') == table,
-                'Firmware artifact does not match the requested images')
-        return ({value['uf2_url']: bundle.read(uf2), value['table_url']: bundle.read(table)},
-                declared_commit(manifest, value['firmware_commit']))
-
-
-def pin_images(value, open_url):
-    """Read each image once, bounded, and record the size and hash of what was read."""
-    images = {}
-    for field in ('uf2', 'table'):
-        with open_url(value[field + '_url']) as response:
-            body = response.read(mcu.MAX_UF2_BYTES + 1)
-        require(0 < len(body) <= mcu.MAX_UF2_BYTES, 'Invalid ' + field + ' size')
-        images[value[field + '_url']] = body
-        value[field + '_sha256'], value[field + '_size'] = hashlib.sha256(body).hexdigest(), len(body)
-    return images
+        require(manifest.get('components', {}).get('firmware_uf2') == uf2,
+                'Firmware artifact does not match the requested UF2')
+        return bundle.read(uf2), declared_commit(manifest, value['firmware_commit'])
 
 
 def prepare(value, output):
-    value = dict(validate_request(value))
+    value = {k: v for k, v in validate_request(value).items() if not k.startswith('table_')}
     artifact = verify_source(value)
-    open_url = lambda url: urlopen(url, timeout=60)
     commit = None
     if artifact is not None:
-        sources, commit = artifact_images(value, artifact)
-        open_url = lambda url: io.BytesIO(sources[url])
-    if value['schema'] == 3:
-        images = pin_images(value, open_url)
-        open_url = lambda url: io.BytesIO(images[url])
-    tool = mcu.converter()
-    require(value['table_sha256'] == tool['policy']['partition_table_sha256'], 'Unqualified MCU partition table')
+        firmware, commit = artifact_image(value, artifact)
+    else:
+        with urlopen(value['uf2_url'], timeout=60) as response:
+            firmware = response.read(mcu.MAX_UF2_BYTES + 1)
+    require(0 < len(firmware) <= mcu.MAX_UF2_BYTES, 'Invalid uf2 size')
+    digest = hashlib.sha256(firmware).hexdigest()
+    if value['schema'] == 2:
+        require(value['uf2_sha256'] == digest and value['uf2_size'] == len(firmware),
+                'MCU artifact size/SHA-256 mismatch')
+    value.update(uf2_sha256=digest, uf2_size=len(firmware))
+    selected = {'revision': value['firmware_commit'],
+                'firmware': {'url': value['uf2_url'], 'sha256': digest, 'size_bytes': len(firmware)}}
     output.mkdir(parents=True, exist_ok=True)
+    spec = mcu.save_image(selected, output, firmware, declared_commit=commit)
     source = {**value, 'source_repository': SOURCE,
               'source_run_url': f"https://github.com/{SOURCE}/actions/runs/{value['run_id']}"}
     if value['linux_build_number'] is None:
@@ -186,12 +171,7 @@ def prepare(value, output):
         candidates.download_archive(provenance['archive'], output)
         provenance['archive']['verified_local'] = True
         linux = f"pinned `{candidate['linux']['expect']}`"
-    selected = {'revision': value['firmware_commit'], 'converter': tool,
-        'firmware': {'url': value['uf2_url'], 'sha256': value['uf2_sha256'],
-                     'size_bytes': value['uf2_size']},
-        'partition_table': {'url': value['table_url'], 'sha256': value['table_sha256'],
-                            'size_bytes': value['table_size']}}
-    candidate['mcu'] = mcu.download_image(selected, output, open_url=open_url, declared_commit=commit)
+    candidate['mcu'] = spec
     provenance['mcu'] = selected
     candidates.write_json(output / 'candidate.json', candidate)
     candidates.write_json(output / 'provenance.json', provenance)
@@ -205,7 +185,7 @@ def receipt(value, output):
     validate_request(value)
     result = {'schema': value['schema'], 'request_id': value['request_id'], 'firmware_commit': value['firmware_commit'],
               'source_run_id': value['run_id'], 'source_run_attempt': value['run_attempt'],
-              **{key: value[key] for key in ('uf2_sha256', 'table_sha256') if key in value},
+              **({'uf2_sha256': value['uf2_sha256']} if 'uf2_sha256' in value else {}),
               'run_id': os.environ['GITHUB_RUN_ID'], 'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
               'test_outcome': os.environ['TEST_OUTCOME'], 'report_url': os.getenv('REPORT_URL', '')}
     result.update(system_outcome=os.environ['SYSTEM_OUTCOME'], units_outcome=os.environ['UNITS_OUTCOME'])

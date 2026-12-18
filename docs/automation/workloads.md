@@ -2,8 +2,8 @@
 
 Job images belong to
 [fo-lab](https://github.com/flipperdevices/flipperone-github-runner/blob/dev/docs/job-images.md).
-`fo-test:runtime` provides Python, labgrid, the lease client, SSH and fo-lab's
-offline tools. `fo-test:builder` adds an AArch64 toolchain and an ARM64 workload
+`fo-test:runtime` provides Python, labgrid, the lease client and SSH.
+`fo-test:builder` adds an AArch64 toolchain and an ARM64 workload
 runtime with its shared libraries. Tests, Python dependencies, Allure and the
 preparation code come from this repository's checked-out revision.
 
@@ -104,10 +104,3 @@ Ethernet workload settings. The product tests use these settings, and workload
 preparation uploads this module beside `workload_agent.py`. Both files use only
 the standard library. The run summary receives the same declaration; metric
 export compares it with executed tool arguments before publishing measurements.
-
-## MCU converter
-
-fo-lab supplies `/opt/fo-lab-tools.pyz`, containing the offline MCU converter.
-`FONE_LAB_TOOLS` can select a separately packaged archive for local checks.
-Candidate selection records its SHA-256 and conversion policy; conversion
-requires the same archive. See [MCU firmware and runtime checks](mcu.md).
