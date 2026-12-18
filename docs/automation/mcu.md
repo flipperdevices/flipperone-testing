@@ -10,25 +10,13 @@ Tagged RCs can list `dev` as the source branch, but the component manifest
 must match the pinned tag. Only dev publications can use legacy keys without
 `__ref`. A bundle may reuse an MCU revision from an earlier Linux bundle.
 
-## Image conversion
+## MCU image
 
-fo-lab owns the
-[A/B converter](https://github.com/flipperdevices/flipperone-github-runner/blob/dev/fo_lab/programmers/mcu_ab.py).
-The runner invokes its standalone offline archive.
-`mcu-image --describe` supplies the supported partition-table SHA-256 and layout.
-Candidate selection records the policy and archive hash;
-conversion requires the same archive.
-
-The runner downloads the official dev partition table pinned by that hash.
-Its publishing commit may differ from the firmware commit.
-Unknown tables and malformed UF2 files fail before upload or flashing.
-Saved selections require converter provenance.
-
-The converter places firmware in slot A, invalidates slot B,
-and preserves the Data/NVM boundary at `0x10f02000`.
-Before publishing `mcu-swd.uf2`, the runner verifies the conversion receipt
-against input hashes, output bytes/hash, and selected policy.
-Conversion requires no hardware.
+The job downloads the original f2 UF2 and its matching ELF. It checks the
+size and SHA-256 and uploads `flipperone-mcu-firmware.uf2` unchanged.
+PR smoke also uses only the firmware UF2 from the publication or build artifact.
+fo-lab checks the installed A/B layout and selects the inactive slot over SWD.
+Provision a new DUT with the factory A/B layout before adding it to the lab.
 
 The runtime commit string is read from the verified UF2
 and checked against the full source revision.
@@ -145,23 +133,16 @@ stage prepares its own pair and lease; another lease's preparation is rejected.
 MCU Build no longer schedules a separate hardware unit job for PRs. Non-PR unit
 runs keep their existing behavior.
 
-The caller sends source run/attempt, PR commit, the published UF2/table URLs and
-the name of the run's firmware artifact (request schema 3). The receiver validates
-the internal PR head, Build workflow and source, derives the only acceptable URLs
-from the PR branch and commit, and reads both images from that artifact when the
-request names one: the archive is size-bounded, its signed download is followed
-without the API token, and the `manifest.json` inside it must name the same two
-published files and state the build identity the firmware compiled in (`schema`
-2, `build.commit` and `build.dirty`). That declared commit must be a prefix of
-the PR head and the tree must be clean. A manifest that states no identity,
-which is what firmware from before this contract produces, is accepted and the
-commit is read back out of the converted image instead; a published image, which
-has no manifest, is always read that way. Without an artifact the URLs are the
-source and the `publish` job must have succeeded. Either way each image is read once and its size
-and SHA-256 pinned in provenance. The partition table must match the converter's
-qualified hash. Schema 2 requests, which also carry caller-side hashes and sizes,
-remain accepted.
-The fo-lab converter validates layout and embedded commit before preparation.
+The receiver validates the source run, attempt, workflow and internal PR head.
+It derives the f2 UF2 URL from the PR branch and commit. If the caller names
+a build artifact, the receiver follows its signed URL without the API token,
+bounds the archive size and checks the firmware filename in `manifest.json`.
+For schema 2 manifests the declared commit must be a prefix of the PR head
+and the tree must be clean. Older manifests use the embedded commit.
+Without an artifact the publication must have succeeded.
+
+The receiver pins the size and SHA-256 of the original UF2. Schema 2 requests
+also supply these values for verification. Legacy table fields are ignored.
 Both live firmware identities must match before product testing. The returned
 receipt binds system/unit outcomes and the report URL to that exact source run,
 attempt, full commit and system run (plus the UF2 hash for schema 2). Missing, skipped, cancelled or
@@ -187,8 +168,8 @@ reporting. Fork PRs are excluded from the secret/hardware path.
 
 For manual qualification of a newer MCU against a known Linux bundle, the
 Nightly MCU input `mcu_revision` accepts a full published dev revision. It verifies
-the successful component build and manifest, firmware/table hashes, qualified
-converter and both live identities; Linux remains independently pinned by its
+the successful component build, manifest, firmware hash and both live identities.
+Linux remains independently pinned by its
 bundle. This explicit selection does not alter ordinary nightly bundle pairing
 or the PR artifact path. Use one MCU source per run (`mcu_request` or `mcu_revision`).
 

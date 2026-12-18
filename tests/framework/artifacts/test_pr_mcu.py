@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 import zipfile
 
 import pytest
@@ -150,12 +151,11 @@ def fake_github(monkeypatch, payload):
     return calls
 
 
-def test_artifact_must_carry_the_requested_images(smoke_request, monkeypatch):
-    for components in ({'firmware_uf2': 'another.uf2'}, {'partition_table': 'another.uf2'}):
-        payload = artifact_archive(smoke_request, b'firmware', b'table', components)
-        fake_github(monkeypatch, payload)
-        with pytest.raises(ValueError, match='does not match the requested images'):
-            smoke.artifact_images(smoke_request, {'id': 7})
+def test_artifact_must_carry_the_requested_uf2(smoke_request, monkeypatch):
+    payload = artifact_archive(smoke_request, b'firmware', b'table', {'firmware_uf2': 'another.uf2'})
+    fake_github(monkeypatch, payload)
+    with pytest.raises(ValueError, match='does not match the requested UF2'):
+        smoke.artifact_image(smoke_request, {'id': 7})
 
 
 IDENTITY = {'commit': 'aaaaaaa', 'branch': 'ssecsd/pr99', 'version': 'x', 'dirty': False, 'date': '2026-12-04'}
@@ -165,7 +165,7 @@ def test_artifact_declares_the_commit_it_was_built_from(smoke_request, monkeypat
     payload = artifact_archive(smoke_request, b'firmware', b'table', build=IDENTITY)
     fake_github(monkeypatch, payload)
 
-    _, commit = smoke.artifact_images(smoke_request, {'id': 7})
+    _, commit = smoke.artifact_image(smoke_request, {'id': 7})
 
     assert commit == 'aaaaaaa'
 
@@ -183,7 +183,7 @@ def test_artifact_must_be_the_build_of_the_pinned_commit(smoke_request, monkeypa
     fake_github(monkeypatch, payload)
 
     with pytest.raises(ValueError, match=match):
-        smoke.artifact_images(smoke_request, {'id': 7})
+        smoke.artifact_image(smoke_request, {'id': 7})
 
 
 @pytest.mark.parametrize('manifest', [
@@ -196,13 +196,30 @@ def test_artifact_without_a_stated_identity_is_still_accepted(smoke_request, man
     assert smoke.declared_commit(manifest, 'a'*40) is None
 
 
-def test_pr_preparation_rejects_an_unqualified_table_before_downloading_linux(smoke_request, tmp_path, monkeypatch):
+@pytest.mark.parametrize('legacy_table', [True, False])
+def test_pr_preparation_fetches_only_the_original_firmware(smoke_request, tmp_path, monkeypatch, legacy_table):
+    smoke_request.update(schema=3, linux_build_number=None, linux_channel='nightly')
+    for key in HASHES:
+        smoke_request.pop(key)
+    if not legacy_table:
+        del smoke_request['table_url']
     monkeypatch.setattr(smoke, 'verify_source', lambda value: None)
-    monkeypatch.setattr(smoke.mcu, 'converter', lambda: {'policy': {'partition_table_sha256': 'e' * 64}})
+    body = bytes(32) + b'aaaaaaa' + bytes(473)
+    download = Mock(return_value=io.BytesIO(body))
+    monkeypatch.setattr(smoke, 'urlopen', download)
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary'))
     output = tmp_path / 'candidate'
-    with pytest.raises(ValueError, match='Unqualified MCU partition table'):
-        smoke.prepare(smoke_request, output)
-    assert not output.exists()
+    smoke.prepare(smoke_request, output)
+    download.assert_called_once_with(smoke_request['uf2_url'], timeout=60)
+    assert (output / smoke.mcu.FIRMWARE_NAME).read_bytes() == body
+
+
+def test_schema_2_mismatched_firmware_fails_before_linux_download(smoke_request, tmp_path, monkeypatch):
+    monkeypatch.setattr(smoke, 'verify_source', lambda value: None)
+    monkeypatch.setattr(smoke, 'urlopen', lambda *args, **kwargs: io.BytesIO(bytes(512)))
+    with pytest.raises(ValueError, match='size/SHA-256 mismatch'):
+        smoke.prepare(smoke_request, tmp_path / 'candidate')
+    assert not list(tmp_path.iterdir())
 
 
 def test_mcu_profile_rejects_an_unpinned_linux_baseline(tmp_path):
@@ -240,7 +257,6 @@ def test_prepared_results_cannot_be_reused_by_the_system_phase():
 def test_receipt_returns_both_test_step_outcomes(smoke_request, tmp_path, monkeypatch):
     monkeypatch.setenv('GITHUB_RUN_ID', '789')
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '3')
-    from unittest.mock import Mock
     client = Mock()
     monkeypatch.setattr(smoke.publication, 'make_client', lambda region: client)
     verify = Mock()
@@ -253,7 +269,7 @@ def test_receipt_returns_both_test_step_outcomes(smoke_request, tmp_path, monkey
     assert value['system_outcome'] == 'success'
     assert value['units_outcome'] == value['test_outcome'] == 'failure'
     assert value['request_id'] == smoke_request['request_id']
-    assert value['run_attempt'] == 3 and value['table_sha256'] == smoke_request['table_sha256']
+    assert value['run_attempt'] == 3 and value['uf2_sha256'] == smoke_request['uf2_sha256']
     assert value['schema'] == 2
     uploaded = client.put_object.call_args.kwargs
     assert uploaded['Key'].endswith('/pr-mcu-smoke/789/3/mcu-smoke-result.json')

@@ -41,16 +41,15 @@ def publication(client, ref, suffix):
 @pytest.mark.parametrize('ref,suffix', [
     ('dev', ''), ('dev', '__ref=dev'), (TAG, '__ref=' + TAG),
 ])
-def test_firmware_and_symbols_use_the_same_pinned_publication(monkeypatch, ref, suffix):
+def test_firmware_and_symbols_use_the_same_pinned_publication(ref, suffix):
     stamp = {'codebase': 'mcu-firmware', 'branch': ref, 'revision': REV}
     component = {'sourcestamps': [stamp], 'build': {'builder': 'mcu-firmware', 'number': 7},
                  'files': [UF2, {**UF2, 'path': 'f2/flipperone-mcu-firmware.elf'}]}
     client = Mock()
     client.json.side_effect = [component, {'builds': [
         {'builderid': 12, 'number': 7, 'complete': True, 'results': 0}]}]
-    client.text.return_value = '<a href="flipper-one-mcu-partition-table-dev-18092026-aaaaaaaa.uf2">table</a>'
-    monkeypatch.setattr(mcu, 'converter', lambda: {'policy': {'partition_table_sha256': 'f' * 64}})
     selected = publication(client, ref, suffix)
+    client.text.assert_not_called()
     assert selected['manifest_url'] == candidates.ARTIFACTS + KEY + suffix + '/manifest.json'
     assert selected['firmware']['sha256'] == UF2['sha256']
     mcu.validate_metadata(selected, REV, ref)

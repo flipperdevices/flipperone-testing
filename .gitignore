@@ -5,7 +5,6 @@ __pycache__/
 /.env
 ready.json
 test-results/
-fo-lab-tools.pyz
 *.egg-info/
 /build/
 /dist/
