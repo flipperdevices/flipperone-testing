@@ -98,8 +98,7 @@ class CrashGuard:
             # normal path, even for long jobs with large event journals.
             return None
         mcu = self._mcu_fault(flag)
-        if mcu and not self._acknowledged:
-            return flag
+        # Always read the journal: the lab can acknowledge a fault after this guard was created.
         faults = self._journal_faults()
         if mcu:
             faults.append(flag)

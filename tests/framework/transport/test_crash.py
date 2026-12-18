@@ -122,13 +122,24 @@ def test_smoke_without_console_check_catches_overwritten_crash(leased, pytester,
     result.stdout.fnmatch_lines(['*MCU crash on dut0 (example)*'])
 
 
-def test_no_fault_and_first_mcu_flag_need_no_journal(leased, monkeypatch):
-    ctx, flag = leased
+def test_no_fault_needs_no_journal(leased, monkeypatch):
+    ctx, _ = leased
     guard = ctx.resources.crash_guard
     monkeypatch.setattr(guard, '_journal_faults', lambda: pytest.fail('Unexpected journal read'))
     guard.check()
+
+
+def test_fault_acknowledged_by_the_lab_during_the_case_is_not_a_crash(leased):
+    ctx, flag = leased
+    guard = ctx.resources.crash_guard  # created before the fault, as for every test case
     flag.write_text(json.dumps(event()))
-    with pytest.raises(McuCrashed, match='example'):
+    events = flag.with_name('events.jsonl')
+    events.write_text(journal(START, event(event='fault'), dict(event='mcu-crash-recovered', event_id='example')))
+    guard.check()
+    with events.open('a') as stream:
+        stream.write(journal(event(event='fault', event_id='new')))
+    flag.write_text(json.dumps(event(event_id='new')))
+    with pytest.raises(McuCrashed, match='new'):
         guard.check()
 
 
