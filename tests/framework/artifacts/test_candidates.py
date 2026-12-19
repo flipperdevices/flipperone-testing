@@ -39,3 +39,19 @@ def test_rejects_over_8gib_before_network(tmp_path):
     expected = {**archive(b"x"), "size_bytes": resolver.MAX_ARTIFACT_BYTES + 1}
     with pytest.raises(resolver.ResolveError, match="constraints"):
         resolver.download_archive(expected, tmp_path, open_url=lambda _: pytest.fail("oversized download opened"))
+
+
+@pytest.mark.parametrize("channel", resolver.CHANNELS)
+@pytest.mark.parametrize("component", ["tests", "future-component", None])
+def test_bundle_follows_published_sources_and_branches(channel, component):
+    names = ["buildscripts", "linux-mainline"] + ([component] if component else [])
+    stamps = [{"codebase": name, "branch": "next", "revision": "a" * 40} for name in names]
+    pins = {name: {"ref": "next"} for name in names}
+    if channel == resolver.RELEASE_CANDIDATE:
+        for pin in pins.values():
+            pin["revision"] = "a" * 40
+    definition = {"codebase": "update-bundles", "branch": channel, "revision": "b" * 40}
+    sources = resolver.bundle_sources([definition, *stamps], pins, channel)
+    resolver.matching_sources(stamps, sources)
+    with pytest.raises(resolver.ResolveError, match="Source revision mismatch"):
+        resolver.matching_sources([{**stamps[0], "revision": "c" * 40}], sources)

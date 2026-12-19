@@ -12,17 +12,17 @@ UF2 = {'path': 'f2/flipperone-mcu-firmware.uf2', 'size': 512, 'sha256': 'b' * 64
 
 
 def release_pin(ref, revision=REV):
-    pins = {name: {'ref': branch, 'revision': REV} for name, branch in candidates.PIN_POLICY.items()}
-    sources = {name: {'branch': pin['ref'], 'revision': REV} for name, pin in pins.items()}
-    sources['update-bundles'] = {'branch': candidates.RELEASE_CANDIDATE}
-    pins['mcu-firmware'] = {'ref': ref, 'revision': revision}
-    return candidates.validate_pins(pins, sources, candidates.RELEASE_CANDIDATE)
+    pins = {'mcu-firmware': {'ref': ref, 'revision': revision}}
+    stamps = [{'codebase': 'mcu-firmware', 'branch': 'dev', 'revision': REV},
+              {'codebase': 'update-bundles', 'branch': candidates.RELEASE_CANDIDATE, 'revision': REV}]
+    sources = candidates.bundle_sources(stamps, pins, candidates.RELEASE_CANDIDATE)
+    return candidates.bundle_mcu_ref(pins, sources)
 
 
 @pytest.mark.parametrize('pin', [TAG, 'refs/tags/' + TAG])
 def test_rc_pin_preserves_revision_with_a_dev_bundle_stamp(pin):
     assert release_pin(pin) == TAG
-    with pytest.raises(ValueError, match='Invalid release pin: mcu-firmware'):
+    with pytest.raises(ValueError, match='Invalid revision pin: mcu-firmware'):
         release_pin(pin, 'f' * 40)
 
 

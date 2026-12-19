@@ -24,11 +24,10 @@ def test_bundle_requires_every_profile(manifests, profile):
         validate_profile_packs(rootfs, bundle, 101)
 
 
-def test_extra_full_pack_is_rejected(manifests):
+def test_extra_full_pack_does_not_block_installation(manifests):
     rootfs, bundle = manifests
     bundle['profile-packs/Extra_101_stock_pack.zst'] = {'size': 1, 'sha256': 'b' * 64}
-    with pytest.raises(ValueError, match='Multiple full'):
-        validate_profile_packs(rootfs, bundle, 101)
+    validate_profile_packs(rootfs, bundle, 101)
 
 
 @pytest.mark.parametrize('field,value', [('size', 2), ('sha256', 'b' * 64)])

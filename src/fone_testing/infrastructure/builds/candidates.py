@@ -42,13 +42,7 @@ MAX_AGE_HOURS = 48
 NIGHTLY = "nightly"
 RELEASE_CANDIDATE = "release-candidate"
 CHANNELS = (NIGHTLY, RELEASE_CANDIDATE)
-PIN_POLICY = {
-    "boot-menu": "dev", "btrfs-tools": "dev", "buildscripts": "dev",
-    "flipctl": "dev", "installer": "dev", "installer-initramfs": "dev",
-    "linux-bsp": "release-6.1", "linux-mainline": "flipper-devel",
-    "mcu-firmware": "dev", "recovery": "dev", "rkbin": "master",
-    "tee": "master", "tests": "dev", "tfa": "master", "u-boot": "rk3576",
-}
+KERNEL_SOURCES = ("linux-mainline", "buildscripts")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 REVISION = re.compile(r"[0-9a-f]{40}")
 
@@ -148,7 +142,7 @@ def source_map(stamps):
     return result
 
 
-def matching_sources(stamps, expected, required):
+def matching_sources(stamps, expected, required=()):
     sources = source_map(stamps)
     require(set(required) <= sources.keys(), "Missing upstream source revisions")
     for name, source in sources.items():
@@ -171,9 +165,6 @@ def file_map(files):
 
 
 def validate_profile_packs(rootfs, bundle, build):
-    for files, prefix in ((rootfs, ""), (bundle, "profile-packs/")):
-        bases = [path for path in files if path.startswith(prefix) and path.endswith("_stock_pack.zst")]
-        require(len(bases) <= 1, "Multiple full profile packs")
     for profile in Profile:
         name = profile.pack_name(build)
         actual = bundle.get("profile-packs/" + name)
@@ -192,20 +183,7 @@ def mcu_publication_ref(ref):
     return tag.group(1)
 
 
-def validate_pins(pins, sources, channel):
-    require(set(pins) == set(PIN_POLICY), "Bundle pin set changed")
-    require(set(sources) == {*PIN_POLICY, "update-bundles"}, "Bundle source set does not match pin policy")
-    require(sources["update-bundles"]["branch"] == channel, "Unexpected bundle definition branch")
-    for name, branch in PIN_POLICY.items():
-        pin = pins[name]
-        if channel == NIGHTLY:
-            require(pin == {"ref": branch}, f"Unexpected pin policy: {name}")
-        else:
-            require(isinstance(pin.get("ref"), str) and pin["ref"]
-                    and pin.get("revision") == sources[name]["revision"], f"Invalid release pin: {name}")
-        if name != "mcu-firmware":
-            require(sources[name].get("branch") == pin["ref"], f"Unexpected source branch: {name}")
-
+def bundle_mcu_ref(pins, sources):
     # A tagged MCU can retain dev in the bundle stamp. The component must match the tag.
     ref = mcu_publication_ref(pins["mcu-firmware"]["ref"])
     branch = sources["mcu-firmware"].get("branch")
@@ -213,17 +191,30 @@ def validate_pins(pins, sources, channel):
     return ref
 
 
-def validate_policy(props, manifest, channel):
-    require(props.get("bundle_channel") == props.get("bundle_channel_id") == channel,
-            f"Not a {channel} channel")
+def bundle_sources(stamps, pins, channel):
+    """Check declared revisions without prescribing the bundle's repositories or branches."""
+    sources = source_map(stamps)
+    require(sources["update-bundles"]["branch"] == channel, "Unexpected bundle definition branch")
+    for name, pin in pins.items():
+        if channel == RELEASE_CANDIDATE or "revision" in pin:
+            require(name in sources and pin.get("revision") == sources[name]["revision"],
+                    f"Invalid revision pin: {name}")
+    return sources
+
+
+def validate_policy(props, manifest):
     definition = props["bundle_def"]
     require(definition.get("schema") == 1, "Unsupported bundle definition schema")
     require(manifest.get("schema") == 1, "Unsupported bundle manifest schema")
-    sources = source_map(manifest["sourcestamps"])
-    mcu_ref = validate_pins(definition["pins"], sources, channel)
+    sources = bundle_sources(manifest["sourcestamps"], definition["pins"], props["bundle_channel"])
     for name, source in sources.items():
         require(props["got_revision"].get(name) == source["revision"], f"Buildbot revision mismatch: {name}")
-    return sources, mcu_ref
+    return sources
+
+
+def rootfs_directory(key):
+    require(re.fullmatch(r"rootfs/[A-Za-z0-9=_-]+", key), "Unexpected rootfs artifact key")
+    return ARTIFACTS + key + "/"
 
 
 def kernel_release(files, revision):
@@ -254,14 +245,14 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     require(build["builderid"] == 14, "Unexpected bundle builder")
     now = time.time() if now is None else now
     age_limit = validate_age(build, now, channel, max_age_hours)
-    require(props.get("bundle_channel") == channel, f"Not a {channel} channel")
+    require(props.get("bundle_channel") == props.get("bundle_channel_id") == channel, f"Not a {channel} channel")
     base = props["bundle_public_url"]
     require(valid_bundle_url(base), "Unexpected bundle publication URL")
     publication = urlsplit(base)
     directory = publication.path.rstrip("/") + "/"
     manifest_url = publication._replace(path=directory + "manifest.json").geturl()
     manifest = client.json(manifest_url)
-    sources, mcu_ref = validate_policy(props, manifest, channel)
+    sources = validate_policy(props, manifest)
     bundle = manifest["bundle"]
     require(bundle["channel"] == channel and bundle["build"]["number"] == build["number"]
             and bundle["build"]["builder"] == "update-bundle", "Bundle build identity mismatch")
@@ -280,14 +271,12 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
             "Published archive checksum differs from Buildbot")
     files = file_map(manifest["files"])
     for item in manifest["items"]:
-        matching_sources(item["sourcestamps"], sources, [])
+        matching_sources(item["sourcestamps"], sources)
     profile_item = one((item for item in manifest["items"] if item["name"] == "profile-packs"), "profile-packs item")
     require(profile_item["builder"] == "rootfs", "Unexpected profile builder")
-    key = profile_item["artifact_key"]
-    require(re.fullmatch(r"rootfs/[A-Za-z0-9=_-]+", key), "Unexpected rootfs artifact key")
-    rootfs_url = ARTIFACTS + key + "/manifest.json"
+    rootfs_url = rootfs_directory(profile_item["artifact_key"]) + "manifest.json"
     rootfs = client.json(rootfs_url)
-    matching_sources(rootfs["sourcestamps"], sources, ["linux-mainline", "buildscripts", "tests", "linux-bsp", "btrfs-tools", "flipctl"])
+    matching_sources(rootfs["sourcestamps"], sources)
     require(rootfs["build"]["builder"] == "rootfs", "Unexpected rootfs manifest builder")
     rootfs_number = rootfs["build"]["number"]
     successful_build(client, 11, rootfs_number)
@@ -297,7 +286,7 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     scripts = sources["buildscripts"]["revision"]
     kernel_url = ARTIFACTS + f"linux-mainline/linux={revision}__scripts={scripts}/manifest.json"
     kernel = client.json(kernel_url)
-    matching_sources(kernel["sourcestamps"], sources, ["linux-mainline", "buildscripts"])
+    matching_sources(kernel["sourcestamps"], sources, KERNEL_SOURCES)
     require(kernel["build"]["builder"] == "linux-mainline", "Unexpected kernel manifest builder")
     successful_build(client, 8, kernel["build"]["number"])
     kernel_files = file_map(kernel["files"])
@@ -321,6 +310,7 @@ def resolve(client, build_number=None, *, now=None, max_age_hours=None, with_mcu
     }
     if with_mcu:
         from fone_testing.infrastructure.builds.mcu import resolve_metadata, validate_metadata
+        mcu_ref = bundle_mcu_ref(provenance["pins"], sources)
         provenance['mcu'] = resolve_metadata(client, manifest, sources, mcu_ref)
         validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'], mcu_ref)
         provenance['metadata_sha256'] = dict(client.evidence)
@@ -394,12 +384,10 @@ def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
             "Prepared bundle identity mismatch")
     now = time.time() if now is None else now
     validate_age(build, now, channel, max_age_hours)
-    sources = source_map(provenance["sourcestamps"])
-    mcu_ref = validate_pins(provenance["pins"], sources, channel)
+    sources = bundle_sources(provenance["sourcestamps"], provenance["pins"], channel)
     kernel, rootfs = provenance["kernel"], provenance["rootfs"]
-    matching_sources(kernel["sourcestamps"], sources, ["linux-mainline", "buildscripts"])
-    matching_sources(rootfs["sourcestamps"], sources,
-                     ["linux-mainline", "buildscripts", "tests", "linux-bsp", "btrfs-tools", "flipctl"])
+    matching_sources(kernel["sourcestamps"], sources, KERNEL_SOURCES)
+    matching_sources(rootfs["sourcestamps"], sources)
     require(bundle["definition"]["branch"] == channel
             and bundle["definition"]["revision"] == sources["update-bundles"]["revision"],
             "Prepared bundle definition mismatch")
@@ -421,6 +409,7 @@ def load_selection(directory, *, now=None, max_age_hours=None, channel=NIGHTLY):
     }}
     if 'mcu' in provenance:
         from fone_testing.infrastructure.builds.mcu import candidate_spec, validate_metadata
+        mcu_ref = bundle_mcu_ref(provenance["pins"], sources)
         validate_metadata(provenance['mcu'], sources['mcu-firmware']['revision'], mcu_ref)
         if 'image' in provenance['mcu']:
             expected['mcu'] = candidate_spec(provenance['mcu'])
