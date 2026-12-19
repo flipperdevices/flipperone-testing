@@ -3,7 +3,7 @@ import re
 
 from fone_testing.platforms.linux.remote.profiles import Profile
 from fone_testing.infrastructure.builds.candidates import (
-    ARTIFACTS, REVISION, Client, file_map, properties, require, successful_build,
+    ARTIFACTS, BUILDBOT, Client, file_map, one, require, rootfs_directory, successful_build,
 )
 
 
@@ -17,12 +17,11 @@ def profile_stock_pack(kind: Profile, build, client=None):
     client = client or Client()
     number = int(build)
     rootfs = successful_build(client, 11, number)
-    revisions = properties(client, rootfs['buildid'])['got_revision']
-    parts = (('tests', 'tests'), ('scripts', 'buildscripts'), ('linux-mainline', 'linux-mainline'),
-             ('linux-bsp', 'linux-bsp'), ('btrfs', 'btrfs-tools'), ('menu', 'flipctl'))
-    require(all(REVISION.fullmatch(revisions.get(source, '')) for _, source in parts),
-            'Rootfs build has incomplete source revisions')
-    base = ARTIFACTS + 'rootfs/' + '__'.join(f'{key}={revisions[source]}' for key, source in parts) + '/'
+    steps = client.json(f"{BUILDBOT}/builds/{rootfs['buildid']}/steps")['steps']
+    index = one((link['url'] for step in steps if step['name'] == 'artifact-index-url'
+                 for link in step['urls']), 'published rootfs index')
+    require(index.startswith(ARTIFACTS) and index.endswith('/index.html'), 'Invalid rootfs index URL')
+    base = rootfs_directory(index.removeprefix(ARTIFACTS).removesuffix('/index.html'))
     manifest = client.json(base + 'manifest.json')
     require(manifest['build']['builder'] == 'rootfs' and manifest['build']['number'] == number,
             'Profile stock manifest does not match the booted build')
