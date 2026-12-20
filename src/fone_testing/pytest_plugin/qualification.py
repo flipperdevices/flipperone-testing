@@ -37,11 +37,12 @@ def pytest_runtest_makereport(item, call):
     if state is not None:
         report = outcome.get_result()
         state.record(item, report, call.excinfo.value if call.excinfo else None)
-        if report.when == 'teardown':
+        if report.when == 'teardown' and not state.halted:
             row = state.checks.get(item.nodeid, {})
-            if item.get_closest_marker('fone_stop_on_failure') and (not row or not accepted(row)):
+            if state.suite.resources.interrupted:
+                state.halted = 'Run interrupted during ' + item.nodeid
+            elif item.get_closest_marker('fone_stop_on_failure') and (not row or not accepted(row)):
                 state.halted = 'Required preparation failed: ' + item.nodeid
-                item.session.shouldfail = state.halted
 
 
 @pytest.hookimpl(tryfirst=True)

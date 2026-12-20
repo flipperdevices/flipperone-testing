@@ -360,7 +360,11 @@ def pytest_runtest_makereport(item, call):
     # Pytest includes function arguments in tracebacks even with showlocals off.
     # Scrub before terminal/JUnit consume the report, not only at Allure serialization.
     facade = item.config._fone_reporting
-    if result.longrepr:
+    if isinstance(result.longrepr, tuple):
+        # JUnit and pytest -rs unpack a skip as (path, line, reason).
+        path, line, reason = result.longrepr
+        result.longrepr = (facade.sanitizer.clean_text(path), line, facade.sanitizer.clean_text(reason))
+    elif result.longrepr:
         text = str(result.longrepr)
         cleaned = facade.sanitizer.clean_text(text)
         if cleaned != text:

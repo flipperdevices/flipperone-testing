@@ -67,7 +67,7 @@ def guard_case(request, controller, after_teardown):
                 recovery = dict(ok=True, state=state, event_id=event_id)
             except Exception as error:
                 # A recovery failure never replaces the test's original verdict.
-                item.session.shouldfail = f'{crash}; recovery failed: {error}'
+                controller.resources.quarantined = f'{crash}; recovery failed: {error}'
                 recovery = dict(ok=False, error=str(error))
             controller.resources.reporting.attach_json('MCU crash recovery', recovery)
             if not item.stash.get(_FAILED, False):

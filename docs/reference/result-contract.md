@@ -61,8 +61,10 @@ retains phase outcomes in `summary.json` and `nightly.xml`.
 All mandatory items must complete: pass, or end as an expected failure of a
 reported defect. Filtering, missing items, mandatory skips, preparation failures,
 and interruption fail the completion gate. Candidate installation or write/readback
-verification failure also stops further hardware cases; unprepared hardware is
-never exercised merely to produce more testcase failures. Diagnostics still run.
+verification failure stops further hardware cases. If preparation fails or
+the controller quarantines the DUT, pytest reports the remaining selected
+cases as skipped before fixture setup. Allure and `native-checks.json`
+include the reason. The run stays failed and diagnostics still run.
 Each qualification ends with the product console-diagnostics case. It asserts
 against a fresh lease-bound snapshot after fixture finalizers and controller
 collection, using the explicit `after_teardown` fixture. A late fault updates the

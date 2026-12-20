@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -70,6 +71,9 @@ pytestmark = pytest.mark.fone_support
 
 @pytest.fixture(autouse=True)
 def cleanup(request):
+    if ((mode == 'quarantined' and request.node.originalname in ('test_later', 'test_sd', 'test_last'))
+            or (mode == 'prepare-failed' and request.node.originalname != 'test_prepare')):
+        event('unexpected setup')
     yield
     if mode == 'teardown-failed' and request.node.originalname == 'test_last':
         raise RuntimeError('Cleanup failed')
@@ -80,8 +84,11 @@ def test_prepare():
     assert mode != 'prepare-failed'
 
 @allure.title('Run a local check')
-def test_check():
+def test_check(suite):
     event('check')
+    if mode == 'quarantined':
+        suite.resources.quarantined = 'Cleanup failed password=synthetic-value'
+        raise RuntimeError('Unconfirmed cleanup')
     if mode == 'interrupted':
         raise KeyboardInterrupt()
     if mode == 'skipped':
@@ -127,6 +134,8 @@ def run_profile(tmp_path, mode):
                '--nightly-candidate-dir', str(project / 'candidate'),
                '--nightly-timeout-seconds', '60',
                '--nightly-output', str(output), '--alluredir', str(output / 'allure-results')]
+    if mode == 'quarantined':
+        command += ['-rs', '--junitxml', str(output / 'pytest.xml')]
     if mode == 'filtered':
         command += ['-k', 'not test_later']
     root = Path(__file__).resolve().parents[3]
@@ -145,7 +154,7 @@ def run_profile(tmp_path, mode):
 
 
 @pytest.mark.parametrize('mode,code', [
-    ('passed', 0), ('failed', 1), ('teardown-failed', 1), ('prepare-failed', 1),
+    ('passed', 0), ('failed', 1), ('teardown-failed', 1), ('prepare-failed', 1), ('quarantined', 1),
     ('filtered', 1), ('testplan', 1), ('interrupted', 2), ('skipped', 1),
     ('known-defect', 0), ('absent-sd', 0), ('evidence-failed', 1),
 ])
@@ -164,7 +173,23 @@ def test_qualification_completion_and_independent_cases(tmp_path, mode, code):
     checks = {row['nodeid']: row for row in native['checks']}
     if code == 0:
         assert checks.keys() == planned
-    if mode in ('prepare-failed', 'interrupted'):
+    if mode in ('prepare-failed', 'quarantined'):
+        ran = ['prepare'] if mode == 'prepare-failed' else ['prepare', 'check']
+        assert events == ['load', *ran, 'collect']
+        assert checks.keys() == planned
+        reason = 'Required preparation failed' if mode == 'prepare-failed' else 'Cleanup failed password=[redacted]'
+        remaining = native['checks'][len(ran):]
+        assert all(row['status'] == 'skipped' and reason in row['skip_reason'] for row in remaining)
+        records = [json.loads(p.read_text()) for p in (output / 'allure-results').glob('*-result.json')]
+        skipped = [r for r in records if r['status'] == 'skipped']
+        assert len(skipped) == len(remaining)
+        assert all(reason in r['statusDetails']['message'] for r in skipped)
+        if mode == 'quarantined':
+            skips = ET.parse(output / 'pytest.xml').findall('.//skipped')
+            assert len(skips) == len(remaining)
+            assert all(reason in skip.attrib['message'] for skip in skips)
+            assert any(line.startswith('SKIPPED') and reason in line for line in result.stdout.splitlines())
+    elif mode == 'interrupted':
         assert 'later' not in events
     else:
         assert 'last' in events

@@ -10,6 +10,7 @@ from fone_testing.runtime.errors import ConnectionLost
 from fone_testing.pytest_plugin.crashes import guard_case, record_failure
 
 AfterTeardown = Callable[[Callable[[], None]], None]
+_SMOKE_RESOURCES = pytest.StashKey[DeviceResources]()
 _FINAL_CHECKS = pytest.StashKey[list[Callable[[], None]]]()
 
 
@@ -58,6 +59,7 @@ def _suite_controller(request, reporting) -> Iterator[RunContext]:
                 controller.connect(host, request.config.getoption('--dut-user'),
                                    request.config.getoption('--dut-port'),
                                    request.config.getoption('--dut-identity'))
+            request.session.stash[_SMOKE_RESOURCES] = controller.resources
             yield controller
         finally:
             controller.close()
@@ -67,16 +69,29 @@ def _suite_controller(request, reporting) -> Iterator[RunContext]:
     controller.resources.reporting = reporting
     state = smoke_state(platform, request.config.getoption('--mcu-state'))
     controller._smoke_preparation = (platform, state)
+    request.session.stash[_SMOKE_RESOURCES] = controller.resources
     yield controller
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    # Session fixtures such as wifi_router can run before the suite fixture.
+    state = getattr(item.config, '_nightly_state', None)
+    resources = state.suite.resources if state else item.session.stash.get(_SMOKE_RESOURCES, None)
+    reason = state.halted if state else None
+    if not reason and resources and resources.quarantined:
+        reason = 'DUT controller quarantined: ' + resources.reporting.sanitizer.clean_text(resources.quarantined)
+    if reason:
+        if state:
+            state.halted = reason
+            state.blocked_cases[item.nodeid] = {'run': reason}
+        pytest.skip(reason)
 
 
 @pytest.fixture
 def suite(_suite_controller: RunContext, reporting, request, after_teardown) -> RunContext:
     """Share successful preparation, never pytest's cached setup exception."""
     controller = _suite_controller
-    if getattr(controller.resources, 'quarantined', None):
-        pytest.exit('DUT controller quarantined after unconfirmed cleanup: '
-                    + str(controller.resources.quarantined), returncode=1)
     if getattr(controller.resources, 'interrupted', False):
         pytest.exit('Run interrupted; refusing another DUT case', returncode=143)
     preparation = getattr(controller, '_smoke_preparation', None)

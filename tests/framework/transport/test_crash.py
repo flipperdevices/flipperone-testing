@@ -100,6 +100,7 @@ def test_smoke_without_console_check_catches_overwritten_crash(leased, pytester,
     _, flag = leased
     panic = event(channel='cpu-console', event_id='panic')
     monkeypatch.setenv('PATH', str(pytester.path))  # No real fo commands.
+    monkeypatch.delenv('FONE_WIFI_URL', raising=False)  # wifi_router would fail before suite.
     pytester.makeini(f'[pytest]\npythonpath = {Path(__file__).resolve().parents[3] / "src"}')
     pytester.makeconftest("""
         from fone_testing.runtime.prepared import PreparedDut
@@ -116,9 +117,14 @@ def test_smoke_without_console_check_catches_overwritten_crash(leased, pytester,
             flag.with_name('events.jsonl.1').write_text({journal(START, event(event='fault'))!r})
             flag.with_name('events.jsonl').write_text({journal(dict(panic, event='fault'))!r})
             flag.write_text({json.dumps(panic)!r})
+
+        @pytest.mark.fone_platform('mcu')
+        def test_after_failed_recovery(wifi_router, suite):
+            pytest.fail('A quarantined DUT must not run another case')
     """)
-    result = pytester.runpytest_subprocess('-q')
-    result.assert_outcomes(failed=1)
+    result = pytester.runpytest_subprocess('-q', '-rs')
+    result.assert_outcomes(failed=1, skipped=1)
+    result.stdout.fnmatch_lines(['*SKIPPED*DUT controller quarantined*recovery failed*'])
     result.stdout.fnmatch_lines(['*MCU crash on dut0 (example)*'])
 
 
