@@ -1,9 +1,9 @@
-# Flipper One FlipperOS 0.2.0 — RC Test Report
+# Flipper One FlipperOS 0.2.0-RC — Test Report
 
 **Report date** — December 17, 2026<br>
 **Device** — Flipper One `f2`<br>
 **Latest build tested** — RC3 #181<br>
-**Report status** — Draft
+**Report status** — Final
 
 ## 1. Summary
 
