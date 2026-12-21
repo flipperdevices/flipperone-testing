@@ -1,74 +1,120 @@
-# Release Test Report
+# Writing a Release Test Report
 
-The report answers four questions: what users can do on the candidate,
-what failed, what is unknown, and which risks were accepted.
-Include declared functions outside the executed plan.
+Use the [template](report-template.md) to summarize tested scenarios,
+verified fixes, known issues, and testing limitations.
 
-## Candidate and assessment
+## Files and naming
 
-| Field | Value |
+Copy [report-template.md](report-template.md) to
+`docs/release/reports/<release>/report.md`, where `<release>` is the base
+release version, for example `0.2.0`. Keep supporting files in that directory
+and add the report to the [reports index](reports/README.md).
+
+Use `Flipper One FlipperOS <version> — Test Report` as the title.
+The candidate suffix belongs to the version: `0.2.0-RC` for a report spanning
+the RC series, or the exact version, such as `0.2.0-rc3`, for one candidate.
+Use the same version label in the index. Record the latest tested build in
+the metadata and list all tested builds in Appendix A.
+
+Write reports in English. Replace template placeholders with recorded facts.
+Use `—` for unavailable component versions or revisions, as in the example.
+Explain gaps in results or conclusions in the text.
+
+## Report status
+
+Use the workflow **Draft → Final**:
+
+| Status | Meaning |
 | --- | --- |
-| Candidate: channel, artifacts, Linux, MCU, applications | TBD |
-| Target revisions and declared functions | TBD |
-| Tested configurations: profile, enclosure, battery, peripherals | TBD |
-| Software stack: kernel, Device Tree, patches, drivers, FlipCTL implementation | TBD |
-| Plan and requirement version; dates and assignees | TBD |
-| QA assessment: verified scenarios and main risks | TBD |
-| Links to the task, TestOps, and evidence | TBD |
+| Draft | The report is being prepared or substantially revised. |
+| Final | The report has been reviewed and accepted for the stated builds and scope. |
 
-Detailed configuration information may be attached as a separate file.
-For measurements, record the method, load, and conditions.
-Label calculated values as estimates.
+Review takes place in the report's pull request. Include `Final` in the same
+PR that delivers the reviewed report. Update the status in the report and
+the reports index together with the content.
 
-## Functionality and gaps
+For substantial changes to a Final report, return it to Draft while revising
+it, then set Final again when the update is reviewed and accepted. Substantial
+changes include new tested builds or results and changes to scope, risks,
+or conclusions. Keep these status changes in the PR with the updated content.
+Spelling and formatting corrections that preserve the findings keep Final.
 
-| Scenario / function and configuration | Tested scope, result, and evidence | Untested scope and reason | Impact or uncertainty |
-| --- | --- | --- | --- |
-| TBD | TBD | TBD | TBD |
+## Main report
 
-For example, a Wi-Fi row records verified STA connection and data transfer,
-with untested bands or AP mode in the adjacent column.
-A successful STA run applies only to the executed scope.
+Keep the four main sections readable without opening the appendices.
+Use user scenarios and observable behavior; put detailed versions,
+statistics, and issue lists in the appendices.
 
-Distinguish a failed check, an unexecuted check, a missing case,
-and a missing criterion. Give a reason for inapplicability.
-Describe exploratory work through actual actions and observations.
-For reused results, retain the source and the reason they apply.
+Keep the four metadata fields from the template: Report date, Device,
+Latest build tested, and Report status.
 
-## Plan summary
+| Section | What to include |
+| --- | --- |
+| 1. Summary | Main verified capabilities, verified fixes, unresolved risks, and deferred work. Include only metrics supported by Appendix B or the verified-fix list. |
+| 2. Test Results | One row per product area: status and a short description of the scenarios tested and observed results. |
+| 3. Main Risks for Users | Scenarios, user-visible impact, and confirmed workarounds for the most significant limitations. Link the full issue list in Appendix E. |
+| 4. Test Limitations | Deferred or incomplete checks, coverage gaps, and the builds and hardware to which conclusions apply. State the reason and user impact where known. |
 
-| Planned | Passed | Failed | Broken | Skipped | Not run |
-| --- | --- | --- | --- | --- | --- |
-| TBD | TBD | TBD | TBD | TBD | TBD |
+Use **🟢 Passed** only for the described scenarios, **🟡 Known issues** for
+observed limitations, and **⚪ Partially tested** for incomplete scope.
+If an area has no executed checks, state that explicitly in Test Limitations.
 
-Count a case with specific parameters on a specific configuration.
-Status totals must match the plan; retries do not increase its scope.
-Use one assessed status per planned case and identify the attempt used.
-Retain all attempts and show intermittent failures explicitly.
-Use [Skipped and Not run](../process/test-runs.md#analysis) consistently.
-For a reduced plan, retain the original scope, reason, and decision.
-Areas without cases remain in the previous table.
+In Test Limitations, rename the area-specific subsection (Power and Battery
+in the example) to match the deferred work. Keep Coverage and Scope of the
+Findings. Describe known gaps and explicitly state any uncertainty about
+their impact; do not infer missing results or workarounds.
 
-## Known limitations
+## Appendices and evidence
 
-| Failure and issue | Affected versions, revisions, and functions | Impact and workaround |
-| --- | --- | --- |
-| TBD | TBD | TBD |
+Use collapsible appendices in the template's order:
 
-Include all known candidate limitations.
-Record a confirmed hardware or software cause; use TBD if it is unknown.
-Workarounds and patches are part of the result conditions.
+- **A. Test Environment and Component Versions** — Device, Builds tested,
+  Methods, and Test run. Link the tested bundles and TestOps launch. The
+  component table describes the latest tested build: FlipperOS, MCU firmware,
+  Linux kernel with its variant, Linux root filesystem, FlipCTL, Boot menu,
+  Installer, and Recovery. Link the build manifest.
+- **B. Test Statistics** — reconciled counts and their scope, using the rules below.
+- **C. Release Changes and Verified Fixes** — checked changes and fix retests,
+  with evidence and versions for each fix. Identify separate component builds;
+  a successful retest on them does not establish a fix in the release bundle.
+- **D. Core Functionality Tested** — product areas and executed scenarios.
+- **E. Known Issues and Limitations** — all known candidate limitations,
+  grouped by area, in two-column tables: Limitation (or Known issue) and Issue.
+  Add affected builds in the description where recorded. Keep the groups
+  relevant to the report; add, rename, or remove groups as needed.
 
-## Release decision
+Put evidence links next to the claims they support. An issue being closed
+does not verify a fix. An issue observed on an earlier candidate remains
+identified with that build until retested. Put confirmed workarounds for
+the main user risks in section 3; use `None documented` or
+`No general workaround confirmed` when appropriate.
 
-- Stage: stabilization or criteria after stabilization — TBD.
-- Decision: release / release with limitations / defer — TBD.
-- Responsible person, date, and decision link — TBD.
+## Counting results
 
-| Limitation or gap | Accepted risk and rationale | Follow-up task and review trigger |
-| --- | --- | --- |
-| TBD | TBD | TBD |
+Use these rows in Appendix B: Passed, Failed, Execution error, Skipped,
+No final result, and Total. Keep the TestOps status labels from the template;
+No final result has `—` in that column. The outcome counts must add up to Total.
 
-The release owner decides according to the [release cycle](cycle.md).
-Release notes list applicable revisions, limitations,
-and untested functions, with a link to the report.
+Count test variants from the source results. In the summary, use
+`Test variants across tested builds` (or `Test variants` for one build),
+`Passed`, `Fixes verified`, and `Test variants with no final result`.
+Explain which builds the totals cover and whether they include failures
+recorded before fixes or retests, as in the 0.2.0-RC report.
+
+Keep No final result separate from Skipped. It describes variants without
+a final result in the source data; do not assume why a result is missing.
+Report any known gaps in section 4 and state when their impact is unknown.
+
+Failed variants and unique defects are different counts. Count verified fixes
+from the retest list in Appendix C, rather than from failed variants.
+An execution error may originate in the test itself. Combined results from
+earlier builds do not establish the outcome on the latest build.
+
+## Before review
+
+- Check that the title and index use the same version label and that the
+  metadata and component table identify the latest tested build.
+- Reconcile the summary metrics with Appendix B and the verified-fix list.
+- Check that each Passed claim has a tested scope and that incomplete
+  testing and unknowns are visible in section 4.
+- Verify issue, retest, bundle, manifest, and TestOps links.
