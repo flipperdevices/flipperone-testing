@@ -8,7 +8,7 @@ from fone_testing.execution.qualification import Suite
 from fone_testing.execution.profiles import MCU_PROFILES
 from fone_testing.pytest_plugin.qualification_state import NightlyState, accepted
 from fone_testing.runtime.errors import Failure
-from fone_testing.pytest_plugin.crashes import guard_case
+from fone_testing.pytest_plugin.crashes import guard_case, quarantine_reason
 
 
 def pytest_addoption(parser):
@@ -37,11 +37,12 @@ def pytest_runtest_makereport(item, call):
     if state is not None:
         report = outcome.get_result()
         state.record(item, report, call.excinfo.value if call.excinfo else None)
-        if report.when == 'teardown':
+        if report.when == 'teardown' and not state.halted:
             row = state.checks.get(item.nodeid, {})
-            if item.get_closest_marker('fone_stop_on_failure') and (not row or not accepted(row)):
+            if state.suite.resources.interrupted:
+                state.halted = 'Run interrupted during ' + item.nodeid
+            elif item.get_closest_marker('fone_stop_on_failure') and (not row or not accepted(row)):
                 state.halted = 'Required preparation failed: ' + item.nodeid
-                item.session.shouldfail = state.halted
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -49,6 +50,11 @@ def pytest_sessionfinish(session):
     state = getattr(session.config, '_nightly_state', None)
     if state is not None:
         state.finish()
+        # Recovery runs after the final phase closes and may leave every case accepted.
+        reason = quarantine_reason(state.suite.resources)
+        if reason:
+            state.suite.results.append({'name': 'dut-quarantine', 'status': 'failed', 'seconds': 0,
+                                        'error': reason})
         state.suite.save_summary()
         native_dir = getattr(session.config.option, 'allure_report_dir', None)
         if native_dir and state.suite.profile not in MCU_PROFILES:

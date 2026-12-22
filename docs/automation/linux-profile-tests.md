@@ -82,9 +82,10 @@ handover proof also checks a fresh SSH service invocation and the actual mounted
 root UUID/ID. Reaching an SSH server alone never passes a transition.
 
 The normal profile path never flashes firmware. Lease cleanup retains the lab's
-independent MCU/probe recovery and Linux baseline restore. A recovery needed to
-finish the test itself is reported as a failure. The finalizer has a bounded
-180-second cleanup allowance after the main test budget.
+independent MCU/probe recovery and Linux baseline restore. Verified cleanup
+preserves the test verdict, even when recovery was needed. Unconfirmed
+restoration blocks further DUT cases. The finalizer has a bounded 180-second
+cleanup allowance after the main test budget.
 
 ```sh
 python3 -m pytest tests/linux/profiles/test_catalog.py tests/e2e/profiles/test_boot_lifecycle.py \

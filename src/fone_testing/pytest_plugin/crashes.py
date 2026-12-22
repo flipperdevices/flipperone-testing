@@ -9,6 +9,12 @@ _GUARD = pytest.StashKey[CrashGuard]()
 _FAILED = pytest.StashKey[bool]()
 
 
+def quarantine_reason(resources):
+    if resources and resources.quarantined:
+        return 'DUT controller quarantined: ' + resources.reporting.sanitizer.clean_text(resources.quarantined)
+    return None
+
+
 def attach_crash(controller, guard):
     reporting = controller.resources.reporting
     reporting.attach_json('MCU crash', dict(dut=guard.dut['name'], place=guard.dut['place'],
@@ -67,7 +73,7 @@ def guard_case(request, controller, after_teardown):
                 recovery = dict(ok=True, state=state, event_id=event_id)
             except Exception as error:
                 # A recovery failure never replaces the test's original verdict.
-                item.session.shouldfail = f'{crash}; recovery failed: {error}'
+                controller.resources.quarantined = f'{crash}; recovery failed: {error}'
                 recovery = dict(ok=False, error=str(error))
             controller.resources.reporting.attach_json('MCU crash recovery', recovery)
             if not item.stash.get(_FAILED, False):

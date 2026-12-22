@@ -130,7 +130,9 @@ class NightlyState:
         elif report.skipped and row['status'] != 'failed':
             # An expected failure ran and observed a reported product defect.
             row['status'] = 'xfailed' if hasattr(report, 'wasxfail') else 'skipped'
-            if report.when == 'call' and isinstance(error, UnavailableResource):
+            if report.when == 'setup' and self.halted:
+                row['skip_reason'] = self.halted
+            elif report.when == 'call' and isinstance(error, UnavailableResource):
                 row.update(unavailable_resource=error.resource, skip_reason=str(error))
         elif report.when == 'call' and row['status'] == 'running':
             row['status'] = 'passed'
