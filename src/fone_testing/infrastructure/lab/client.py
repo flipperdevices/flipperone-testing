@@ -109,13 +109,25 @@ class Lab(Component):
             argv += ['--sha256', sha256]
         if scenario:
             argv += ['--scenario', scenario]
+
+        def capture_report():
+            self._scrub(path)
+            if path.exists():
+                response = read_json(path)
+                self.attach('MCU recovery ' + action, response)
+                return response
+
         path.unlink(missing_ok=True)
         try:
             self.resources.commands.run(argv, label, timeout=900, purpose=purpose)
-        finally:
-            self._scrub(path)
-        response = read_json(path)
-        self.attach('MCU recovery ' + action, response)
+        except BaseException as error:
+            # fo also writes a report on failure. Keep it before the next case reuses the path.
+            try:
+                capture_report()
+            except Exception as evidence_error:
+                error.add_note('MCU recovery report unavailable: ' + str(evidence_error))
+            raise
+        response = capture_report()
         report = response.get('report') if isinstance(response, dict) else None
         if (not isinstance(report, dict) or response.get('ok') is not True or report.get('ok') is not True
                 or report.get('operation') != 'mcu-recovery' or report.get('action') != action):

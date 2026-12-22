@@ -104,3 +104,41 @@ def test_wrong_linux_root_blocks_updater_upload(manifest, tmp_path):
         with recovery.i2c_inputs(linux):
             pytest.fail('Unexpected I2C access')
     resources.shell.upload.assert_not_called()
+
+
+def test_interruption_uses_the_block_index_of_the_current_attempt(monkeypatch, tmp_path):
+    from tests.e2e.mcu_recovery import sender
+
+    writes = []
+
+    class Device:
+        def write_block(self, address, data):
+            writes.append(int.from_bytes(data[-4:-2], 'little'))
+
+    def update():
+        device = Device()
+        for count in (100, 160):  # A retry starts at index zero.
+            for index in range(count):
+                device.write_block(0xf040, bytes(256) + index.to_bytes(2, 'little') + bytes(2))
+
+    stop = Mock(side_effect=SystemExit(86))
+    monkeypatch.setattr(sender, 'os', Mock(_exit=stop))
+    sender.send({'McuI2C': Device, 'Reg': Mock(FW_DATA=0xf040), 'main': update}, tmp_path, interrupt=True)
+    stop.assert_called_once_with(86)
+    assert writes == [*range(100), *range(128)]
+
+
+@pytest.mark.parametrize('attachment_error', [None, ValueError('attachment rejected')])
+def test_failed_operation_attaches_scrubbed_report_and_keeps_command_error(tmp_path, attachment_error):
+    lab = Lab(DeviceResources(output=tmp_path, timeout_seconds=30))
+    lab.attach = Mock(side_effect=attachment_error)
+
+    def run(argv, *args, **kwargs):
+        Path(argv[-1]).write_text(json.dumps({'ok': False, 'error': 'bad flash', 'password': 'hidden'}))
+        raise Failure('fo exited with status 1')
+
+    lab.resources.commands.run = run
+    with pytest.raises(Failure, match='fo exited with status 1'):
+        lab.mcu_recovery('begin')
+    lab.attach.assert_called_once_with(
+        'MCU recovery begin', {'ok': False, 'error': 'bad flash', 'password': '[redacted]'})

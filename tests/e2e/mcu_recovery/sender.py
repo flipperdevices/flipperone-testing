@@ -43,15 +43,14 @@ def read_status(module):
 def send(module, root, *, interrupt=False):
     if interrupt:
         original_write = module['McuI2C'].write_block
-        blocks = 0
 
         def write_block(device, address, data):
-            nonlocal blocks
             if address != module['Reg'].FW_DATA:
                 raise RuntimeError('Unexpected update data register')
             original_write(device, address, data)
-            blocks += 1
-            if blocks == 128:
+            # updater.iter_blocks appends a little-endian index and CRC.
+            # Internal retries restart at index zero.
+            if int.from_bytes(data[-4:-2], 'little') == 127:
                 print('FONE_SENDER_INTERRUPTED:128', flush=True)
                 os._exit(86)
 
