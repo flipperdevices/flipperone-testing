@@ -110,8 +110,12 @@ have that stock as its Btrfs parent. The original sentinel remains in place
 through bootstrap and pristine clone creation.
 If missing, preparation runs the shipped updater on an owned, stopped clone to
 fetch the source stock, then discards that clone and creates a pristine one from
-the verified release. Only preparation uses `--force`; the measured update does
-not. The original running profile is not updated.
+the verified release. Only a missing, explicitly selected stock requires
+the host to resolve its rootfs manifest through Buildbot. Preparation passes that manifest
+to the updater in a temporary single-build `FLIPPER_UPDATE_INDEX`. This also
+works for pins outside the updater's 30 most recent development artifacts.
+Only preparation uses `--force`. The measured upgrade uses the normal update
+directory. The original running profile is not updated.
 The running original profile may have package changes. Each case creates and
 boots its own Desktop-Computer clone from the selected release stock.
 
@@ -148,10 +152,13 @@ The account passwd home must match the supported product home before any fixture
 write. Neither backup contents nor connection secrets become report evidence.
 
 The negative case verifies a real published Basic package (or Desktop-Computer increment
-when its Basic base is already installed), flips its last byte,
-and serves that copy with the unchanged build manifest on an ephemeral localhost
-HTTP server. The shipped updater receives the mirror using its supported
-`FLIPPER_UPDATE_URL` setting. The case requires a checksum diagnostic, a failing
+when its Basic base is already installed), then appends an empty Zstandard
+skippable frame. The decompressed data stays intact. The localhost HTTP mirror
+updates only the package size in its manifest and retains the published SHA-256.
+A temporary `FLIPPER_UPDATE_INDEX` points only to the local
+manifest. `FLIPPER_UPDATE_URL` points to the same mirror for source profiles
+that still read the artifact list. The case requires a completed transfer
+of the modified file from that mirror, the updater's checksum mismatch naming that file, a failing
 exit, removal of the incomplete stock, identical root/catalog and boot entries,
 and a fresh kernel boot into the same test root with matching configuration and
 data. If the target stocks are already present, it selects another missing build

@@ -1,4 +1,4 @@
-"""Locate a shipped profile increment for the rootfs already on the DUT."""
+"""Resolve published rootfs artifacts by Buildbot build number."""
 import re
 
 from fone_testing.platforms.linux.remote.profiles import Profile
@@ -11,8 +11,7 @@ def media_stock_pack(build, client=None):
     return profile_stock_pack(Profile.MEDIA_BOX, build, client)
 
 
-def profile_stock_pack(kind: Profile, build, client=None):
-    require(kind is Profile.MEDIA_BOX or kind is Profile.ROUTER, 'Unsupported incremental stock profile')
+def published_rootfs(build, client=None):
     require(re.fullmatch(r'[0-9]{1,9}', build), 'Invalid stock rootfs build')
     client = client or Client()
     number = int(build)
@@ -25,6 +24,12 @@ def profile_stock_pack(kind: Profile, build, client=None):
     manifest = client.json(base + 'manifest.json')
     require(manifest['build']['builder'] == 'rootfs' and manifest['build']['number'] == number,
             'Profile stock manifest does not match the booted build')
+    return base, manifest
+
+
+def profile_stock_pack(kind: Profile, build, client=None):
+    require(kind is Profile.MEDIA_BOX or kind is Profile.ROUTER, 'Unsupported incremental stock profile')
+    base, manifest = published_rootfs(build, client)
     name = kind.pack_name(build)
     pack = file_map(manifest['files']).get(name)
     require(pack is not None and pack['size'] <= 512 * 1024**2, 'Missing or oversized profile stock pack')

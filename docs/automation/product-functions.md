@@ -204,9 +204,10 @@ chosen, and a list without the target or without an older build fails the case. 
 read-only stock, creates a clean profile from that stock, then measures the
 upgrade to the selected candidate build and rollback to the older root. No live
 profile is downgraded, no source version is fabricated, and the original running
-root and boot order stay unchanged. Both bootstrap and measured transactions
-use the product's configured artifact server
-and digest verification. The updated root must report the selected `BUILD_ID`
+root and boot order stay unchanged. For explicit source builds, bootstrap uses
+the [same pinned manifest](linux-profile-tests.md#user-update-and-invalid-package-recovery)
+as the live update cases. The measured upgrade uses the default update directory.
+Both transactions use the product's digest verification. The updated root must report the selected `BUILD_ID`
 and descend from the actual target stock UUID; rollback must restore the old
 `BUILD_ID`. It intentionally modifies one owned `/etc` file and one
 owned `/usr/lib` file: the former must migrate, the latter must be discarded by

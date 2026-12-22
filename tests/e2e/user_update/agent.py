@@ -188,7 +188,8 @@ def preflight(s):
     stock = s.top / '@stock-snapshots' / s.kind.stock_name(s.request['source_build'])
     value['bootstrap_source'] = value['source']
     value['source'] = '@stock-snapshots/' + stock.name
-    if stock.exists():
+    value['bootstrap_needed'] = not stock.exists()
+    if not value['bootstrap_needed']:
         source_stock(s, stock)
     if s.request.get('managed'):
         rows = json.loads(device.output(['ip', '-j', 'address', 'show']))
@@ -219,7 +220,7 @@ def source_stock(s, stock):
 
 def create(s):
     stock = s.top / s.original['source']
-    bootstrap_needed = not stock.exists()
+    bootstrap_needed = s.original['bootstrap_needed']
     if bootstrap_needed:
         # Bootstrap only an owned, stopped clone. The measured update starts
         # later from a new pristine release clone and never uses --force.
@@ -232,8 +233,10 @@ def create(s):
     write_state(s, {})
     protect_stocks(s)
     if bootstrap_needed:
-        device.output(['update-profile', '--progress', '--force', s.request['source_build'], s.name],
-                       timeout=UPDATE_BUDGET)
+        source = s.request['source_build']
+        with device.update_index(source, s.request.get('source_manifest_url')) as prefix:
+            device.output([*prefix, 'update-profile', '--progress', '--force', source, s.name],
+                          timeout=UPDATE_BUDGET)
         source_stock(s, stock)
         device.output(['delete-profile', '-y', s.name], timeout=device.SLOW)
         for name in profile.inventory(s.top):
@@ -443,26 +446,35 @@ def reject(s):
                         '-o', str(payload), url + pack['path']], timeout=910)
         if payload.stat().st_size != pack['size'] or digest(payload) != pack['sha256']:
             raise RuntimeError('Original published package did not match its manifest')
-        offset = pack['size'] - 1
-        with payload.open('r+b') as stream:
-            stream.seek(offset)
-            byte = stream.read(1)
-            stream.seek(offset)
-            stream.write(bytes([byte[0] ^ 1]))
+        # An empty Zstandard skippable frame changes the SHA-256 without breaking receive.
+        with payload.open('ab') as stream:
+            stream.write(bytes.fromhex('50 2a 4d 18 00 00 00 00'))
         invalid_sha256 = digest(payload)
-        (mirror / 'manifest.json').write_text(json.dumps(manifest))
+        files = [{**entry, 'size': payload.stat().st_size} if entry['path'] == pack['path'] else entry
+                 for entry in manifest['files']]
+        (mirror / 'manifest.json').write_text(json.dumps({**manifest, 'files': files}))
+        # The booted source can predate the switch from the artifact list to the update index.
         (root / 'manifest.json').write_text(json.dumps({'directories': [
             {'name': 'build/', 'mtime': manifest['build']['timestamp']}]}))
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root))
+        served = threading.Event()
+
+        class Mirror(http.server.SimpleHTTPRequestHandler):
+            def copyfile(self, source, outputfile):
+                super().copyfile(source, outputfile)
+                if self.path == '/build/' + pack['path']:
+                    served.set()
+
+        handler = functools.partial(Mirror, directory=str(root))
         with http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
                 before = observation(s)
-                argv = [
-                    'env', 'FLIPPER_UPDATE_URL=http://127.0.0.1:' + str(server.server_port) + '/',
-                    'update-profile', '--progress', str(manifest['build']['number']), s.name]
-                result = device.run_command(argv, timeout=300, check=False)
+                base = f'http://127.0.0.1:{server.server_port}/'
+                build = str(manifest['build']['number'])
+                with device.update_index(build, base + 'build/manifest.json') as prefix:
+                    argv = [*prefix, 'FLIPPER_UPDATE_URL=' + base, 'update-profile', '--progress', build, s.name]
+                    result = device.run_command(argv, timeout=300, check=False)
                 result['argv'] = argv
                 after = observation(s)
             finally:
@@ -470,8 +482,8 @@ def reject(s):
                 thread.join(timeout=5)
         return {'command': result, 'before': before, 'after': after,
                 'manifest': manifest, 'manifest_url': url + 'manifest.json',
-                'package': pack, 'corrupt_sha256': invalid_sha256, 'offset': offset,
-                'target_build': str(manifest['build']['number'])}
+                'package': pack, 'corrupt_sha256': invalid_sha256,
+                'target_build': build, 'package_served': served.is_set()}
 
 
 def require_original(s):
