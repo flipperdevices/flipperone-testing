@@ -7,7 +7,7 @@ import pytest
 from fone_testing.runtime.prepared import PreparedDut, smoke_state
 from fone_testing.runtime.local import LocalDut
 from fone_testing.runtime.errors import ConnectionLost
-from fone_testing.pytest_plugin.crashes import guard_case, record_failure
+from fone_testing.pytest_plugin.crashes import guard_case, quarantine_reason, record_failure
 
 AfterTeardown = Callable[[Callable[[], None]], None]
 _SMOKE_RESOURCES = pytest.StashKey[DeviceResources]()
@@ -73,14 +73,20 @@ def _suite_controller(request, reporting) -> Iterator[RunContext]:
     yield controller
 
 
+def pytest_sessionfinish(session):
+    # An expected crash can mask a failed recovery even on the last smoke case.
+    reason = quarantine_reason(session.stash.get(_SMOKE_RESOURCES, None))
+    if reason and session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        print(reason, flush=True)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     # Session fixtures such as wifi_router can run before the suite fixture.
     state = getattr(item.config, '_nightly_state', None)
     resources = state.suite.resources if state else item.session.stash.get(_SMOKE_RESOURCES, None)
-    reason = state.halted if state else None
-    if not reason and resources and resources.quarantined:
-        reason = 'DUT controller quarantined: ' + resources.reporting.sanitizer.clean_text(resources.quarantined)
+    reason = (state.halted if state else None) or quarantine_reason(resources)
     if reason:
         if state:
             state.halted = reason

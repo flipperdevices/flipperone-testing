@@ -96,7 +96,8 @@ time.sleep(5)
         assert ctx.resources.shell.run(['true'], 'finalizer').returncode == 0
 
 
-def test_smoke_without_console_check_catches_overwritten_crash(leased, pytester, monkeypatch):
+@pytest.mark.parametrize('expected_crash', [False, True])
+def test_smoke_without_console_check_catches_overwritten_crash(leased, pytester, monkeypatch, expected_crash):
     _, flag = leased
     panic = event(channel='cpu-console', event_id='panic')
     monkeypatch.setenv('PATH', str(pytester.path))  # No real fo commands.
@@ -110,8 +111,10 @@ def test_smoke_without_console_check_catches_overwritten_crash(leased, pytester,
     pytester.makepyfile(f"""
         from pathlib import Path
         import pytest
+        from fone_testing.runtime.errors import McuCrashed
 
         @pytest.mark.fone_platform('mcu')
+        @pytest.mark.xfail({expected_crash}, raises=McuCrashed, strict=True, reason='Known MCU crash')
         def test_smoke(suite):
             flag = Path({str(flag)!r})
             flag.with_name('events.jsonl.1').write_text({journal(START, event(event='fault'))!r})
@@ -122,8 +125,14 @@ def test_smoke_without_console_check_catches_overwritten_crash(leased, pytester,
         def test_after_failed_recovery(wifi_router, suite):
             pytest.fail('A quarantined DUT must not run another case')
     """)
-    result = pytester.runpytest_subprocess('-q', '-rs')
-    result.assert_outcomes(failed=1, skipped=1)
+    result = pytester.runpytest_subprocess('-q', '-rs', '--alluredir=allure-results')
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert json.loads((pytester.path / 'allure-results/fone-run.json').read_text())['pytest_exit_code'] == 1
+    if expected_crash:
+        # Both call and teardown observe the same latched crash.
+        result.assert_outcomes(xfailed=2, skipped=1)
+    else:
+        result.assert_outcomes(failed=1, skipped=1)
     result.stdout.fnmatch_lines(['*SKIPPED*DUT controller quarantined*recovery failed*'])
     result.stdout.fnmatch_lines(['*MCU crash on dut0 (example)*'])
 

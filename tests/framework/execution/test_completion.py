@@ -108,8 +108,13 @@ def test_sd():
         raise UnavailableResource('SD card', 'SD card is absent')
 
 @allure.title('Run the final check')
-def test_last(after_teardown, reporting):
+def test_last(after_teardown, reporting, suite):
     event('last')
+    if mode == 'quarantined-last':
+        def failed_recovery():
+            suite.resources.quarantined = 'Recovery failed password=synthetic-value'
+        after_teardown(failed_recovery)
+        pytest.xfail('Reported defect')
     if mode == 'late-fault':
         def verify_final_evidence():
             event('final-check')
@@ -156,7 +161,7 @@ def run_profile(tmp_path, mode):
 @pytest.mark.parametrize('mode,code', [
     ('passed', 0), ('failed', 1), ('teardown-failed', 1), ('prepare-failed', 1), ('quarantined', 1),
     ('filtered', 1), ('testplan', 1), ('interrupted', 2), ('skipped', 1),
-    ('known-defect', 0), ('absent-sd', 0), ('evidence-failed', 1),
+    ('known-defect', 0), ('absent-sd', 0), ('evidence-failed', 1), ('quarantined-last', 1),
 ])
 def test_qualification_completion_and_independent_cases(tmp_path, mode, code):
     result, output = run_profile(tmp_path, mode)
@@ -202,6 +207,11 @@ def test_qualification_completion_and_independent_cases(tmp_path, mode, code):
         assert all(row['status'] == 'passed' for row in checks.values())
     if mode == 'teardown-failed':
         assert next(row for key, row in checks.items() if '::test_last[' in key)['status'] == 'failed'
+    if mode == 'quarantined-last':
+        assert native['checks'][-1]['status'] == 'xfailed'
+        failures = ET.parse(output / 'nightly.xml').findall('.//failure')
+        assert len(failures) == 1
+        assert 'Recovery failed password=[redacted]' in failures[0].attrib['message']
     if mode == 'absent-sd':
         skipped = next(row for row in checks.values() if row['status'] == 'skipped')
         assert skipped['unavailable_resource'] == 'SD card'

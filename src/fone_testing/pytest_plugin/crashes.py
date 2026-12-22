@@ -9,6 +9,12 @@ _GUARD = pytest.StashKey[CrashGuard]()
 _FAILED = pytest.StashKey[bool]()
 
 
+def quarantine_reason(resources):
+    if resources and resources.quarantined:
+        return 'DUT controller quarantined: ' + resources.reporting.sanitizer.clean_text(resources.quarantined)
+    return None
+
+
 def attach_crash(controller, guard):
     reporting = controller.resources.reporting
     reporting.attach_json('MCU crash', dict(dut=guard.dut['name'], place=guard.dut['place'],
