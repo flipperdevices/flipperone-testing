@@ -95,6 +95,45 @@ class Lab(Component):
             # An interrupted fo-lab can leave partial JSON that cannot be scrubbed.
             report.unlink(missing_ok=True)
 
+    @step('Run fo-lab MCU recovery operation {action}')
+    def mcu_recovery(self, action: str, *, sha256: str | None = None, scenario: str | None = None) -> dict:
+        if action not in ('begin', 'invalidate', 'load', 'linux', 'commit', 'reboot',
+                          'inspect', 'inspect-recovery', 'restore'):
+            raise Failure('Unsupported MCU recovery operation')
+        purpose = 'cleanup' if action == 'restore' else 'operation'
+        require_available(self.resources, purpose=purpose)
+        label = 'mcu-recovery-' + action
+        path = self.resources.output / (label + '.json')
+        argv = ['fo', 'mcu-recovery', DUT, action, '--report', str(path)]
+        if sha256:
+            argv += ['--sha256', sha256]
+        if scenario:
+            argv += ['--scenario', scenario]
+
+        def capture_report():
+            self._scrub(path)
+            if path.exists():
+                response = read_json(path)
+                self.attach('MCU recovery ' + action, response)
+                return response
+
+        path.unlink(missing_ok=True)
+        try:
+            self.resources.commands.run(argv, label, timeout=900, purpose=purpose)
+        except BaseException as error:
+            # fo also writes a report on failure. Keep it before the next case reuses the path.
+            try:
+                capture_report()
+            except Exception as evidence_error:
+                error.add_note('MCU recovery report unavailable: ' + str(evidence_error))
+            raise
+        response = capture_report()
+        report = response.get('report') if isinstance(response, dict) else None
+        if (not isinstance(report, dict) or response.get('ok') is not True or report.get('ok') is not True
+                or report.get('operation') != 'mcu-recovery' or report.get('action') != action):
+            raise Failure('Invalid fo-lab MCU recovery report for ' + action)
+        return report
+
     @step('Switch the leased DUT runtime to {state} through fo-lab')
     def switch_runtime(self, state):
         require_available(self.resources)
