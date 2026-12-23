@@ -12,6 +12,7 @@ diagnostics, and measurements on a selected device or build.
 - `tests/fixtures` — shared resource factories, observations and baseline lifetimes.
 - `tests/preparation` — explicit preparation steps and installation receipts.
 - `tools` — command-line utilities and standalone scripts.
+- [Test data](test-data/README.md) — shared reference inputs, including audio samples.
 - [Documentation](docs/README.md) — strategy, product test goals, workflows, and technical instructions.
 
 ## Developing tests
