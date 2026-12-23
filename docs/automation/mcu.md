@@ -71,9 +71,14 @@ The fourth case boots the pinned Linux profile from recovery A and stops the
 I2C sender after 128 blocks. The retry must abort the interrupted attempt
 and reach DONE. Linux poweroff must commit B automatically. The test reboots
 B and checks its bytes, cleared TBYB, erased A header, table and Data.
-The interruption affects the sender process only.
+The interruption affects the sender process only. Each sender operation needs
+250 seconds left in the suite and a Linux profile with systemd supporting
+`ExitType=cgroup` and cgroup v2. If SSH loses the result, the test uses the
+leased CPU console to block a delayed start and stop the entire sender unit.
+Without confirmation it quarantines the DUT, leaves the inputs in place and
+defers flash restoration to fo-lab lease cleanup.
 
-Each case asks fo-lab to snapshot flash before writes and restore it on exit.
+Each case asks fo-lab to snapshot flash before writes and normally restore it on exit.
 The test checks the restored flash digest, identity and slot. An unconfirmed
 restore quarantines the DUT for the rest of the run and preserves any earlier
 test failure. Lease cleanup remains responsible for unfinished sessions.

@@ -8,7 +8,7 @@ import sys
 
 
 def stop(unit, expected_boot):
-    if not re.fullmatch(r'fone-user-(?:update|boot)-[a-f0-9]{32}-[a-f0-9]{32}\.service', unit):
+    if not re.fullmatch(r'fone-(?:user-(?:update|boot)-[a-f0-9]{32}|mcu-update)-[a-f0-9]{32}\.service', unit):
         raise ValueError('Invalid owned update unit')
     if not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', expected_boot):
         raise ValueError('Invalid recorded boot ID')

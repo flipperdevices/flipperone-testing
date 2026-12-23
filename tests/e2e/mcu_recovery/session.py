@@ -1,19 +1,23 @@
 """One flash snapshot per recovery case. Only fo-lab can modify or restore it."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 from pathlib import Path
 import re
+import time
 import uuid
 
 from fone_testing.infrastructure.transports.commands import json_reply
 from fone_testing.runtime.artifacts import read_json
 from fone_testing.runtime.component import Component
-from fone_testing.runtime.errors import Failure
+from fone_testing.runtime.errors import Failure, cleanup_access
+from fone_testing.runtime.paths import LINUX_REMOTE_ROOT
 from fone_testing.runtime.steps import step
 from fone_testing.sdk import DeviceResources, Lab, Linux
 
 SENDER = Path(__file__).with_name('sender.py')
+SENDER_RUNTIME = 240
+SENDER_TIMEOUT = SENDER_RUNTIME + 10  # 5 s for systemd to stop the unit and 5 s for SSH.
 I2C_FILES = {'normal': 'normal.bin', 'updater': 'updater.py', 'periphery': 'periphery.whl'}
 
 
@@ -55,6 +59,12 @@ class McuRecovery(Component):
         self.lab = lab
         self.selected = inputs(manifest)
         self.files = self.selected['files']
+        self.pending = None
+
+    def _quarantine(self, reason, error):
+        self.resources.quarantined = reason + ': ' + str(error)
+        with suppress(Exception):
+            self.attach(reason, {'error': str(error)})
 
     @contextmanager
     def cycle(self):
@@ -70,21 +80,25 @@ class McuRecovery(Component):
         finally:
             # Even a lost begin response can leave a session on the host.
             self.resources.network = None
-            try:
-                with self.step('Restore and verify the original flash, MCU identity and slot'):
-                    receipt = self.lab.mcu_recovery('restore')
-                    if receipt.get('verified') is not True:
-                        raise Failure('Unverified MCU recovery baseline')
-                    if baseline is not None and (
-                            receipt['flash_sha256'] != baseline['flash_sha256']
-                            or receipt['boot']['identity'] != baseline['identity']
-                            or receipt['boot']['slot'] != baseline['boot']['slot']):
-                        raise Failure('Restored MCU differs from the original snapshot')
-            except Exception as error:
-                self.resources.quarantined = 'MCU baseline restoration failed: ' + str(error)
-                self.attach('Bench restoration failed', {'error': str(error)})
-                if not failed:
-                    raise
+            # Leave an unconfirmed writer and its snapshot to fo-lab lease cleanup.
+            if self.pending is None:
+                try:
+                    self._restore(baseline)
+                except Exception as error:
+                    self._quarantine('MCU baseline restoration failed', error)
+                    if not failed:
+                        raise
+
+    @step('Restore and verify the original flash, MCU identity and slot')
+    def _restore(self, baseline):
+        receipt = self.lab.mcu_recovery('restore')
+        if receipt.get('verified') is not True:
+            raise Failure('Unverified MCU recovery baseline')
+        if baseline is not None and (
+                receipt['flash_sha256'] != baseline['flash_sha256']
+                or receipt['boot']['identity'] != baseline['identity']
+                or receipt['boot']['slot'] != baseline['boot']['slot']):
+            raise Failure('Restored MCU differs from the original snapshot')
 
     def install(self):
         image = self.files['recovery']
@@ -106,10 +120,11 @@ class McuRecovery(Component):
         for key, expected in self.selected['linux'].items():
             if identity.get(key) != expected:
                 raise Failure(f'Linux {key} differs from the pinned bench, refusing I2C writes')
+        return identity['boot_id']
 
     @contextmanager
     def i2c_inputs(self, linux: Linux):
-        self.verify_linux(linux)
+        boot_id = self.verify_linux(linux)
         shell = self.resources.shell
         directory = self.resources.remote + '/mcu-recovery-' + uuid.uuid4().hex
         failed = False
@@ -125,23 +140,55 @@ class McuRecovery(Component):
             raise
         finally:
             try:
+                if self.pending is not None:
+                    self._stop_sender(boot_id)
                 with self.step('Remove the temporary I2C updater inputs'):
                     shell.run(['rm', '-rf', '--', directory], 'mcu-recovery-remove-inputs',
                               timeout=15, purpose='cleanup')
             except Exception as error:
-                self.resources.quarantined = 'MCU update input cleanup failed: ' + str(error)
-                self.attach('I2C input cleanup failed', {'error': str(error)})
+                reason = 'MCU sender shutdown unconfirmed' if self.pending else 'MCU update input cleanup failed'
+                self._quarantine(reason, error)
                 if not failed:
                     raise
 
+    def _stop_sender(self, boot_id):
+        # SSH may be gone and the suite deadline may have expired. Fence even a
+        # delayed launch before checking the whole unit through the leased UART.
+        source = (LINUX_REMOTE_ROOT / 'user_update_control.py').read_text()
+        deadline = self.resources.deadline
+        try:
+            with cleanup_access(self.resources):
+                self.resources.deadline = time.time() + 180
+                replies = self.lab.console_probe(source, self.resources.network,
+                                                 request={'owned': [(self.pending, boot_id)]})
+        finally:
+            self.resources.deadline = deadline
+        reply = replies[0] if isinstance(replies, list) and len(replies) == 1 else None
+        if (not isinstance(reply, dict) or reply.get('unit') != self.pending
+                or reply.get('stopped') is not True or reply.get('fenced') is not True):
+            raise Failure('CPU console did not confirm I2C sender shutdown')
+        self.pending = None
+
     @step('Run the official I2C updater operation {action}')
     def updater(self, action, directory):
+        if self.pending is not None:
+            raise Failure('Previous I2C sender may still be running')
         hashes = {remote: self.files[name]['sha256'] for name, remote in I2C_FILES.items()}
         hashes['sender.py'] = hashlib.sha256(SENDER.read_bytes()).hexdigest()
+        if self.resources.remaining(SENDER_TIMEOUT) < SENDER_TIMEOUT:
+            raise Failure('Not enough time for the full I2C sender operation and shutdown')
+        # Record ownership before SSH can enqueue the sender. A successful wait
+        # covers the interrupted sender subprocess too, not just its parent.
+        self.pending = 'fone-mcu-update-' + uuid.uuid4().hex + '.service'
         response = self.resources.shell.run(
-            ['sudo', '-n', 'timeout', '--kill-after=5', '240', 'python3', '-I', '-B', '-u',
-             directory + '/sender.py', action, directory, json.dumps(hashes)],
-            'mcu-recovery-' + action, timeout=250)
+            ['sudo', '-n', 'systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit=' + self.pending,
+             '--property=Type=exec', '--property=ExitType=cgroup', '--property=Slice=system.slice',
+             '--property=KillMode=control-group', '--property=SendSIGKILL=yes',
+             f'--property=RuntimeMaxSec={SENDER_RUNTIME}', '--property=TimeoutStopSec=5s',
+             '--property=ExecCondition=/usr/bin/test ! -e /run/' + self.pending + '.cancelled',
+             'python3', '-I', '-B', '-u', directory + '/sender.py', action, directory, json.dumps(hashes)],
+            'mcu-recovery-' + action, timeout=SENDER_TIMEOUT)
+        self.pending = None
         value = json_reply(response.stdout, 'MCU I2C ' + action)
         self.attach('MCU I2C ' + action, value)
         return value
