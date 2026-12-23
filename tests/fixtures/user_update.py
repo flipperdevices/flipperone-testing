@@ -1,4 +1,5 @@
 """Explicit update build selection and a user-update session factory."""
+from contextlib import contextmanager
 import os
 import re
 import pytest
@@ -36,10 +37,19 @@ def update_selection(suite, pytestconfig):
     return source, target
 
 
+def source_manifest_url(source):
+    # Explicit pins can be outside both the release directory and --dev-builds' recent window.
+    if source is not None:
+        from fone_testing.infrastructure.builds.profile_stock import published_rootfs
+        base, _ = published_rootfs(source)
+        return base + 'manifest.json'
+
+
 @pytest.fixture
 def linux_update_request(update_selection):
     source, target = update_selection
-    return {'action': 'linux-update', 'build': target, 'source_build': source}
+    return {'action': 'linux-update', 'build': target, 'source_build': source,
+            'source_manifest_url': source_manifest_url(source)}
 
 
 @pytest.fixture(scope='session')
@@ -65,8 +75,15 @@ def update_builds(update_selection, suite, reporting, _release_sources):
 
 
 @pytest.fixture
-def user_update_session(suite, lab: Lab):
+def user_update_session(suite, lab: Lab, update_selection):
+    pinned_source, _ = update_selection
+
+    @contextmanager
     def open_update(source_build, target_build):
-        return user_update_scenario(suite.resources, source_build, target_build, lab=lab,
-                                    local=bool(getattr(suite.args, 'dut_host', None)))
+        local = bool(getattr(suite.args, 'dut_host', None))
+        with user_update_scenario(suite.resources, source_build, target_build, lab=lab, local=local) as scenario:
+            if scenario.original['bootstrap_needed']:
+                scenario.request['source_manifest_url'] = source_manifest_url(pinned_source)
+            yield scenario
+
     return open_update

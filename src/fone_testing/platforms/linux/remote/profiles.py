@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Profile catalog and real product lifecycle observations in private mount namespaces."""
+from contextlib import contextmanager
 from enum import StrEnum
 import hashlib
 import json
@@ -313,6 +314,21 @@ def subvolume(path):
             fields[key.strip()] = value.strip()
     return fields
 
+
+@contextmanager
+def update_index(build, manifest_url):
+    """Point one updater invocation at an exact rootfs, leaving the measured update alone."""
+    if manifest_url is None:
+        yield []
+        return
+    files = [
+        {'type': 'profile-pack', 'details': {'profile_build': int(build)}},
+        {'type': 'bundle-manifest', 'url': manifest_url},
+    ]
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json') as index:
+        json.dump({'channels': [{'id': 'dev', 'versions': [{'files': files}]}]}, index)
+        index.flush()
+        yield ['env', 'FLIPPER_UPDATE_INDEX=' + Path(index.name).as_uri()]
 
 
 def profile_build(root):

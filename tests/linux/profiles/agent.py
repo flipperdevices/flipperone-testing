@@ -20,9 +20,9 @@ import uuid
 
 
 if __package__:
-    from fone_testing.platforms.linux.remote.profiles import profile_build
+    from fone_testing.platforms.linux.remote.profiles import profile_build, update_index
 else:
-    from profiles import profile_build
+    from profiles import profile_build, update_index
 
 
 # Actions of the running scenario, returned to the host as its report steps.
@@ -296,7 +296,7 @@ def older_published_build(device, profile, build, environment):
     return str(max(older))
 
 
-def linux_update(build, source_build=None):
+def linux_update(build, source_build=None, source_manifest_url=None):
     if not isinstance(build, str) or not re.fullmatch(r'[0-9]+', build):
         raise RuntimeError('Set FO_TEST_LINUX_UPDATE_BUILD to the numeric real target rootfs build')
     if source_build is not None:
@@ -326,8 +326,9 @@ def linux_update(build, source_build=None):
                 # The product updater supports --force for a real older build. Its
                 # artifact download, digest verification, receive and migration stay
                 # authoritative; no fabricated version or copied root stands in.
-                run('update-profile', '-d', device, '--force', source_build, name,
-                    timeout=600, env=environment)
+                with update_index(source_build, source_manifest_url) as prefix:
+                    run(*prefix, 'update-profile', '-d', device, '--force', source_build, name,
+                        timeout=600, env=environment)
                 source_stock = '@' + kind + '_' + source_build + '_stock'
                 observed_origin = origin(top / name)
                 observed_build = profile_build(top / name)
@@ -397,7 +398,8 @@ def main():
         if request['action'] == 'profile-lifecycle':
             observation = profile_lifecycle()
         elif request['action'] == 'linux-update':
-            observation = linux_update(request.get('build'), request.get('source_build'))
+            observation = linux_update(request.get('build'), request.get('source_build'),
+                                       request.get('source_manifest_url'))
         else:
             raise ValueError('Unknown profile scenario')
         result = {'ok': True, 'observation': observation}

@@ -24,6 +24,15 @@ def verify_persistence(before, after, reporting):
         assert after['active_wifi'] == before['active_wifi']
 
 
+def verify_package_rejection(rejected):
+    command = rejected['command']
+    assert rejected['corrupt_sha256'] != rejected['package']['sha256']
+    assert command['returncode'] == 1, command
+    log = command['stdout'] + command['stderr']
+    assert rejected['package_served'], log
+    assert f"Checksum mismatch on {rejected['package']['path']};" in log, log
+
+
 def verify_updated_boot(booted, original, updated, target, baseline, reporting):
     stock = updated['stock']
     assert stock['build'] == target
@@ -87,10 +96,7 @@ class TestUserUpdate:
             baseline = scenario.snapshot()['observation']
             rejected = scenario.reject_invalid_package()
             with reporting.step('Verify package corruption was detected and no target stock or root was committed'):
-                assert rejected['corrupt_sha256'] != rejected['package']['sha256']
-                assert rejected['command']['returncode'] == 1, rejected['command']
-                log = rejected['command']['stdout'] + rejected['command']['stderr']
-                assert 'checksum' in log.lower(), log
+                verify_package_rejection(rejected)
                 assert rejected['after']['catalog'] == rejected['before']['catalog']
                 assert rejected['after']['entries'] == rejected['before']['entries']
                 assert rejected['after']['runtime']['profile']['subvolume'] == created['subvolume']
