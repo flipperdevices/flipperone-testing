@@ -30,8 +30,14 @@ class TestControlsInitialization:
     @pytest.mark.fone_identity('c0475cddf168c37f1ceb34cbab1adbb3', testops_id=14946,
         legacy_full_name='tests.product.controls.test_initialization.TestControlsInitialization#test_input_device_initialized')
     def test_input_device_initialized(self, devices, name, expected_driver, reporting):
-        device = require(devices['input'], f'input device {name}', name=name, driver=expected_driver,
-                         reporting=reporting)
+        if name == board.HEADSET_JACK:
+            # ASoC exposes the jack under the sound card. Its driver binds to the MCU cell.
+            require(devices['mcu_functions'], 'headset MCU function', name=expected_driver,
+                    driver=expected_driver, reporting=reporting)
+            device = require(devices['input'], 'headset jack', name=name, reporting=reporting)
+        else:
+            device = require(devices['input'], f'input device {name}', name=name, driver=expected_driver,
+                             reporting=reporting)
         with reporting.step(f'Verify {name} has an evdev character device'):
             assert device['events'], f'No evdev character device for {name}: {device}'
 
