@@ -91,6 +91,9 @@ def test_check(suite):
         raise RuntimeError('Unconfirmed cleanup')
     if mode == 'interrupted':
         raise KeyboardInterrupt()
+    if mode == 'terminated':
+        import signal
+        signal.raise_signal(signal.SIGTERM)
     if mode == 'skipped':
         pytest.skip('Mandatory check skipped')
     if mode == 'known-defect':
@@ -160,7 +163,7 @@ def run_profile(tmp_path, mode):
 
 @pytest.mark.parametrize('mode,code', [
     ('passed', 0), ('failed', 1), ('teardown-failed', 1), ('prepare-failed', 1), ('quarantined', 1),
-    ('filtered', 1), ('testplan', 1), ('interrupted', 2), ('skipped', 1),
+    ('filtered', 1), ('testplan', 1), ('interrupted', 2), ('terminated', 1), ('skipped', 1),
     ('known-defect', 0), ('absent-sd', 0), ('evidence-failed', 1), ('quarantined-last', 1),
 ])
 def test_qualification_completion_and_independent_cases(tmp_path, mode, code):
@@ -171,6 +174,10 @@ def test_qualification_completion_and_independent_cases(tmp_path, mode, code):
     metadata = json.loads((output / 'allure-results/fone-run.json').read_text())
     events = [json.loads(row) for row in (output / 'events.jsonl').read_text().splitlines()]
     assert summary['synthetic'] is True
+    if mode in ('interrupted', 'terminated', 'quarantined', 'quarantined-last', 'prepare-failed'):
+        assert summary['handover_ready'] is False
+    elif mode in ('passed', 'failed'):
+        assert summary['handover_ready'] is True
     assert summary['status'] == ('passed' if code == 0 else 'failed')
     assert metadata['pytest_exit_code'] == code
     assert events[-1] == 'collect'
@@ -194,7 +201,7 @@ def test_qualification_completion_and_independent_cases(tmp_path, mode, code):
             assert len(skips) == len(remaining)
             assert all(reason in skip.attrib['message'] for skip in skips)
             assert any(line.startswith('SKIPPED') and reason in line for line in result.stdout.splitlines())
-    elif mode == 'interrupted':
+    elif mode in ('interrupted', 'terminated'):
         assert 'later' not in events
     else:
         assert 'last' in events

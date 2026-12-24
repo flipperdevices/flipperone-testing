@@ -99,7 +99,7 @@ def verify_updater(value, states, reset_mode):
 @pytest.mark.fone_metadata(
     component='Firmware', suite='Recovery', test_type='Functional', level='E2E',
     intent='Hybrid', primary_system='MCU Firmware', systems=('MCU Firmware', 'Storage'),
-    interfaces=('SWD', 'USB', 'UART'), release_lanes=('RC', 'Regression'), criticality='Core',
+    interfaces=('SWD', 'USB', 'UART'), release_lanes=('Nightly', 'RC', 'Regression'), criticality='Core',
 )
 class TestMcuRecovery:
     @allure.title('Install one recovery UF2 and continue using MCU A')
