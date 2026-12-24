@@ -49,6 +49,7 @@ Evaluate throttling, charge limiting, and load shutdown
 against the required response.
 
 Numerical consumption, charging, and temperature criteria by revision: TBD.
+Measure charging with the [charging measurements](../automation/charging.md) tool and checks.
 Define the range and stopping conditions before testing limits.
 
 ## Evidence
