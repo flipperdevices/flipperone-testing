@@ -4,6 +4,10 @@ run-name: ${{ inputs.mcu_request != '' && format('PR MCU smoke · {0}', fromJSON
 on:
   workflow_call:
     inputs:
+      run_recovery:
+        description: Finish Nightly with isolated f2 flash recovery on the same lease
+        type: boolean
+        default: false
       mcu_revision:
         description: Optional full published dev MCU revision, paired with the selected Linux bundle
         type: string
@@ -89,7 +93,8 @@ jobs:
   mcu-nightly:
     name: ${{ inputs.mcu_request != '' && 'PR MCU smoke' || 'MCU tests' }}
     runs-on: [fone-lab]
-    timeout-minutes: 110
+    # Allow two hours for the recovery cases plus preparation and final restoration.
+    timeout-minutes: ${{ inputs.run_recovery && 255 || 110 }}
     outputs:
       report_url: ${{ steps.allure.outputs.report_url }}
     container:
@@ -111,9 +116,17 @@ jobs:
           MCU_STAGE: ${{ inputs.mcu_stage || 'all' }}
           MCU_REQUEST: ${{ inputs.mcu_request }}
           MCU_REVISION: ${{ inputs.mcu_revision }}
+          RUN_RECOVERY: ${{ inputs.run_recovery }}
+          BUNDLE_CHANNEL: ${{ inputs.bundle_channel || 'nightly' }}
         run: |
           if [ -n "$MCU_REQUEST" ] && [ -n "$MCU_REVISION" ]; then echo 'Select one MCU source'; exit 1; fi
           case "$MCU_STAGE" in all|system|units) ;; *) echo 'Unknown MCU stage'; exit 1 ;; esac
+          if [ "$RUN_RECOVERY" = true ] && {
+            [ "$BUNDLE_CHANNEL" != nightly ] || [ "$MCU_STAGE" != all ] || [ -n "$MCU_REQUEST$MCU_REVISION" ]
+          }; then
+            echo 'Recovery requires a full Nightly bundle run' >&2
+            exit 1
+          fi
       - name: Select, download and verify the paired Linux and MCU images
         if: inputs.mcu_request == '' && inputs.mcu_revision == ''
         timeout-minutes: 15
@@ -169,6 +182,19 @@ jobs:
           python3 tools/run_nightly.py --profile qualification-mcu-units --no-html \
             --output test-results/units \
             --candidate-dir "$RUNNER_TEMP/nightly-candidate" "$@"
+      - name: Run MCU flash recovery and interrupted I2C update tests
+        id: recovery_tests
+        if: ${{ !cancelled() && inputs.run_recovery && steps.preparation.outputs.ready == 'true' && (steps.unit_tests.outcome == 'success' || steps.unit_tests.outcome == 'failure') }}
+        continue-on-error: true
+        run: |
+          inputs_dir="$RUNNER_TEMP/mcu-recovery"
+          python3 tools/prepare_mcu_recovery.py --candidate-dir "$RUNNER_TEMP/nightly-candidate" \
+            --results test-results --output "$inputs_dir"
+          python3 -m fone_testing.reporting.allure.run --suite nightly-mcu \
+            --results test-results/recovery --no-html --full-profile -- \
+            tests/e2e/mcu_recovery --mcu-state mcu-standalone --mcu-recovery-manifest "$inputs_dir/inputs.json" \
+            --system-timeout-seconds 7200 --system-output test-results/recovery \
+            --junitxml=test-results/recovery/recovery.xml -v
       - name: Require every selected MCU test step to pass
         id: tests
         if: always()
@@ -176,7 +202,10 @@ jobs:
           MCU_STAGE: ${{ inputs.mcu_stage || 'all' }}
           SYSTEM_OUTCOME: ${{ steps.system_tests.outcome }}
           UNITS_OUTCOME: ${{ steps.unit_tests.outcome }}
+          RUN_RECOVERY: ${{ inputs.run_recovery }}
+          RECOVERY_OUTCOME: ${{ steps.recovery_tests.outcome }}
         run: |
+          if [ "$RUN_RECOVERY" = true ]; then test "$RECOVERY_OUTCOME" = success || exit 1; fi
           case "$MCU_STAGE" in
             all) test "$SYSTEM_OUTCOME" = success && test "$UNITS_OUTCOME" = success ;;
             system) test "$SYSTEM_OUTCOME" = success ;;

@@ -26,6 +26,7 @@ class Suite(RunContext):
         self.workload_profile = workload_profile
         self.results = []
         self.finalized = False
+        self.handover_ready = False
 
     def complete(self):
         return (bool(self.plan) and [item['name'] for item in self.results] == list(self.plan)
@@ -39,7 +40,7 @@ class Suite(RunContext):
                 'run_id': self.resources.run_id, 'remote_directory': self.resources.remote,
                 'github_run_id': os.getenv('GITHUB_RUN_ID'),
                 'profile': self.profile, 'budgets': {'controller_seconds': self.args.timeout_seconds},
-                'status': status,
+                'status': status, 'handover_ready': self.handover_ready,
                 'restoration': 'pending-external-observer', 'phases': self.results}
         data['budgets']['minimum_remaining_seconds_by_phase'] = self.admission_budgets
         if self.workload_parameters is not None:

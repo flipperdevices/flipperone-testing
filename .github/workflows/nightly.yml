@@ -106,6 +106,7 @@ jobs:
     if: ${{ !cancelled() && needs.select.result == 'success' }}
     uses: ./.github/workflows/nightly-mcu.yml
     with:
+      run_recovery: ${{ (inputs.bundle_channel || 'nightly') == 'nightly' }}
       bundle_channel: ${{ inputs.bundle_channel || 'nightly' }}
       build_number: ${{ needs.select.outputs.build_number }}
       ALLURE_JOB_RUN_ID: ${{ inputs.ALLURE_JOB_RUN_ID }}

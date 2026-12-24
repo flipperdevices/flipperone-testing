@@ -36,7 +36,8 @@ def manifest(tmp_path):
     value = dict(schema=1, hardware='flipper-one', target='f2', source_revision='a' * 40,
                  expect=dict(rp2350_firmware_target='2', rp2350_firmware_commit_dirty='false',
                              rp2350_firmware_commit='aaaaaaa', rp2350_firmware_version='test'),
-                 linux=dict(BUILD_ID='123', kernel='test', profile='desktop', root_uuid='root'))
+                 linux=dict(BUILD_ID='123', kernel='test', profile='desktop',
+                            root_uuid='fa2eefae-cb20-4a80-aa2d-430db41dcda8'))
     for name in ('recovery', 'normal', 'updater', 'periphery'):
         payload = name.encode()
         (tmp_path / name).write_bytes(payload)
@@ -96,8 +97,8 @@ def test_recovery_restores_after_deadline_and_preserves_body_failure(manifest, t
 def test_wrong_linux_root_blocks_updater_upload(manifest, tmp_path):
     resources = DeviceResources(output=tmp_path, timeout_seconds=30)
     resources.shell = Mock()
-    resources.shell.run.return_value.stdout = b'other-root\n'
-    linux = Mock()
+    resources.shell.run.return_value.stdout = b'fa2eefae-cb20-4a80-aa2d-430db41dcda9\n'
+    linux = Mock(shell=resources.shell)
     linux.identity.return_value.as_dict.return_value = dict(BUILD_ID='123', kernel='test', profile='desktop')
     recovery = McuRecovery(resources, Mock(), manifest)
     with pytest.raises(Failure, match='root_uuid'):

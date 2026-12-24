@@ -19,6 +19,21 @@ SENDER = Path(__file__).with_name('sender.py')
 SENDER_RUNTIME = 240
 SENDER_TIMEOUT = SENDER_RUNTIME + 10  # 5 s for systemd to stop the unit and 5 s for SSH.
 I2C_FILES = {'normal': 'normal.bin', 'updater': 'updater.py', 'periphery': 'periphery.whl'}
+INPUT_LIMITS = {'recovery': 32 * 1024**2, 'normal': 8 * 1024**2, 'updater': 128 * 1024, 'periphery': 4 * 1024**2}
+
+
+def verified_linux(linux: Linux, expected):
+    """Pin the root before standalone mode and check it again after recovery boots Linux."""
+    identity = linux.identity('mcu-recovery-linux').as_dict()
+    root = linux.shell.run(['findmnt', '-n', '-o', 'UUID', '/'], 'mcu-recovery-root-uuid')
+    try:
+        identity['root_uuid'] = str(uuid.UUID(root.stdout.decode().splitlines()[-1].strip()))
+    except (ValueError, IndexError):
+        raise Failure('Missing or invalid Linux root_uuid, refusing I2C writes') from None
+    for key, value in expected.items():
+        if identity.get(key) != value:
+            raise Failure(f'Linux {key} differs from the pinned bench, refusing I2C writes')
+    return identity
 
 
 def inputs(path):
@@ -38,8 +53,7 @@ def inputs(path):
                for key in ('BUILD_ID', 'kernel', 'profile', 'root_uuid')):
         raise Failure('Recovery inputs lack the pinned Linux profile identity')
     files = {}
-    for name, limit in (('recovery', 32 * 1024**2), ('normal', 8 * 1024**2),
-                        ('updater', 128 * 1024), ('periphery', 4 * 1024**2)):
+    for name, limit in INPUT_LIMITS.items():
         item = value.get(name, {})
         if (not isinstance(item, dict) or not isinstance(item.get('path'), str)
                 or not re.fullmatch('[0-9a-f]{64}', item.get('sha256', ''))):
@@ -114,13 +128,7 @@ class McuRecovery(Component):
     def verify_linux(self, linux: Linux):
         if self.lab.refresh_network() is None:
             raise Failure('Missing SSH connection after MCU recovery boot')
-        identity = linux.identity('mcu-recovery-linux').as_dict()
-        root = self.resources.shell.run(['findmnt', '-n', '-o', 'UUID', '/'], 'mcu-recovery-root-uuid')
-        identity['root_uuid'] = root.stdout.decode().strip().splitlines()[-1]
-        for key, expected in self.selected['linux'].items():
-            if identity.get(key) != expected:
-                raise Failure(f'Linux {key} differs from the pinned bench, refusing I2C writes')
-        return identity['boot_id']
+        return verified_linux(linux, self.selected['linux'])['boot_id']
 
     @contextmanager
     def i2c_inputs(self, linux: Linux):

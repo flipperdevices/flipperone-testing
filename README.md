@@ -67,6 +67,8 @@ MCU tests on separate leases. Both suites can also run manually and report the
 selected firmware versions and verified installation. Linux tests include functional
 scenarios alongside the workloads and reboot checks. MCU tests install
 the selected Linux/MCU pair and check MCU operation with Linux stopped and running.
+Nightly then runs [MCU flash recovery](docs/automation/mcu.md#explicit-mcu-recovery-tests)
+on the same MCU lease.
 [MCU PR smoke](docs/automation/mcu.md#external-mcu-pr-builds) uses the same full
 MCU qualification profile with the PR's exact UF2 and a pinned Linux bundle.
 See the [qualification inputs](docs/automation/runs.md#candidate-qualification)

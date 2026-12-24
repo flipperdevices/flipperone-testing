@@ -30,15 +30,28 @@ Tests retain the original MCU baseline as the hardware-UID reference.
 
 ## Explicit MCU recovery tests
 
-Run [these four cases](../../tests/e2e/mcu_recovery/test_mcu_recovery.py)
-separately from smoke and qualification. They write MCU flash. Use a qualified
-f2 place with `mcu_bootsel`, `mcu_recovery`, a pinned Linux boot entry and
+Nightly runs [these four cases](../../tests/e2e/mcu_recovery/test_mcu_recovery.py)
+in a separate pytest session after MCU System and Units on the same lease.
+The step is mandatory for Nightly only. RC, PR smoke and direct MCU workflow
+runs keep their existing selections. Results under `test-results/recovery`
+join System and Units in the MCU Allure report.
+
+The [input helper](../../tools/prepare_mcu_recovery.py) verifies the Units
+installation receipt against the current lease. Both previous sessions must
+finish without interruption or quarantine. It uses the selected MCU publication's f2 recovery
+UF2 and normal BIN, the updater at that source revision and a checksum-pinned
+python-periphery wheel. It records the installed MCU version and Linux root
+UUID before switching to standalone mode. The test checks the Linux identity
+again after booting through the configured recovery entry.
+
+These tests write MCU flash. Use a qualified f2 place with
+`mcu_bootsel`, `mcu_recovery`, a pinned Linux boot entry and
 the operator's fault injection setting enabled for the erase cases. Reserve
 `mcu-cli`, `mcu-log`, `cpu-console`, `probe-cli` and both Probe and DUT USB.
 The [fo-lab recovery contract](https://github.com/flipperdevices/flipperone-github-runner/blob/dev/docs/mcu-recovery.md)
 describes the host configuration and rollback procedure.
 
-Inside the leased job, run
+For a separate manual run inside a leased job, use
 
 ```sh
 python3 -m pytest tests/e2e/mcu_recovery \
@@ -60,7 +73,9 @@ The local JSON manifest must contain these fields.
 
 Each of the four files needs a local `path` and a lowercase `sha256` digest.
 Relative paths start at the manifest directory. The recovery UF2 includes the
-partition table and full firmware for A with TBYB clear.
+partition table and full firmware for A with TBYB clear. Current images also
+erase B's first 4 KiB sector. Use a fo-lab version that accepts and verifies
+these erase pages.
 
 The first three cases install recovery on a healthy device, after erasing
 both 4 KiB A/B headers, and after also erasing the 8 KiB table area. They

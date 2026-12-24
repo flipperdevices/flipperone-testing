@@ -219,6 +219,10 @@ day's bundle and the smoke does not wait behind it. It pins one successful dev b
 [MCU tests](../../.github/workflows/nightly-mcu.yml) even if Linux tests fail.
 The jobs use separate leases on the single real DUT.
 
+Nightly finishes the MCU job with a separate [flash recovery step](mcu.md#explicit-mcu-recovery-tests)
+after the Linux-online embedded units. It reuses the MCU lease and requires
+a qualified f2 place with recovery and fault injection enabled.
+
 Both suites also accept manual dispatch with an optional `build_number`.
 An empty value selects the latest successful dev bundle. Each job shows the
 selected versions in its GitHub summary and includes the verified installation

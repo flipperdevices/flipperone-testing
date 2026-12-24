@@ -55,6 +55,12 @@ def pytest_sessionfinish(session):
         if reason:
             state.suite.results.append({'name': 'dut-quarantine', 'status': 'failed', 'seconds': 0,
                                         'error': reason})
+        # Collection also finalizes interrupted sessions. Only hand off after
+        # all teardown and crash checks, allowing ordinary product failures.
+        state.suite.handover_ready = (
+            state.suite.finalized and not state.halted and not reason
+            and session.exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED)
+        )
         state.suite.save_summary()
         native_dir = getattr(session.config.option, 'allure_report_dir', None)
         if native_dir and state.suite.profile not in MCU_PROFILES:
