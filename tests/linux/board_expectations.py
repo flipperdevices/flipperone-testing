@@ -58,10 +58,11 @@ MCU_MAIN_BUS_DEVICES = {
     '0x55': 'BQ28Z620 fuel gauge',
     '0x6b': 'BQ25792 charger',
 }
+HEADSET_JACK = 'Flipper One NAU8822 flipper-one-headset-jack'
 INPUT_DEVICES = (
     ('Flipper One Buttons', 'flipper-one-input'),
     ('Flipper One Touchpad', 'flipper-one-input'),
-    ('Flipper One Headset', 'flipper-one-input'),
+    (HEADSET_JACK, 'flipper-one-headset'),
     ('Flipper One Software Buttons', 'flipper-one-input'),
     ('Flipper One Haptic', 'flipper-one-haptic'),
     ('rk805 pwrkey', 'rk805-pwrkey'),
